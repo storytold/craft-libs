@@ -1179,8 +1179,8 @@ impl<'a> TransformBox<'a> {
             return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
         }
         if matches!(kind, Some(BoxDrag::Skew | BoxDrag::SlideCorner | BoxDrag::Distort | BoxDrag::Perspective)) {
-            let (icon, skew) = shown_skew(&now.parts_read(self.start, self.reading(now, at_press)));
-            return vec![(icon.into(), units.text(UnitKind::Degrees, fixed(skew, 1), 1..=1))];
+            let skew = shown_skew(&now.parts_read(self.start, self.reading(now, at_press)));
+            return vec![(SKEW_ICON.into(), units.text(UnitKind::Degrees, fixed(skew, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -2472,15 +2472,12 @@ pub(crate) mod hit_trials {
         }
     }
 
-    /// The readout's icon names the axis of the skew it shows: the V skew only while the H skew reads 0.
+    /// The readout shows the V skew only while the H skew reads 0 at the field's two decimals, else the H skew.
     #[trial]
-    fn the_shown_skew_comes_with_the_icon_of_its_axis() {
-        let (icon, value) = shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.0, -5.7));
-        assert!(icon == IconId::new("skew_vertical") && value == -5.7, "an edge slid along itself: {icon:?} {value}");
-        let (icon, value) = shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.001, 8.0));
-        assert!(icon == IconId::new("skew_vertical") && value == 8.0, "an H skew under the field's two decimals: {icon:?} {value}");
-        let (icon, value) = shown_skew(&Parts::new(1.0, 1.0, 0.0, 11.3, 8.0));
-        assert!(icon == IconId::new("skew_horizontal") && value == 11.3, "an H skew: {icon:?} {value}");
+    fn the_shown_skew_is_the_v_skew_only_while_the_h_skew_reads_zero() {
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.0, -5.7)), -5.7, "an edge slid along itself");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 0.001, 8.0)), 8.0, "an H skew under the field's two decimals");
+        assert_eq!(shown_skew(&Parts::new(1.0, 1.0, 0.0, 11.3, 8.0)), 11.3, "an H skew");
     }
 }
 
@@ -2791,16 +2788,14 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
 }
 
-/// The icon of the H skew in the readout of a drag: the skew along x.
-const SKEW_H_ICON: IconId = IconId::new("skew_horizontal");
+/// The icon of the skew angle in the readout of a drag, the suite's slanted box: one icon for the H and the V skew, as
+/// measured in the reference application (storytold/photocraft#28335).
+const SKEW_ICON: IconId = IconId::new("skew_horizontal");
 
-/// The icon of the V skew in the readout of a drag: the skew along y.
-const SKEW_V_ICON: IconId = IconId::new("skew_vertical");
-
-/// The skew a drag's readout shows, in degrees, with the icon of its axis: the H skew, or the V skew while the H skew
-/// field, which has two decimals, shows 0.
-fn shown_skew(parts: &Parts) -> (IconId, f64) {
-    if fixed(parts.skew_h, 2) == 0.0 { (SKEW_V_ICON, parts.skew_v) } else { (SKEW_H_ICON, parts.skew_h) }
+/// The skew a drag's readout shows, in degrees: the H skew, or the V skew while the H skew field, which has two
+/// decimals, shows 0.
+fn shown_skew(parts: &Parts) -> f64 {
+    if fixed(parts.skew_h, 2) == 0.0 { parts.skew_v } else { parts.skew_h }
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").
