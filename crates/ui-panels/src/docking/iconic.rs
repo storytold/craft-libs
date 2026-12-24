@@ -824,11 +824,16 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let toggled = handles.iter().filter(|handle| handle.changed(cx)).count() > 0;
         let open_at =
             |panel: &Option<P>| panel.as_ref().and_then(|open| flat.iter().position(|(group, panel)| self.panel(*group, *panel) == Some(open)));
-        let mut opens: Vec<bool> = handles.iter().map(|handle| handle.is_open(cx)).collect();
+        // A flyout that `overlay::end_popups` closed counts as closed, unless the user toggled it in this pass; the bound
+        // value that still names it is cleared instead of opening it again.
+        let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
+        let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
         let chosen = if began {
             Some(None)
         } else if toggled {
             Some(opens.iter().position(|open| *open).and_then(|at| flat.get(at)).and_then(|(group, panel)| self.panel(*group, *panel)).cloned())
+        } else if open_at(&cx.value().cloned().flatten()).is_some_and(|at| ended[at]) {
+            Some(None)
         } else {
             None
         };

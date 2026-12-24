@@ -313,6 +313,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
+### craft-ui-panels, craft-ui-canvas: a flyout or a page rename that the app closes stays closed
+
+- The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
+  The flyout used to open again two frames later from the value that still named it, and content that panics did so
+  again. An app that clears the value itself after `end_popups` no longer has to.
+- A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
+  closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
+- `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
+  `end_popups` closed one of them.
+
 ### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
 
 - `overlay::end_popups` closes every popup of the running viewport, and any popup whose content a panic left unfinished,
