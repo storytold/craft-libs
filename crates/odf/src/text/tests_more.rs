@@ -13,6 +13,7 @@ mod encryption;
 mod equations;
 mod fields;
 mod flat;
+mod floating_tables;
 mod floats;
 mod flow_breaks;
 mod fonts;

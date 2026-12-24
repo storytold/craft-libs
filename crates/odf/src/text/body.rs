@@ -14,12 +14,14 @@ use super::{
 const MAX_LOOSE: usize = 10_000;
 
 pub(in crate::text) mod drawing;
+mod floating;
 mod indexes;
 mod notes;
 mod tables;
 mod tracked;
 
 use drawing::{OpenGroup, read_formula};
+use floating::{AnchoredTable, TableFrame};
 use indexes::{OpenIndex, is_index};
 use notes::{OpenField, OpenNote, balance_comments};
 use tables::TableB;
@@ -339,6 +341,8 @@ pub(super) struct Body<'a> {
     /// for looking into a picture before reading it (empty: not known).
     pub(super) markup: &'a [u8],
     pub(super) tag_end: usize,
+    /// Where the event being read starts in [`Body::raw`].
+    tag_start: usize,
     /// The paragraph whose markup is being kept (see [`KeptOpen`]).
     kept_open: Option<KeptOpen>,
     /// The body table whose markup is being kept (its `done`: the container's length before it).
@@ -404,6 +408,10 @@ pub(super) struct Body<'a> {
     frame_float: Option<craft_wordmodel::para::Float>,
     /// The content of the text box in the frame being read.
     frame_box: Option<Vec<FBlock>>,
+    /// The open frame as a floating table's, should its text box hold just a table.
+    table_frame: Option<TableFrame>,
+    /// The tables floating at the paragraph being read: they go before it.
+    anchored: Vec<AnchoredTable>,
     /// The look of the frame being read, should it hold a text box.
     frame_look: model::BoxLook,
     /// The open frame's picture crop (`fo:clip`: top, right, bottom, left, points of its original
@@ -507,6 +515,7 @@ impl<'a> Body<'a> {
             raw: &[],
             markup: &[],
             tag_end: 0,
+            tag_start: 0,
             kept_open: None,
             kept_table: None,
             kept_index: None,
@@ -539,6 +548,8 @@ impl<'a> Body<'a> {
             field: None,
             frame_float: None,
             frame_box: None,
+            table_frame: None,
+            anchored: Vec::new(),
             frame_look: model::BoxLook::default(),
             frame_clip: None,
             frame_name: None,
@@ -713,7 +724,7 @@ impl<'a> Body<'a> {
     /// whole and refers to nothing outside itself keeps its markup (`Para::kept`), so a save
     /// that doesn't change it writes it as it was (see `craft_wordmodel::kept`).
     pub(super) fn feed_at(&mut self, ev: Ev, at: (usize, usize)) {
-        self.tag_end = at.1;
+        (self.tag_start, self.tag_end) = at;
         self.hide_read();
         self.hidden_section(&ev);
         // A body index, kept whole: its settings and templates, which WordCraft writes its own.
@@ -898,8 +909,9 @@ impl<'a> Body<'a> {
                     && k.clean
                     && k.comments.closed()
                     && k.done + k.comments.paras == self.paras_done
-                    && let Some(p) = &mut self.para
                     && let Some(xml) = self.raw.get(k.from..at.1).and_then(|b| std::str::from_utf8(b).ok())
+                    && let Some(xml) = self.without_anchored(xml, k.from)
+                    && let Some(p) = &mut self.para
                 {
                     p.kept = Some(std::sync::Arc::from(format!("{}{xml}", k.prefix)));
                     p.group = k.comments.group();
@@ -1319,6 +1331,8 @@ impl Body<'_> {
                 p.kept = None;
             }
         }
+        let anchored = std::mem::take(&mut self.anchored);
+        self.container().extend(anchored.into_iter().map(|a| FBlock::Table(a.table)));
         self.container().push(FBlock::Para(p));
     }
 
@@ -1630,6 +1644,7 @@ impl Body<'_> {
                 self.frame_unread = None;
                 let g = get(a, "draw:style-name").map(|s| self.styles.graphic(s)).unwrap_or_default();
                 self.frame_float = Some(super::frames::place(a, w.unwrap_or(0.0), h.unwrap_or(0.0), &g, self.text_size()));
+                self.table_frame = self.frame_float.as_ref().and_then(|f| self.table_frame_of(a, f, &g));
                 self.member_start(a, w.unwrap_or(0.0), h.unwrap_or(0.0), None);
                 // Without a height, a text box in it grows to its text (`fo:min-height` below).
                 self.frame_look = g.look(h.is_none(), &self.styles.defs);
@@ -1685,8 +1700,7 @@ impl Body<'_> {
         // ODF's `table:align` is the page's side (§20.300); the model's is the table's own (left
         // is where a right-to-left table starts, at the right).
         let align = align.map(|al| al.visual(rtl));
-        let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0, rtl };
+        let extra = model::TableExtra { align, width_pct, fixed: true, space, rtl, ..Default::default() };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),

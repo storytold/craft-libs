@@ -4,6 +4,7 @@ use craft_wordmodel::props::{Border, BorderStyle, Borders, LineSpacing};
 
 mod charts;
 mod drawing;
+mod floating;
 mod indexes;
 mod notes;
 mod props;
@@ -339,6 +340,10 @@ pub(super) struct Writer {
     pub(super) regions: Vec<String>,
     /// The insertion open in the body, and its region id.
     open_ins: Option<(RevMark, String)>,
+    /// The frames of the floating tables written, for the paragraph after them, which anchors them.
+    anchored: String,
+    /// A frame's or a shape's text is being written.
+    in_box: bool,
     /// Style of the paragraph being written.
     cur_style: String,
     /// Styles of the paragraphs joined into the one being written (deleted paragraph marks),
@@ -701,13 +706,16 @@ impl Writer {
     }
 
     /// Paragraph `p` as it was read, when it still is and what it refers to was kept too (see
-    /// `super::kept`); false when it is written from the model.
-    fn kept_para(&mut self, p: &Para, out: &mut String) -> bool {
+    /// `super::kept`), anchoring the frames `anchored`; false when it is written from the model.
+    fn kept_para(&mut self, p: &Para, anchored: &str, out: &mut String) -> bool {
         let Some(xml) = &p.kept else { return false };
         if !self.group_whole(p) {
             return false;
         }
-        self.kept_markup(xml, out)
+        if anchored.is_empty() {
+            return self.kept_markup(xml, out);
+        }
+        floating::anchoring(xml, anchored).is_some_and(|xml| self.kept_markup(&xml, out))
     }
 
     /// Whether paragraph `p`'s markup kept as read can be written so: it belongs to no group, or
@@ -770,7 +778,8 @@ impl Writer {
     }
 
     fn para_in(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String) {
-        if chain.is_none() && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
+        let anchored = std::mem::take(&mut self.anchored);
+        if chain.is_none() && (self.master.is_none() || self.kept_pages) && self.kept_para(p, &anchored, out) {
             // Its own page start, if any, is in its markup.
             self.master = None;
             return;
@@ -793,6 +802,7 @@ impl Writer {
                 "</text:p>"
             }
         };
+        out.push_str(&anchored);
         let tracked = paras.len() > 1
             || p.inlines.iter().any(|i| matches!(i, Inline::Text(_, f) | Inline::Ruby { fmt: f, .. } | Inline::Field { fmt: f, .. } if f.ins.is_some() || f.del.is_some()));
         if tracked {
@@ -978,6 +988,10 @@ impl Writer {
                 }
             }
             match b {
+                FBlock::Table(t) if self.floats(t, depth) => {
+                    self.floating_table(t, blocks, i, out, depth);
+                    i += 1;
+                }
                 FBlock::Table(t) => {
                     if depth < model::MAX_DEPTH {
                         let wrap = t.wrap.as_deref().filter(|_| self.wraps_at(depth));
