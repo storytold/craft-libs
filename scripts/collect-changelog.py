@@ -12,16 +12,20 @@ ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MARKER = re.compile(r"^<!-- fragment: ([a-z0-9-]+) ([0-9a-f]{64}) -->$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}## (.+?)\s*$")
-LINK = re.compile(r"\[[^\[\]<>\n]+\]\(https://[^\s()<>]+\)")
+LINK = re.compile(r"\[[^\[\]<>\n\x60\\]+\]\(https://[^\s()<>\[\]\x60\\]+\)")
+UNSAFE_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
 
-def outside_fences(text):
+
+def outside_fences(text, top_level_only=False):
     """Yield unfenced lines with their original character offsets."""
     fence = None
     offset = 0
     for line in text.splitlines(keepends=True):
         plain = line.rstrip("\r\n")
         match = FENCE.match(plain)
+        if top_level_only and not fence and re.match(r"^[ \t]+(?:\x60{3,}|~{3,})", plain):
+            raise ValueError("fragment fences must start at column one")
         if fence:
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
                 fence = None
@@ -34,38 +38,32 @@ def outside_fences(text):
         raise ValueError("unclosed Markdown fence")
 
 
-def outside_code_spans(text):
-    """Replace complete same-line code spans for markup validation only."""
-    runs = list(re.finditer(r"`+", text))
-    result = []
-    cursor = 0
-    i = 0
-    while i < len(runs):
-        opener = runs[i]
-        # A backslash-escaped opener is literal Markdown, not opaque code.
-        before = text[:opener.start()]
-        if (len(before) - len(before.rstrip("\\"))) % 2:
-            i += 1
-            continue
-        end = next((j for j in range(i + 1, len(runs))
-                    if len(runs[j][0]) == len(opener[0])), None)
-        if end is None:
-            i += 1
-            continue
-        result.append(text[cursor:opener.start()])
-        result.append("code")
-        cursor = runs[end].end()
-        i = end + 1
-    result.append(text[cursor:])
-    return "".join(result)
-
-
 def validate_links(text, path):
-    # Only self-contained absolute HTTPS inline links; do not relocate relative
-    # links or share Markdown reference labels between independently authored notes.
-    remaining = LINK.sub("", outside_code_spans(text))
-    if any(c in remaining for c in "[]<>"):
-        raise ValueError(f"{path}: use absolute HTTPS inline links or bare URLs; no reference links or HTML")
+    """Recognize the deliberately small inline syntax, left to right."""
+    runs = list(re.finditer(r"\x60+", text))
+    next_run = {}
+    following = {}
+    for run in reversed(runs):
+        n = len(run[0])
+        next_run[run.start()] = following.get(n)
+        following[n] = run
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == chr(96):
+            end = next_run.get(i)
+            if end is None or (i and text[i - 1] == "\\"):
+                raise ValueError(f"{path}: use complete, unescaped same-line code spans")
+            i = end.end()
+        elif c == "[":
+            match = LINK.match(text, i)
+            if not match or (i and text[i - 1] in "\\!"):
+                raise ValueError(f"{path}: use simple HTTPS links; no images, reference links or HTML")
+            i = match.end()
+        elif c in "]<>":
+            raise ValueError(f"{path}: use simple HTTPS links; no reference links or HTML")
+        else:
+            i += 1
 
 
 def fragment(path):
@@ -76,6 +74,8 @@ def fragment(path):
         raise ValueError(f"{path}: expected a regular file")
     raw = path.read_bytes()
     text = raw.decode("utf-8").replace("\r\n", "\n").rstrip("\n")
+    if UNSAFE_CONTROL.search(text):
+        raise ValueError(f"{path}: unsupported control character; use visible escape notation")
     header, sep, body = text.partition("\n\n")
     fields = {}
     for line in header.splitlines():
@@ -88,7 +88,7 @@ def fragment(path):
         raise ValueError(f"{path}: missing or unknown metadata")
     if fields["Category"] not in CATEGORIES:
         raise ValueError(f"{path}: unknown category")
-    if not re.fullmatch(r"https://[^\s()<>\[\]]+", fields["Link"]):
+    if not re.fullmatch(r"https://[^\s()<>\[\]\x60\\]+", fields["Link"]):
         raise ValueError(f"{path}: expected an HTTPS source link")
     if fields["Category"] == "breaking" and "Migration" not in fields:
         raise ValueError(f"{path}: breaking changes require Migration")
@@ -97,7 +97,7 @@ def fragment(path):
     if "<!-- fragment:" in text:
         raise ValueError(f"{path}: fragment markers are reserved")
     body = body.strip("\n")  # Preserve indentation; never promote code to a heading.
-    for _, line in outside_fences(body):
+    for _, line in outside_fences(body, top_level_only=True):
         if re.match(r"^ {0,3}#{1,2}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$", line):
             raise ValueError(f"{path}: release headings are reserved")
         validate_links(line, path)
@@ -108,6 +108,9 @@ def fragment(path):
         f"- Category: {fields['Category']}. [Source]({fields['Link']}). "
         f"Credit: {fields['Credit']}.\n"
     )
+    # Generated metadata must still validate when fields are assembled.
+    for line in block.splitlines()[1:]:
+        validate_links(line, path)
     if sep and body.strip():
         block += "\n" + body + "\n"
     if "Migration" in fields:
@@ -219,7 +222,8 @@ def main():
         else:
             collect(args.root, args.release, False)
     except (OSError, UnicodeError, ValueError) as error:
-        parser.exit(1, f"changelog: {error}\n")
+        message = UNSAFE_CONTROL.sub(lambda m: repr(m[0])[1:-1], str(error))
+        parser.exit(1, f"changelog: {message}\n")
 
 
 if __name__ == "__main__":

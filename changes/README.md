@@ -24,13 +24,17 @@ Area, summary, HTTPS source link and consented credit (or `None`) are required.
 Migration is required for breaking changes. Do not include secrets or personal
 details. Separate changes use separate fragment files, not a shared index.
 
-Use plain Markdown paragraphs, lists, properly closed fenced code blocks and
+Use plain Markdown paragraphs, lists, top-level closed fenced code blocks and
 absolute HTTPS inline links (`[label](https://example.com/path)`) or bare URLs.
 Relative links, reference-style links, raw HTML, and release-level headings are
 not supported in fragments: moving them can change their meaning or boundaries.
 Indentation, fenced code and complete same-line inline code spans are preserved.
 Percent-encode literal parentheses in HTTPS link destinations (`%28`, `%29`);
-complex Markdown link syntax is outside this small pilot.
+complex Markdown link syntax is outside this small pilot. Link labels must be
+plain text without angle brackets or backticks, and destinations must not
+contain backticks or backslashes. Use complete unescaped same-line code spans;
+list-relative fences and images are unsupported. Begin fences at column one.
+Use visible escape notation rather than literal terminal control characters.
 
 ## Release preparation
 

@@ -151,6 +151,32 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.run_cli(True).returncode, 0)
         self.assertIn(b"https://example.com/a%28b%29", self.log.read_bytes())
 
+    def test_reject_complex_markup_before_consuming(self):
+        cases = [
+            note(area="a"+chr(96), summary="[relative](../x)"+chr(96)),
+            note().replace("- Detail.", "[x](https://example.com/"+chr(96)+"a) [relative](../x)"+chr(96)),
+            note().replace("- Detail.", "\\"+chr(96)*2+"[x]"+chr(96)),
+            note().replace("- Detail.", "- List\n    ~~~sh\n    <x>\n    ~~~"),
+            note().replace("- Detail.", "![x](https://example.com/a)"),
+        ]
+        for text in cases:
+            path = self.write("unsupported", text)
+            result = self.run_cli(True)
+            self.assertNotEqual(result.returncode, 0, text)
+            self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+            self.assertTrue(path.exists())
+
+    def test_control_characters_refused_without_preview_or_mutation(self):
+        for control in ("\x1b", "\x9b", "\x00", "\r"):
+            path = self.write("controls", note()+ "\n~~~text\n"+control+"data\n~~~\n")
+            for apply in (False, True):
+                result = self.run_cli(apply)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsupported control character", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+                self.assertTrue(path.exists())
+
     def test_stale_changelog_never_overwritten(self):
         path = self.write("stale", note())
         changed = ORIGINAL.encode() + b"\nIntervening note.\n"
