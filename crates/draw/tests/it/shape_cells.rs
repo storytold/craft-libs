@@ -630,27 +630,6 @@ fn the_line_weight_takes_0_to_1000_px_with_decimals_and_reports_a_value_past_100
     assert_eq!(host.borrow().alerts.len(), 1, "panel: 1001 is reported once");
 }
 
-/// storytold/photocraft#28400: a length typed into the Weight in another unit switches the field to that unit, and the
-/// next bare number is read in it. The weight and its range stay in pixels.
-#[trial]
-fn the_line_weight_keeps_a_typed_unit_for_the_next_bare_number() {
-    let (mut fixture, host) = line_bar(3.0);
-    host.borrow_mut().unit = Some(UnitKind::Pixels);
-    fixture.settle();
-    type_into(&mut fixture, "Weight", "1 cm");
-    assert_eq!(host.borrow().unit, Some(UnitKind::Centimetres), "the typed unit becomes the field's");
-    assert!((host.borrow().weight - 72.0 / 2.54).abs() < 1e-9, "1 cm at 72 px/in: {}", host.borrow().weight);
-    assert_eq!(shown(&fixture, "Weight"), 1.0, "the field shows the length as typed");
-    type_into(&mut fixture, "Weight", &local("2.5"));
-    assert!((host.borrow().weight - 2.5 * 72.0 / 2.54).abs() < 1e-9, "a bare number is in cm: {}", host.borrow().weight);
-    assert!(host.borrow().alerts.is_empty(), "both lengths are in range");
-    type_into(&mut fixture, "Weight", "100");
-    assert!((host.borrow().weight - 1000.0).abs() < 1e-9, "100 cm is held to 1000 px: {}", host.borrow().weight);
-    assert_eq!(host.borrow().alerts.len(), 1, "and reported once");
-    type_into(&mut fixture, "Weight", "4 px");
-    assert_eq!((host.borrow().weight, host.borrow().unit), (4.0, Some(UnitKind::Pixels)), "4 px goes back to pixels");
-}
-
 /// Types each of `cases` into the field named `label` of the open arrowhead popover: the text typed, the value the
 /// field keeps, and whether that is reported.
 fn arrow_cases(label: &str, read: fn(&Arrowheads) -> f64, cases: &[(&str, f64, bool)]) {
@@ -678,6 +657,27 @@ fn arrow_cases(label: &str, read: fn(&Arrowheads) -> f64, cases: &[(&str, f64, b
         fixture.settle();
         assert_eq!(shown(&fixture, label), kept, "{label}: the field shows {kept} after {typed}");
     }
+}
+
+/// storytold/photocraft#28400: a length typed into the Weight in another unit switches the field to that unit, and the
+/// next bare number is read in it. The weight and its range stay in pixels.
+#[trial]
+fn the_line_weight_keeps_a_typed_unit_for_the_next_bare_number() {
+    let (mut fixture, host) = line_bar(3.0);
+    host.borrow_mut().unit = Some(UnitKind::Pixels);
+    fixture.settle();
+    type_into(&mut fixture, "Weight", "1 cm");
+    assert_eq!(host.borrow().unit, Some(UnitKind::Centimetres), "the typed unit becomes the field's");
+    assert!((host.borrow().weight - 72.0 / 2.54).abs() < 1e-9, "1 cm at 72 px/in: {}", host.borrow().weight);
+    assert_eq!(shown(&fixture, "Weight"), 1.0, "the field shows the length as typed");
+    type_into(&mut fixture, "Weight", &local("2.5"));
+    assert!((host.borrow().weight - 2.5 * 72.0 / 2.54).abs() < 1e-9, "a bare number is in cm: {}", host.borrow().weight);
+    assert!(host.borrow().alerts.is_empty(), "both lengths are in range");
+    type_into(&mut fixture, "Weight", "100");
+    assert!((host.borrow().weight - 1000.0).abs() < 1e-9, "100 cm is held to 1000 px: {}", host.borrow().weight);
+    assert_eq!(host.borrow().alerts.len(), 1, "and reported once");
+    type_into(&mut fixture, "Weight", "4 px");
+    assert_eq!((host.borrow().weight, host.borrow().unit), (4.0, Some(UnitKind::Pixels)), "4 px goes back to pixels");
 }
 
 #[trial]

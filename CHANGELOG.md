@@ -278,7 +278,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
   length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
-  (storytold/photocraft#28400). The value stays in pixels. Without it the Weight shows pixels as before.
+  (storytold/photocraft#28400). Only the units of the units menu are reported; a length typed in another one, such as
+  feet, converts and leaves the shown unit. The value stays in pixels. Without it the Weight shows pixels as before.
 
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
