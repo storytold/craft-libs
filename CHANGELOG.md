@@ -660,7 +660,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   from the canvas; the row below keeps its height and its tab strip still takes tabs. Before, the release floated the
   panel, and only the bottom edge added a row, below the others.
 - It applies where the canvas's `Permissions::accepts_splits` is on and `DockConfig::drop_edges` has the bottom edge.
-- `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_band`, `register_row_band` and `RowBand`, and the
+- `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
   constructor `DockPlacement::split_sized`.
 
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app

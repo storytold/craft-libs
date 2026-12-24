@@ -286,40 +286,6 @@ pub(super) fn split_below<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -
     })
 }
 
-/// The size of the split between the frame of `canvas` and the row under it in `rest`, `layout` without the panels a
-/// drop moves, that keeps the row as high as `layout` shows it: a row that left from below gives its room to the
-/// canvas's side. The split's own size where no height changes, and where a split along the way has a size in points.
-/// `None` without a row under the canvas.
-pub(super) fn split_keeping_row_below<P: Clone + Eq + Hash>(layout: &Layout<P>, rest: &Layout<P>, canvas: &P) -> Option<SplitSize> {
-    let split = split_below(rest, canvas)?;
-    let (before, after) = (layout.root.as_ref()?, rest.root.as_ref()?);
-    let SplitSize::Ratio(ratio) = split.size else { return Some(split.size) };
-    let mut row = split.path;
-    row.push(true);
-    let below = tree_panels(node_at(after, &row)?);
-    let (Some(kept), Some(grown)) = (height_share(before, &below), height_share(after, &below)) else { return Some(split.size) };
-    if grown <= 0.0 || (grown - kept).abs() < 1e-4 {
-        return Some(split.size);
-    }
-    let sized = 1.0 - (1.0 - ratio) * kept / grown;
-    Some(if sized > 0.0 && sized < 1.0 { SplitSize::Ratio(sized) } else { split.size })
-}
-
-/// The share of the height of `node` that the leaves holding `panels` fill; `None` where a split of rows around them
-/// has a size in points, which has no share.
-fn height_share<P: PartialEq>(node: &Node<P>, panels: &[&P]) -> Option<f32> {
-    let Node::Split { axis, size, first, second, .. } = node else {
-        return Some(if tree_panels(node).iter().any(|panel| panels.contains(panel)) { 1.0 } else { 0.0 });
-    };
-    let (above, under) = (height_share(first, panels)?, height_share(second, panels)?);
-    match (axis, size) {
-        _ if above == 0.0 && under == 0.0 => Some(0.0),
-        (Axis::X, _) => Some(above.max(under)),
-        (Axis::Y, SplitSize::Ratio(ratio)) => Some(ratio * above + (1.0 - ratio) * under),
-        _ => None,
-    }
-}
-
 /// The boundary between the canvas and the row of panels under it, where a drop adds a row between them.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -332,33 +298,37 @@ pub struct RowBand<P> {
     pub band: Rect,
 }
 
-/// The band of the boundary between the canvas and the row under it, for the leaves of a layout as drawn (each its tree
-/// path and rect), with `canvas` marking the canvas panels. It ends where the row starts, so the row's tab strip takes
-/// tabs over its whole height. `None` without a row under the canvas and where `config.drop_edges` allows no rows at
-/// the bottom.
-pub fn row_band<P: Clone + Eq + Hash>(
+/// The bands of the boundaries between the canvases and the rows under them, for the leaves of a layout as drawn (each
+/// its tree path and rect), with `canvas` marking the canvas panels and `accepts` those that take frames beside them.
+/// A band ends where the row starts, so the row's tab strip takes tabs over its whole height. No band lies between two
+/// canvases, and none where `config.drop_edges` allows no rows at the bottom.
+pub fn row_bands<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     leaves: &[(Vec<bool>, Rect)],
     canvas: &dyn Fn(&P) -> bool,
+    accepts: &dyn Fn(&P) -> bool,
     config: &DockConfig,
     sizes: &DockSizes,
-) -> Option<RowBand<P>> {
-    if !config.drop_edges.contains(DockSide::Bottom) {
-        return None;
-    }
-    let panels = layout.panels();
-    let shown = panels.iter().copied().find(|panel| canvas(panel) && matches!(layout.place(panel), Some(PanelPlace::Node(_))))?;
-    let PanelPlace::Node(frame) = layout.place(shown)? else { return None };
-    let mut row = split_below(layout, shown)?.path;
-    row.push(true);
-    let below = panels.iter().copied().find(|panel| matches!(layout.place(panel), Some(PanelPlace::Node(path)) if path.starts_with(&row)))?;
-    let above = leaves.iter().find(|(path, _)| *path == frame)?.1;
-    let top = leaves.iter().filter(|(path, _)| path.starts_with(&row)).map(|(_, rect)| rect.top()).reduce(f32::min)?;
-    let depth = (sizes.seam_band * 0.5).min(above.height() / 4.0);
-    // A rect contains its bottom line, so the band stops short of the line the strip starts on.
-    let bottom = top.max(above.bottom()).next_down();
-    let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
-    Some(RowBand { canvas: shown.clone(), below: below.clone(), band })
+) -> Vec<RowBand<P>> {
+    let Some(root) = layout.root.as_ref().filter(|_| config.drop_edges.contains(DockSide::Bottom)) else { return Vec::new() };
+    let band_under = |shown: &P| {
+        let PanelPlace::Node(frame) = layout.place(shown)? else { return None };
+        let mut row = split_below(layout, shown)?.path;
+        row.push(true);
+        let under = tree_panels(node_at(root, &row)?);
+        let below = (*under.first()?).clone();
+        if under.into_iter().any(canvas) {
+            return None;
+        }
+        let above = leaves.iter().find(|(path, _)| *path == frame)?.1;
+        let top = leaves.iter().filter(|(path, _)| path.starts_with(&row)).map(|(_, rect)| rect.top()).reduce(f32::min)?;
+        let depth = (sizes.seam_band * 0.5).min(above.height() / 4.0);
+        // A rect contains its bottom line, so the band stops short of the line the strip starts on.
+        let bottom = top.max(above.bottom()).next_down();
+        let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
+        Some(RowBand { canvas: shown.clone(), below, band })
+    };
+    tree_panels(root).into_iter().filter(|panel| canvas(panel) && accepts(panel)).filter_map(band_under).collect()
 }
 
 /// Registers the band as the dock's spot for a new row under the canvas, for the next pass's drops.

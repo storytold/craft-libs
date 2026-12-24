@@ -6,7 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
-use super::frame::split_keeping_row_below;
+use super::placed::{Laid, split_keeping_row_below};
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
@@ -235,8 +235,9 @@ fn action_for<P: Clone + Eq + Hash>(
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<(Action<P>, Layout<P>)> {
-    let action = spot_action(layout, spot, unit, permissions)?;
+    let action = spot_action(layout, spot, unit, permissions, laid)?;
     let after = applied(layout, &action, permissions)?;
     Some((action, after))
 }
@@ -249,6 +250,7 @@ fn spot_action<P: Clone + Eq + Hash>(
     spot: &DockSpot<P>,
     unit: &DragUnit<P>,
     permissions: &dyn Fn(&P) -> Permissions,
+    laid: Option<Laid<'_, P>>,
 ) -> Option<Action<P>> {
     if !permissions(unit.lead()).movable {
         return None;
@@ -296,7 +298,7 @@ fn spot_action<P: Clone + Eq + Hash>(
             for panel in &moved {
                 rest.apply(Action::close(panel.clone())).ok()?;
             }
-            let outer = split_keeping_row_below(layout, &rest, canvas)?;
+            let outer = split_keeping_row_below(layout, &rest, canvas, laid)?;
             place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
         }
         DockSpot::Column { anchor, side } => {
@@ -376,7 +378,7 @@ where
 {
     let unit = drag.unit(layout)?;
     let (spot, _) = DockTargets::<P>::resolve(ctx, dock, at)?;
-    action_for(layout, &spot, &unit, permissions).map(|(action, _)| action)
+    action_for(layout, &spot, &unit, permissions, None).map(|(action, _)| action)
 }
 
 /// The drop target of one dock over one layout, for a tab drag ([`PanelDrag`]) and a group drag ([`GroupDrag`]).
@@ -446,7 +448,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             return None;
         }
         if let Some((spot, applies)) = DockTargets::<P>::resolve(self.ctx, self.dock, at) {
-            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions) {
+            let room = DockTargets::<P>::room(self.ctx, self.dock);
+            let laid = room.zip(self.placing.as_ref()).map(|(room, placing)| Laid { room, placing, rtl: self.rtl });
+            if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions, laid) {
                 let mark = match self.region(&spot, &unit, &after) {
                     Some(area) => match spot.tab_line(applies, self.rtl) {
                         Some([from, to]) => DropMark::region_at(area, from, to),
