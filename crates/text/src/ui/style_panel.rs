@@ -182,9 +182,9 @@ impl Outcome for TextStylesPanelOutput {
     }
 }
 
-/// The list's keyboard row with [`TextStylesPanel::one_highlight`], the lead of the selection it last followed, and
-/// whether the list has changed the selection since: the app may take such a change back before the next pass, so that
-/// pass follows the selection whatever its lead.
+/// The list's keyboard row with [`TextStylesPanel::one_highlight`], the marked row it last followed (the selection's
+/// lead, or the style in use while no row is selected), and whether the list has changed the selection since: the app
+/// may take such a change back before the next pass, so that pass follows the marked row even when it is the same.
 #[derive(Clone, Debug, Default)]
 struct KeyRow {
     row: Option<u64>,
@@ -300,7 +300,7 @@ pub struct TextStylesPanel<'a> {
     target: bool,
     /// The style at the type target has no look of its own while a row is selected, so the panel never marks two styles.
     /// The app keeps the selection on that style as the target changes, and the row the keys start from moves along.
-    /// "+" still marks an overridden style.
+    /// While no row is selected, the keys start from the style in use. "+" still marks an overridden style.
     #[prop]
     one_highlight: bool,
     /// Whether the type target has text selected; at a bare caret a click on a character style sets
@@ -488,8 +488,12 @@ impl<'a> TextStylesPanel<'a> {
                     None => list,
                 };
                 let mut key_row = cx.memory::<KeyRow>().clone();
-                if key_row.picked || key_row.followed != held.lead {
-                    key_row = KeyRow { row: held.lead, followed: held.lead, picked: false };
+                // The keys start from the row the panel marks: the selection's lead, or the style in use while no listed
+                // row is selected. With no row selected and no listed style in use, they stay on their row.
+                let from = if picks_shown { held.lead } else { current.filter(|id| target && rows.iter().any(|row| row.id == *id)) };
+                if key_row.picked || key_row.followed != from {
+                    let stays = key_row.row.filter(|_| !picks_shown);
+                    key_row = KeyRow { row: from.or(stays), followed: from, picked: false };
                 }
                 let list = if one_highlight { list.keyboard_lead(Bind::bound(&mut key_row.row)) } else { list };
                 let list = match &empty {

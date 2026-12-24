@@ -116,6 +116,39 @@ fn one_highlight_moves_the_keyboard_row_with_the_selection() {
     assert_eq!(state.borrow().items, [2], "the arrow starts from the selected row");
 }
 
+/// With `one_highlight`, the arrows start from the style in use while no row is selected, also after a second click on
+/// the selected row deselects it and after the style in use changes.
+#[trial]
+fn one_highlight_starts_the_keys_from_the_style_in_use_while_no_row_is_selected() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), 1)));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        let mut guard = shared.borrow_mut();
+        let (selection, in_use) = &mut *guard;
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(*in_use), false)
+            .target(true)
+            .one_highlight(true)
+            .show(ui);
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(60);
+    assert_eq!(state.borrow().0.items, [3], "a click selects the row");
+    fixture.click(&plain).idle(4);
+    assert!(state.borrow().0.items.is_empty(), "a second click deselects the row");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().0.items, [2], "the arrow starts from the style in use");
+
+    state.borrow_mut().0 = Selection::default();
+    fixture.idle(10);
+    state.borrow_mut().1 = 3;
+    fixture.idle(10);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().0.items, [4], "the arrow starts from the new style in use");
+}
+
 /// With `one_highlight`, the frames that take a click never mark the style in use beside the row they select.
 #[trial]
 fn one_highlight_marks_one_style_in_the_frame_that_takes_a_click() {

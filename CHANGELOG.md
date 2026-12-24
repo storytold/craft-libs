@@ -889,7 +889,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the selected text mixes languages; the other selects keep theirs.
 - `TextStylesPanel::one_highlight` drops the hover look of the style in use while a row is selected, so the list never
   marks two styles. The "+" of an overridden style stays. The app moves the selection as the type target changes, and
-  the row the keys start from follows. Off by default.
+  the row the keys start from follows; while no row is selected, the keys start from the style in use. Off by default.
 
 ### craft-platform: an app that goes back to the system's mode shows the mode the system has now
 
