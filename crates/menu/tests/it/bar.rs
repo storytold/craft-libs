@@ -3,7 +3,8 @@
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node};
-use craft_ui::contract::Tracked;
+use craft_ui::contract::{ShowContainer as _, Tracked};
+use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
 
 #[trial]
@@ -279,18 +280,21 @@ fn a_rows_detail_is_a_line_under_the_label_and_its_description() {
 /// right-to-left bar the menus hang there either way.
 #[trial]
 fn right_aligned_menus_end_at_their_titles_right_edge() {
-    let titles = ["File", "Edit", "Image", "Layer", "Type"];
+    let titles = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View"];
     let menus = titles.map(|title| Menu::new(title, vec![Item::new(format!("{title}.row").as_str(), "A row wider than its title").into()]));
     let bar = Tracked::new(MenuBar::new(menus.into()));
     for (direction, right_aligned) in [(Direction::Ltr, false), (Direction::Ltr, true), (Direction::Rtl, false), (Direction::Rtl, true)] {
         let bar = bar.clone();
         let mut fixture = Fixture::new(move |ui| {
-            MenuBarUi::new(&bar).right_aligned(right_aligned).show(ui);
+            // The bar is only as wide as its titles unless a full-width container holds it.
+            Stack::new().fill_width().show(ui, |ui, _| {
+                MenuBarUi::new(&bar).right_aligned(right_aligned).show(ui);
+            });
         });
-        fixture.os(Os::Windows).direction(direction).settle();
-        // The middle title has room for its menu on both sides.
-        let image = fixture.by_label("Image").expect("Image title");
-        fixture.click(&image).settle();
+        fixture.os(Os::Windows).room(egui::vec2(800.0, 300.0)).direction(direction).settle();
+        // Filter has room for its menu, 204 points wide, on both sides in both reading directions.
+        let filter = fixture.by_label("Filter").expect("Filter title");
+        fixture.click(&filter).settle();
         let popups = craft_ui::runtime::overlay::open_popups(fixture.ctx());
         let [(_, title, menu)] = popups[..] else { panic!("one open menu: {popups:?}") };
         let case = format!("{direction:?}, right_aligned {right_aligned}: title {title:?}, menu {menu:?}");
