@@ -4,14 +4,14 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::browser::PresetBrowser;
+use super::browser::{PresetBrowser, RowItems};
 use super::event::PresetEvent;
 use super::footer::PresetFooterOptions;
-use super::model::PresetRow;
+use super::model::{PresetRow, PresetRowMenu};
 use super::source::{PresetFns, PresetSource};
 use super::state::{PresetState, PresetView};
 use super::words::PresetWords;
-use crate::contract::{Bind, Entry, MemoProps, NoValue, Outcome, Pattern, Props, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, MemoKey, MemoProps, NoValue, Outcome, Pattern, Props, Show as _, ShowContainer as _};
 use crate::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::layout_components::Stack;
 use crate::pickers::Select;
@@ -106,18 +106,40 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// host that reorders or replaces `kinds` binds it with `Bind::bound` and clears it instead.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The host's rows of each preset's row menu, in place of the standard Rename…, Move to and Delete
+    /// (`PresetRowMenu::Host`); a chosen row comes out in `taken.events` as `PresetEvent::Menu`. A secondary click on
+    /// no row opens no menu, even while a preset is selected (`row_menu_needs_row`), and a row whose rows hold no item
+    /// opens none. A secondary click selects the row it lands on when the host binds a `selection`.
+    #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
+    row_items: Option<RowItems<'a, K>>,
+    /// The version of what `row_items` reads ([`PresetBrowser::host_version`]): the host gives a new one whenever the
+    /// rows would answer differently, and the list repaints its last run while it holds. Without one, a manager with
+    /// `row_items` runs its list in every pass.
+    #[prop]
+    host_version: Option<u64>,
 }
 
 impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetManager<'a, G, K> {
     /// A manager titled `title` over the preset `kinds`, with `kind` the picked one and `source` its presets (whose
     /// tests say which presets Rename and Delete apply to).
     pub fn new(title: impl Into<Label>, kinds: &'a [Entry<G>], kind: Bind<'a, G>, source: &'a PresetSource<'a, K>) -> Self {
-        PresetManager { title: title.into(), kinds, kind, source, actions: Vec::new(), empty: None, open: None, selection: None }
+        PresetManager {
+            title: title.into(),
+            kinds,
+            kind,
+            source,
+            actions: Vec::new(),
+            empty: None,
+            open: None,
+            selection: None,
+            row_items: None,
+            host_version: None,
+        }
     }
 
     /// Shows the manager.
     pub fn show(self, ui: &mut Ui) -> PresetManagerOutput<G, K> {
-        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection } = self;
+        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection, row_items, host_version } = self;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let empty = empty.unwrap_or_else(|| words.manager_empty.clone());
@@ -158,6 +180,14 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                         .empty(empty.clone())
                         .max_rows(LIST_ROWS)
                         .footer(PresetFooterOptions::new().can_delete(true));
+                    let browser = match row_items.as_ref() {
+                        Some(items) => browser.row_menu(PresetRowMenu::Host).row_menu_needs_row(true).row_items(move |key: &K| items.items(key)),
+                        None => browser,
+                    };
+                    let browser = match host_version {
+                        Some(version) => browser.host_version(version),
+                        None => browser,
+                    };
                     match selection.as_mut() {
                         Some(selection) => browser.selection(selection.reborrowed()),
                         None => browser,
@@ -190,6 +220,13 @@ pub struct HostedPresetManager<G> {
     kind: G,
     names: Vec<String>,
     actions: Vec<(Label, Option<Label>)>,
+    /// The rows of every preset's row menu; empty keeps the standard menu.
+    row_items: Vec<Entry<String>>,
+    /// The version of `row_items`: a hash of them, so it is new with each change of them, and a manager closed and
+    /// opened again with other rows gives another one than the list's last run holds.
+    rows_version: u64,
+    /// The selected presets by index, while the manager has its own row menu.
+    selection: Selection<usize>,
     queued: PresetManagerTaken<G, usize>,
 }
 
@@ -208,13 +245,34 @@ impl<G: Value> HostedPresetManager<G> {
             kind,
             names: Vec::new(),
             actions: Vec::new(),
+            row_items: Vec::new(),
+            rows_version: 0,
+            selection: Selection::default(),
             queued: PresetManagerTaken::default(),
         }
     }
 
-    /// Sets the names of the picked kind's presets.
+    /// Sets the names of the picked kind's presets. New names clear the selection, since its indices named the old
+    /// ones.
     pub fn names(&mut self, names: Vec<String>) {
+        if names != self.names {
+            self.selection = Selection::default();
+        }
         self.names = names;
+    }
+
+    /// Sets the rows of every preset's row menu, in place of the standard Rename…, Move to and Delete
+    /// ([`PresetManager::row_items`]): a chosen row comes out in [`PresetManagerTaken::events`] as
+    /// `PresetEvent::Menu` with the preset's index. With rows, the manager keeps a selection: a click or a secondary
+    /// click selects the row it lands on, and a secondary click on no row opens no menu. Empty (the default) keeps the
+    /// standard menu and drops the selection.
+    pub fn row_items(&mut self, items: Vec<Entry<String>>) {
+        if items.is_empty() {
+            self.selection = Selection::default();
+        }
+        // The low half of the key: the list keys the version as a `u64`.
+        self.rows_version = MemoKey::of(&items) as u64;
+        self.row_items = items;
     }
 
     /// Sets the host's footer buttons: a label and a tooltip each. A press is reported by its index in
@@ -242,9 +300,17 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, actions, queued, .. } = self;
+        let HostedPresetManager { title, kinds, kind, names, actions, row_items, rows_version, selection, queued, .. } = self;
         let source = PresetSource::new(&*names, PresetFns::new(name_rows));
-        let out = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone()).show(ui);
+        let mut manager = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone());
+        let items: &Vec<Entry<String>> = row_items;
+        if !items.is_empty() {
+            manager = manager.selection(Bind::bound(&mut *selection)).row_items(move |_: &usize| items.clone()).host_version(*rows_version);
+        }
+        let out = manager.show(ui);
+        if out.taken.kind.is_some() {
+            *selection = Selection::default();
+        }
         queued.absorb(out.taken);
         match out.closed? {
             CloseReason::Enter | CloseReason::Activated => Some(DialogResult::Ok(())),
@@ -257,7 +323,11 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({ "kind": serde_json::to_value(&self.kind).ok()?, "rows": self.names }))
+        let mut fields = serde_json::json!({ "kind": serde_json::to_value(&self.kind).ok()?, "rows": self.names });
+        if !self.row_items.is_empty() {
+            fields["selected"] = serde_json::Value::from(self.selection.items.clone());
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -272,6 +342,20 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         };
         self.kind = kind.clone();
         self.queued.kind = Some(kind);
+        self.selection = Selection::default();
+        Ok(())
+    }
+
+    /// Every field or none: a refused field puts back the kind, the selection and the queued kind pick. The default
+    /// would restore by setting `kind` again, which clears the selection, and `selected` is not a field to set.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.kind.clone(), self.selection.clone(), self.queued.kind.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.kind, self.selection, self.queued.kind) = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 }
