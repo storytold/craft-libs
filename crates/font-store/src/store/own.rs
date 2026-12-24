@@ -337,7 +337,8 @@ impl FontStore {
     ///
     /// A removal after the new build is in and before this call ends gives [`OwnFontError::Gone`]
     /// too: the call looks at the manifest once more after updating the copies in the OS user font
-    /// folder.
+    /// folder. When `manifest.json` can't be read by then, the family doesn't count as removed;
+    /// copies that couldn't be updated for it give [`OwnInstallError::Copies`].
     ///
     /// Otherwise it does what [`FontStore::install_own_family`] does, for the app and the family
     /// name of `installed`; files of another name are refused with [`OwnFontError::Families`].

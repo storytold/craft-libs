@@ -717,6 +717,45 @@ fn a_build_removed_right_after_it_is_in_is_gone() {
     }
 }
 
+/// The manifest is damaged once the store is unlocked, before the call ends.
+#[test]
+fn a_manifest_damaged_right_after_the_new_build_is_in_doesnt_make_it_gone() {
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    for shared in [false, true] {
+        let mut f = Fixture::new();
+        let read = f.install(&[&old]);
+        if shared {
+            f.store.make_available(SOURCE, "My Sans").unwrap();
+        }
+        let manifest = f.store.dir.join(super::super::MANIFEST);
+        let saved = manifest.with_extension("saved");
+        f.store.own_unlocked = Some(Box::new({
+            let (manifest, saved) = (manifest.clone(), saved.clone());
+            move || {
+                std::fs::rename(&manifest, &saved).unwrap();
+                std::fs::write(&manifest, b"{").unwrap();
+            }
+        }));
+        let replaced = f.store.replace_own_family(&read, &[&new], &Cancel::new());
+        f.store.own_unlocked = None;
+        if shared {
+            // The new build is in, and its copies wait.
+            assert!(matches!(replaced, Err(OwnInstallError::Copies(Error::Io { .. }))), "{replaced:?}");
+            assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::Io { .. })));
+        } else {
+            assert_ne!(names(&replaced.unwrap()), names(&read));
+        }
+        assert_eq!(std::fs::read(&manifest).unwrap(), b"{", "shared: {shared}");
+
+        // The same call finishes the update.
+        std::fs::rename(&saved, &manifest).unwrap();
+        let second = f.store.replace_own_family(&read, &[&new], &Cancel::new()).unwrap();
+        f.assert_holds(&second, &[]);
+        let copies: Vec<_> = f.store.available_files(SOURCE, "My Sans").iter().map(|p| std::fs::read(p).unwrap()).collect();
+        assert_eq!(copies, vec![new.clone(); usize::from(shared)]);
+    }
+}
+
 /// Another program's removal takes the family out of the manifest, can't withdraw its copy, and is
 /// about to put the family back when the replacement looks at the manifest for the last time.
 #[test]
