@@ -362,6 +362,21 @@ fn an_empty_or_unchanged_name_and_escape_report_nothing() {
     }
 }
 
+/// Rename fired with the field open ends that edit with its typed name, reported once, and opens the field again.
+#[trial]
+fn rename_with_the_field_open_reports_the_typed_name_once() {
+    let (mut fixture, state) = renaming_panel(true);
+    assert!(rename(&mut fixture, &state, &[2]));
+    fixture.type_text("Loud").idle(2);
+    assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+    fixture.idle(6);
+    assert_eq!(state.borrow().names, vec![(2, "Loud".to_owned())], "the typed name is kept, once");
+    assert!(renaming(&fixture), "the field is open again");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().names, vec![(2, "Loud".to_owned())], "the second edit reports nothing");
+    assert!(!renaming(&fixture));
+}
+
 /// A double click on a row of a renamable panel opens the options, and F2 starts nothing.
 #[trial]
 fn neither_a_double_click_nor_f2_starts_a_rename() {

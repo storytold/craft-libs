@@ -8,7 +8,7 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
     ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, cancel_rename, rename_pending, request_rename,
+    ShowCollection as _, ShowContainer as _, cancel_rename, commit_rename, rename_pending, request_rename,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -98,7 +98,8 @@ pub enum TextStyleCommand {
     /// Delete the selected styles.
     #[command(label = "Delete Style")]
     Delete,
-    /// Edit the name of the selected style in its row ([`TextStylesPanel::renamable`]).
+    /// Edit the name of the selected style, or of the current one with nothing selected, in its row
+    /// ([`TextStylesPanel::renamable`]).
     #[command(label = "Rename Style")]
     Rename,
     /// Open the options of the selected style.
@@ -328,7 +329,8 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
-    /// The Rename command edits the name of the selected style in its row; style 0 keeps its name. The app applies
+    /// The Rename command edits the name of the selected style, or of the current one with nothing selected, in its
+    /// row; style 0 keeps its name. The app applies
     /// [`TextStylesPanelOutput::renamed`] and offers the command with [`TextStylesPanel::renamable_panel_rows`].
     #[prop]
     renamable: bool,
@@ -485,6 +487,8 @@ impl<'a> TextStylesPanel<'a> {
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
                     if command == TextStyleCommand::Rename {
                         if let Some(id) = before.renames.filter(|_| renamable) {
+                            // A field already open ends with its typed name before the new one opens.
+                            commit_rename::<u64>(ui.ctx(), list_id);
                             request_rename(ui.ctx(), list_id, &id);
                         }
                     } else if let Some(found) = before.action(command) {
