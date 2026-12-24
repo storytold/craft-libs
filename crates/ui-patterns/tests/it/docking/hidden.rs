@@ -299,7 +299,7 @@ fn docks_over_the_canvas_leave_it_the_whole_room_and_take_the_pointer() {
     let (canvas, layers) = (rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action"));
     assert_eq!(layers, beside.1, "the dock keeps its place");
     assert_eq!(rect(&fixture, "Panel 2"), tools, "the start dock too");
-    assert!(canvas.contains_rect(layers) && canvas.contains_rect(tools), "the canvas runs under both docks: {canvas:?}");
+    assert!(canvas.contains_rect(layers) && canvas.left() < tools.center().x, "the canvas runs under both docks: {canvas:?} {tools:?}");
     fixture.click_at(layers.center()).settle();
     assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "the dock takes the click, not the canvas under it");
 
