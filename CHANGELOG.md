@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: the styles panels can mark one row instead of two
+
+- `TextStylesPanel::one_highlight` drops the hover look of the style in use while a row is selected, so the list never
+  marks two styles. The "+" of an overridden style stays. The app moves the selection as the type target changes. Off by
+  default.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

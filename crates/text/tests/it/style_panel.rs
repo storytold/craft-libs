@@ -262,3 +262,43 @@ fn a_moved_right_click_never_opens_the_previous_rows_menu() {
     }
     assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
 }
+
+/// How many surfaces are painted behind the row `name`: at least one more than behind a plain row when the row is selected
+/// or has the hover look.
+fn surfaces(fixture: &mut Fixture, name: &str) -> usize {
+    let row = fixture.by_label(name).expect("the row is shown").rect;
+    let on_row = |shape: &egui::Shape| {
+        let rect = match shape {
+            egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => rect.rect,
+            _ => return false,
+        };
+        rect.width() > row.width() / 2.0 && row.expand(1.0).contains_rect(rect)
+    };
+    fixture.frame_shapes().iter().filter(|shape| on_row(shape)).count()
+}
+
+/// With `one_highlight`, the style in use has a look of its own only while no row is selected; its "+" stays.
+#[trial]
+fn one_highlight_marks_the_selected_row_and_not_the_style_in_use_beside_it() {
+    for one_highlight in [false, true] {
+        let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+        let shared = state.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain")];
+            TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+                .current(Some(1), true)
+                .target(true)
+                .one_highlight(one_highlight)
+                .show(ui);
+        });
+        fixture.idle(10);
+        let in_use = "Emphasis, overridden";
+        assert!(surfaces(&mut fixture, in_use) > surfaces(&mut fixture, "Plain"), "nothing selected: the style in use is marked");
+
+        *state.borrow_mut() = Selection::single(2);
+        fixture.idle(10);
+        assert!(surfaces(&mut fixture, "Strong") > surfaces(&mut fixture, "Plain"), "the selected row is marked");
+        let marked = surfaces(&mut fixture, in_use) > surfaces(&mut fixture, "Plain");
+        assert_eq!(marked, !one_highlight, "the style in use beside it, one_highlight {one_highlight}");
+    }
+}
