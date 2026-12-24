@@ -114,7 +114,8 @@ self.dialogs.show_pending(Some(frame));
   into winit's handler. Under `panic = "abort"` a panic while showing aborts the app; the crate
   checks what rfd would otherwise panic on (on macOS, a parent view that isn't in a window) before
   it calls rfd.
-- `Unavailable` means no dialog could be shown; report it as an error, not as Cancel.
+- `Unavailable` means no dialog could be shown, it stopped without an answer, or a macOS Save sheet did
+  not take the name of the format chosen in its Format menu; report it as an error, not as Cancel.
 - `set_override` answers every request without a native dialog, for tests and automation. The
   answers still arrive through `take_answers` after `show_pending`.
 - Filter extensions match in any letter case on every platform. On Linux and the BSDs, where rfd
@@ -147,7 +148,8 @@ A Save with a parent window on screen is a sheet the crate makes itself, so rfd'
 orders the window that was key when it opened front again when it closes, can't bring back a
 dialog window the app closed as it saved. A Save that offers two or more file types has a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the
-extension in the name field, and the answer is `Saved` with the chosen type's index in `filter`.
+extension in the name field, also between two types macOS counts as one (`svg` and `svgz`), and the
+answer is `Saved` with the chosen type's index in `filter`.
 The menu's label is `FileDialog::format_label`, set from `FilePanels::set_format_label` (English
 "Format:" when unset). A Save with one type or none has no menu, allows that type's extensions (any
 file for none or `*`) and answers `Saved` with no `filter`.
