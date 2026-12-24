@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use craft_behavior::Mixed;
 use craft_theme::{Contrast, ControlSize, Mode, Srgba};
-use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
+use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{MixedMark, StrokeWidth};
@@ -1047,6 +1047,53 @@ fn a_ring_well_of_two_pixels_has_no_open_middle() {
             }),
             "{ring:?}: the band color is painted"
         );
+    }
+}
+
+/// A mixed well and a mixed ring given a part of themselves for the mark keep it inside that part, and a ring inside its
+/// open middle too. The very small ring has no open middle and shows the mark as a filled well does. A part with no area
+/// shows no mark.
+#[trial]
+fn a_mixed_wells_mark_stays_in_the_room_it_is_given() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let style =
+        with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", Srgba::BLACK).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let square = egui::CornerRadius::ZERO;
+    for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+        for (side, ring) in [(20.0, false), (20.0, true), (2.0, true)] {
+            let well = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(side, side));
+            let strip = Rect::from_min_max(egui::pos2(well.center().x, well.top()), well.max);
+            for room in [strip, Rect::from_min_max(well.max, well.max)] {
+                let mut inside = room;
+                let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                    if ring {
+                        inside = RingWell::new(draw, well).hole.map_or(room, |hole| hole.intersect(room));
+                        paint_mixed_ring_in(draw, well, mark, room, &style, &state, square);
+                    } else {
+                        draw.mixed_well_in(well, square, mark, room);
+                    }
+                });
+                let marks: Vec<Rect> = flat(shapes)
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                        Shape::Path(path) => Some(Rect::from_points(&path.points).expand2(vec2(0.0, path.stroke.width / 2.0))),
+                        _ => None,
+                    })
+                    .collect();
+                let case = format!("{mark:?}, {side} points, ring {ring}, in {inside:?}");
+                if room == strip {
+                    assert_eq!(marks.len(), 1, "{case}: one mark: {marks:?}");
+                    // A glyph takes a pixel at least, all of the room there is in the very small ring.
+                    let whole = side > 2.0 || mark == MixedMark::Dash;
+                    assert!(!whole || inside.expand(0.01).contains_rect(marks[0]), "{case}: the mark {:?} is inside", marks[0]);
+                } else {
+                    assert!(marks.is_empty(), "{case}: no mark: {marks:?}");
+                }
+            }
+        }
     }
 }
 

@@ -25,6 +25,9 @@ const NONE_DIAGONAL_INSET: f32 = 0.15;
 /// The round well's own, larger inset: the diagonal's ends sit well inside the circle, clear of its edge.
 const NONE_DISC_DIAGONAL_INSET: f32 = 0.25;
 
+/// The most times a mark is scaled down to fit the room it is painted in.
+const MARK_FITS: usize = 4;
+
 /// The corners of the polygon a round well's checkerboard is cut to.
 const DISC_CHECKER_CORNERS: usize = 32;
 
@@ -833,7 +836,14 @@ impl<'a> Draw<'a> {
     /// square swatch icons and the paint chip paint their wells with it and add their own edges; the round swatch icons use
     /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
-        self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
+        self.well_of(&PaintShape::Rect(well, radius), well, None, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
+    }
+
+    /// The well of a mixed value: [`Self::swatch_well`] with `mark` centered in `room`, the part of `well` that nothing
+    /// painted later covers. The mark keeps the size it has in a whole well, or is smaller where `room` holds less. A
+    /// `room` with no area leaves the mark out.
+    pub fn mixed_well_in(&self, well: Rect, radius: CornerRadius, mark: MixedMark, room: Rect) {
+        self.well_of(&PaintShape::Rect(well, radius), well, Some(room), mark.fill(), |_| {});
     }
 
     /// [`Self::swatch_well`] over the circle that fills the square of `well`'s shorter side (a round label swatch): the
@@ -842,7 +852,7 @@ impl<'a> Draw<'a> {
         let radius = well.width().min(well.height()) / 2.0;
         let center = well.center();
         let bounds = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
-        self.well_of(&PaintShape::Circle(center, radius), bounds, fill.into(), |draw| {
+        self.well_of(&PaintShape::Circle(center, radius), bounds, None, fill.into(), |draw| {
             let corners: Vec<Pos2> = (0..DISC_CHECKER_CORNERS)
                 .map(|i| center + Vec2::angled(i as f32 * std::f32::consts::TAU / DISC_CHECKER_CORNERS as f32) * radius)
                 .collect();
@@ -854,14 +864,14 @@ impl<'a> Draw<'a> {
     /// the marks cut to the polygon.
     pub fn swatch_polygon_well(&self, corners: &[Pos2], fill: impl Into<WellFill>) {
         let bounds = Rect::from_points(corners);
-        self.well_of(&PaintShape::Polygon(corners.to_vec()), bounds, fill.into(), |draw| {
+        self.well_of(&PaintShape::Polygon(corners.to_vec()), bounds, None, fill.into(), |draw| {
             data_polygon_checker(draw.painter, draw.env.tokens, draw.data, &super::Checker::new(), corners, bounds.min);
         });
     }
 
     /// The parts of a swatch well in `shape` within `bounds`: the colour over the checkerboard `checker` paints where it
-    /// is translucent, or the empty well with its mark.
-    fn well_of(&self, shape: &PaintShape, bounds: Rect, fill: WellFill, checker: impl FnOnce(&Self)) {
+    /// is translucent, or the empty well with its mark. A mixed mark is centered in `room`, and in `bounds` for `None`.
+    fn well_of(&self, shape: &PaintShape, bounds: Rect, room: Option<Rect>, fill: WellFill, checker: impl FnOnce(&Self)) {
         let colors = &self.env.tokens.color;
         let sunken = Some(crate::style::rgba_color(colors.surface.sunken));
         // An inactive part paints every data colour as the one disabled fill, so a black mark on a white well would
@@ -879,21 +889,29 @@ impl<'a> Draw<'a> {
             }
             WellFill::Mixed => {
                 self.paint(shape, sunken, None);
-                let dash = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.text.muted));
-                self.paint(&super::glyph::dash(bounds), None, Some(dash));
+                let mut width = self.width(StrokeWidth::Medium);
+                let mut mark = bounds;
+                if let Some(room) = room {
+                    if !room.is_positive() {
+                        return;
+                    }
+                    // `glyph::dash` is half as long as its rect is wide.
+                    mark = Rect::from_center_size(room.center(), Vec2::new(bounds.width().min(2.0 * room.width()), room.height()));
+                    width = width.min(room.height());
+                }
+                let dash = Stroke::new(width, crate::style::rgba_color(colors.text.muted));
+                self.paint(&super::glyph::dash(mark), None, Some(dash));
             }
             WellFill::Question => {
                 self.paint(shape, sunken, None);
                 let run = TextRun::new("?").role(TypeRole::Caption).color(StyleColor(crate::style::rgba_color(colors.text.muted)));
-                let layout = self.layout(&run, f32::INFINITY);
-                self.galley(bounds.center() - layout.size() / 2.0, &layout);
+                self.question(&run, bounds, room);
             }
             WellFill::QuestionOnWhite => {
                 self.data_fill(shape, DataColor::new(Color32::from(Srgba::WHITE)));
                 let ink = DataColor::new(self.data_color(DataColor::new(Color32::from(Srgba::BLACK))));
                 let run = TextRun::new("?").role(TypeRole::Caption).data_color(ink);
-                let layout = self.layout(&run, f32::INFINITY);
-                self.galley(bounds.center() - layout.size() / 2.0, &layout);
+                self.question(&run, bounds, room);
             }
             WellFill::None => {
                 self.paint(shape, sunken, None);
@@ -910,6 +928,40 @@ impl<'a> Draw<'a> {
             }
             WellFill::Empty => self.paint(shape, sunken, None),
         }
+    }
+
+    /// Paints the question mark `run` of a mixed well as a line of text centered in `bounds`, or inside `room`.
+    fn question(&self, run: &TextRun<'_>, bounds: Rect, room: Option<Rect>) {
+        if let Some(room) = room {
+            self.mark_within(run, room);
+        } else {
+            let layout = self.layout(run, f32::INFINITY);
+            self.galley(bounds.center() - layout.size() / 2.0, &layout);
+        }
+    }
+
+    /// Paints `run`, a mark of a glyph or two, with the glyphs' own bounds centered in `room`, scaled down where they are
+    /// larger than it. A `room` with no area paints nothing.
+    pub fn mark_within(&self, run: &TextRun<'_>, room: Rect) {
+        if !room.is_positive() {
+            return;
+        }
+        let laid = |scale: f32| self.layout(&run.clone().size_scale(run.size_scale * scale), f32::INFINITY);
+        let mut scale = 1.0;
+        let mut layout = laid(scale);
+        // A glyph is drawn in whole pixels, so one scaled to fit can come out a pixel larger and is scaled again.
+        for _ in 0..MARK_FITS {
+            let ink = layout.galley.mesh_bounds;
+            let fit = (room.width() / ink.width()).min(room.height() / ink.height());
+            // Not `fit >= 1.0`: a font that draws nothing for the mark gives no number to scale by.
+            if !(fit > 0.0 && fit < 1.0) {
+                break;
+            }
+            scale *= fit;
+            layout = laid(scale);
+        }
+        // The glyph's own bounds are centered: a line of text has more room above its letters than below them.
+        self.galley(room.center() - layout.galley.mesh_bounds.center().to_vec2(), &layout);
     }
 
     /// The `tokens.color.data` colour of `channel` from the env's tokens, through the same data mode as a data colour
