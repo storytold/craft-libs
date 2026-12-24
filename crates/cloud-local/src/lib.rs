@@ -568,27 +568,30 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
 /// below is available here.
 ///
 /// This is a hard link, or on a filesystem without them (FAT, some network
-/// shares) a rename that never replaces a file. On Windows a rename that is
-/// refused while another program, such as a virus scanner, holds the temporary
-/// file is tried again. The temporary name is gone afterwards: the rename takes
-/// it away, and [`remove_temp`] removes it in every other case.
+/// shares) a rename that never replaces a file. On Windows both are tried again
+/// when the rename is refused while another program, such as a virus scanner,
+/// holds the temporary file. The temporary name is gone afterwards: the rename
+/// takes it away, and [`remove_temp`] removes it in every other case.
 fn place_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
-    let linked = {
+    let mut renamed = false;
+    // Each try takes the lock for itself, so other saves go on in the pauses.
+    let placed = retry_rename(RenameRetry::platform(), || {
         let _placing = WRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         #[cfg(test)]
         tests::placing();
         match link_new(dir, temp_rel, rel) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                match retry_rename(RenameRetry::platform(), || rename_new(dir, temp_rel, rel)) {
-                    Ok(()) => return Ok(()),
-                    refused => refused,
-                }
+                rename_new(dir, temp_rel, rel)?;
+                renamed = true;
+                Ok(())
             }
             linked => linked,
         }
-    };
-    remove_temp(dir, temp_rel);
-    linked
+    });
+    if !renamed {
+        remove_temp(dir, temp_rel);
+    }
+    placed
 }
 
 /// Renames `temp_rel` to `rel`, a name in the same folder, without ever
@@ -605,7 +608,7 @@ fn rename_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     let (Some(from), Some(to)) = (temp_rel.file_name(), rel.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     };
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_vendor = "apple"))]
     if marked_hidden(&dir.open(temp_rel)?.into_std().metadata()?) {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
@@ -625,9 +628,9 @@ fn marked_hidden(meta: &fs::Metadata) -> bool {
 }
 
 /// Whether a file has the hidden flag.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn marked_hidden(meta: &fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt as _;
+    use std::os::darwin::fs::MetadataExt as _;
     const UF_HIDDEN: u32 = 0x8000;
     meta.st_flags() & UF_HIDDEN != 0
 }
