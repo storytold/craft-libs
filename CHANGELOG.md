@@ -682,7 +682,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-color-ui: a swatch pair reports a press let go away from its well
 
 - `SwatchPairOutput::released_away` is the well whose press ended over the other well or outside both. `clicked` is as
-  before: such a press is no click. A host that opens its picker for any press on a well reads both.
+  before: such a press is no click. A host that opens its picker for both reads both fields. Neither reports a press
+  that moved and ended on its own well, or one that dragged the well's payload.
 
 ### craft-scraft-format: a basic folder track kind
 
