@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use craft_font_store::SERVICE_PAUSED;
 use craft_font_store::preview::{Codepoints, Instance, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
 use skrifa::{FontRef, MetadataProvider as _};
@@ -207,6 +208,22 @@ impl Subsets {
         self.unreachable.as_ref().map(|(service, error)| (service.as_str(), error.as_str()))
     }
 
+    /// Asks for the failed subsets again from the next pass on, without waiting for their turn.
+    pub(crate) fn forget_failures(&mut self) {
+        self.failed.clear();
+        self.unreachable = None;
+    }
+
+    /// The user's Try Again: [`Subsets::forget_failures`], also for the requests still running, and without waiting for
+    /// the service's pause after a network failure. Installs share that pause, so nothing else ends it.
+    pub(crate) fn retry(&mut self) {
+        self.forget_failures();
+        self.asked.clear();
+        if let Some(pool) = &self.pool {
+            pool.retry_service();
+        }
+    }
+
     /// Whether subsets are being fetched.
     pub(crate) fn loading(&self) -> bool {
         !self.asked.is_empty()
@@ -235,10 +252,11 @@ impl Subsets {
                 }
                 Err(e) => {
                     log::debug!("preview {}: {e}", preview.key.path());
-                    if let (PreviewError::Failed(message), Some(service)) = (&e, &self.service) {
-                        if self.unreachable.as_ref().is_none_or(|(s, _)| s != service) {
-                            log::warn!("font preview server {service} didn't answer: {message}");
-                        }
+                    // The first failure of a request that was sent says why; a paused one doesn't.
+                    if let (PreviewError::Failed(message), Some(service)) = (&e, &self.service)
+                        && self.unreachable.as_ref().is_none_or(|(s, why)| s != service || (why == SERVICE_PAUSED && message != SERVICE_PAUSED))
+                    {
+                        log::warn!("font preview server {service} didn't answer: {message}");
                         self.unreachable = Some((service.clone(), message.clone()));
                     }
                     if e == PreviewError::NotFound && matches!(preview.key.subset(), Subset::Sample(_)) {
