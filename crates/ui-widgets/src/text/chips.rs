@@ -338,13 +338,8 @@ impl Component for ChipField<'_> {
     type Output = ChipFieldOutput;
 
     fn style(cx: &StyleCx<'_>, _: ChipFieldStyleKey) -> ChipFieldStyle {
-        let field = FieldStyle::at(cx);
-        ChipFieldStyle {
-            surface: field.surface,
-            metrics: field.metrics.gap(cx.control().gap),
-            focus: cx.focus_look(),
-            draft_min: cx.tokens.size.length.short,
-        }
+        let field = cx.adjusted_style(FieldStyle::at(cx));
+        ChipFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look(), draft_min: cx.tokens.size.length.short }
     }
 
     fn sense(&self) -> Sense {

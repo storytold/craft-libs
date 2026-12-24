@@ -8,13 +8,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::adorn::{Adornment, Placed, place, reserve};
+use super::adorn::{Adornment, FieldLine, Placed, adorned_height_in, place_in, reserve_in};
 use super::words::TextWords;
 use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Numeric, OverlayUi, Overlays as _,
-    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, LeastWidth, MeasureCx, Meta as _, Numeric, OverlayUi,
+    Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -22,6 +22,7 @@ use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
@@ -328,9 +329,19 @@ pub struct NumberStyle {
     /// The width of one number cell at the control's size (`size.length.number`), the padding of the tokens included: more
     /// padding makes the cell wider.
     pub cell: f32,
+    /// The length of the popup slider's track.
+    #[style(closed = "the popup shows a `Slider`; an `Adjust` of `SliderStyle::length` changes both")]
+    popup_slider_length: f32,
     /// The popup slider track length between the centres of the end thumbs.
     #[style(closed = "the popup shows a `Slider`; an `Adjust` of its `SliderStyle` changes both")]
     popup_slider_travel: f32,
+}
+
+impl NumberStyle {
+    /// The sizes the adornments are placed by: the field's, with this style's padding, gap and height.
+    fn line(&self) -> FieldLine {
+        FieldLine { metrics: self.metrics, ..FieldLine::of(&self.field) }
+    }
 }
 
 /// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
@@ -1835,25 +1846,27 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
     fn laid_out(&self, style: &NumberStyle, rect: Rect, rtl: bool) -> Placed {
-        let mut field = style.field.clone();
+        let mut line = style.line();
         let mut content = rect;
-        let mut placed = place(content, &field, &self.leading, &self.trailing, rtl);
+        let mut placed = place_in(content, &line, &self.leading, &self.trailing, rtl);
         if placed.text.width() < self.value_width {
-            field.metrics.gap = 0.0;
-            placed = place(content, &field, &self.leading, &self.trailing, rtl);
+            line.metrics.gap = 0.0;
+            placed = place_in(content, &line, &self.leading, &self.trailing, rtl);
             let missing = (self.value_width - placed.text.width()).max(0.0);
-            let padding = field.metrics.padding;
-            let available = padding.start + padding.end;
+            // The value takes the room of the padding the tokens give, and leaves what an adjustment adds to it.
+            let (start, end) = line.own_padding();
+            let available = start + end;
             if available > 0.0 {
                 let fraction = (missing / available).min(1.0);
-                let start = padding.start * fraction;
-                let end = padding.end * fraction;
-                field.metrics.padding.start -= start;
-                field.metrics.padding.end -= end;
+                let start = start * fraction;
+                let end = end * fraction;
+                line.metrics.padding.start -= start;
+                line.metrics.padding.end -= end;
+                line.own_pad = [line.own_pad[0] - start, line.own_pad[1] - end];
                 let (left, right) = if rtl { (end, start) } else { (start, end) };
                 content.min.x -= left;
                 content.max.x += right;
-                placed = place(content, &field, &self.leading, &self.trailing, rtl);
+                placed = place_in(content, &line, &self.leading, &self.trailing, rtl);
             }
         }
         placed
@@ -1904,11 +1917,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // Keep the step strip at its full width and give both halves the height of the toolbar keys.
             // The glyphs are inset in the strip and the measured edit already includes caret room.
             let tight = cx.tokens.space.gap.tight;
-            (field.metrics.padding.start, field.metrics.padding.end) = (tight, tight);
+            field = field.padded(tight);
             field.metrics.gap = 0.0;
             let height = cx.tokens.size.bar.options - cx.tokens.space.pad.control;
             field.metrics.min_size.y = field.metrics.min_size.y.max(height);
         }
+        let field = cx.adjusted_style(field);
         let mut surface = field.surface.clone();
         if key.status_zoom {
             surface.kind = None;
@@ -1929,6 +1943,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
         }
         let faint = cx.color(cx.tokens.color.text.faint);
+        // The slider the popup shows (`popups`).
+        let slider = cx.adjusted_style(Slider::style(cx, Slider::new(Bind::given(0.0), 0.0..=1.0).style_key()));
         let handle = cx.color(key.handle_ink.color(&cx.tokens.color.text));
         // The value and its adornments set the width unless the host asks for a wider target.
         let mut metrics = field.clone().sized_by_content().metrics;
@@ -1955,15 +1971,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             },
             well: Stateful::new(cx.color(cx.tokens.color.surface.sunken)),
             cell: cx.control().number,
-            popup_slider_travel: {
-                // Match the default Slider thumb, including the dot used over a picture.
-                let thumb_width = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
-                    cx.tokens.size.handle.md
-                } else {
-                    crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x
-                };
-                (cx.tokens.size.length.track - thumb_width).max(0.0)
-            },
+            popup_slider_length: slider.length,
+            popup_slider_travel: (slider.length - slider.thumb.x).max(0.0),
             field,
         }
     }
@@ -2029,21 +2038,23 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
         let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
-        let value = text.x + reserve(&cx.style.field, &[], unit);
-        let beside = reserve(&cx.style.field, &self.leading, &self.trailing) - reserve(&cx.style.field, &[], unit);
+        let line = cx.style.line();
+        let value = text.x + reserve_in(&line, &[], unit);
+        let beside = reserve_in(&line, &self.leading, &self.trailing) - reserve_in(&line, &[], unit);
+        let height = text.y.max(adorned_height_in(&line, &self.leading, &self.trailing));
         if content {
-            return Vec2::new(value + beside, text.y);
+            return Vec2::new(value + beside, height);
         }
-        let field = cx.style.field.metrics();
-        let cell = cx.style.cell - field.padding.start - field.padding.end;
+        let (start, end) = line.own_padding();
+        let cell = cx.style.cell - start - end;
         // A face of its own paints its runs whole, with no scroll at rest, so it keeps its widest value past a cell.
         let value = if self.face == NumberFace::Plain { value.min(cell) } else { value };
-        Vec2::new((value + beside).max(cell), text.y)
+        Vec2::new((value + beside).max(cell), height)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         self.settle(&cx.env);
-        self.track = cx.tokens.size.length.track;
+        self.track = cx.style.popup_slider_length;
         let rtl = cx.flow.is_rtl();
         let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.arrows());

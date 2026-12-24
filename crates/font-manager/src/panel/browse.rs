@@ -56,7 +56,7 @@ pub(crate) fn issued_date(unix: u64) -> String {
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
-pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
+pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCardStyle, FamilyCards, FamilyCardsStyle};
 
 craft_ui::words! {
     /// The words of the panel's tabs, filters, toolbar, notes and family cards.

@@ -4,8 +4,8 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
-    PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, LabelStyle,
+    MeasureCx, Outcome, PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::primitives::TextRun;
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
@@ -15,7 +15,7 @@ use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, StyleCx, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -91,6 +91,33 @@ pub struct SliderFieldStyle {
     pub row: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     pub width: f32,
+    /// The type role of the caption, which the least width of a stacked row holds.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption: TypeRole,
+    /// The room the caption keeps clear at its two sides, together.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_pad: f32,
+    /// The least width of the caption, its sides included.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_least: f32,
+    /// The height of the caption where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_height: f32,
+}
+
+/// The height of a caption in `label` where an adjustment made it higher than the tokens do, a line of the label role, else 0
+/// ([`grown`]).
+pub(crate) fn grown_caption(cx: &StyleCx<'_>, label: &LabelStyle) -> f32 {
+    let line = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+    let metrics = &label.metrics;
+    grown((line(label.name.role) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y), line(TypeRole::Label))
+}
+
+impl SliderFieldStyle {
+    /// The height of the caption line of a stacked row whose number field is `field` high.
+    fn line(&self, field: f32) -> f32 {
+        self.row.max(field).max(self.caption_height)
+    }
 }
 
 /// A caption and number field over a full-width slider, on one value. A drag on the slider, a step key, typing in the field or a
@@ -756,11 +783,16 @@ impl Component for SliderField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: SliderFieldStyleKey) -> SliderFieldStyle {
         let control = cx.control();
+        let label = LabelStyle::caption(cx);
         SliderFieldStyle {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
             width: control.field,
+            caption: label.name.role,
+            caption_pad: label.metrics.padding.start + label.metrics.padding.end,
+            caption_least: label.metrics.min_size.x,
+            caption_height: grown_caption(cx, &label),
         }
     }
 
@@ -797,7 +829,8 @@ impl Component for SliderField<'_> {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
                 // its least, so the slider ends inside its container instead of past its edge.
-                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
+                let caption = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.caption)).size().x;
+                let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);
@@ -806,7 +839,7 @@ impl Component for SliderField<'_> {
                     (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
                     _ => ideal,
                 };
-                Vec2::new(width, cx.style.row.max(field.y) + cx.gap() + slider.y)
+                Vec2::new(width, cx.style.line(field.y) + cx.gap() + slider.y)
             }
         }
     }
@@ -845,11 +878,11 @@ impl Component for SliderField<'_> {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
-            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row.max(self.field_size.y)),
+            SliderFieldLayout::Inline => arrange(cx.content_rect.size(), cx.style.inline_gap, self.field_size),
+            SliderFieldLayout::Stacked => stack(cx.content_rect.size(), cx.style.metrics.gap, cx.style.line(self.field_size.y)),
         };
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.

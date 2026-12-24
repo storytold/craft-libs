@@ -10,6 +10,7 @@ use super::{
     Text, TextLook, TextRun, Tone, TypeRole, Variant, Vec2,
 };
 use craft_ui::primitives::RectSide;
+use craft_ui::style::grown;
 
 use crate::Source;
 use crate::panel::lines;
@@ -220,6 +221,9 @@ macro_rules! with_end {
     };
 }
 
+/// The role of the card's meta line.
+const META_ROLE: TypeRole = TypeRole::Caption;
+
 /// The style of a family card.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -415,7 +419,8 @@ impl FamilyCard {
         // Half a point of slack: a card shown at its own ideal width keeps the one line it was measured with.
         let beside = name.x + end.iter().map(|(_, size)| style.gap + size.x).sum::<f32>() <= inner + 0.5;
         let under = if beside { Vec::new() } else { lines::wrapped(end.iter().map(|(_, size)| size.x), inner, style.gap) };
-        let header = name.y.max(style.line).max(if beside { line_height(&end) } else { 0.0 });
+        let line = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+        let header = name.y.max(style.line).max(grown(line(style.meta.role), line(META_ROLE))).max(if beside { line_height(&end) } else { 0.0 });
         let mut sample = self.sample(&words);
         let sample = cx.child("sample", &mut sample, Proposal::Width(inner));
         Plan { name, end, under, header, sample }
@@ -431,7 +436,7 @@ impl Component for FamilyCard {
         FamilyCardStyle {
             metrics: Metrics::new(),
             name: TextLook::new(TypeRole::BodyStrong, Stateful::new(cx.ink(Ink::OnPanel))),
-            meta: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.faint))),
+            meta: TextLook::new(META_ROLE, Stateful::new(cx.color(cx.tokens.color.text.faint))),
             pad: cx.tokens.space.pad.regular,
             gap: cx.tokens.space.gap.inline,
             line: cx.control().height,
@@ -456,7 +461,8 @@ impl Component for FamilyCard {
         Vec2::new(width, style.pad + plan.top(style.gap) + style.gap + plan.sample.y + style.pad)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let rtl = cx.flow.is_rtl();
         let style = cx.style.clone();
         let plan = self.plan(&*cx, rect.width());
@@ -511,7 +517,7 @@ impl Component for FamilyCard {
             if let Some(meta) = placed.meta {
                 draw.text(meta, &TextRun::new(self.data.meta.as_str()).role(style.meta.role).color(cx.resolve(&style.meta.color)).elide());
             }
-            draw.edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+            draw.edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
         }
         for (piece, rect) in &placed.end {
             let action = piece.event(self.data.cancel);

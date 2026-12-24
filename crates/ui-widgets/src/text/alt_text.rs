@@ -153,8 +153,8 @@ impl Component for AltTextField<'_> {
     type Output = EditResponse<AltText>;
 
     fn style(cx: &StyleCx<'_>, _: AltTextFieldStyleKey) -> AltTextFieldStyle {
-        let field = FieldStyle::at(cx);
-        AltTextFieldStyle { surface: field.surface, metrics: field.metrics.gap(cx.control().gap), focus: cx.focus_look() }
+        let field = cx.adjusted_style(FieldStyle::at(cx));
+        AltTextFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look() }
     }
 
     fn sense(&self) -> Sense {

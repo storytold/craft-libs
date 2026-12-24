@@ -462,7 +462,7 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
                 &style.text
             };
             let color = cx.resolve_part(part, &look.color);
-            let run = word_text(word, look.role).color(color).elide();
+            let run = word_text(word, style.text.role).color(color).elide();
             draw.text(rect, &run);
         }
     }
