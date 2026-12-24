@@ -156,7 +156,8 @@ conversion of 131072 pixels or more (two pieces of 65536), such as a page-sized 
 in pieces on the calling thread and up to seven scoped helper threads; the bytes are those of
 one transform call. The seven are shared by the whole process, so conversions running together
 don't each start their own set, and a helper that can't be started leaves its pieces to the
-calling thread. On wasm the conversion stays on the calling thread.
+calling thread. When all seven are busy, and on wasm, the conversion is one transform call on
+the calling thread.
 Tests: `icc_piece_tests` in `color.rs`.
 
 The shared snapshot adds immutable per-document ordinary decode limits, threaded through
