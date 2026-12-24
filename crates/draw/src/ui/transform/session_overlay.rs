@@ -214,6 +214,8 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         rules.allow = session.allows();
         let mut tbox = TransformBox::new(self.label.clone(), Bind::given(*session.state()), session.rect(), session.skew_v())
             .rules(rules)
+            // A rectangle's half turn ends with the first turn of the drag.
+            .half_turn_scales(session.half_turn_scales() && !session.state().is_square_cornered())
             .reference_point(session.reference_point())
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)

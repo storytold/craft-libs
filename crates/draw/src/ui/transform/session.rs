@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use craft_behavior::Anchor9;
 use craft_behavior::edit_history::{EditHistory, Step};
-use craft_behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, Homography, TransformMode};
+use craft_behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, Homography, Parts, Reading, TransformMode};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::Entry;
@@ -166,14 +166,31 @@ pub struct TransformResult<W> {
 struct TransformDraft<W> {
     /// The source frame: the session's own, or a stored warp's ([`TransformWarp::frame`]) while it is open.
     frame: Rect,
-    /// The frame and box the session had before a warp with its own frame replaced them, for `LeaveWarp`.
-    unwarped: Option<(Rect, BoxState)>,
+    /// The frame, box and reading the session had before a warp with its own frame replaced them, for `LeaveWarp`.
+    unwarped: Option<(Rect, BoxState, Reading)>,
     state: BoxState,
     skew_v: f64,
     /// Consecutive same-direction quarter turns, modulo a full turn; restored by session undo.
     quarter_turns: i8,
     half_turn_scales: bool,
     warp: Option<W>,
+}
+
+impl<W> TransformDraft<W> {
+    fn reading(&self) -> Reading {
+        Reading::new(self.skew_v, self.half_turn_scales)
+    }
+
+    fn set_reading(&mut self, reading: Reading) {
+        (self.skew_v, self.half_turn_scales) = (reading.skew_v, reading.half_turn);
+    }
+
+    /// Reads a leaned or distorted box from its corners.
+    fn read_corners(&mut self) {
+        if !self.state.is_square_cornered() {
+            self.set_reading(self.state.corner_reading(self.frame));
+        }
+    }
 }
 
 fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
@@ -264,7 +281,8 @@ impl<W: TransformWarp> TransformSession<W> {
     /// A session on `rect` whose box starts at `state`: Content-Aware Move's placed box, a box
     /// reopened after a failed commit.
     pub fn with_state(rect: Rect, state: BoxState) -> Self {
-        let draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, quarter_turns: 0, half_turn_scales: false, warp: None };
+        let mut draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, quarter_turns: 0, half_turn_scales: false, warp: None };
+        draft.read_corners();
         Self {
             allow: BoxAllow::default(),
             history: EditHistory::new(&draft),
@@ -293,7 +311,7 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     pub(super) fn half_turn_scales(&self) -> bool {
-        self.paired_quarter_turn_readout && self.draft.half_turn_scales
+        self.draft.half_turn_scales
     }
 
     /// The mode the session opens in (Edit › Transform › Rotate opens in Rotate).
@@ -367,6 +385,12 @@ impl<W: TransformWarp> TransformSession<W> {
     /// The V skew the fields read the box with, in degrees.
     pub fn skew_v(&self) -> f64 {
         self.draft.skew_v
+    }
+
+    /// What the W, H, angle and skew fields read: factors and degrees. A leaned or distorted box reads from its corners
+    /// after a drag ([`BoxState::reading_after`]), else as the fields were typed.
+    pub fn parts(&self) -> Parts {
+        self.draft.state.parts_read(self.draft.frame, self.draft.reading())
     }
 
     /// The current mode.
@@ -489,11 +513,16 @@ impl<W: TransformWarp> TransformSession<W> {
             self.end_nudges();
         }
         match edit {
-            TransformEdit::Box(event) => self.gesture(event, now, nudge, |draft, state| {
-                draft.state = *state;
-                draft.quarter_turns = 0;
-                draft.half_turn_scales = false;
-            }),
+            TransformEdit::Box(event) => {
+                // Read against the box the drag began on, so the fields do not depend on the way the pointer took.
+                let from = self.before.as_ref().unwrap_or(&self.draft);
+                let (before, held) = (from.state, from.reading());
+                self.gesture(event, now, nudge, |draft, state| {
+                    draft.state = *state;
+                    draft.quarter_turns = 0;
+                    draft.set_reading(state.reading_after(&before, held, draft.frame));
+                });
+            }
             TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
                 if draft.state != row.state || draft.skew_v != row.skew_v {
                     draft.quarter_turns = 0;
@@ -505,8 +534,9 @@ impl<W: TransformWarp> TransformSession<W> {
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {
+                    let (before, held) = (self.draft.state, self.draft.reading());
                     self.draft.state = state;
-                    self.note_preset_readout(preset);
+                    self.note_preset_readout(preset, &before, held);
                 }
             }
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
@@ -519,24 +549,26 @@ impl<W: TransformWarp> TransformSession<W> {
             }
             TransformEdit::Warp(warp) => {
                 self.draft.quarter_turns = 0;
-                self.draft.half_turn_scales = false;
+                // The fields read the box again once the warp is left; a rectangle's half turn does not outlast it.
+                self.draft.half_turn_scales &= !self.draft.state.is_square_cornered();
                 self.revision += u64::from(self.draft.warp.is_none());
                 if self.draft.warp.is_none()
                     && let Some(frame) = warp.frame()
                 {
-                    self.draft.unwarped = Some((self.draft.frame, self.draft.state));
+                    self.draft.unwarped = Some((self.draft.frame, self.draft.state, self.draft.reading()));
                     self.draft.frame = frame;
                     self.draft.state = BoxState::from_rect(frame);
+                    self.draft.set_reading(Reading::default());
                 }
                 self.draft.warp = Some(warp);
             }
             TransformEdit::LeaveWarp => {
                 self.draft.quarter_turns = 0;
-                self.draft.half_turn_scales = false;
                 self.revision += u64::from(self.draft.warp.is_some());
-                if let Some((frame, state)) = self.draft.unwarped.take() {
+                if let Some((frame, state, reading)) = self.draft.unwarped.take() {
                     self.draft.frame = frame;
                     self.draft.state = state;
+                    self.draft.set_reading(reading);
                 }
                 self.draft.warp = None;
             }
@@ -559,6 +591,7 @@ impl<W: TransformWarp> TransformSession<W> {
         }
         let run = self.grouped_presets.unwrap_or(PresetRun::Rotations(0)).with(preset);
         self.grouped_presets = Some(run);
+        let (before, held) = (self.draft.state, self.draft.reading());
         // A full turn restores the exact resting box without comparing rounded corners.
         // Runs with a flip keep their existing roundoff allowance.
         self.draft.state = match run {
@@ -569,17 +602,22 @@ impl<W: TransformWarp> TransformSession<W> {
         if matches!(run, PresetRun::Rotations(0)) {
             // Back at the resting box: its readout too, so the run leaves no change behind.
             self.draft.quarter_turns = self.rested.quarter_turns;
-            self.draft.half_turn_scales = self.rested.half_turn_scales;
+            self.draft.set_reading(self.rested.reading());
         } else {
-            self.note_preset_readout(preset);
+            self.note_preset_readout(preset, &before, held);
+            if self.draft.state == self.rested.state {
+                // Two flips: rounding in the reading is no change either.
+                self.draft.set_reading(self.rested.reading());
+            }
         }
         self.changed = self.draft != self.rested;
         self.revision += 1;
     }
 
     /// Tracks a run of same-direction quarter turns for the
-    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box.
-    fn note_preset_readout(&mut self, preset: TransformPreset) {
+    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
+    /// `before`, read as `held`. A leaned or distorted box is read as after a drag.
+    fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
         let direction = match preset {
             TransformPreset::Rotate90Clockwise => 1,
             TransformPreset::Rotate90CounterClockwise => -1,
@@ -592,6 +630,10 @@ impl<W: TransformWarp> TransformSession<W> {
         } else {
             direction
         };
+        if !self.draft.state.is_square_cornered() {
+            self.draft.set_reading(self.draft.state.reading_after(before, held, self.draft.frame));
+            return;
+        }
         let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
         self.draft.half_turn_scales = self.paired_quarter_turn_readout
             && self.draft.quarter_turns.abs() == 2

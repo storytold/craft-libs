@@ -1,7 +1,7 @@
 //! The W and H fields' units: [`SizeUnit`], the [`Conversion`] between box and field values, and the field limits.
 
 use super::{TransformField, TransformRow};
-use craft_behavior::geometry::quad::{BoxState, SKEW_LIMIT};
+use craft_behavior::geometry::quad::{BoxState, Reading, SKEW_LIMIT};
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -141,13 +141,7 @@ impl Conversion {
     }
 
     fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
-        let mut parts = state.parts(self.rect, skew_v);
-        if half_turn_scales {
-            parts.w = -parts.w;
-            parts.h = -parts.h;
-            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
-        }
-        parts
+        state.parts_read(self.rect, Reading::new(skew_v, half_turn_scales))
     }
 
     pub(super) fn shown_row(&self, row: &TransformRow, field: TransformField) -> f64 {
