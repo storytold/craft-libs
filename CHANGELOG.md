@@ -191,7 +191,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
 - The crate tries to end a sign-in that is refused, canceled or not saved on the server. When that fails, the app gets the
   session back as a `StillOpen` and can try again. When the answer that held the session was lost, there is nothing to try
-  again with: `SignInEnded::maybe_open` is set, and the app warns the person.
+  again with: `SignInEnded::maybe_open` is set, and the app warns the person. An app that drops an `UnconfirmedSignIn`
+  gets no `StillOpen`: the drop makes one attempt and does not report a failure. Call `UnconfirmedSignIn::reject` to get
+  the failure.
 - `credit_notice` compares a balance with the price of a picture.
 - `ArtCraftAccount::library` lists the person's own pictures and folders and downloads a picture or its small version. It
   only reads.
