@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::bento::{self, Container};
 use super::write::rational;
 use super::*;
-use crate::model::{CItem, Source};
+use crate::model::{CClip, CItem, Source};
 use crate::testdoc::{IDENTITY, sound_only};
 
 /// Every object of a class written has the properties the specification requires of it.
@@ -118,19 +118,14 @@ fn written_files_have_the_required_structure() {
 }
 
 /// "S" with its sound slots at 25 fps and one clip of a linked WAVE file at each of `rates`.
-fn picture_clocked_sound(rates: [u32; 2]) -> Vec<u8> {
+fn picture_clocked_sound<const N: usize>(rates: [u32; N]) -> Vec<u8> {
     let mut doc = sound_only(None);
     doc.sources =
         rates.iter().enumerate().map(|(i, &sample_rate)| Source { key: format!("item:{i}"), sample_rate, ..doc.sources[0].clone() }).collect();
     let comp = &mut doc.compositions[0];
     comp.sample_rate = 25;
-    let clips = comp.tracks[0].items.iter_mut().filter_map(|item| match item {
-        CItem::Clip(clip) => Some(clip),
-        _ => None,
-    });
-    for (source, clip) in clips.enumerate() {
-        clip.source = source;
-    }
+    let Some(CItem::Clip(clip)) = comp.tracks[0].items.first().cloned() else { panic!("a clip first") };
+    comp.tracks[0].items = (0..N).map(|source| CItem::Clip(CClip { source, ..clip.clone() })).collect();
     write(&doc, &IDENTITY, &mut Report::default()).unwrap()
 }
 
@@ -167,6 +162,13 @@ fn sample_rate_read(bytes: &[u8]) -> (u32, bool) {
 fn sound_slots_at_the_picture_rate_take_the_sample_rate_their_media_share() {
     assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 44_100])), (44_100, false));
     assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000])), (48_000, true));
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_most_clips() {
+    assert_eq!(sample_rate_read(&picture_clocked_sound([96_000, 44_100, 44_100])), (44_100, false));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 96_000])), (48_000, true));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 88_200])), (48_000, true), "most, but not more than half");
 }
 
 #[test]

@@ -1521,8 +1521,8 @@ Breaking (migrate as shown):
 
 ### craft-aaf: an OMF composition takes the sample rate of its audio
 
-- `omf::read` gives a composition whose sound slots run at the picture rate the sample rate its audio shares. When the
-  rates differ or none is known it stays at 48 kHz, and the report says that is assumed.
+- `omf::read` gives a composition whose sound slots run at the picture rate the sample rate of more than half
+  of its clips. When no rate has that many or none is known it stays at 48 kHz, and the report says that is assumed.
 
 ### macOS live resize of immediate viewports
 

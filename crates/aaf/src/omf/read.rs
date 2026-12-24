@@ -595,15 +595,19 @@ fn audio_rate((numerator, denominator): (i64, i64)) -> Option<u32> {
     (rate >= MIN_AUDIO_RATE).then_some(rate)
 }
 
-/// The sample rate of the media a composition's clips play, when it is the same for all of them.
+/// The sample rate of the media that more than half of a composition's clips play.
 /// Sources in `unknown_rated` don't count.
 fn common_media_rate(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Option<u32> {
-    let mut rates = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
+    let rates = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
         CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate).filter(|&rate| rate >= MIN_AUDIO_RATE),
         _ => None,
     });
-    let first = rates.next()?;
-    rates.all(|rate| rate == first).then_some(first)
+    let (mut clips, mut clips_at) = (0, HashMap::<u32, usize>::new());
+    for rate in rates {
+        clips += 1;
+        *clips_at.entry(rate).or_default() += 1;
+    }
+    clips_at.into_iter().find(|&(_, at_rate)| at_rate * 2 > clips).map(|(rate, _)| rate)
 }
 
 #[cfg(test)]
