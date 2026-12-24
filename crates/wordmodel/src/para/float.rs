@@ -305,6 +305,8 @@ struct FloatDe {
     outside_cell: bool,
     z: u32,
     page: u32,
+    rel_w: Option<RelSize>,
+    rel_h: Option<RelSize>,
     bare_turn: bool,
 }
 
@@ -338,6 +340,8 @@ impl From<FloatDe> for Float {
             outside_cell: raw.outside_cell,
             z: raw.z,
             page: raw.page,
+            rel_w: raw.rel_w,
+            rel_h: raw.rel_h,
             bare_turn: raw.bare_turn,
         }
     }
@@ -389,6 +393,10 @@ struct FloatSer {
     z: u32,
     #[serde(skip_serializing_if = "is_zero_u32")]
     page: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rel_w: Option<RelSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rel_h: Option<RelSize>,
     #[serde(skip_serializing_if = "is_false")]
     bare_turn: bool,
 }
@@ -421,6 +429,8 @@ impl From<Float> for FloatSer {
             outside_cell: f.outside_cell,
             z: f.z,
             page: f.page,
+            rel_w: f.rel_w,
+            rel_h: f.rel_h,
             bare_turn: f.bare_turn,
         }
     }
@@ -534,7 +544,7 @@ impl Float {
 
 #[cfg(test)]
 mod tests {
-    use super::{Deserialize, Float, Wrap};
+    use super::{Deserialize, Float, RelSize, SizeFrom, Wrap};
 
     /// Verifies legacy `"dist"`, mixed legacy/new, and empty JSON payloads deserialize into
     /// separate `dist_left` and `dist_right` fields.
@@ -573,6 +583,34 @@ mod tests {
             let back: Float = serde_json::from_str(&json).expect("deserialize float");
             assert_eq!(back, orig, "{json}");
         }
+    }
+
+    /// Verifies relative sizes (`rel_w`/`rel_h`) round-trip through JSON alongside
+    /// asymmetric wrap distances.
+    ///
+    /// The relative sizes are real values the DOCX reader fills from `wp14:sizeRelH` /
+    /// `wp14:sizeRelV`; dropping them in the JSON shadow would silently lose a cover
+    /// page's full-height sidebar on save. The legacy `"dist"` key must still hold the
+    /// larger horizontal side.
+    #[test]
+    fn relative_sizes_round_trip_json() {
+        let orig = Float {
+            wrap: Wrap::Square,
+            dist_left: 12.0,
+            dist_right: 7.0,
+            dist_top: 8.0,
+            dist_bottom: 5.0,
+            rel_w: Some(RelSize { from: SizeFrom::Page, pct: 50_000 }),
+            rel_h: Some(RelSize { from: SizeFrom::Margin, pct: 100_000 }),
+            ..Float::default()
+        };
+        let json = serde_json::to_string(&orig).expect("serialize float");
+        assert!(json.contains("\"relW\":"), "{json}");
+        assert!(json.contains("\"relH\":"), "{json}");
+        assert!(json.contains("\"dist\":12.0"), "{json}");
+        let back: Float = serde_json::from_str(&json).expect("deserialize float");
+        assert_eq!(back, orig, "{json}");
+        assert_eq!((back.rel_w, back.rel_h), (orig.rel_w, orig.rel_h));
     }
 
     /// Verifies a `Float` written by the new serializer still opens under the pre-split
