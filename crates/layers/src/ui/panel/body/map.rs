@@ -27,6 +27,7 @@ pub(super) fn map_events<T: LayerTree>(
     cx: &PanelContext<'_, T>,
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
+    gap: usize,
     relaxed: bool,
     filtered: bool,
     lock_name: &Label,
@@ -153,7 +154,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { at, .. } => {
                 session.menu = Some(OpenMenu::Row { target: MenuTarget::new(None), at: MenuAt::Point(at) });
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, relaxed)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, gap, relaxed)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.

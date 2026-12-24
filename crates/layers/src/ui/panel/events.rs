@@ -374,7 +374,7 @@ pub enum LayerDrop<Id> {
 pub struct LayerMove<Id> {
     /// The layers, in display order.
     pub layers: Vec<Id>,
-    /// The layer they land by.
+    /// The layer they land by: never one of `layers` in a move, but one of them in a copy of every layer the list shows.
     pub target: Id,
     /// Before, after or inside the target.
     pub position: LayerPosition,
