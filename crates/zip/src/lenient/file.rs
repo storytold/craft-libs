@@ -71,8 +71,11 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
     let r = Reader::new(&end);
     let field = |at| r.u16_le(at).ok_or(ZipError::Truncated("end record"));
     let (size, classic_offset) = (r.u32_le(12).ok_or(ZipError::Truncated("end record"))?, r.u32_le(16).ok_or(ZipError::Truncated("end record"))?);
+    let classic = ClassicEnd { disk: field(4)?, directory_disk: field(6)?, disk_entries: field(8)?, total: field(10)?, size, offset: classic_offset };
     // Any of these saturated makes `zip::parse` read the ZIP64 records, as below.
-    let saturated = [field(4)?, field(6)?, field(8)?, field(10)?].contains(&0xffff) || size == 0xffff_ffff || classic_offset == 0xffff_ffff;
+    let saturated = [classic.disk, classic.directory_disk, classic.disk_entries, classic.total].contains(&0xffff)
+        || size == 0xffff_ffff
+        || classic_offset == 0xffff_ffff;
     let end_at = tail_start + eocd as u64;
     // A ZIP64 archive puts its own end record and a locator between the directory and the classic
     // end record, whether or not the classic fields are saturated.
@@ -86,107 +89,30 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
     // bounded window before the locator as `zip::parse` does. A locator signature with no
     // record in either place is other data (an entry's comment). Saturated fields keep the
     // declared-then-adjacent candidates, as before.
-    let mut declared = None;
-    let candidates = match (locator_at, locator.starts_with(b"PK\x06\x07")) {
-        (Some(at), true) => {
-            let offset = Reader::new(&locator).u64_le(8).ok_or(ZipError::Truncated("zip64 locator"))?;
-            declared = Some(offset);
-            let mut candidates = vec![offset];
-            if saturated {
-                let adjacent = at.saturating_sub(ZIP64_RECORD);
-                if adjacent != offset {
-                    candidates.push(adjacent);
-                }
-            } else if let Some(last) = at.checked_sub(ZIP64_RECORD) {
-                let first = at.saturating_sub(zip::ZIP64_RECOVERY_SEARCH as u64);
-                if let Ok(window) = read_at(file, first, at - first) {
-                    candidates.extend(
-                        window
-                            .windows(4)
-                            .enumerate()
-                            .rev()
-                            .filter(|(relative, signature)| *signature == b"PK\x06\x06" && first + *relative as u64 <= last)
-                            .map(|(relative, _)| first + relative as u64)
-                            .filter(|&candidate| candidate != offset),
-                    );
-                }
-            }
-            // Window candidates already carry the signature; only the others need checking.
-            candidates.retain(|&at| (!saturated && Some(at) != declared) || read_at(file, at, 4).is_ok_and(|sig| sig == b"PK\x06\x06"));
-            candidates
-        }
-        _ => Vec::new(),
-    };
-    // Unsaturated classic fields must agree with a real ZIP64 record after the directory it
-    // describes, as `zip::parse` requires: disk numbers, entry counts and bounds alike. One
-    // that disagrees, or lies inside that directory (a comment shaped like it), is other data,
-    // and a declared offset shifted by a stub onto a signature inside entry data fails the
-    // same way, so the recovery window before the locator is tried next. Classic bounds are logical
-    // (a prepended stub excluded) while the record offset is physical, so also walk the
-    // directory where adoption implies it sits, ending at the record.
     let locator_ok = Reader::new(&locator).u32_le(4) == Some(0) && Reader::new(&locator).u32_le(16) == Some(1);
-    // Every candidate that reaches the directory walk agrees with the classic size, so
-    // each walk re-reads that many bytes; a crafted file can plant over a thousand such
-    // agreeing fakes in the recovery window. Cap the total directory bytes read while
-    // validating candidates at a small multiple of the directory itself: a declared
-    // fake, a nearer fake or two, and the real record still fit, and past the cap the
-    // classic record wins as it does for any candidate that fails validation.
-    let mut validation_budget = u64::from(size).saturating_mul(4);
     let mut zip64 = None;
-    for record_at in candidates {
-        let record = match read_at(file, record_at, ZIP64_RECORD) {
-            Ok(record) => record,
-            Err(error) if saturated => return Err(error),
-            Err(_) => continue,
-        };
-        let rr = Reader::new(&record);
-        let z_size = rr.u64_le(40).ok_or(ZipError::Truncated("zip64 record"))?;
-        let z_offset = rr.u64_le(48).ok_or(ZipError::Truncated("zip64 record"))?;
+    if let (Some(at), true) = (locator_at, locator.starts_with(b"PK\x06\x07")) {
+        let offset = Reader::new(&locator).u64_le(8).ok_or(ZipError::Truncated("zip64 locator"))?;
         if saturated {
-            zip64 = Some((record_at, z_size, z_offset, record));
-            break;
-        }
-        let total = u64::from(field(10)?);
-        // A recovered candidate that is neither the declared offset nor right before the
-        // locator must frame its extensible data exactly, ending at the locator, as in
-        // `zip::parse` recovery; the cheap field checks run before reading the directory.
-        let extent_ok = Some(record_at) == declared
-            || locator_at.is_some_and(|at| {
-                record_at.checked_add(ZIP64_RECORD) == Some(at)
-                    || rr.u64_le(4).is_some_and(|payload| record_at.checked_add(12).and_then(|start| start.checked_add(payload)) == Some(at))
-            });
-        let mut directory_ok = || {
-            if total == 0 {
-                return true;
+            let mut candidates = vec![offset];
+            let adjacent = at.saturating_sub(ZIP64_RECORD);
+            if adjacent != offset {
+                candidates.push(adjacent);
             }
-            if z_size > max_directory_bytes || z_size > validation_budget {
-                return false;
+            candidates.retain(|&at| read_at(file, at, 4).is_ok_and(|sig| sig == b"PK\x06\x06"));
+            if let Some(record_at) = candidates.into_iter().next() {
+                let record = read_at(file, record_at, ZIP64_RECORD)?;
+                let rr = Reader::new(&record);
+                let z_size = rr.u64_le(40).ok_or(ZipError::Truncated("zip64 record"))?;
+                let z_offset = rr.u64_le(48).ok_or(ZipError::Truncated("zip64 record"))?;
+                zip64 = Some((record_at, z_size, z_offset, Some((record, locator))));
             }
-            validation_budget -= z_size;
-            record_at
-                .checked_sub(z_size)
-                .and_then(|at| read_at(file, at, z_size).ok())
-                .is_some_and(|directory| zip::directory_walks_to_end(&directory, 0, directory.len(), total))
-        };
-        if locator_ok
-            && locator_at.is_some_and(|at| record_at.checked_add(ZIP64_RECORD).is_some_and(|end| end <= at))
-            && rr.u64_le(4).is_some_and(|payload| payload >= 44)
-            && extent_ok
-            && rr.u32_le(16) == Some(u32::from(field(4)?))
-            && rr.u32_le(20) == Some(u32::from(field(6)?))
-            && rr.u64_le(24) == Some(u64::from(field(8)?))
-            && rr.u64_le(32) == Some(total)
-            && z_size == u64::from(size)
-            && z_offset == u64::from(classic_offset)
-            && u64::from(classic_offset).checked_add(u64::from(size)).is_some_and(|end| end <= record_at)
-            && directory_ok()
-        {
-            zip64 = Some((record_at, z_size, z_offset, record));
-            break;
+        } else if locator_ok && let Some(record_at) = unsaturated_zip64_record(file, at, offset, classic, max_directory_bytes) {
+            zip64 = Some((record_at, u64::from(size), u64::from(classic_offset), None));
         }
     }
     let (directory_end, size, offset, zip64) = match zip64 {
-        Some((record_at, size, offset, record)) => (record_at, size, offset, saturated.then_some((record, locator))),
+        Some((record_at, size, offset, records)) => (record_at, size, offset, records),
         None => (end_at, u64::from(size), u64::from(classic_offset), None),
     };
     if size > max_directory_bytes {
@@ -212,6 +138,139 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
     }
     directory.extend_from_slice(&end);
     Ok((directory, prefix, start))
+}
+
+/// The classic end record's fields, for agreement checks against a ZIP64 record.
+#[derive(Clone, Copy)]
+struct ClassicEnd {
+    disk: u16,
+    directory_disk: u16,
+    disk_entries: u16,
+    total: u16,
+    size: u32,
+    offset: u32,
+}
+
+/// The unsaturated ZIP64 record to adopt, if any: the declared offset first, then the
+/// recovery window before the locator, newest first. Unsaturated classic fields must agree
+/// with a real record after the directory it describes, as `zip::parse` requires: disk
+/// numbers, entry counts and bounds alike, and the directory where adoption implies it sits
+/// must walk record by record to end at the record. One that disagrees, or lies inside that
+/// directory (a comment shaped like it), is other data, and a declared offset shifted by a
+/// stub onto a signature inside entry data fails the same way, so the window is tried next.
+/// Classic bounds are logical (a prepended stub excluded) while the record offset is
+/// physical, so comparing the two is not enough after a stub.
+///
+/// The window is read once and every candidate in it is checked from those bytes; only a
+/// declared record outside the window costs its own read. Agreeing candidates' directories
+/// are read as one union (at most the directory size plus the window), however many decoys
+/// agree, so acceptance does not depend on candidate order and no candidate costs a seek.
+/// The walks themselves run in memory over that union, each bounded by the records in the
+/// directory, over at most the signatures the window holds.
+fn unsaturated_zip64_record(
+    file: &mut (impl Read + Seek),
+    locator_at: u64,
+    declared: u64,
+    classic: ClassicEnd,
+    max_directory_bytes: u64,
+) -> Option<u64> {
+    if locator_at < ZIP64_RECORD {
+        return None;
+    }
+    let first = locator_at.saturating_sub(zip::ZIP64_RECOVERY_SEARCH as u64);
+    let window = read_at(file, first, locator_at - first).ok();
+    let in_window =
+        |record_at: u64| window.is_some() && record_at >= first && record_at.checked_add(ZIP64_RECORD).is_some_and(|end| end <= locator_at);
+    let window_candidates: Vec<u64> = match &window {
+        Some(window) => window
+            .windows(4)
+            .enumerate()
+            .rev()
+            .filter(|(relative, signature)| *signature == b"PK\x06\x06" && first + *relative as u64 <= locator_at - ZIP64_RECORD)
+            .map(|(relative, _)| first + relative as u64)
+            .filter(|&candidate| candidate != declared)
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut agreeing = Vec::new();
+    for record_at in std::iter::once(declared).chain(window_candidates) {
+        let owned;
+        let record: &[u8] = if in_window(record_at) {
+            let at = usize::try_from(record_at - first).unwrap_or(usize::MAX);
+            match window.as_deref().and_then(|window| window.get(at..at.saturating_add(ZIP64_RECORD as usize))) {
+                Some(record) => record,
+                None => continue,
+            }
+        } else if record_at == declared {
+            match read_at(file, record_at, ZIP64_RECORD) {
+                Ok(record) => {
+                    owned = record;
+                    &owned
+                }
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+        if !record.starts_with(b"PK\x06\x06") {
+            continue;
+        }
+        let rr = Reader::new(record);
+        // A recovered candidate that is neither the declared offset nor right before the
+        // locator must frame its extensible data exactly, ending at the locator, as in
+        // `zip::parse` recovery. The payload extent must not overflow, declared or not, as
+        // `zip::parse` requires.
+        let extent_ok = record_at == declared
+            || record_at.checked_add(ZIP64_RECORD) == Some(locator_at)
+            || rr.u64_le(4).is_some_and(|payload| record_at.checked_add(12).and_then(|start| start.checked_add(payload)) == Some(locator_at));
+        if record_at.checked_add(ZIP64_RECORD).is_some_and(|end| end <= locator_at)
+            && rr.u64_le(4).is_some_and(|payload| payload >= 44 && record_at.checked_add(12).and_then(|start| start.checked_add(payload)).is_some())
+            && extent_ok
+            && rr.u32_le(16) == Some(u32::from(classic.disk))
+            && rr.u32_le(20) == Some(u32::from(classic.directory_disk))
+            && rr.u64_le(24) == Some(u64::from(classic.disk_entries))
+            && rr.u64_le(32) == Some(u64::from(classic.total))
+            && rr.u64_le(40) == Some(u64::from(classic.size))
+            && rr.u64_le(48) == Some(u64::from(classic.offset))
+            && u64::from(classic.offset).checked_add(u64::from(classic.size)).is_some_and(|end| end <= record_at)
+        {
+            agreeing.push(record_at);
+        }
+    }
+    if classic.total == 0 {
+        return agreeing.first().copied();
+    }
+    let size = u64::from(classic.size);
+    if size > max_directory_bytes {
+        return None;
+    }
+    // The union of the agreeing window candidates' directories, read once when first needed.
+    let mut union: Option<Option<(u64, Vec<u8>)>> = None;
+    for record_at in agreeing.iter().copied() {
+        let Some(start) = record_at.checked_sub(size) else { continue };
+        let walks = if in_window(record_at) {
+            let union = union.get_or_insert_with(|| {
+                let starts = agreeing.iter().filter(|&&at| in_window(at)).filter_map(|&at| at.checked_sub(size));
+                let union_start = starts.min()?;
+                let union_end = agreeing.iter().filter(|&&at| in_window(at)).max().copied()?;
+                read_at(file, union_start, union_end - union_start).ok().map(|bytes| (union_start, bytes))
+            });
+            union.as_ref().is_some_and(|(union_start, bytes)| {
+                zip::directory_walks_to_end(
+                    bytes,
+                    usize::try_from(start - union_start).unwrap_or(usize::MAX),
+                    usize::try_from(record_at - union_start).unwrap_or(usize::MAX),
+                    u64::from(classic.total),
+                )
+            })
+        } else {
+            read_at(file, start, size).is_ok_and(|directory| zip::directory_walks_to_end(&directory, 0, directory.len(), u64::from(classic.total)))
+        };
+        if walks {
+            return Some(record_at);
+        }
+    }
+    None
 }
 
 /// Overwrite `bytes` at `at` in a record read from the file.
@@ -622,6 +681,139 @@ mod tests {
         let mut counting = Counting { inner: Cursor::new(bytes), read: 0 };
         assert!(read_named_entry(&mut counting, "a.bin", 1 << 20).is_err());
         assert!(counting.read < 8 * size, "read {} bytes validating fakes", counting.read);
+    }
+
+    /// A ZIP64 record with `payload` and the given directory fields, as a fake in extensible data.
+    fn fake_record(payload: u64, entries: u64, size: u64, offset: u64) -> Vec<u8> {
+        let mut fake = b"PK\x06\x06".to_vec();
+        fake.extend_from_slice(&payload.to_le_bytes());
+        fake.extend_from_slice(&[0; 12]);
+        fake.extend_from_slice(&entries.to_le_bytes());
+        fake.extend_from_slice(&entries.to_le_bytes());
+        fake.extend_from_slice(&size.to_le_bytes());
+        fake.extend_from_slice(&offset.to_le_bytes());
+        fake
+    }
+
+    /// The ZIP64 archive with `extension` spliced between its record and locator.
+    fn with_extension(mut zip64: Vec<u8>, extension: &[u8]) -> Vec<u8> {
+        let record = zip64.len() - 22 - 20 - 56;
+        zip64[record + 4..record + 12].copy_from_slice(&(44 + extension.len() as u64).to_le_bytes());
+        zip64.splice(record + 56..record + 56, extension.iter().copied());
+        zip64
+    }
+
+    /// A central-directory digital signature after the entries is part of the directory size;
+    /// both readers adopt the ZIP64 record after it. Other trailing bytes are not a signature.
+    #[test]
+    fn a_digital_signature_before_the_zip64_record_is_part_of_the_directory() {
+        let archive = crate::lenient::testkit::zip_stored(&[("a.bin", b"x")]);
+        for trailing in [b"PK\x05\x05\x01\x00x".as_slice(), b"PK\x05\x05\x02\x00x".as_slice(), b"junkjunk".as_slice()] {
+            let mut zip64 = as_zip64(&archive, &[]);
+            let record = zip64.len() - 22 - 20 - 56;
+            let size = Reader::new(&zip64).u32_le(zip64.len() - 22 + 12).unwrap() + trailing.len() as u32;
+            zip64.splice(record..record, trailing.iter().copied());
+            let locator = zip64.len() - 22 - 20;
+            zip64[locator + 8..locator + 16].copy_from_slice(&((record + trailing.len()) as u64).to_le_bytes());
+            zip64[record + trailing.len() + 40..record + trailing.len() + 48].copy_from_slice(&u64::from(size).to_le_bytes());
+            let end = zip64.len() - 22;
+            zip64[end + 12..end + 16].copy_from_slice(&size.to_le_bytes());
+            if trailing == b"PK\x05\x05\x01\x00x" {
+                let parsed = zip::parse(&zip64, 10).unwrap();
+                assert!(parsed.zip64);
+                assert_eq!(parsed.entries.len(), 1);
+                assert_eq!(read(&zip64, "a.bin").unwrap().as_deref(), Some(b"x".as_slice()));
+            } else {
+                assert!(zip::parse(&zip64, 10).is_err(), "trailing {trailing:?}");
+                assert!(read(&zip64, "a.bin").is_err(), "trailing {trailing:?}");
+            }
+        }
+    }
+
+    /// Recovery in memory must continue past an agreeing fake in the genuine record's
+    /// extensible data whose implied directory does not walk, as the seekable reader does.
+    #[test]
+    fn in_memory_recovery_continues_past_an_agreeing_fake_in_the_extension() {
+        let archive = crate::lenient::testkit::zip_stored(&[("0123456789", b""), ("abcde", b"")]);
+        let zip64 = as_zip64(&archive, &[]);
+        let end = archive.len() - 22;
+        let size = u64::from(Reader::new(&archive).u32_le(end + 12).unwrap());
+        let offset = u64::from(Reader::new(&archive).u32_le(end + 16).unwrap());
+        let zip64 = with_extension(zip64, &fake_record(44, 2, size, offset));
+        let mut stubbed = vec![0u8; 100];
+        stubbed.extend_from_slice(&zip64);
+        let parsed = zip::parse(&stubbed, 10).unwrap();
+        assert!(parsed.zip64);
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(read(&stubbed, "abcde").unwrap().as_deref(), Some(b"".as_slice()));
+    }
+
+    /// Four agreeing decoys nearer the locator than the genuine record must not spend the
+    /// validation allowance so the genuine record is refused.
+    #[test]
+    fn agreeing_decoys_before_the_genuine_record_do_not_refuse_it() {
+        let data = [0u8; 200];
+        let archive = crate::lenient::testkit::zip_stored(&[("a.bin", &data)]);
+        let end = archive.len() - 22;
+        let size = u64::from(Reader::new(&archive).u32_le(end + 12).unwrap());
+        let offset = u64::from(Reader::new(&archive).u32_le(end + 16).unwrap());
+        let mut extension = Vec::new();
+        for i in 1..=4u64 {
+            extension.extend_from_slice(&fake_record(280 - 56 * i - 12, 1, size, offset));
+        }
+        let zip64 = with_extension(as_zip64(&archive, &[]), &extension);
+        let mut stubbed = vec![0u8; 100];
+        stubbed.extend_from_slice(&zip64);
+        let parsed = zip::parse(&stubbed, 10).unwrap();
+        assert!(parsed.zip64);
+        assert_eq!(read(&stubbed, "a.bin").unwrap().as_deref(), Some(&data[..]));
+    }
+
+    /// Candidate records in the recovery window are checked from the window already read:
+    /// hundreds of fakes do not each cost a seek and a read.
+    #[test]
+    fn recovery_candidates_do_not_each_cost_a_seek_and_read() {
+        struct Counting {
+            inner: Cursor<Vec<u8>>,
+            seeks: u64,
+        }
+        impl Read for Counting {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.inner.read(buf)
+            }
+        }
+        impl Seek for Counting {
+            fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
+                self.seeks += 1;
+                self.inner.seek(at)
+            }
+        }
+        let data = [0u8; 200];
+        let archive = crate::lenient::testkit::zip_stored(&[("a.bin", &data)]);
+        let end = archive.len() - 22;
+        let size = u64::from(Reader::new(&archive).u32_le(end + 12).unwrap());
+        let offset = u64::from(Reader::new(&archive).u32_le(end + 16).unwrap());
+        let mut extension = Vec::new();
+        for _ in 0..200 {
+            extension.extend_from_slice(&fake_record(44, 999, size, offset));
+        }
+        let zip64 = with_extension(as_zip64(&archive, &[]), &extension);
+        let mut stubbed = vec![0u8; 100];
+        stubbed.extend_from_slice(&zip64);
+        let mut counting = Counting { inner: Cursor::new(stubbed), seeks: 0 };
+        assert_eq!(read_named_entry(&mut counting, "a.bin", 1 << 20).unwrap().as_deref(), Some(&data[..]));
+        assert!(counting.seeks < 20, "{} seeks validating candidates", counting.seeks);
+    }
+
+    /// A declared ZIP64 record whose payload extent overflows is not adopted by either reader.
+    #[test]
+    fn a_zip64_payload_extent_that_overflows_is_not_adopted() {
+        let archive = crate::lenient::testkit::zip_stored(&[("a.bin", b"x")]);
+        let mut zip64 = as_zip64(&archive, &[]);
+        let record = zip64.len() - 22 - 20 - 56;
+        zip64[record + 4..record + 12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(zip::parse(&zip64, 10).is_err());
+        assert!(read(&zip64, "a.bin").is_err());
     }
 
     /// ZIP64 end records are read with any classic fields saturated or none (`zip -fz` saturates

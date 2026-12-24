@@ -124,9 +124,19 @@ pub fn looks_like_zip(data: &[u8]) -> bool {
 }
 
 /// Recover a shifted end record only when its fixed fields still describe the classic
-/// directory. Longer records must frame their extension exactly; the adjacent fixed
-/// record can still report an inconsistent size through the normal warning path.
-fn recover_zip64_record(data: &[u8], loc: usize, disk_entries: u64, total: u64, cd_size: u64, cd_offset: u64) -> Option<usize> {
+/// directory and `accept` agrees. Longer records must frame their extension exactly; the
+/// adjacent fixed record can still report an inconsistent size through the normal warning
+/// path. A candidate `accept` refuses does not end the search: an agreeing fake in the
+/// genuine record's extensible data sits nearer the locator than the genuine record.
+fn recover_zip64_record(
+    data: &[u8],
+    loc: usize,
+    disk_entries: u64,
+    total: u64,
+    cd_size: u64,
+    cd_offset: u64,
+    accept: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
     let r = Reader::new(data);
     let last = loc.checked_sub(ZIP64_FIXED_SIZE)?;
     let first = loc.saturating_sub(ZIP64_RECOVERY_SEARCH);
@@ -166,14 +176,16 @@ fn recover_zip64_record(data: &[u8], loc: usize, disk_entries: u64, total: u64, 
                 return None;
             }
         }
-        Some(rec)
+        accept(rec).then_some(rec)
     })
 }
 
 /// True when `total` central-directory records walk from `start` to exactly `end`: each
-/// header signature present, each record inside the bounds, nothing left over. A signature
-/// inside entry data or a comment can sit where a candidate ZIP64 record implies the
-/// directory starts without the records after it being a directory at all.
+/// header signature present, each record inside the bounds, nothing left over but one
+/// central-directory digital signature record (`PK\x05\x05`, its length ending exactly at
+/// `end`), as the strict validator allows. A signature inside entry data or a comment can
+/// sit where a candidate ZIP64 record implies the directory starts without the records
+/// after it being a directory at all.
 pub(crate) fn directory_walks_to_end(data: &[u8], start: usize, end: usize, total: u64) -> bool {
     let r = Reader::new(data);
     let mut pos = start;
@@ -191,7 +203,7 @@ pub(crate) fn directory_walks_to_end(data: &[u8], start: usize, end: usize, tota
         };
         pos = entry_end;
     }
-    pos == end
+    pos == end || (r.slice(pos, 4) == Some(b"PK\x05\x05") && r.u16_le(pos + 4).is_some_and(|len| pos.checked_add(6 + usize::from(len)) == Some(end)))
 }
 
 /// Parse the central directory, keeping at most `max_entries`.
@@ -263,7 +275,7 @@ fn parse_directory(
             let declared = r.u64_le(loc + 8).and_then(|rec| usize::try_from(rec).ok()).filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
             declared
                 .filter(|&rec| candidate_ok(rec))
-                .or_else(|| recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset).filter(|&rec| candidate_ok(rec)))
+                .or_else(|| recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset, &candidate_ok))
         })
     };
     if saturated || unsaturated_rec.is_some() {
@@ -286,7 +298,7 @@ fn parse_directory(
                     Some(rec)
                 }
                 None => declared.or_else(|| {
-                    let recovered = recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset);
+                    let recovered = recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset, &|_| true);
                     if recovered.is_some() {
                         warnings.push("ZIP64 locator offset does not identify its end record; recovered the record before the locator".into());
                     }
