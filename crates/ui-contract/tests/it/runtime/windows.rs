@@ -4173,11 +4173,13 @@ impl DialogUnderDocument {
         assert!(self.windows.in_front(lower, document) && self.windows.in_front(upper, lower), "{when}: they stand in the dialogs' order");
     }
 
-    /// The window above the document that paints the dialog `title`.
+    /// The window above the document that belongs to the dialog `title`. A dialog's window also paints the dialogs above it,
+    /// after its own dialog, so the first title it paints is its own.
     fn lifted(out: &Out, title: &str) -> Option<ViewportId> {
         let document = builder_titled(out, "document").0;
-        let others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
-        others.into_iter().find(|id| texts_of(out, *id).iter().any(|(text, _)| text == title))
+        let mut others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
+        let own_title = |id: ViewportId| texts_of(out, id).into_iter().map(|(text, _)| text).find(|text| Self::TITLES.contains(&text.as_str()));
+        others.find(|id| own_title(*id).as_deref() == Some(title))
     }
 }
 
