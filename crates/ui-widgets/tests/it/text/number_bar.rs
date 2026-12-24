@@ -346,3 +346,21 @@ fn a_label_drag_the_host_replaced_the_value_of_still_ends_clean() {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(60.0), "Escape puts back the value the drag ended with");
 }
+
+/// The root turning label scrubs off while the label is held does not hide the label's release from the field: the
+/// text gets its restore point back, so an Escape after a later step puts back the value the drag ended with.
+#[trial]
+fn a_label_drag_the_root_turned_off_still_ends_clean() {
+    use craft_ui::runtime::env::ScrubDrags;
+    let setup = Setup { label_scrub_only: true, bar_keys: true, ..OPACITY };
+    let (mut fixture, value, at) = drag_held(setup, 20.0, 10.0);
+    assert_eq!(value.get(), Some(30.0));
+    fixture.root_value(ScrubDrags::Off).frame(vec![]).settle();
+    fixture.frame(vec![release(at)]).settle();
+    fixture.root_value(ScrubDrags::LabelOnly).frame(vec![]).settle();
+    let kept = value.get();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value.get().map(|value| value - kept.unwrap_or_default()), Some(1.0), "Up steps it");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), kept, "Escape puts back the value the drag ended with");
+}
