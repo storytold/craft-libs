@@ -608,6 +608,8 @@ pub struct ListRow<'a> {
     pub(super) statuses: Vec<StatusCell>,
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
+    /// The tooltip over the empty room after the label (`room_tip`).
+    pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
     #[prop]
     pub(super) icon: Option<IconSpec<'a>>,
@@ -847,6 +849,7 @@ impl<'a> ListRow<'a> {
             texts: Vec::new(),
             statuses: Vec::new(),
             tips: Vec::new(),
+            room_tip: None,
             icon: None,
             lead_paint: None,
             lead: None,
@@ -1009,6 +1012,14 @@ impl<'a> ListRow<'a> {
     pub fn cell_tip(mut self, column: ColumnKey, tip: impl Into<Label>) -> Self {
         self.tips.retain(|(held, _)| *held != column);
         self.tips.push((column, tip.into()));
+        self
+    }
+
+    /// A tooltip at the pointer over the empty room between the end of the label and the trailing items. The label
+    /// keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
+    #[must_use]
+    pub fn room_tip(mut self, tip: impl Into<Label>) -> Self {
+        self.room_tip = Some(tip.into());
         self
     }
 
