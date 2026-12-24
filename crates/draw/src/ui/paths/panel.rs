@@ -72,8 +72,8 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {}
 /// - **Rename**: a double click on a saved or work row, F2 or [`start_rename`](Self::start_rename). A work row's
 ///   field starts with [`work_name`](Self::work_name) and a commit reports [`PathsEvent::Rename`] even when the text
 ///   is unchanged; a saved row's empty or unchanged text reports nothing.
-/// - **Drag**: saved, work and vector-mask rows drop on the footer's Delete button; a selected row takes the others
-///   selected with it.
+/// - **Drag**: saved, work and vector-mask rows drop on the footer's Delete button; with
+///   [`multi_select`](Self::multi_select) a selected row takes the others selected with it, else only the grabbed row drops.
 /// - **Menus**: a right-click opens the row's menu; [`row_menu`](Self::row_menu) adds the host's entries after the
 ///   panel's, and a pick of one reports [`PathsEvent::Menu`]; commands of the panel menu act on the selected row, with several on the target row.
 /// - **Passes**: a pass reports only its own input and takes the commands queued for it, so a second pass in one
@@ -181,6 +181,9 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                         *picked = None;
                     }
                     selection = picked.clone().unwrap_or(selection);
+                } else {
+                    // Off, the app's selection is the only one: nothing remembered may come back when it is turned on.
+                    stack.memory::<Session<K>>().picked = None;
                 }
                 let before = selection.clone();
                 let kinds: Vec<(K, PathKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();
@@ -202,7 +205,10 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                     .rename_draft(|key| if kind_of(key) == Some(PathKind::Work) { work_name.clone() } else { None })
                     .drag_payload(move |drag: &ListDrag<K>| {
                         let kind = payload_kinds.iter().find(|(key, _)| *key == drag.grabbed).map(|(_, kind)| *kind)?;
-                        let dragged = payload_kinds.iter().filter(|(key, kind)| kind.drags() && drag.keys.contains(key));
+                        // Without multi-select a drag carries the grabbed row alone, whatever else the app flags as selected.
+                        let dragged = payload_kinds
+                            .iter()
+                            .filter(|(key, kind)| kind.drags() && if several { drag.keys.contains(key) } else { *key == drag.grabbed });
                         kind.drags().then(|| PathDrag { list: drag.list, rows: dragged.map(|(key, _)| key.clone()).collect(), kind })
                     })
                     .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document, &words).cells(item.cells()).state(item.row.clone()));
