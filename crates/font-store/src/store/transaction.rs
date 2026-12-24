@@ -17,6 +17,15 @@ const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
 pub(super) const LEDGER_BACKUP: &str = ".os-fonts.json";
 
+impl Manifest {
+    /// Without entries that aren't safe to act on.
+    fn safe(mut self) -> Self {
+        self.families
+            .retain(|f| safe_dir(&f.dir) && f.files.iter().all(|x| safe_file_name(&x.name)) && f.license_file.as_deref().is_none_or(safe_file_name));
+        self
+    }
+}
+
 impl FontStore {
     pub(super) fn rescan(&self) {
         if let Some(catalog) = &self.catalog {
@@ -63,14 +72,27 @@ impl FontStore {
     pub(super) fn read_manifest(&self) -> Manifest {
         let path = self.dir.join(MANIFEST);
         let Some(bytes) = read_limited(&path, MAX_MANIFEST_BYTES) else { return Manifest::default() };
-        let Ok(mut manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
+        let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
             let _ = std::fs::rename(&path, self.dir.join("manifest.json.bad"));
             return Manifest::default();
         };
-        manifest
-            .families
-            .retain(|f| safe_dir(&f.dir) && f.files.iter().all(|x| safe_file_name(&x.name)) && f.license_file.as_deref().is_none_or(safe_file_name));
-        manifest
+        manifest.safe()
+    }
+
+    /// [`FontStore::read_manifest`], with an error for a manifest that can't be read, which stays
+    /// as it is. A missing one counts as empty.
+    pub(super) fn try_read_manifest(&self) -> Result<Manifest, Error> {
+        let path = self.dir.join(MANIFEST);
+        let read = || -> std::io::Result<Manifest> {
+            if std::fs::metadata(&path)?.len() > MAX_MANIFEST_BYTES {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            Ok(serde_json::from_slice::<Manifest>(&std::fs::read(&path)?)?)
+        };
+        match read() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Manifest::default()),
+            read => read.map(Manifest::safe).map_err(io("reading manifest.json")),
+        }
     }
 
     pub(super) fn write_manifest(&self, manifest: &Manifest) -> Result<(), Error> {

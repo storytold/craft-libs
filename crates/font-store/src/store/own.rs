@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use super::folder::{BeforeMove, Folder, go_on};
 use super::os_fonts::file_id;
 use super::{Commit, Error, FontStore, InstalledFamily, InstalledFile, Stage, io, sha256_hex};
+use crate::cancel::Cancel;
 use crate::index::MAX_FILE_BYTES;
 use crate::preflight::{FontBinaryFormat, FontPreflightError, inspect_font};
 use crate::source::{check_str, hashed_slug};
@@ -39,8 +40,8 @@ const FACE_HASH: usize = 8;
 /// Characters of the face's name in a file's name.
 const MAX_STEM: usize = 64;
 
-/// Why [`FontStore::install_own_family`] refused a family before changing anything. `file` counts
-/// the given files from 0; the messages count from 1.
+/// Why [`FontStore::install_own_family`] or [`FontStore::replace_own_family`] refused a family
+/// before changing anything. `file` counts the given files from 0; the messages count from 1.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OwnFontError {
@@ -101,9 +102,16 @@ pub enum OwnFontError {
     /// changed there, say), or a link is in the place of the family's folder.
     #[error("{} is in the way", .0.display())]
     InTheWay(PathBuf),
+    /// [`FontStore::replace_own_family`] found the family no longer installed.
+    #[error("{0} is no longer installed")]
+    Gone(String),
+    /// [`FontStore::replace_own_family`] found other files of the family installed than the ones
+    /// it was to replace.
+    #[error("another build of {0} is installed now")]
+    Changed(String),
 }
 
-/// Why [`FontStore::install_own_family`] failed.
+/// Why [`FontStore::install_own_family`] or [`FontStore::replace_own_family`] failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum OwnInstallError {
@@ -261,6 +269,37 @@ pub(super) fn old_files(folder: &Path, keep: &[InstalledFile], before: &[Install
     Ok(old.collect())
 }
 
+/// The build that [`FontStore::replace_own_family`] replaces, and the flag that stops it.
+#[derive(Clone, Copy)]
+struct Over<'a> {
+    installed: &'a InstalledFamily,
+    cancel: &'a Cancel,
+}
+
+impl Over<'_> {
+    /// An error unless `family` is the name of the installed family.
+    fn check_name(self, family: &str) -> Result<(), OwnFontError> {
+        let installed = &self.installed.family;
+        if installed.to_lowercase() == family.to_lowercase() {
+            return Ok(());
+        }
+        Err(OwnFontError::Families { first: installed.clone(), other: family.to_string() })
+    }
+
+    /// An error unless `there`, the family's entry in the manifest now, has the installed files, or
+    /// the new ones already.
+    fn check_build(self, there: Option<&InstalledFamily>, new: &[OwnFile<'_>]) -> Result<(), OwnFontError> {
+        let Some(there) = there else { return Err(OwnFontError::Gone(self.installed.family.clone())) };
+        let known = there.files == self.installed.files || there.files.iter().eq(new.iter().map(|f| &f.entry));
+        if known { Ok(()) } else { Err(OwnFontError::Changed(there.family.clone())) }
+    }
+}
+
+/// Before the first write: ends the time to cancel, or an error when it was canceled.
+fn begin_commit(over: Option<Over<'_>>) -> Result<(), Error> {
+    if over.is_some_and(|over| !over.cancel.begin_commit()) { Err(Error::Cancelled) } else { Ok(()) }
+}
+
 impl FontStore {
     /// Installs the family an app made, or replaces the build of it the app installed before:
     /// `files` are the whole family, each a TTF or OTF, and a style they leave out goes. `app` is
@@ -286,16 +325,73 @@ impl FontStore {
         self.install_own_with(app, files, &go_on)
     }
 
+    /// Replaces the build `installed` of a family an app made with the build `files`, only while
+    /// the store still has that build: for an update the user didn't ask for right then. The app
+    /// reads `installed` with [`FontStore::installed_family`]. When the family was removed since,
+    /// also by another program, the error is [`OwnFontError::Gone`], and when it has other files
+    /// now, [`OwnFontError::Changed`]. Both are [`OwnInstallError::Refused`], and no font is
+    /// written. The store is locked from this check until the new build is in, so no removal comes
+    /// between them. A family that already has the files `files` counts as the build, so the same
+    /// call can try again after [`OwnInstallError::Copies`]. When `manifest.json` can't be read, the
+    /// error is [`OwnInstallError::Store`]: it doesn't tell whether the family is installed.
+    ///
+    /// A removal right after the new build is in, before its copies in the OS user font folder are
+    /// updated, gives [`OwnFontError::Gone`] too.
+    ///
+    /// Otherwise it does what [`FontStore::install_own_family`] does, for the app and the family
+    /// name of `installed`; files of another name are refused with [`OwnFontError::Families`].
+    /// A changed choice of [`InstalledFamily::available_to_all`] stays and doesn't count as
+    /// another build. A listed file that is missing or damaged on the disk is repaired.
+    ///
+    /// `cancel` also stops the wait for the lock. The error is then [`Error::Cancelled`] in
+    /// [`OwnInstallError::Store`], and the installed build stays. Once writing begins, or the check
+    /// finds the new files already installed, the call goes on to its end.
+    pub fn replace_own_family(&self, installed: &InstalledFamily, files: &[&[u8]], cancel: &Cancel) -> Result<InstalledFamily, OwnInstallError> {
+        let app = installed.source.strip_prefix(OWN).ok_or_else(|| OwnFontError::App(installed.source.clone()))?;
+        self.put_own_family(app, files, Some(Over { installed, cancel }), &go_on)
+    }
+
     /// [`FontStore::install_own_family`], running `before_move` before each file moves in or out.
     fn install_own_with(&self, app: &str, files: &[&[u8]], before_move: BeforeMove<'_>) -> Result<InstalledFamily, OwnInstallError> {
+        self.put_own_family(app, files, None, before_move)
+    }
+
+    /// Whether the manifest can be read and doesn't list the family.
+    fn is_removed(&self, source: &str, family: &str) -> bool {
+        self.try_read_manifest().is_ok_and(|m| !m.families.iter().any(|f| f.is(source, family)))
+    }
+
+    /// Installs the family `files`, only over the build of `over` when there is one.
+    fn put_own_family(
+        &self,
+        app: &str,
+        files: &[&[u8]],
+        over: Option<Over<'_>>,
+        before_move: BeforeMove<'_>,
+    ) -> Result<InstalledFamily, OwnInstallError> {
         let source = own_source(app)?;
         let (family, files) = read_family(files)?;
+        if let Some(over) = over {
+            over.check_name(&family)?;
+            // Locking would make the folder.
+            if std::fs::metadata(&self.dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return Err(OwnFontError::Gone(over.installed.family.clone()).into());
+            }
+        }
         // One level, so that macOS copies stay side by side (`OsFontLayout::Flat`).
         let dir = hashed_slug(&format!("own {app} {}", family.to_lowercase()));
         let folder = self.dir.join(&dir);
         let entry = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
+            let _lock = self.lock_with_cancel(over.map(|over| over.cancel))?;
+            let mut manifest = match over {
+                None => self.read_manifest(),
+                // A manifest that can't be read doesn't show that the family is gone.
+                Some(over) => {
+                    let manifest = self.try_read_manifest()?;
+                    over.check_build(manifest.families.iter().find(|f| f.is(&source, &family)), &files)?;
+                    manifest
+                }
+            };
             let lower = family.to_lowercase();
             if let Some(other) = manifest.families.iter().find(|f| f.source != source && f.family.to_lowercase() == lower) {
                 return Err(OwnFontError::NameInUse { family: other.family.clone(), installed_from: other.source.clone() }.into());
@@ -334,6 +430,7 @@ impl FontStore {
                 for f in wanted {
                     staged.push((f.entry.name.clone(), stage.write(&f.entry.name, f.bytes)?));
                 }
+                begin_commit(over)?;
                 manifest.families.push(entry.clone());
                 manifest.families.sort_by_key(|f| (f.family.to_lowercase(), f.source.clone()));
                 let commit = Commit::apply(held, &stage.dir, &staged, before_move)?;
@@ -346,6 +443,8 @@ impl FontStore {
                     return Err(e.into());
                 }
                 held = commit.keep();
+            } else {
+                begin_commit(over)?;
             }
             // The new build is in: an old file that can't be moved stays for the next call.
             let old = old_files(&folder, &entry.files, &before.map(|b| b.files).unwrap_or_default()).unwrap_or_default();
@@ -360,8 +459,12 @@ impl FontStore {
             entry
         };
         self.rescan();
-        self.reshare(&source, &family, None).map_err(OwnInstallError::Copies)?;
-        Ok(entry)
+        match self.reshare(&source, &family, None) {
+            Ok(()) => Ok(entry),
+            // Another program removed the new build before its copies were made.
+            Err(Error::NotInstalled(_)) if over.is_some() && self.is_removed(&source, &family) => Err(OwnFontError::Gone(family).into()),
+            Err(e) => Err(OwnInstallError::Copies(e)),
+        }
     }
 }
 

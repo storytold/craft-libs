@@ -162,6 +162,22 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
 - a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
+`replace_own_family(&installed, files, &cancel)` is for an update the user didn't ask for right then. `installed` is the `InstalledFamily` the app read with `installed_family`, and `files` are the whole new build under the same family name:
+
+```rust
+use craft_font_store::{Cancel, Error, OwnFontError, OwnInstallError};
+
+match store.replace_own_family(&installed, &[&regular_v2, &bold], &Cancel::new()) {
+    Ok(family) => updated(family),
+    Err(OwnInstallError::Refused(OwnFontError::Gone(_))) => {}    // the family was removed and stays removed
+    Err(OwnInstallError::Refused(OwnFontError::Changed(_))) => {} // another build was installed and stays
+    Err(OwnInstallError::Store(Error::Cancelled)) => {}
+    Err(error) => report(error),
+}
+```
+
+It compares the files that the manifest lists with those of `installed` after taking `.lock`, and keeps the lock until the new build is in. A removal by another program therefore comes before the check, and the font stays removed, or after the install, and the new build is removed. With `Gone`, `Changed` or `Cancelled` the call writes no font, and it doesn't make a store folder that doesn't exist. A `manifest.json` that can't be read is an `OwnInstallError::Store` error and stays as it is. A family that already has the new files counts as the build to replace, so the same call can try again after `OwnInstallError::Copies`. Everything else is as for `install_own_family`.
+
 The store holds the family's folder open while it installs or removes files. When another program puts a link or another folder in its place meanwhile, nothing there is written, moved or deleted, and an install is refused. When a file or a folder takes the place of a link that a removal is taking out, the removal fails and puts it back, or leaves it under `.removing/` and names the path in the error.
 
 The files go in `own-<app>-<family>-<hash of both>/` (shortened to 64 characters), each named `<face>-<hash of the face>-<first 16 digits of its sha256>.<ttf or otf>`. The face is the PostScript name or, if absent, the style name, cut to 64 ASCII letters, digits, hyphens and underscores (`font` when none is left). An update moves the new files in, writes `manifest.json`, then takes out the older files. The manifest lists the old build or the new one, and every file it lists is in place throughout (a damaged one is out of place for a moment while it is repaired). A font scan that runs between the first step and the last can find files of both builds; `craft-font-catalog` prefers the ones the manifest lists.
