@@ -1611,7 +1611,7 @@ The one-press-per-pass rule: a pass carries at most one press, as its last point
 - `craft_behavior::overlay::Align`: `pub enum Align { Start, Center, End }`. How the overlay lines up with the anchor along the edge it hangs from.
 - `craft_behavior::overlay::MinWidth`: `pub enum MinWidth { None, Anchor, Points(f32) }`. The narrowest an overlay may be.
   - `pub fn points(self, anchor_width: f32, side: Side) -> f32`. The width in points, given the anchor's width and the side the overlay takes: beside its anchor (`Start`, `End`) an overlay shares no horizontal edge with it, so `Anchor` asks for nothing there.
-- `craft_behavior::overlay::PlaceRequest`: `pub struct PlaceRequest { pub anchor: Rect, pub size: Vec2, pub side: Side, pub align: Align, pub rtl: bool, pub gap: f32, pub min_width: MinWidth, pub bounds: Rect, pub kept: Option<Side>, pub flips_across: bool, pub covers_anchor: bool, pub offset: Vec2, pub clear: Option<Rect> }`. What `place` reads.
+- `craft_behavior::overlay::PlaceRequest`: `pub struct PlaceRequest { pub anchor: Rect, pub size: Vec2, pub side: Side, pub align: Align, pub rtl: bool, pub gap: f32, pub min_width: MinWidth, pub bounds: Rect, pub kept: Option<Side>, pub flips_across: bool, pub covers_anchor: bool, pub offset: Vec2, pub clear: Option<Rect>, pub avoid: Option<Rect> }`. What `place` reads.
   - `pub const fn new(anchor: Rect, size: Vec2, bounds: Rect) -> Self`. A request for `size` around `anchor` inside `bounds`: below, aligned to the start, no gap, free width.
   - `pub const fn size(mut self, size: Vec2) -> Self`. Sets the content size.
   - `pub const fn side(mut self, side: Side) -> Self`. Sets the preferred side.
@@ -1622,9 +1622,10 @@ The one-press-per-pass rule: a pass carries at most one press, as its last point
   - `pub const fn kept(mut self, side: Option<Side>) -> Self`. Keeps `side` instead of flipping.
   - `pub const fn offset(mut self, by: Vec2) -> Self`. Shifts the overlay by `by` after it is placed and clamped.
   - `pub const fn clear(mut self, rect: Option<Rect>) -> Self`. Keeps the unshifted place when the shifted overlay would cover `rect`.
+  - `pub const fn avoid(mut self, rect: Option<Rect>) -> Self`. Stands off `rect` where the overlay would cover it, without losing size.
   - `pub const fn flips_across(mut self, on: bool) -> Self`. Lines up with the anchor's other end, beside it, when that fits and the aligned end does not.
   - `pub const fn covers_anchor(mut self, on: bool) -> Self`. Below or above the anchor, slides over the anchor when the overlay fits neither side but fits the bounds.
-- `craft_behavior::overlay::Placement`: `pub struct Placement { pub rect: Rect, pub side: Side }`. Where `place` put the overlay.
+- `craft_behavior::overlay::Placement`: `pub struct Placement { pub rect: Rect, pub side: Side, pub size: Vec2, pub anchor: Rect }`. Where `place` put the overlay.
 - `craft_behavior::overlay::Side`: `pub enum Side { Below, Above, Start, End }`. The side of the anchor an overlay prefers. `Start` and `End` follow the reading direction.
 - `craft_behavior::overlay::place`: `pub fn place(request: &PlaceRequest) -> Placement`. Places an overlay: the preferred side unless the other has more room and the content does not fit, shifted to stay inside the bounds, its height (or width, beside the anchor) capped to the room.
 - `craft_behavior::overlay::place_with_horizontal_fallback`: `pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bool) -> Placement`. Places an overlay with an optional fallback when neither horizontal side fits its content width.
@@ -3329,12 +3330,13 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn show_container<C: ShowContainer, R>(&mut self, popup: PopupHandle, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Option<Inner<C::Output, R>>`. Shows `container` as the layer of `popup`, through the container pipeline: its body step with the move band and grips, its `placement_changed` and its close.
 - `craft_ui::contract::overlay::Overlays`: `pub trait Overlays`. The `Cx` trait that registers popups.
   - `fn popup(&mut self, name: &'static str) -> PopupHandle`. Registers the popup `name` of this component for this pass and returns its handle.
-- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: Option<egui::Vec2>, clear: Option<egui::Rect>, covers: bool }, Float(FloatPlace) }`. Where an egui layer sits.
+- `craft_ui::contract::overlay::Place`: `pub enum Place { Anchored { anchor: Anchor, side: Side, align: Align, flips_across: bool, offset: Option<egui::Vec2>, clear: Option<egui::Rect>, avoid: Option<egui::Rect>, covers: bool }, Float(FloatPlace) }`. Where an egui layer sits.
   - `pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self`. An anchored place.
   - `pub const fn flipping_across(self) -> Self`. The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
   - `pub fn offset(mut self, by: egui::Vec2) -> Self`. The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero `by` too): it gives the offset a move leaves it at.
   - `pub fn covering_anchor(mut self) -> Self`. The place, below or above its anchor, sliding over the anchor when it fits on neither side; no change off `Anchored`.
   - `pub fn clear_of(mut self, rect: egui::Rect) -> Self`. The place keeping clear of `rect`; no change off `Anchored`.
+  - `pub fn avoiding(mut self, rect: egui::Rect) -> Self`. The place standing off `rect`, at its anchor, where the layer would cover it; no change off `Anchored`.
 - `craft_ui::contract::overlay::PlacementChange`: `pub struct PlacementChange { pub rect: Rect, pub phase: GesturePhase, pub pointer: Option<Pos2>, pub kind: PlacementKind, pub continued: bool }`. A move or resize of a layer the user made, or of the OS window a viewport mount shows in, reported to `Container::placement_changed`.
 - `craft_ui::contract::overlay::PlacementKind`: `pub enum PlacementKind { Move, Size(ResizeEdge), Keyboard }`. What kind of gesture a `PlacementChange` reports.
 - `craft_ui::contract::overlay::Popup`: `pub struct Popup`. The open state of a container's layer that has an opener and no binding, driven from the opener's side.
@@ -4353,6 +4355,8 @@ The cursor service (8.5): requests of a pass collect here, the end hook picks th
 - `craft_ui::runtime::cursor::CursorBitmap`: `pub struct CursorBitmap { pub rgba: Arc<[u8]>, pub size: [u16; 2], pub hotspot: [u16; 2] }`. A cursor image in straight (not premultiplied) RGBA, row by row, its hotspot on the centre pixel.
 - `craft_ui::runtime::cursor::CursorRegion`: `pub struct CursorRegion { pub layer: LayerKey, pub clip: Rect }`. Where a cursor's footprint may show: a layer and a clip in screen space.
   - `pub fn new(layer: LayerKey, clip: Rect) -> Self`. The region of `clip` on `layer`.
+- `craft_ui::runtime::cursor::PointerExtent`: `pub struct PointerExtent`. How far the mouse pointer's picture reaches from its hot spot, so a tooltip opened by a hover stands clear of it.
+  - `pub fn new(size: Vec2, hotspot: Vec2) -> Option<Self>`. The extent of a pointer whose picture is `size` with its hot spot at `hotspot` from the picture's top left, both in logical pixels of the display (its device pixels over the display's scale), whatever the interface zoom.
 - `craft_ui::runtime::cursor::ToolCursorSize`: `pub enum ToolCursorSize { Standard, Compact }`. How large painted tool cursors are on every platform.
 - `craft_ui::runtime::cursor::WindowsTextCursor`: `pub enum WindowsTextCursor { System, Painted }`. What a text field asks for under the pointer in a native Windows window.
 - `craft_ui::runtime::cursor::WindowsToolCursorScale`: `pub enum WindowsToolCursorScale { Continuous, OneOrTwo }`. How a native Windows window sizes painted tool cursor bitmaps.
