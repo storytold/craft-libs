@@ -85,7 +85,8 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// - Box phase, in Tab order: the [`TransformFields`] strip (the unlabelled Show Reference Point check, the reference
 ///   point, disabled while the check is off, X, Y, W, link, H, angle, H and V skew, interpolation), the optional
 ///   [`after_fields`](Self::after_fields) slot, the app's [`extra`](Self::extra) group, a rule and the Free Transform /
-///   Warp switch (an icon button, pressed in the Warp phase); then, pinned at the reading end, cancel and commit.
+///   Warp switch (an icon button, pressed in the Warp phase); then cancel and commit, right after the switch while the
+///   bar has room and in view at the reading end while a shorter bar's fields scroll.
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields, a rule, the switch and
 ///   Reset warp; then cancel and commit.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
@@ -219,7 +220,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).show(ui, |ui, cx| {
+        let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).end_after_members();
+        let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),

@@ -87,6 +87,9 @@ pub enum NoticeCardLook {
     /// inline gaps over the actions, the stack gap between them, and button actions in the field's box (the well and
     /// its edge, `ButtonFrame::Dropdown`). FilmCraft's, as production drew its safe graphics notice.
     Window,
+    /// The standard card with no shadow, for a card that stands inside a panel or a dialog. Set it for that part of
+    /// the interface with `with_env`; toasts keep their shadow.
+    Flat,
 }
 
 /// How many large icons wide the picture of a centred notice (an empty state) is.
@@ -311,6 +314,9 @@ pub struct Notice<'a> {
     #[style_key]
     #[prop]
     layout: NoticeLayout,
+    /// The card is one of a window's toasts: it keeps its shadow under `NoticeCardLook::Flat`.
+    #[style_key]
+    over_window: bool,
     /// A title above the message.
     #[prop(into)]
     title: Option<Label>,
@@ -424,6 +430,7 @@ impl<'a> Notice<'a> {
             common: Common::new(),
             tone,
             layout: NoticeLayout::Inline,
+            over_window: false,
             title: None,
             brand: None,
             icon: NoticeIcon::Tone,
@@ -542,6 +549,12 @@ impl<'a> Notice<'a> {
 
     fn row(&self) -> bool {
         self.layout != NoticeLayout::Centred
+    }
+
+    /// The notice as one of a window's toasts (the `over_window` field).
+    pub(super) fn over_the_window(mut self) -> Self {
+        self.over_window = true;
+        self
     }
 
     /// Whether a title shows above the message: a [`NoticeLayout::Line`] keeps it in its tooltip.
@@ -797,7 +810,8 @@ impl Component for Notice<'_> {
         let control = cx.control();
         let faint = cx.color(text.faint);
         let feature = key.layout == NoticeLayout::Centred && cx.env::<EmptyStateLook>() == EmptyStateLook::Feature;
-        let window = key.layout == NoticeLayout::Card && cx.env::<NoticeCardLook>() == NoticeCardLook::Window;
+        let card = (key.layout == NoticeLayout::Card).then(|| cx.env::<NoticeCardLook>());
+        let window = card == Some(NoticeCardLook::Window);
         let (title, message, detail, surface, padding, stack) = match key.layout {
             NoticeLayout::Inline | NoticeLayout::Line => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
@@ -834,6 +848,9 @@ impl Component for Notice<'_> {
                 let normal = if toast { cx.color(colors.text.on_inverse) } else { normal };
                 let mut surface =
                     SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Floating).radius(UiTokens::corner(cx.tokens.shape.radius.surface));
+                if card == Some(NoticeCardLook::Flat) && !key.over_window {
+                    surface = surface.shadowless();
+                }
                 // A card of a status tone carries the tone on its edge and title; a neutral card keeps the surface's edge.
                 let title = if key.tone == Tone::Neutral {
                     normal

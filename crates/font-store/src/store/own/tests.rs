@@ -659,6 +659,358 @@ fn a_manifest_that_cant_be_written_leaves_no_file_behind() {
 }
 
 #[test]
+fn a_replacement_goes_only_over_the_build_that_was_read() {
+    let f = Fixture::new();
+    let [old, newer, newest] = [500, 600, 700].map(|width| font("My Sans", "Regular", width));
+    let first = f.install(&[&old]);
+    f.store.set_available_to_all_choice(SOURCE, "My Sans", false).unwrap();
+    let second = f.store.replace_own_family(&first, &[&newer], &Cancel::new()).unwrap();
+    assert_eq!((names(&second) == names(&first), second.available_to_all), (false, Some(false)));
+    f.assert_holds(&second, &[]);
+    // The same call again finds its own build.
+    assert_eq!(f.store.replace_own_family(&first, &[&newer], &Cancel::new()).unwrap(), second);
+
+    // The build read first isn't the installed one anymore.
+    let changed = refusal(f.store.replace_own_family(&first, &[&newest], &Cancel::new()));
+    assert_eq!(changed, OwnFontError::Changed("My Sans".into()));
+    f.assert_holds(&second, &[]);
+
+    // Another family than the one read, and a family no app made.
+    let other = refusal(f.store.replace_own_family(&second, &[&font("Other", "Regular", 500)], &Cancel::new()));
+    assert_eq!(other, OwnFontError::Families { first: "My Sans".into(), other: "Other".into() });
+    let indexed = InstalledFamily { source: "notofonts".into(), ..second.clone() };
+    assert_eq!(refusal(f.store.replace_own_family(&indexed, &[&newest], &Cancel::new())), OwnFontError::App("notofonts".into()));
+    f.assert_holds(&second, &[]);
+
+    // Removed, and also when a family of another source has the name since.
+    let gone = || refusal(f.store.replace_own_family(&second, &[&newest], &Cancel::new()));
+    f.store.remove_family(SOURCE, "My Sans").unwrap();
+    assert_eq!(gone(), OwnFontError::Gone("My Sans".into()));
+    assert!(f.store.installed().is_empty() && !f.folder(&second).exists());
+    f.add_indexed("google/fonts", "My Sans");
+    assert_eq!(gone(), OwnFontError::Gone("My Sans".into()));
+
+    // With the whole store.
+    std::fs::remove_dir_all(&f.store.dir).unwrap();
+    assert_eq!(gone(), OwnFontError::Gone("My Sans".into()));
+    assert!(!f.store.dir.exists(), "no store is made");
+    assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::NotInstalled(_))));
+    assert!(!f.store.dir.exists(), "sharing makes no store");
+}
+
+/// Another program removes the new build once the store is unlocked, before the call ends.
+#[test]
+fn a_build_removed_right_after_it_is_in_is_gone() {
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    for (caller, shared) in [(Caller::User, false), (Caller::User, true), (Caller::Agent, false)] {
+        let f = Fixture::new();
+        let read = f.install(&[&old]);
+        if shared {
+            f.store.make_available(SOURCE, "My Sans").unwrap();
+        }
+        let [mut store, other] = [caller, Caller::User].map(|c| FontStore::new(f.store.dir.clone(), c).with_os_fonts(Fixture::os_fonts(&f.root)));
+        store.own_unlocked = Some(Box::new(move || other.remove_family(SOURCE, "My Sans").unwrap()));
+        let replaced = store.replace_own_family(&read, &[&new], &Cancel::new());
+        assert_eq!(refusal(replaced), OwnFontError::Gone("My Sans".into()), "{caller:?}, shared: {shared}");
+        assert!(f.store.installed().is_empty() && !f.folder(&read).exists());
+        assert!(f.store.available_files(SOURCE, "My Sans").is_empty());
+    }
+}
+
+/// The manifest is damaged once the store is unlocked, before the call ends.
+#[test]
+fn a_manifest_damaged_right_after_the_new_build_is_in_doesnt_make_it_gone() {
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    for shared in [false, true] {
+        let mut f = Fixture::new();
+        let read = f.install(&[&old]);
+        if shared {
+            f.store.make_available(SOURCE, "My Sans").unwrap();
+        }
+        let manifest = f.store.dir.join(super::super::MANIFEST);
+        let saved = manifest.with_extension("saved");
+        f.store.own_unlocked = Some(Box::new({
+            let (manifest, saved) = (manifest.clone(), saved.clone());
+            move || {
+                std::fs::rename(&manifest, &saved).unwrap();
+                std::fs::write(&manifest, b"{").unwrap();
+            }
+        }));
+        let replaced = f.store.replace_own_family(&read, &[&new], &Cancel::new());
+        f.store.own_unlocked = None;
+        if shared {
+            // The new build is in, and its copies wait.
+            assert!(matches!(replaced, Err(OwnInstallError::Copies(Error::Io { .. }))), "{replaced:?}");
+            assert!(matches!(f.store.make_available(SOURCE, "My Sans"), Err(Error::Io { .. })));
+        } else {
+            assert_ne!(names(&replaced.unwrap()), names(&read));
+        }
+        assert_eq!(std::fs::read(&manifest).unwrap(), b"{", "shared: {shared}");
+
+        // The same call finishes the update.
+        std::fs::rename(&saved, &manifest).unwrap();
+        let second = f.store.replace_own_family(&read, &[&new], &Cancel::new()).unwrap();
+        f.assert_holds(&second, &[]);
+        let copies: Vec<_> = f.store.available_files(SOURCE, "My Sans").iter().map(|p| std::fs::read(p).unwrap()).collect();
+        assert_eq!(copies, vec![new.clone(); usize::from(shared)]);
+    }
+}
+
+/// Another program's removal takes the family out of the manifest, can't withdraw its copy, and is
+/// about to put the family back when the replacement looks at the manifest for the last time.
+#[test]
+fn a_removal_that_goes_back_doesnt_make_the_new_build_gone() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+
+    let f = Fixture::new();
+    let read = f.install(&[&font("My Sans", "Regular", 500)]);
+    let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+    // A folder where the copy goes while it is deleted.
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(aside.join("in the way")).unwrap();
+
+    let mut store = f.agent();
+    let mut other = FontStore::new(f.store.dir.clone(), Caller::User).with_os_fonts(Fixture::os_fonts(&f.root));
+    let (begin, begun) = channel();
+    let (unlisted, is_unlisted) = channel();
+    let (contended, waiting) = channel();
+    let (is_unlisted, waiting) = (Mutex::new(is_unlisted), Mutex::new(waiting));
+    store.lock_contended = Some(contended);
+    store.own_unlocked = Some(Box::new(move || {
+        begin.send(()).unwrap();
+        is_unlisted.lock().unwrap().recv().unwrap();
+    }));
+    let saves = AtomicUsize::new(0);
+    other.before_write = Some(Box::new(move |path| {
+        // The second time puts the family back.
+        if path.ends_with(super::super::MANIFEST) && saves.fetch_add(1, Ordering::Relaxed) == 1 {
+            unlisted.send(()).unwrap();
+            // Ends with an error when the replacement returned without waiting for the lock.
+            let _ = waiting.lock().unwrap().recv();
+        }
+    }));
+    let (replaced, removed) = std::thread::scope(|scope| {
+        let removing = scope.spawn(move || {
+            begun.recv().unwrap();
+            other.remove_family(SOURCE, "My Sans")
+        });
+        let replaced = store.replace_own_family(&read, &[&font("My Sans", "Regular", 600)], &Cancel::new());
+        drop(store);
+        (replaced, removing.join().unwrap())
+    });
+    assert!(matches!(removed, Err(Error::Io { .. })), "{removed:?}");
+    f.assert_holds(&replaced.unwrap(), &[]);
+}
+
+/// Another process removes the family and holds the store's lock while the replacement, which saw
+/// the family installed, waits for it.
+#[test]
+fn a_family_another_process_removes_meanwhile_stays_removed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "CRAFT_FONT_STORE_REMOVE_IN";
+    const REMOVING: &str = "the removal holds the lock";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let store = FontStore::new(dir.into(), Caller::User);
+        let wait = |_: &Path, _: &Path| {
+            println!("\n{REMOVING}");
+            std::io::stdin().read_line(&mut String::new()).map(drop)
+        };
+        store.remove_files_with(SOURCE, "My Sans", None, &wait).unwrap();
+        return;
+    }
+
+    let mut f = Fixture::new();
+    let read = f.install(&[&font("My Sans", "Regular", 500)]);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::own::tests::a_family_another_process_removes_meanwhile_stays_removed", "--nocapture"])
+        .env(CHILD, &f.store.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    assert!(said.any(|line| line == REMOVING), "the other process began the removal");
+    assert_eq!(f.store.installed_family(SOURCE, "My Sans").as_ref(), Some(&read));
+
+    let (contended, waiting) = std::sync::mpsc::channel();
+    f.store.lock_contended = Some(contended);
+    let mut go = child.stdin.take().unwrap();
+    let replaced = std::thread::scope(|scope| {
+        let replacing = scope.spawn(|| f.store.replace_own_family(&read, &[&font("My Sans", "Regular", 600)], &Cancel::new()));
+        waiting.recv().unwrap();
+        go.write_all(b"\n").unwrap();
+        replacing.join().unwrap()
+    });
+    // Reads to the end, so that the process can always write.
+    let rest: Vec<String> = said.collect();
+    assert!(child.wait().unwrap().success(), "{rest:?}");
+    assert_eq!(refusal(replaced), OwnFontError::Gone("My Sans".into()));
+    assert!(f.store.installed().is_empty());
+    assert!(!f.folder(&read).exists());
+}
+
+#[test]
+fn a_replacement_can_be_canceled_until_it_writes() {
+    let mut f = Fixture::new();
+    let read = f.install(&[&font("My Sans", "Regular", 500)]);
+    let newer = font("My Sans", "Regular", 600);
+    let (contended, waiting) = std::sync::mpsc::channel();
+    f.store.lock_contended = Some(contended);
+
+    // While another program has the store locked.
+    let lock = f.store.lock().unwrap();
+    let cancel = Cancel::new();
+    let canceled = std::thread::scope(|scope| {
+        let replacing = scope.spawn(|| f.store.replace_own_family(&read, &[&newer], &cancel));
+        waiting.recv().unwrap();
+        cancel.cancel();
+        replacing.join().unwrap()
+    });
+    drop(lock);
+    assert!(matches!(canceled, Err(OwnInstallError::Store(Error::Cancelled))), "{canceled:?}");
+    f.assert_holds(&read, &[]);
+
+    // When the time to cancel ends, the folder still has only the build that was read. A refused
+    // replacement doesn't end it.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cancel = Cancel::with_commit_notification({
+        let (seen, folder) = (seen.clone(), f.folder(&read));
+        move || seen.lock().unwrap().push(entries(&folder))
+    });
+    let stale = InstalledFamily { files: Vec::new(), ..read.clone() };
+    assert_eq!(refusal(f.store.replace_own_family(&stale, &[&newer], &cancel)), OwnFontError::Changed("My Sans".into()));
+    assert!(cancel.can_cancel());
+    let new = f.store.replace_own_family(&read, &[&newer], &cancel).unwrap();
+    assert!(!cancel.can_cancel());
+    assert_eq!(*seen.lock().unwrap(), [names(&read)]);
+    f.assert_holds(&new, &[]);
+}
+
+#[test]
+fn an_install_canceled_while_the_store_is_locked_ends_with_the_store_still_locked() {
+    let mut f = Fixture::new();
+    let first = f.install(&[&font("My Sans", "Regular", 500)]);
+    let (contended, waiting) = std::sync::mpsc::channel();
+    f.store.lock_contended = Some(contended);
+    let lock = f.store.lock().unwrap();
+    let cancel = Cancel::new();
+    let canceled = std::thread::scope(|scope| {
+        let installing = scope.spawn(|| f.store.install_own_family_with_cancel(APP, &[&font("My Sans", "Regular", 600)], &cancel));
+        waiting.recv().unwrap();
+        cancel.cancel();
+        installing.join().unwrap()
+    });
+    drop(lock);
+    assert!(matches!(canceled, Err(OwnInstallError::Store(Error::Cancelled))), "{canceled:?}");
+    f.assert_holds(&first, &[]);
+}
+
+/// A call checks for the cancel nine times for three files: before each is read, compared with the
+/// installed one and put in the temporary folder.
+#[test]
+fn a_cancel_stops_an_install_before_the_next_file_and_leaves_nothing_of_it() {
+    const STYLES: [&str; 3] = ["Bold", "Italic", "Regular"];
+    const CHECKS: usize = 9;
+    let build = |width| STYLES.map(|style| font("My Sans", style, width));
+    let (old, new) = (build(500), build(600));
+    let (old, new) = (old.each_ref().map(|b| &b[..]), new.each_ref().map(|b| &b[..]));
+    for update in [false, true] {
+        let mut f = Fixture::new();
+        let installed = update.then(|| f.install(&old));
+        // Cancels at the check `at`, and gives how many there were.
+        let mut install = |at: usize, replace: bool| {
+            let (checks, cancel) = (Arc::new(AtomicUsize::new(0)), Cancel::new());
+            f.store.own_file = Some(Box::new({
+                let (checks, cancel) = (checks.clone(), cancel.clone());
+                move || {
+                    if checks.fetch_add(1, Ordering::Relaxed) == at {
+                        cancel.cancel();
+                    }
+                }
+            }));
+            let result = match &installed {
+                Some(installed) if replace => f.store.replace_own_family(installed, &new, &cancel),
+                _ => f.store.install_own_family_with_cancel(APP, &new, &cancel),
+            };
+            f.store.own_file = None;
+            match &installed {
+                _ if result.is_ok() => {}
+                Some(installed) => f.assert_holds(installed, &[]),
+                None => {
+                    assert!(f.store.installed().is_empty());
+                    assert!(!entries(&f.store.dir).iter().any(|name| name.starts_with("own-")), "no folder is made");
+                    assert!(entries(&f.store.dir.join(super::super::STAGING)).is_empty());
+                }
+            }
+            (result, checks.load(Ordering::Relaxed))
+        };
+        for at in 0..CHECKS {
+            for replace in [false, true] {
+                let (canceled, checks) = install(at, replace);
+                assert!(matches!(canceled, Err(OwnInstallError::Store(Error::Cancelled))), "check {at}: {canceled:?}");
+                assert_eq!(checks, at + 1, "nothing is done with a file after the cancel");
+            }
+        }
+        let (whole, checks) = install(CHECKS, false);
+        assert_eq!(checks, CHECKS);
+        f.assert_holds(&whole.unwrap(), &[]);
+    }
+}
+
+#[test]
+fn an_install_cant_be_canceled_once_it_writes() {
+    let f = Fixture::new();
+    let first = f.install(&[&font("My Sans", "Regular", 500)]);
+    let newer = font("My Sans", "Regular", 600);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cancel = Cancel::with_commit_notification({
+        let (seen, folder) = (seen.clone(), f.folder(&first));
+        move || seen.lock().unwrap().push(entries(&folder))
+    });
+    let new = f.store.install_own_family_with_cancel(APP, &[&newer], &cancel).unwrap();
+    assert!(!cancel.can_cancel());
+    assert_eq!(*seen.lock().unwrap(), [names(&first)], "no new file is in the folder yet");
+    f.assert_holds(&new, &[]);
+
+    // A family that is already there has nothing to stop.
+    let cancel = Cancel::with_commit_notification(|| {});
+    assert_eq!(f.store.install_own_family_with_cancel(APP, &[&newer], &cancel).unwrap(), new);
+    assert!(!cancel.can_cancel());
+}
+
+#[test]
+fn a_replacement_that_cant_be_written_keeps_the_build_that_was_read() {
+    let mut f = Fixture::new();
+    let read = f.install(&[&font("My Sans", "Regular", 500)]);
+    let newer = font("My Sans", "Regular", 600);
+    // A folder takes the manifest's place right before it is saved.
+    let manifest = f.store.dir.join(super::super::MANIFEST);
+    let saved = manifest.with_extension("saved");
+    f.store.before_write = Some(Box::new(|path| {
+        std::fs::rename(path, path.with_extension("saved")).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }));
+    let failed = f.store.replace_own_family(&read, &[&newer], &Cancel::new());
+    assert!(matches!(failed, Err(OwnInstallError::Store(Error::Io { .. }))), "{failed:?}");
+    f.store.before_write = None;
+    std::fs::remove_dir(&manifest).unwrap();
+    // A manifest that can't be read doesn't make the family gone, and stays.
+    std::fs::write(&manifest, b"{").unwrap();
+    let unread = f.store.replace_own_family(&read, &[&newer], &Cancel::new());
+    assert!(matches!(unread, Err(OwnInstallError::Store(Error::Io { .. }))), "{unread:?}");
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"{");
+    std::fs::rename(&saved, &manifest).unwrap();
+    f.assert_holds(&read, &[]);
+
+    // The build that was read is still there to replace.
+    let new = f.store.replace_own_family(&read, &[&newer], &Cancel::new()).unwrap();
+    f.assert_holds(&new, &[]);
+}
+
+#[test]
 fn copies_for_every_program_follow_the_users_update_and_wait_for_an_agents() {
     let f = Fixture::new();
     f.install(&[&font("My Sans", "Regular", 500)]);
@@ -762,7 +1114,7 @@ fn a_blocked_copy_leaves_the_new_build_pending() {
     f.install(&[&old]);
     let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
     let newer = font("My Sans", "Regular", 600);
-    let (_, files) = read_family(&[&newer]).unwrap();
+    let (_, files) = read_family(&[&newer], &|| Ok(())).unwrap();
     let blocked = copies[0].with_file_name(&files[0].entry.name);
     std::fs::write(&blocked, b"occupied").unwrap();
 
