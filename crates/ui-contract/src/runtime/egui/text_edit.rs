@@ -328,7 +328,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new() };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -588,6 +588,9 @@ struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
     max_utf16_units: Option<usize>,
+    /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
+    /// then an insertion.
+    removed: String,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -604,7 +607,10 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
-        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units).to_owned();
+        let removed = std::mem::take(&mut self.removed);
+        let accepted = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
+        // Text of which nothing fits leaves the selection it was entered over as it was.
+        let text = if accepted.is_empty() && !text.is_empty() { removed } else { accepted.to_owned() };
         let inserted = egui::TextBuffer::insert_text(self.text, &text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
@@ -615,10 +621,18 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
         let len = self.text.chars().count();
         let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        self.removed = self.text.chars().skip(start).take(end.saturating_sub(start)).collect();
         egui::TextBuffer::delete_char_range(self.text, range);
         if end > start {
             self.edits.push((start, end - start, 0));
         }
+    }
+
+    /// Undo and redo put back a text the field had, which can be longer than the limit.
+    fn replace_with(&mut self, text: &str) {
+        self.edits.push((0, self.text.chars().count(), 0));
+        self.edits.push((0, 0, text.chars().count()));
+        text.clone_into(self.text);
     }
 }
 

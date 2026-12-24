@@ -682,7 +682,9 @@ pub(crate) fn apply_ime(
                     Some(marked) if marked == accepted => {}
                     // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
                     // reported selections, including selections inside that retained prefix.
-                    Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                    Some(marked) if marked == &*typed && marked.starts_with(accepted) => {
+                        changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0));
+                    }
                     _ => changes.push(Splice::replacement(lo, removed, inserted)),
                 }
                 replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
