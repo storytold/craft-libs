@@ -13,13 +13,13 @@ use crate::buttons::icon_button::{MarkerStyle, paint_marker_on};
 use crate::buttons::toggle_button::ToggleButtonStyleKey;
 use crate::buttons::{ActiveLook, Arrangement, ToggleButton};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Meta as _, Name, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, grown};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States, Variant};
 use egui::{Rect, Vec2, pos2, vec2};
@@ -43,11 +43,30 @@ pub struct SegmentedStyle {
     pub gap: f32,
     /// Between neighbouring segments of a strip whose segments are all icon-only, as between the icon buttons of a row.
     pub icon_gap: f32,
-    height: f32,
-    /// The side of the folded strip's icon, as a segment's icon is.
+    /// The side of the folded strip's icon, whose corner the dot sits in.
+    #[style(closed = "the folded icon is a segment's; an `Adjust` of `SegmentStyle::icon` changes both")]
     glyph: f32,
     /// The dot on the folded strip's icon button while a value is picked.
     pub marker: MarkerStyle,
+    /// The heights of a segment with an icon alone and of one with its word, by `SegmentedLook`, where an adjustment made them
+    /// higher than the tokens do, else 0.
+    #[style(closed = "they are the segments'; an `Adjust` of `SegmentStyle` changes both")]
+    grown: [SegmentHeights; 2],
+}
+
+/// The grown heights of the segments of a [`SegmentedLook`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SegmentHeights {
+    icon: f32,
+    word: f32,
+}
+
+impl SegmentedStyle {
+    /// The height of one line of segments in `look`, of which one shows an `icon` alone and one a `word`.
+    fn line(&self, look: SegmentedLook, icon: bool, word: bool) -> f32 {
+        let grown = self.grown[usize::from(look == SegmentedLook::Buttons)];
+        self.metrics.min_size.y.max(if icon { grown.icon } else { 0.0 }).max(if word { grown.word } else { 0.0 })
+    }
 }
 
 /// A row of segments over one value. A `Mixed` binding picks none.
@@ -189,6 +208,12 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         if icons_only { style.icon_gap } else { style.gap }
     }
 
+    /// The height of one line of the strip's segments.
+    fn line(&self, style: &SegmentedStyle) -> f32 {
+        let icon = |(_, entry): (usize, &Entry<T>)| entry.icon_spec().is_some();
+        style.line(self.look, self.segments().any(icon), !self.segments().all(icon))
+    }
+
     /// Whether a `Fold` strip folds in `room`: its one line, `gap` between the segments `wants` wide, is wider. Measure
     /// and parts both decide by it, so the size measured and the parts laid out agree.
     fn folds(&self, wants: &[f32], room: f32, gap: f32) -> bool {
@@ -285,7 +310,7 @@ impl Placement {
         let top = rect.min.y + line as f32 * (height + gap);
         let line = Rect::from_min_size(pos2(rect.min.x, top), vec2(rect.width(), height));
         let cell = Flow::new(line, rtl).span(start, self.widths[at]);
-        let clamp = |x: f32| x.clamp(line.min.x, line.max.x);
+        let clamp = |x: f32| crate::style::within(x, line.min.x, line.max.x);
         Rect::from_x_y_ranges(clamp(cell.min.x)..=clamp(cell.max.x), cell.y_range())
     }
 }
@@ -302,9 +327,13 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             focus: cx.focus_look(),
             gap: cx.tokens.space.gap.item,
             icon_gap: cx.tokens.space.gap.tight,
-            height: control.height,
-            glyph: cx.segment_control().icon,
+            glyph: {
+                let segment = Segment::new(Label::Empty, Some(IconSpec::svg(IconId::new("more"))), SegmentedLook::Plain);
+                cx.adjusted_style(Segment::style(cx, segment.style_key())).icon.side
+            },
             marker: MarkerStyle::of(cx),
+            grown: [SegmentedLook::Plain, SegmentedLook::Buttons]
+                .map(|look| SegmentHeights { icon: Segment::grown_height(cx, look, true), word: Segment::grown_height(cx, look, false) }),
         }
     }
 
@@ -315,31 +344,33 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if Self::fills(cx.resolved.sizing()) {
             let count = self.segments().count().max(1) as f32;
-            let least = count * cx.style.height + (count - 1.0) * self.segment_gap(cx.style);
+            let line = self.line(cx.style);
+            let least = count * line + (count - 1.0) * self.segment_gap(cx.style);
             let room = cx.room.filter(|room| room.is_finite() && cx.proposal != Proposal::Min);
-            return Vec2::new(room.map_or(least, |room| room.max(least)), cx.style.height);
+            return Vec2::new(room.map_or(least, |room| room.max(least)), line);
         }
         // As a wrapping text: at a proposed width the lines that width holds, otherwise the column's room.
         let room = match cx.proposal {
-            Proposal::Width(width) => width,
+            Proposal::Width(width) => (width - cx.style.metrics.padding.start - cx.style.metrics.padding.end).max(0.0),
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
         let least_fold = cx.proposal == Proposal::Min && matches!(self.layout, SegmentedLayout::Fold { .. });
         if least_fold || self.folds(&self.widths(cx), room, self.segment_gap(cx.style)) {
-            return Vec2::splat(cx.style.height);
+            return Vec2::splat(cx.style.line(self.look, true, false));
         }
-        self.arrange(cx, room).size(cx.style.height, cx.style.gap)
+        self.arrange(cx, room).size(self.line(cx.style), cx.style.gap)
     }
 
     fn sense(&self) -> Sense {
         Sense::HOVER
     }
 
-    /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
+    /// A part per segment, flowed into the lines of the content rect. One with room for one line only keeps the segments on
     /// that line. A segment's tooltip is the reason it is disabled, else its description, else, for a segment with an
-    /// icon or one cut to its line, its label as the fallback. A `Fold` strip whose line `rect` does not hold is one
+    /// icon or one cut to its line, its label as the fallback. A `Fold` strip whose line it does not hold is one
     /// button that toggles the menu of the entries.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let (gap, between, rtl) = (cx.style.gap, self.segment_gap(cx.style), cx.flow.is_rtl());
         let wants = self.widths(cx);
         if self.folds(&wants, rect.width(), between) {
@@ -350,7 +381,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             cx.roving(Roving::new(NavShape::Flat));
             return;
         }
-        let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
+        let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * self.line(cx.style) + gap - 0.5;
         let placement = if Self::fills(cx.resolved.sizing()) {
             share(&wants, rect.width(), between)
         } else if one_line {
@@ -523,16 +554,29 @@ impl Segment {
         Segment { common: Common::new(), icon_only: icon.is_some(), icon, look, shared: false, hue: None, marked: false }.label(label)
     }
 
+    /// The height of a segment in `look` in the scope of `cx`, with an icon alone (`icon_only`) or its word, where an app's
+    /// adjustment makes it higher than the tokens do, else 0 ([`grown`]).
+    fn grown_height(cx: &StyleCx<'_>, look: SegmentedLook, icon_only: bool) -> f32 {
+        let height = |style: &SegmentStyle| {
+            let content = if icon_only { style.icon.side } else { cx.tokens.typography.get(style.text.role).line_height };
+            let metrics = &style.metrics;
+            (content + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
+        };
+        let of = |look| Segment::style(cx, Segment { icon_only, ..Segment::new(Label::Empty, None, look) }.style_key());
+        // A row of buttons takes its word's type from the toggle button, as the app adjusts that: the plain row's is the tokens'.
+        grown(height(&cx.adjusted_style(of(look))), height(&of(SegmentedLook::Plain)))
+    }
+
     /// The room a marked segment keeps after its face for the dot: the gap and the dot's side; none unmarked.
     fn mark_room(&self, style: &SegmentStyle) -> f32 {
         if self.marked { style.mark_gap + style.mark } else { 0.0 }
     }
 
-    fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, style: &SegmentStyle) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: crate::buttons::Arrangement::Inline,
             label: if self.icon.is_some() { "" } else { label },
-            role: None,
+            role: Some(style.text.role),
             lead: self.icon.as_ref(),
             picture: None,
             trail: None,
@@ -608,8 +652,10 @@ impl Component for Segment {
         if key.look == SegmentedLook::Buttons {
             // A labelled toggle button's surface and ink: the button face at rest, the toggle's on look while picked.
             // The segment keeps its own metrics, so the row lays out as the plain one does.
-            let toggle_key = ToggleButtonStyleKey { icon_only: false, arrangement: Arrangement::default(), meaning: None, active_look: None };
-            let toggle = <ToggleButton<'_> as Component>::style(&cx.with_variant(Variant::SECONDARY), toggle_key);
+            let toggle_key =
+                ToggleButtonStyleKey { role: None, icon_only: false, arrangement: Arrangement::default(), meaning: None, active_look: None };
+            let secondary = cx.with_variant(Variant::SECONDARY);
+            let toggle = secondary.adjusted_style(<ToggleButton<'_> as Component>::style(&secondary, toggle_key));
             if let Some(surface) = toggle.surface() {
                 style.surface = surface.clone();
             }
@@ -625,14 +671,14 @@ impl Component for Segment {
 
     /// The face's measure, and for a marked segment the dot and its gap after it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side) + vec2(self.mark_room(cx.style), 0.0)
+        face::measure(cx, &self.spec(cx.resolved.label, cx.style), cx.style.icon.side) + vec2(self.mark_room(cx.style), 0.0)
     }
 
     /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
     /// ink and the disabled ink stay the style's.
     /// A marked segment's face keeps the end of its content for the modified dot, which takes the word's ink.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = self.spec(cx.resolved.label);
+        let spec = self.spec(cx.resolved.label, cx.style);
         let (dot, content) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_end(self.mark_room(cx.style));
         let content = if self.marked { content.rect() } else { cx.content_rect };
         let paint_dot = |ui: &mut PaintUi<'_>, color: &Stateful<crate::style::StyleColor>| {

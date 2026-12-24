@@ -13,7 +13,7 @@ use crate::menu::Menu;
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, TypeRole, grown};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{Axis, CursorIcon, Flow, IconId, Metrics, NavShape, PartKey, PartRef, Roving, Sense, Value};
 use egui::{Rect, Response, Vec2};
@@ -277,6 +277,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let height = faces.iter().map(|face| face.y).fold(cx.face(Text::new("x")).y, f32::max);
         let joint = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x) + 2.0 * cx.style.gap;
         let joints = (self.crumbs.len().saturating_sub(1) + usize::from(self.trails())) as f32 * joint;
+        let height = if cx.style.slash { height } else { height.max(grown(cx.style.separator.side, cx.tokens.size.icon.sm)) };
         let whole = crumbs + joints;
         Vec2::new(cx.room.map_or(whole, |room| whole.min(room)), height)
     }
@@ -289,7 +290,8 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let gap = cx.style.gap;
         let chevron_side = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x);
         let joint = chevron_side + 2.0 * gap;

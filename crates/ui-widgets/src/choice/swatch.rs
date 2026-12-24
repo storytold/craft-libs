@@ -158,6 +158,9 @@ pub struct SwatchStyle {
     pub caption_clear: f32,
     /// The side of a dot's round well (`size.icon.sm`), centred in its cell. The cell grows with a larger one.
     pub dot: f32,
+    /// The side of a dot's round well by the tokens, and the room its cell keeps around it for the selection ring.
+    #[style(closed = "they are what `dot` and `side` start from, which tells a dot an adjustment enlarged")]
+    own_dot: (f32, f32),
 }
 
 impl SwatchStyle {
@@ -765,7 +768,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
             caption_clear: cx.tokens.stroke.thin,
-            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
+            dot: cx.tokens.size.icon.sm,
+            own_dot: (cx.tokens.size.icon.sm, (cx.tokens.size.control.sm - cx.tokens.size.icon.sm).max(0.0)),
         }
     }
 
@@ -774,10 +778,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        if self.dot {
+            let ((own, room), dot) = (cx.style.own_dot, cx.style.dot);
+            return Vec2::splat(if dot > own { side.max(dot + room) } else { side });
+        }
+        // Only a lone square well widens; a round or hexagon well and a table's cell keep their shape. A
         // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
         // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
-        if self.shape != SwatchShape::Square || self.cell || self.dot {
+        if self.shape != SwatchShape::Square || self.cell {
             return Vec2::splat(side);
         }
         // Text grows with the text size and a control height does not, so a long caption widens its well.
@@ -912,6 +920,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: if self.dot { SwatchShape::Round } else { self.shape },
+            dot: self.dot,
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -953,6 +962,8 @@ struct Face<'a> {
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
+    /// The well is a radio dot's, small in the middle of its cell.
+    dot: bool,
     mixed_mark: MixedMark,
     rtl: bool,
 }
@@ -961,7 +972,7 @@ impl Face<'_> {
     fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
         // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
-        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
+        let well = if self.dot { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = match self.fill {
             SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
@@ -1005,7 +1016,7 @@ impl Face<'_> {
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
             self.paint_marks(draw, well);
-            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            let ring = if self.dot { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
@@ -1323,6 +1334,7 @@ impl SwatchFace {
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
+            dot: false,
             mixed_mark: MixedMark::Dash,
             rtl: false,
         };
