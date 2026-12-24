@@ -162,6 +162,9 @@ impl Component for Switch<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let on = cx.value().copied().unwrap_or(false);
+        if cx.enabled_changed() {
+            cx.jump("on", if cx.mixed { MIXED_AT } else { f32::from(u8::from(on)) });
+        }
         let at = if cx.mixed { MIXED_AT } else { cx.anim_bool("on", on, spec::CHECK) };
         if self.look.is_lamp() {
             // The face sits in the middle of the square the switch measures, which stays its hit area. A field lamp

@@ -3,10 +3,10 @@
 use craft_ui::contract::ShowCollection as _;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
-use egui::Ui;
+use egui::{Id, Ui};
 
-use super::rows::{Action, Lines, StyleLine, StyleList, StyleRow};
-use super::{DetailsSheet, DetailsWords};
+use super::rows::{Action, Lines, StyleKey, StyleLine, StyleList, StyleRow};
+use super::{CancelFocus, DetailsSheet, DetailsWords};
 use crate::panel::app::Detail;
 use crate::panel::faces::Owner;
 use crate::panel::fixtures::{SharedPanel, VARIABLE, story_catalog, story_panel};
@@ -47,7 +47,12 @@ fn lines(count: usize) -> Vec<StyleLine> {
     (0..count)
         .map(|n| {
             let action = if n % 2 == 0 { Action::Install(format!("ofl/hack/Style{n}.ttf")) } else { Action::None };
-            StyleLine::new(format!("Style {n}"), face.clone().map(|face| HeldFace::local(Owner::Installed, face, &catalog)), action)
+            StyleLine::new(
+                StyleKey::Story(n),
+                format!("Style {n}"),
+                face.clone().map(|face| HeldFace::local(Owner::Installed, face, &catalog)),
+                action,
+            )
         })
         .collect()
 }
@@ -58,9 +63,10 @@ fn list(ui: &mut Ui, count: usize) -> StoryOutput {
 
 fn list_of(ui: &mut Ui, lines: &[StyleLine], sample: &str) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
-    let source = Lines(lines);
+    let source = Lines::new(lines);
+    let cancels = CancelFocus::new(Id::NULL);
     StyleList::new("Styles", words.no_styles.clone())
-        .show_items(ui, &source, &mut |key, _| StyleRow::new(&lines[*key], "Hack", sample, POINTS, &words))
+        .show_items(ui, &source, &mut |key, _| StyleRow::new(source.row(key), "Hack", sample, POINTS, &words, &cancels))
         .into()
 }
 
@@ -83,14 +89,29 @@ fn style_list_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(StyleList, covers = [], drive = Drive::Never)]
 fn style_list_variable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let face = HeldFace::Subset(SubsetFont { key: "story/orbitron".to_owned(), bytes: VARIABLE.into() });
-    let styles = [("Regular", 400.0), ("Bold", 700.0), ("Black", 900.0)];
-    let lines = styles.map(|(name, weight)| StyleLine::new(name, Some(face.clone()), Action::None).at(vec![(*b"wght", weight)]));
+    let styles = [(0, "Regular", 400.0), (1, "Bold", 700.0), (2, "Black", 900.0)];
+    let lines =
+        styles.map(|(n, name, weight)| StyleLine::new(StyleKey::Story(n), name, Some(face.clone()), Action::None).at(vec![(*b"wght", weight)]));
     list_of(ui, &lines, "Orbitron")
 }
 
 #[story(StyleRow<'static>, covers = [Default], drive = Drive::Never)]
 fn style_row_installing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let line = StyleLine::new("Bold", None, Action::Running(Some(0.4)));
+    row(ui, &StyleLine::new(StyleKey::Story(0), "Bold", None, Action::Downloading(0, Some(0.4))))
+}
+
+/// An installed style in a host that applies fonts.
+#[story(StyleRow<'static>, covers = [], drive = Drive::Never)]
+fn style_row_apply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let catalog = story_catalog();
+    let face = catalog.styles("Hack").into_iter().next();
+    let action = face.clone().map_or(Action::None, |face| Action::Remove(Box::new(face)));
+    let held = face.clone().map(|face| HeldFace::local(Owner::Installed, face, &catalog));
+    row(ui, &StyleLine::new(StyleKey::Story(0), "Regular", held, action).applying(face))
+}
+
+fn row(ui: &mut Ui, line: &StyleLine) -> StoryOutput {
     let words = Env::of(ui).words::<DetailsWords>();
-    show_as_only_item(ui, StyleRow::new(&line, "Hack", PANGRAM, POINTS, &words)).into()
+    let cancels = CancelFocus::new(Id::NULL);
+    show_as_only_item(ui, StyleRow::new(line, "Hack", PANGRAM, POINTS, &words, &cancels)).into()
 }
