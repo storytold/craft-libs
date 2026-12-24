@@ -14,7 +14,7 @@ use crate::*;
 
 /// A test font: only the tables the catalog reads, and an empty `glyf` so it counts as drawable.
 #[derive(Clone)]
-struct Spec {
+pub(crate) struct Spec {
     family: &'static str,
     style: &'static str,
     /// Legacy family and style (name IDs 1 and 2); the names above are then typographic.
@@ -32,11 +32,11 @@ struct Spec {
     outlines: bool,
 }
 
-fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
+pub(crate) fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
     Spec { family, style, legacy: None, ja: None, legacy_ja: None, weight, width: 5, italic: false, fs_type: 0, instances: vec![], outlines: true }
 }
 
-fn font(s: &Spec) -> Vec<u8> {
+pub(crate) fn font(s: &Spec) -> Vec<u8> {
     let mut records = Vec::new();
     let mut add = |lang: u16, id: u16, text: String| records.push(NameRecord::new(3, 1, lang, NameId::new(id), text.into()));
     let ps = format!("{}-{}", s.family.replace(' ', ""), s.style.replace(' ', ""));
@@ -101,7 +101,7 @@ fn font(s: &Spec) -> Vec<u8> {
 }
 
 /// A font collection of `fonts`: their table directories, with offsets moved to the new file.
-fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
     let header = 12 + 4 * fonts.len();
     let mut out = Vec::new();
     out.extend_from_slice(b"ttcf");
@@ -127,7 +127,7 @@ fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn temp(name: &str) -> PathBuf {
+pub(crate) fn temp(name: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("craft-font-catalog-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
@@ -135,13 +135,13 @@ fn temp(name: &str) -> PathBuf {
     d
 }
 
-fn write(path: &Path, data: impl AsRef<[u8]>) {
+pub(crate) fn write(path: &Path, data: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, data).unwrap();
 }
 
 /// A Linux system under `root` with no fontconfig configuration and no other XDG folders.
-fn linux_env(root: &Path) -> FontEnv {
+pub(crate) fn linux_env(root: &Path) -> FontEnv {
     FontEnv {
         os: Os::Unix,
         root: root.to_path_buf(),
@@ -348,7 +348,7 @@ fn configuration_search_skips_unreadable_files() {
 /// A Linux system with fonts in a system folder, the Flatpak host folder, the user's folder and
 /// the font store, plus a collection, a lister's file without an extension, and files that aren't
 /// fonts.
-fn system(root: &Path) -> Arc<Catalog> {
+pub(crate) fn system(root: &Path) -> Arc<Catalog> {
     let sys = root.join("usr/share/fonts/test");
     write(&sys.join("TestSans-Regular.ttf"), font(&spec("Test Sans", "Regular", 400)));
     write(&sys.join("TestSans-Bold.ttf"), font(&spec("Test Sans", "Bold", 700)));
@@ -371,8 +371,13 @@ fn system(root: &Path) -> Arc<Catalog> {
         font(&Spec { instances: vec![("Regular", 400.0), ("Thin", 100.0), ("Black", 900.0)], ..spec("Test Variable", "Regular", 400) }),
     );
     write(&root.join("home/.local/share/craft-fonts/Store/StoreFace.ttf"), font(&spec("Store Face", "Regular", 400)));
+    write(&root.join("service/.hidden/f1"), font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
+    system_catalog(root)
+}
+
+/// Another catalog of the fonts [`system`] wrote.
+pub(crate) fn system_catalog(root: &Path) -> Arc<Catalog> {
     let service = root.join("service/.hidden/f1");
-    write(&service, font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
     Arc::new(Catalog::new(linux_env(root)).with_font_service(false).with_lister(Arc::new(move || vec![service.clone()])))
 }
 
@@ -630,7 +635,7 @@ fn a_font_that_could_not_be_opened_is_read_once_it_can_be() {
 
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
-fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
+pub(crate) fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
     use std::io::Write as _;
     let before = std::fs::metadata(path).unwrap().modified().unwrap();
     let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path).unwrap();
@@ -1204,7 +1209,7 @@ fn a_file_added_twice_keeps_each_place_among_the_added_faces() {
 }
 
 /// Removes a test's folder when dropped, also when the test fails.
-struct RemoveOnDrop(PathBuf);
+pub(crate) struct RemoveOnDrop(pub(crate) PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {

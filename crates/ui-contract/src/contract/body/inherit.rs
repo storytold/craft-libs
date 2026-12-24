@@ -57,7 +57,7 @@ impl BodyHooks<'_> {
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
         if layer {
             scoped.start_layer();
-            let floor = self.layer_floor(props, &scoped.tokens);
+            let floor = self.layer_floor((&core.ctx, id), props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
         }
         // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.

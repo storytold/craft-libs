@@ -20,7 +20,7 @@ pub(crate) mod document;
 pub(crate) mod strip;
 
 pub use document::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOutput, TabCloses};
-pub use strip::{StripEnd, StripLayout, TabEntryKeys, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
+pub use strip::{StripEnd, StripLayout, TabEntryKeys, TabMark, TabMarks, TabRoles, TabStrip, TabStripOutput, TabStripStyle, TornOff};
 pub use words::StripWords;
 
 mod content_entry;
