@@ -18,11 +18,15 @@ const NOTES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
 
 /// A deck with one notes slide, its notes replaced by [`NOTES_XML`].
 fn deck() -> Vec<u8> {
+    deck_with_notes(NOTES_XML)
+}
+
+fn deck_with_notes(xml: &str) -> Vec<u8> {
     let mut p = common::deck();
     Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("placeholder");
     let bytes = export(&p);
     assert!(part(&bytes, NOTES).contains("placeholder"), "the export has no {NOTES}");
-    rewrite(&bytes, |name, data| Some(if name == NOTES { NOTES_XML.as_bytes().to_vec() } else { data.to_vec() }), &[])
+    rewrite(&bytes, |name, data| Some(if name == NOTES { xml.as_bytes().to_vec() } else { data.to_vec() }), &[])
 }
 
 fn assert_formatted(notes: &TextBody) {
@@ -44,6 +48,27 @@ fn assert_formatted(notes: &TextBody) {
     assert_eq!((goal.runs[1].text.as_str(), goal.runs[1].props.bold), ("vysvetliť cyklus", None), "then plain");
     assert_eq!(reflect.runs[0].props.italic, Some(true));
     assert_eq!((unbulleted.level, unbulleted.props.bullet.clone(), unbulleted.props.margin_left), (1, Some(Bullet::None), Some(22.5)));
+}
+
+#[test]
+fn an_earlier_untyped_placeholder_does_not_replace_the_notes_body() {
+    // Give the untyped placeholder its own text: skipping empty shapes would not be enough.
+    let mut xml = NOTES_XML.to_owned();
+    let other = concat!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name=""/><p:cNvSpPr/><p:nvPr><p:ph/></p:nvPr></p:nvSpPr><p:spPr/>"#,
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Other</a:t></a:r></a:p></p:txBody></p:sp>"
+    );
+    xml.insert_str(xml.find("<p:sp>").unwrap(), other);
+    let p = import(&deck_with_notes(&xml));
+    assert_formatted(&p.slides[0].notes);
+    assert_formatted(&import(&export(&p)).slides[0].notes);
+}
+
+#[test]
+fn an_untyped_placeholder_still_supplies_notes_without_a_body_placeholder() {
+    let xml = NOTES_XML.replace(r#" type="body""#, "");
+    let p = import(&deck_with_notes(&xml));
+    assert_formatted(&p.slides[0].notes);
 }
 
 #[test]

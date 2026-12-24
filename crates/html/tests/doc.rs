@@ -3,6 +3,7 @@
 
 use craft_flow::{FBlock, Inline};
 use craft_html::doc::{import, inlines_html, parse};
+use std::time::{Duration, Instant};
 
 fn equations(html: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
@@ -62,6 +63,59 @@ fn entities_in_text() {
     // An entity name longer than the scan window is left alone.
     let long = format!("<p>&{};</p>", "a".repeat(40));
     assert!(import(&long).plain_text(Default::default()).contains(&"a".repeat(40)));
+}
+
+#[test]
+fn relative_font_sizes_use_the_inherited_size() {
+    let doc = import(
+        "<style>.relative { font-size: 2em }</style>\
+         <p style='font-size: 32px'>parent <span class='relative'>em <b style='font-size: 150%'>nested</b></span> \
+         <span style='font-size: 2em; font-size: 150%'>cascade</span> \
+         <small style='font-size: 2em'>small</small> <span style='font-size: 2rem'>rem</span> \
+         <span style='font-size: 10pt'>absolute</span></p>\
+         <p><span style='font-size: 150%'>default</span></p>",
+    );
+    let sizes = |text: &str| {
+        doc.body
+            .iter()
+            .filter_map(|block| match &**block {
+                craft_wordmodel::Block::Para(paragraph) => Some(paragraph),
+                _ => None,
+            })
+            .find_map(|paragraph| {
+                paragraph
+                    .run_ranges()
+                    .find(|(range, _)| paragraph.text[range.clone()].split_whitespace().any(|word| word == text))
+                    .and_then(|(_, props)| props.size)
+            })
+    };
+    let parent = sizes("parent").expect("parent font size");
+    assert_eq!(sizes("em"), Some(parent * 2.0));
+    assert_eq!(sizes("nested"), Some(parent * 3.0));
+    assert_eq!(sizes("cascade"), Some(parent * 1.5));
+    assert_eq!(sizes("small"), Some(parent * 2.0));
+    assert_eq!(sizes("rem"), Some(24.0));
+    assert_eq!(sizes("absolute"), Some(10.0));
+    assert_eq!(sizes("default"), Some(18.0));
+}
+
+/// A run of `&#` is read in linear time: four times as much takes well under the sixteen times
+/// as long a quadratic read would (a ratio, so a busy machine does not fail it).
+#[test]
+fn a_run_of_references_takes_linear_time() {
+    let fastest = |n: usize| {
+        let text = "&#".repeat(n);
+        (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                let _ = import(&text).plain_text(Default::default());
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let (small, large) = (fastest(125_000), fastest(500_000));
+    assert!(large < small * 8 + Duration::from_millis(50), "{small:?} for 125,000, {large:?} for 500,000");
 }
 
 proptest::proptest! {

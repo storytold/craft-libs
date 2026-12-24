@@ -35,6 +35,8 @@ enum Kind {
         role: TypeRole,
         mono: bool,
         apart: bool,
+        /// The scale of a monospace run's size, `1.0` unless set ([`Adornment::scaled`]).
+        scale: f32,
         size: Vec2,
     },
 }
@@ -72,7 +74,7 @@ impl Adornment {
     /// its run, which the field measures with [`Adornment::measured`] before placing it, and sits against the text
     /// with no gap between them.
     pub fn text(label: impl Into<Label>, role: TypeRole) -> Adornment {
-        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, size: Vec2::ZERO } }
+        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, scale: 1.0, size: Vec2::ZERO } }
     }
 
     /// A text adornment in the monospace face, as the text of a monospace field; a glyph or a button is returned as it
@@ -80,6 +82,28 @@ impl Adornment {
     pub fn mono(mut self) -> Adornment {
         if let Kind::Text { mono, .. } = &mut self.kind {
             *mono = true;
+        }
+        self
+    }
+
+    /// A text adornment set in `role` instead, as the prefix of a field whose role changes after it; a glyph, a button
+    /// or an [`apart`](Self::apart) text adornment (a unit in its own role) is returned as it is.
+    pub fn in_role(mut self, role: TypeRole) -> Adornment {
+        if let Kind::Text { role: own, apart: false, .. } = &mut self.kind {
+            *own = role;
+        }
+        self
+    }
+
+    /// A monospace text adornment drawn at `scale` times the monospace role's size, as a compact monospace field draws
+    /// its text (a monospace face takes the mono role's size whatever the role); any other adornment is returned as it
+    /// is. An apart unit is scaled too: the size is the face's, whatever the role. A scale that is not a positive number changes nothing.
+    pub(crate) fn scaled(mut self, scale: f32) -> Adornment {
+        if scale.is_finite()
+            && scale > 0.0
+            && let Kind::Text { scale: own, mono: true, .. } = &mut self.kind
+        {
+            *own = scale;
         }
         self
     }
@@ -106,15 +130,15 @@ impl Adornment {
     }
 
     /// The run of a text adornment.
-    fn run(label: &Label, role: TypeRole, mono: bool) -> TextRun<'_> {
+    fn run(label: &Label, role: TypeRole, mono: bool, scale: f32) -> TextRun<'_> {
         let span = Span::new(label.as_str());
-        TextRun::spans(vec![if mono { span.mono() } else { span }]).role(role)
+        TextRun::spans(vec![if mono { span.mono() } else { span }]).role(role).size_scale(scale)
     }
 
     /// The adornment with a text adornment's run measured in `cx`; a glyph or a button is returned as it is.
     pub fn measured<C: crate::contract::Component>(mut self, cx: &MeasureCx<'_, C>) -> Adornment {
-        if let Kind::Text { label, role, mono, size, .. } = &mut self.kind {
-            *size = cx.layout(&Self::run(label, *role, *mono)).size();
+        if let Kind::Text { label, role, mono, scale, size, .. } = &mut self.kind {
+            *size = cx.layout(&Self::run(label, *role, *mono, *scale)).size();
         }
         self
     }
@@ -162,8 +186,8 @@ impl Adornment {
                     ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
                 }
             }
-            Kind::Text { label, role, mono, .. } => {
-                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono).color(color), line);
+            Kind::Text { label, role, mono, scale, .. } => {
+                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono, *scale).color(color), line);
             }
         }
     }

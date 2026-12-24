@@ -171,7 +171,7 @@ fn bbox_only_traces_the_rectangle_with_the_first_tool() {
     let s = Setup::default();
     assert!(lines(silhouette::encode(&s, &j)).ends_with(" M0,0 D0,200 D200,200 D200,0 D0,0 M200,0 SO0"));
     assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU0,400; PD400,400,400,0,0,0,0,400; PU; SP0;");
-    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 U0,394 D394,394,394,0,0,0,0,394 U0,0 @");
+    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 A U0,394 D394,394,394,0,0,0,0,394 U0,0 @");
     assert_eq!(lines(gpgl::encode(&j)), "M0,0 D0,100 D100,100 D100,0 D0,0 M100,0");
 }
 
@@ -197,7 +197,7 @@ fn the_job_origin_places_the_cut_in_every_language() {
     j.origin_down_mm = 2.5;
     // y-up languages: the lowest point sits origin_down_mm above the device origin.
     assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU0,500; PD400,500,400,100,0,100,0,500; PU; SP0;");
-    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 U0,492 D394,492,394,98,0,98,0,492 U0,0 @");
+    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 A U0,492 D394,492,394,98,0,98,0,492 U0,0 @");
     // Feed-first languages: the cut moves down, and the park stays below its lowest point.
     assert_eq!(lines(gpgl::encode(&j)), "M25,0 D25,100 D125,100 D125,0 D25,0 M125,0");
     assert!(lines(silhouette::encode(&Setup::default(), &j)).ends_with(" M50,0 D50,200 D250,200 D250,0 D50,0 M250,0 SO0"));
@@ -206,9 +206,9 @@ fn the_job_origin_places_the_cut_in_every_language() {
 #[test]
 fn dmpl_program() {
     let p = dmpl::encode(&job(design(), None, None)).unwrap();
-    assert_eq!(p.transcript().join(" "), ";: EC1 U197,394 D591,394,591,0,197,0,197,394 U787,394 D1181,0,787,0 U0,0 @");
+    assert_eq!(p.transcript().join(" "), ";: EC1 A U197,394 D591,394,591,0,197,0,197,394 U787,394 D1181,0,787,0 U0,0 @");
     assert_eq!(p.framing, Framing::Newline);
-    assert_eq!(p.to_stream(), b";:\nEC1\nU197,394\nD591,394,591,0,197,0,197,394\nU787,394\nD1181,0,787,0\nU0,0\n@\n".to_vec());
+    assert_eq!(p.to_stream(), b";:\nEC1\nA\nU197,394\nD591,394,591,0,197,0,197,394\nU787,394\nD1181,0,787,0\nU0,0\n@\n".to_vec());
 }
 
 #[test]

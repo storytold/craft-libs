@@ -40,7 +40,6 @@ fn click_toggle(held: Modifiers) -> Vec<(usize, bool)> {
     frames.frame(vec![press(at)], &mut show);
     frames.frame(vec![release(at)], &mut show);
     frames.idle(2, &mut show);
-    drop(show);
     seen.take()
 }
 
@@ -109,7 +108,6 @@ fn a_mixed_composite_adopts_its_childs_edit_onto_the_start_value() {
     dragging(&mut frames, &mut show);
     frames.frame(vec![release(start() + Vec2::new(35.0, 0.0))], &mut show);
     frames.idle(2, &mut show);
-    drop(show);
     let events = seen.take();
     let commits: Vec<_> = events
         .iter()

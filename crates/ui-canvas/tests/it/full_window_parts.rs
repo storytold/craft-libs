@@ -490,6 +490,19 @@ pub(crate) mod mapped_overlay {
         let (whole, part) = (corners(mapped, CELLS), corners(half, CELLS));
         assert!(part[0].distance(whole[0]) < NEAR && (part[2] - whole[0]).length() < (whole[2] - whole[0]).length() * 0.51);
     }
+
+    // A pasted image dragged off its plane (storytold/photocraft#25016): no cell is left, and a mesh without triangles
+    // made the GPU renderer panic.
+    #[trial]
+    fn a_mapped_overlay_placed_off_its_frame_paints_no_mesh_without_triangles() {
+        let frame = Homography::unit_to_quad(document()).expect("a box");
+        let shown = meshes(|| RasterOverlay::new(&Flat).mapped(frame, CELLS).placed(Rect::new(0.25, 0.25, 0.75, 0.75)));
+        let gone = meshes(|| RasterOverlay::new(&Flat).mapped(frame, CELLS).placed(Rect::new(1.5, 1.5, 2.0, 2.0)));
+        let cells = |meshes: &[Mesh]| meshes.iter().any(|mesh| mesh.vertices.len() == ((CELLS + 1) * (CELLS + 1)) as usize);
+        assert!(cells(&shown), "on its frame the overlay is a mesh of cells");
+        assert!(!cells(&gone), "off its frame the overlay paints no mesh");
+        assert!(gone.iter().all(|mesh| mesh.vertices.is_empty() || !mesh.indices.is_empty()), "every painted mesh has triangles");
+    }
 }
 
 /// The title row under the macOS traffic lights.

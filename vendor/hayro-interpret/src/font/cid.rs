@@ -66,6 +66,8 @@ pub(crate) struct Type0Font {
     /// gives glyph indexes in the author's font, which numbers its first 258 glyphs in the
     /// standard Macintosh order of the TrueType `post` table (#5889, #6449).
     mac_glyph_order: bool,
+    /// Whether a non-embedded stand-in chosen from the font name or descriptor is italic/oblique.
+    substitute_italic: bool,
 }
 
 impl Type0Font {
@@ -95,17 +97,18 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
-        let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
+        let (font_type, fallback, substitute_italic) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
-                let (query, is_standard) =
+                let (query, substitute_italic) =
                     if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
-                        (FontQuery::Standard(standard), true)
+                        (FontQuery::Standard(standard), standard.is_italic())
                     } else {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        let is_italic = query.is_italic;
 
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
@@ -113,14 +116,14 @@ impl Type0Font {
                             dict.obj_id()
                         );
 
-                        (FontQuery::Fallback(query), false)
+                        (FontQuery::Fallback(query), is_italic)
                     };
 
                 let (data, index) = font_resolver(&query)?;
                 let blob = OpenTypeFontBlob::new(data.clone(), index)
                     .map(FontType::OpenType)
                     .or_else(|| CffFontBlob::new(data).map(FontType::Cff))?;
-                (blob, true, is_standard)
+                (blob, true, substitute_italic)
             }
         };
 
@@ -217,6 +220,7 @@ impl Type0Font {
             vertical_forms,
             identity_to_unicode,
             mac_glyph_order,
+            substitute_italic,
         })
     }
 
@@ -413,9 +417,14 @@ impl Type0Font {
         let path = match &self.font_type {
             FontType::OpenType(t) => t.outline_glyph(glyph),
             FontType::Cff(c) => {
+                let italic = if self.fallback {
+                    self.substitute_italic
+                } else {
+                    self.is_italic()
+                };
                 if let Some(character) = glyph.to_u32().checked_sub(COMPOSITE_GLYPH_BASE).and_then(char::from_u32)
                     && let Some(name) = glyph_names::get_reverse(character)
-                    && let Some(path) = composed_outline(name, self.is_italic(), |part| {
+                    && let Some(path) = composed_outline(name, italic, |part| {
                         c.glyph_index_by_name(part).map(|g| c.outline_glyph(g))
                     })
                 {
@@ -489,7 +498,7 @@ impl Type0Font {
         }
         match &self.font_type {
             FontType::OpenType(t) => t.font_ref().attributes().style != Style::Normal,
-            FontType::Cff(_) | FontType::Type1(_) => false,
+            FontType::Cff(_) | FontType::Type1(_) => self.substitute_italic,
         }
     }
 

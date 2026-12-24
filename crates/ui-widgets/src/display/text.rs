@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use crate::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
-use craft_theme::{Stateful, States, variant::Tone};
+use craft_theme::{Rgba, Stateful, States, variant::Tone};
 use egui::{Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -86,7 +86,7 @@ pub struct TextStyle {
 
 /// Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone. It wraps at the room's width unless
 /// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. It takes no focus and cannot be
-/// selected; `SelectableText` is the focusable form.
+/// selected; `SelectableText` is the focusable form, and `DetailText` the Tab-stop readout whose tooltip holds details.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Text {
     #[common]
@@ -99,6 +99,10 @@ pub struct Text {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The colour from data or channel that inks the text in place of its shade and tone, read against the surface
+    /// the text sits on. It is resolved at paint, not in the style: a hue is no style key, having no `Eq` or `Hash`.
+    #[prop]
+    hue: Option<crate::style::Hue>,
     /// The type role.
     #[style_key]
     #[prop]
@@ -162,6 +166,7 @@ impl Text {
             common: Common::new(),
             shade: Shade::Normal,
             tone: None,
+            hue: None,
             role: TypeRole::Body,
             elide: Elide::Off,
             spans: Vec::new(),
@@ -340,6 +345,11 @@ impl Component for Text {
             ui.draw().doc(cx.content_rect, &self.doc());
             return;
         }
+        // A disabled text drops its hue, so the style's disabled ink shows.
+        let color = match self.hue.filter(|_| cx.resolved.enabled) {
+            Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(scx.surface(cx.env.surface()).fill))),
+            None => cx.resolve(&cx.style.text.color),
+        };
         let draw = ui.draw();
         let room = cx.content_rect.size();
         let own = cx.style.text.role;
@@ -357,7 +367,7 @@ impl Component for Text {
                 &ui.env.tokens.typography,
             )
         });
-        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
+        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

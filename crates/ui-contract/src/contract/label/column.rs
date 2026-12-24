@@ -68,6 +68,15 @@ pub(crate) fn caption_column(
     }
 }
 
+/// The natural width the label `text` with `side` takes beside its control (`CaptionWidth::own`), which no group's
+/// column hears of: 0 for a hidden label and for one not beside its control.
+pub(crate) fn caption_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under) -> f32 {
+    if side.kind == LabelKind::Hidden || side.layout != FieldLayout::Beside {
+        return 0.0;
+    }
+    natural_width(ui, env, id, text, side, under)
+}
+
 /// The natural width of the label `text` with `side`, with the colon the label step draws after it (`leaf::colon`).
 fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under) -> f32 {
     let mut leaf = LabelLeaf::new(side.kind.shown(text).clone(), 0.0);

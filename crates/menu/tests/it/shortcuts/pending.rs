@@ -274,3 +274,108 @@ fn ok_after_leaving_a_cell_with_a_refused_press_stays_open_while_its_refusal_sho
     rig.click("OK");
     assert!(!rig.is_open(), "the next OK closes");
 }
+
+/// Gives Export Save's chord, so Save is left without a key.
+fn export_takes_saves_chord(rig: &mut Rig) {
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    rig.click("Accept");
+    assert!(rig.bindings("file.save").is_empty(), "Export took Save's chord");
+}
+
+/// Use Default on a command whose default another command took: the default waits in the cell with the warning, as a
+/// pressed chord does, and Accept moves it back. The other command keeps nothing of it, and its own default is not
+/// restored.
+#[trial]
+fn use_default_waits_in_the_cell_and_accept_takes_the_chord_back() {
+    let mut rig = rig();
+    export_takes_saves_chord(&mut rig);
+    rig.click("Restore the default for Save");
+    assert!(says(&rig, "is used by Export"), "the warning names the command holding the default");
+    assert!(rig.bindings("file.save").is_empty(), "nothing moves while it waits");
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"]);
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "Save has its default again");
+    assert!(rig.bindings("file.export").is_empty(), "taken from Export, whose own default stays away");
+}
+
+/// Undo Changes on a waiting default leaves both commands as they were.
+#[trial]
+fn undo_changes_drops_a_waiting_default() {
+    let mut rig = rig();
+    export_takes_saves_chord(&mut rig);
+    rig.click("Restore the default for Save");
+    rig.click("Undo Changes");
+    assert!(rig.bindings("file.save").is_empty());
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"]);
+}
+
+/// A default nobody holds waits too, and Accept restores it.
+#[trial]
+fn a_free_default_waits_for_accept() {
+    let mut rig = rig();
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::NONE, Key::F11);
+    rig.click("Accept");
+    rig.click("Restore the default for Save");
+    assert_eq!(rig.bindings("file.save"), ["F11"], "it waits");
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+}
+
+/// The app's stored-key rule: a tool stores Shift+J as J, and the `accept` rule sees the stored chord.
+#[trial]
+fn the_stored_key_rule_changes_the_chord_before_it_is_checked() {
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.stored_key = Some(Box::new(|def, mut binding| {
+            if let craft_keymap::Trigger::Keys { chord, .. } = &mut binding.trigger {
+                let mods = &mut chord.mods;
+                if matches!(def.kind, craft_keymap::CommandKind::Tool { .. }) && mods.shift && !mods.cmd && !mods.ctrl && !mods.alt {
+                    mods.shift = false;
+                }
+            }
+            binding
+        }));
+        options.accept = Some(Box::new(|_, binding| if binding.to_string() == "K" { Err("the rule saw K".into()) } else { Ok(()) }));
+    });
+    rig.click("Marquee Tool: M");
+    rig.press(Modifiers::SHIFT, Key::K);
+    assert!(says(&rig, "the rule saw K"), "the accept rule reads the stored chord");
+    assert_eq!(rig.bindings("tool.marquee"), ["M"]);
+    rig.click("Marquee Tool: M");
+    rig.press(Modifiers::SHIFT, Key::J);
+    rig.click("Accept");
+    assert_eq!(rig.bindings("tool.marquee"), ["J"], "Shift+J is stored as J");
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::SHIFT, Key::F11);
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["Shift+F11"], "a command that is not a tool keeps the chord as pressed");
+}
+
+/// The app's conflict note goes under the conflict message of a chord other commands hold, and a rule that returns
+/// nothing leaves the message as it was.
+#[trial]
+fn the_conflict_note_goes_under_the_conflict_message() {
+    const CONFLICT_NOTE: &str = "the app's note on a key in use";
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.conflict_note = Some(Box::new(|def, _| (def.command.id == "file.export").then(|| CONFLICT_NOTE.to_owned())));
+    });
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    assert!(says(&rig, "is used by Save") && says(&rig, CONFLICT_NOTE), "the conflict is still named, and the note is shown");
+    // The accessible name joins lines with a space, so the painted text says where the note starts: on a line of its
+    // own, after the conflict message.
+    let painted: Vec<String> = rig.fixture.texts().iter().map(|run| run.text.clone()).filter(|text| text.contains(CONFLICT_NOTE)).collect();
+    let under = painted.iter().any(|text| {
+        text.find("is used by Save").zip(text.find(CONFLICT_NOTE)).is_some_and(|(used, note)| used < note && text[used..note].contains('\n'))
+    });
+    assert!(under, "the note starts on a new line under the conflict message: {painted:?}");
+    rig.press(Modifiers::NONE, Key::Escape);
+
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::COMMAND, Key::E);
+    assert!(says(&rig, "is used by"), "the conflict is named");
+    assert!(!says(&rig, CONFLICT_NOTE), "a rule that returns nothing adds nothing");
+}

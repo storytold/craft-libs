@@ -1,6 +1,6 @@
 //! `Surface`: the pure shapes of a surface kind.
 
-use crate::style::{Corners, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens, surface_style};
+use crate::style::{Corners, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens, ring_width, surface_style};
 use craft_i18n::Direction;
 use egui::emath::GuiRounding as _;
 use egui::epaint::{Mesh, RectShape};
@@ -12,7 +12,8 @@ pub struct Surface;
 
 impl Surface {
     /// The shapes of `style` over `rect`, snapped to the pixel grid: shadow, fill, edge. `fill` replaces the
-    /// kind's fill (the state fill), so washes never stack. A bevel is whole physical pixels wide.
+    /// kind's fill (the state fill), so washes never stack. Each bevel ring is whole physical pixels wide, the inner
+    /// one inside the outer one.
     pub fn shapes(
         style: &SurfaceStyle,
         fill: Option<Color32>,
@@ -23,19 +24,29 @@ impl Surface {
     ) -> Vec<Shape> {
         let rect = rect.round_to_pixels(pixels_per_point);
         let radius = corners.apply(style.radius, direction);
-        let mut out = Vec::with_capacity(3);
+        let mut out = Vec::with_capacity(4);
         if let Some(shadow) = style.shadow {
             out.push(Shape::Rect(shadow.as_shape(rect, radius)));
         }
         let fill = fill.unwrap_or(style.fill);
         if fill != Color32::TRANSPARENT {
-            out.push(Shape::Rect(RectShape::filled(rect, radius, fill)));
+            // Under a bevel the fill starts inside the outer ring, so its soft round edge lies under the ring instead of
+            // past it: the ring's mesh has no soft edge to cover it.
+            let inset = match style.edge {
+                SurfaceEdge::Bevel { width, .. } => ring_width(width, pixels_per_point),
+                _ => 0.0,
+            };
+            out.push(Shape::Rect(RectShape::filled(rect.shrink(inset), shrink_radius(radius, inset), fill)));
         }
         match style.edge {
             SurfaceEdge::Border(stroke) => out.push(Shape::Rect(RectShape::stroke(rect, radius, stroke, StrokeKind::Inside))),
-            SurfaceEdge::Bevel { top_left, bottom_right, width } => {
-                let width = (width * pixels_per_point).round().max(1.0) / pixels_per_point;
-                out.push(Shape::mesh(bevel(rect, radius, width, top_left, bottom_right)));
+            SurfaceEdge::Bevel { outer, inner, width } => {
+                let width = ring_width(width, pixels_per_point);
+                out.push(Shape::mesh(bevel(rect, radius, width, outer.top_left, outer.bottom_right)));
+                if let Some(inner) = inner {
+                    let radius = shrink_radius(radius, width);
+                    out.push(Shape::mesh(bevel(rect.shrink(width), radius, width, inner.top_left, inner.bottom_right)));
+                }
             }
             _ => {}
         }
@@ -49,6 +60,57 @@ pub(crate) struct Frames(Vec<(crate::runtime::egui::areas::Layer, Rect, CornerRa
 
 /// The most layers that keep a frame at once: the frame a closed window left gives way to newer ones.
 const MOST_FRAMES: usize = 32;
+
+/// The rects the surfaces of a layer stay inside, shadows included, at most one per layer: a layer clipped to its
+/// bounds ([`limit_surfaces`]).
+#[derive(Default)]
+pub(crate) struct Limits(Vec<(crate::runtime::egui::areas::Layer, Rect)>);
+
+/// The guard keeps a layer's surface limit active while its host runs.
+#[must_use]
+pub(crate) struct LimitScope {
+    ctx: Option<egui::Context>,
+    layer: crate::runtime::egui::areas::Layer,
+    previous: Option<(usize, Rect)>,
+}
+
+impl Drop for LimitScope {
+    fn drop(&mut self) {
+        let Some(ctx) = &self.ctx else { return };
+        crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
+            limits.0.retain(|(at, _)| *at != self.layer);
+            if let Some((index, rect)) = self.previous {
+                limits.0.insert(index.min(limits.0.len()), (self.layer, rect));
+            }
+        });
+    }
+}
+
+/// The surfaces of `layer`, including their shadows, stay inside `rect` while the returned scope is held.
+/// With `None`, the surfaces can cast shadows over the whole window. The scope restores the previous limit on exit.
+pub(crate) fn limit_surfaces(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer, rect: Option<Rect>) -> LimitScope {
+    // A measuring run paints nothing.
+    if crate::runtime::measure::active(ctx) {
+        return LimitScope { ctx: None, layer, previous: None };
+    }
+    let previous = crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
+        let previous = limits.0.iter().position(|(at, _)| *at == layer).map(|index| (index, limits.0.remove(index).1));
+        if let Some(rect) = rect {
+            limits.0.push((layer, rect));
+        }
+        previous
+    });
+    LimitScope { ctx: Some(ctx.clone()), layer, previous }
+}
+
+/// The rect the surfaces of `layer` stay inside ([`limit_surfaces`]), if it has one.
+pub(crate) fn surface_limit(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer) -> Option<Rect> {
+    // A measuring run paints nothing.
+    if crate::runtime::measure::active(ctx) {
+        return None;
+    }
+    crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| limits.0.iter().find(|(at, _)| *at == layer).map(|(_, rect)| *rect))
+}
 
 /// How far a surface's edge may lie from the frame's and still meet it, in points: the rounding to the pixel grid.
 const FRAME_SLACK: f32 = 0.75;
@@ -126,25 +188,36 @@ pub(crate) struct SurfaceSlot {
 
 impl SurfaceSlot {
     /// The slot under what `ui` paints next. A layer's surface casts its shadow past the layer's own clip, so on a
-    /// `layer` the slot paints under the whole window.
+    /// `layer` the slot paints under the whole window, or inside the layer's limit when it has one ([`limit_surfaces`]).
     pub(crate) fn reserve(ui: &Ui, layer: bool) -> Self {
         let mut painter = ui.painter().clone();
         if layer {
-            painter.set_clip_rect(ui.ctx().content_rect());
+            let window = ui.ctx().content_rect();
+            painter.set_clip_rect(surface_limit(ui.ctx(), ui.layer_id()).map_or(window, |limit| window.intersect(limit)));
         }
         let slot = painter.add(Shape::Noop);
         SurfaceSlot { painter, slot }
     }
 
     /// Paints the surface `kind` over `rect`, kept to its layer's frame ([`frame_surfaces`]).
-    pub(crate) fn paint(&self, tokens: &UiTokens, kind: SurfaceKind, rect: Rect, direction: Direction) {
-        let mut shapes = Surface::shapes(&surface_style(tokens, kind), None, rect, Corners::All, direction, self.painter.pixels_per_point());
+    pub(crate) fn paint(&self, tokens: &UiTokens, kind: SurfaceKind, rect: Rect, direction: Direction, framed: bool) {
+        let mut style = surface_style(tokens, kind);
+        if framed {
+            style = SurfaceStyle { fill: style.fill, ..surface_style(tokens, SurfaceKind::Frame) };
+        }
+        let mut shapes = Surface::shapes(&style, None, rect, Corners::All, direction, self.painter.pixels_per_point());
         fit_to_frame(self.painter.ctx(), self.painter.layer_id(), &mut shapes);
         self.painter.set(self.slot, Shape::Vec(shapes));
     }
 }
 
-/// The bevel inside `rect`: two strips between the outline and the outline inset by `width`, split at 45 degrees on
+/// `radius` of a rect shrunk by `inset` on every side, so the inner shape follows the outer one's curve.
+pub(crate) fn shrink_radius(radius: CornerRadius, inset: f32) -> CornerRadius {
+    let shrink = |r: u8| (f32::from(r) - inset).max(0.0).round() as u8;
+    CornerRadius { nw: shrink(radius.nw), ne: shrink(radius.ne), sw: shrink(radius.sw), se: shrink(radius.se) }
+}
+
+/// One bevel ring inside `rect`: two strips between the outline and the outline inset by `width`, split at 45 degrees on
 /// the top-right and bottom-left corners. Both outlines are sampled at the same angles, so square corners get
 /// mitred joins and round ones follow the radius.
 fn bevel(rect: Rect, radius: CornerRadius, width: f32, top_left: Color32, bottom_right: Color32) -> Mesh {

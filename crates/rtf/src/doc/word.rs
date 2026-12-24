@@ -15,6 +15,70 @@ impl Reader {
         }
     }
 
+    /// The border the current words describe: the run's character border under `\chbrdr`, else
+    /// the cell side's or paragraph side's. A character border lives in `Fmt::extra` as character
+    /// properties, the way the flow → document conversion reads every CharProps-only field.
+    fn active_border_slot(&mut self) -> Option<&mut Option<craft_wordmodel::props::Border>> {
+        if self.st.ch_brdr {
+            let extra = self.st.fmt.extra.get_or_insert_with(Default::default);
+            return Some(&mut extra.border);
+        }
+        self.cell_border_slot()
+    }
+
+    /// `\brdr…` line style, width and colour words, when a cell side, a paragraph side or a
+    /// `\chbrdr` character border is being described. Returns whether `w` was one of them.
+    fn border_word(&mut self, w: &str, pv: i32) -> bool {
+        if self.cell_side.is_none() && self.st.border_side.is_none() && !self.st.ch_brdr {
+            return false;
+        }
+        use craft_wordmodel::props::{Border, BorderStyle};
+        match w {
+            "brdrs" | "brdrth" | "brdrsh" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrdashsm" | "brdrdashd" | "brdrdashdd" | "brdrhair"
+            | "brdrtriple" | "brdrthtnsg" | "brdrtnthsg" | "brdrtnthtnsg" | "brdrthtnmg" | "brdrtnthmg" | "brdrtnthtnmg" | "brdrthtnlg"
+            | "brdrtnthlg" | "brdrtnthtnlg" | "brdrwavy" | "brdrwavydb" | "brdrnone" | "brdrnil" | "brdrtbl" => {
+                let style = match w {
+                    "brdrnone" | "brdrnil" | "brdrtbl" => BorderStyle::None,
+                    "brdrth" => BorderStyle::Thick,
+                    "brdrdb" | "brdrwavydb" => BorderStyle::Double,
+                    "brdrtnthsg" => BorderStyle::ThinThickSmallGap,
+                    "brdrthtnsg" => BorderStyle::ThickThinSmallGap,
+                    "brdrtnthtnsg" => BorderStyle::ThinThickThinSmallGap,
+                    "brdrtnthmg" => BorderStyle::ThinThickMediumGap,
+                    "brdrthtnmg" => BorderStyle::ThickThinMediumGap,
+                    "brdrtnthtnmg" => BorderStyle::ThinThickThinMediumGap,
+                    "brdrtnthlg" => BorderStyle::ThinThickLargeGap,
+                    "brdrthtnlg" => BorderStyle::ThickThinLargeGap,
+                    "brdrtnthtnlg" => BorderStyle::ThinThickThinLargeGap,
+                    "brdrdot" => BorderStyle::Dotted,
+                    "brdrdash" | "brdrdashsm" => BorderStyle::Dashed,
+                    "brdrdashd" | "brdrdashdd" => BorderStyle::DotDash,
+                    "brdrtriple" => BorderStyle::Triple,
+                    "brdrwavy" => BorderStyle::Wave,
+                    _ => BorderStyle::Single,
+                };
+                let b = (style != BorderStyle::None).then_some(Border { style, ..Border::single(0.5) });
+                if let Some(slot) = self.active_border_slot() {
+                    *slot = b;
+                }
+            }
+            "brdrw" => {
+                let width = (pv as f32 / 20.0).clamp(0.25, 6.0);
+                if let Some(Some(b)) = self.active_border_slot() {
+                    b.width = width;
+                }
+            }
+            "brdrcf" => {
+                let color = self.colors.get(pv.max(0) as usize).copied().flatten();
+                if let Some(Some(b)) = self.active_border_slot() {
+                    b.color = color;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) {
         // Every control word ends a multibyte run: the code page it is read in may change here
         // (`\f`, `\fcharset`, `\cpg`, `\ansicpg`, `\pard`), and `\par` must see the text before it.
@@ -41,7 +105,7 @@ impl Reader {
         if let Some(d) = dest {
             match d {
                 Dest::Bookmark => {
-                    self.bkmk = Some((self.depth(), String::new()));
+                    self.capture_bookmark(w == "bkmkend");
                 }
                 Dest::Pict => {
                     self.pict_depth = Some(self.depth());
@@ -74,6 +138,9 @@ impl Reader {
             return;
         }
         if self.destination_word(w, p, on, pv) {
+            return;
+        }
+        if self.border_word(w, pv) {
             return;
         }
         match w {
@@ -120,13 +187,18 @@ impl Reader {
                 self.st.rev = RevSt::default();
                 self.st.chg_c = FmtRevSt::default();
                 self.st.hidden = false;
+                self.st.ch_brdr = false;
             }
             "pard" => {
                 let field = self.st.field;
-                // Revision marks are character formatting, which `\pard` leaves alone.
-                let (dest, fmt, rev, uc, hidden) = (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden);
+                // Revision marks and character borders are character formatting, which `\pard`
+                // leaves alone. The document-level `\widowctrl` is a default like the code page:
+                // it survives.
+                let (dest, fmt, rev, uc, hidden, ch_brdr) =
+                    (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden, self.st.ch_brdr);
+                let widow_doc = self.st.widow_doc;
                 let chg_c = std::mem::take(&mut self.st.chg_c);
-                self.st = St { dest, fmt, rev, chg_c, uc, hidden, field, ..Default::default() };
+                self.st = St { dest, fmt, rev, chg_c, uc, hidden, ch_brdr, field, widow_doc, ..Default::default() };
             }
             "revised" => self.st.rev.ins = on,
             "deleted" => self.st.rev.del = on,
@@ -146,18 +218,20 @@ impl Reader {
             }
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
-            "super" | "up" => {
+            "super" => {
                 self.st.fmt.sup = on;
                 self.st.fmt.sub = false;
             }
-            "sub" | "dn" => {
+            "sub" => {
                 self.st.fmt.sub = on;
                 self.st.fmt.sup = false;
             }
-            "nosupersub" => {
-                self.st.fmt.sup = false;
-                self.st.fmt.sub = false;
-            }
+            // Exact raises and lowers are half-point positions, not superscript/subscript:
+            // the amount is the run's `w:position`, which superscript would lose (#7132).
+            // An omitted parameter defaults to six half-points for both controls.
+            "up" => self.baseline_shift(true, p),
+            "dn" => self.baseline_shift(false, p),
+            "nosupersub" => self.clear_script(),
             "fs" => self.st.fmt.size = if pv > 0 { Some((pv as f32 / 2.0).clamp(1.0, 1638.0)) } else { None },
             "ansicpg" => {
                 if let Some(cp) = u16::try_from(pv).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
@@ -188,6 +262,14 @@ impl Reader {
             "cf" => self.st.fmt.color = self.colors.get(pv.max(0) as usize).copied().flatten(),
             "highlight" | "chcbpat" | "cb" => self.st.fmt.background = self.colors.get(pv.max(0) as usize).copied().flatten(),
             "v" => self.st.hidden = on,
+            // `\chbrdr` is character formatting: the border words that follow describe one border
+            // around the run, as DOCX `w:bdr` does (storytold/wordcraft#7131).
+            "chbrdr" => {
+                self.st.ch_brdr = on;
+                if !on && let Some(x) = self.st.fmt.extra.as_mut() {
+                    x.border = None;
+                }
+            }
             "ql" => self.st.align = Some(self.side_align(Align::Left)),
             "qc" => self.st.align = Some(Align::Center),
             "qr" => self.st.align = Some(self.side_align(Align::Right)),
@@ -200,6 +282,9 @@ impl Reader {
             "s" => self.st.style = pv,
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
+            "widowctrl" => self.st.widow_doc = on,
+            "widctlpar" => self.st.widctlpar = Some(on),
+            "nowidctlpar" => self.st.widctlpar = Some(false),
             "intbl" => self.st.intbl = true,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
@@ -207,7 +292,10 @@ impl Reader {
                 if w == "brdrb" && self.st.dest == Dest::Body {
                     self.rule_pending = true;
                 }
+                // A paragraph side retargets the border words that follow it; the stored
+                // character border stays what `\chbrdr` collected.
                 self.st.border_side = w.chars().last();
+                self.st.ch_brdr = false;
             }
             "trowd" => {
                 self.defs.clear();
@@ -239,49 +327,6 @@ impl Reader {
             "clbrdrl" => self.cell_side = Some('l'),
             "clbrdrb" => self.cell_side = Some('b'),
             "clbrdrr" => self.cell_side = Some('r'),
-            "brdrs" | "brdrth" | "brdrsh" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrdashsm" | "brdrdashd" | "brdrdashdd" | "brdrhair"
-            | "brdrtriple" | "brdrthtnsg" | "brdrtnthsg" | "brdrtnthtnsg" | "brdrthtnmg" | "brdrtnthmg" | "brdrtnthtnmg" | "brdrthtnlg"
-            | "brdrtnthlg" | "brdrtnthtnlg" | "brdrwavy" | "brdrwavydb" | "brdrnone" | "brdrnil" | "brdrtbl"
-                if self.cell_side.is_some() || self.st.border_side.is_some() =>
-            {
-                use craft_wordmodel::props::{Border, BorderStyle};
-                let style = match w {
-                    "brdrnone" | "brdrnil" | "brdrtbl" => BorderStyle::None,
-                    "brdrth" => BorderStyle::Thick,
-                    "brdrdb" | "brdrwavydb" => BorderStyle::Double,
-                    "brdrtnthsg" => BorderStyle::ThinThickSmallGap,
-                    "brdrthtnsg" => BorderStyle::ThickThinSmallGap,
-                    "brdrtnthtnsg" => BorderStyle::ThinThickThinSmallGap,
-                    "brdrtnthmg" => BorderStyle::ThinThickMediumGap,
-                    "brdrthtnmg" => BorderStyle::ThickThinMediumGap,
-                    "brdrtnthtnmg" => BorderStyle::ThinThickThinMediumGap,
-                    "brdrtnthlg" => BorderStyle::ThinThickLargeGap,
-                    "brdrthtnlg" => BorderStyle::ThickThinLargeGap,
-                    "brdrtnthtnlg" => BorderStyle::ThinThickThinLargeGap,
-                    "brdrdot" => BorderStyle::Dotted,
-                    "brdrdash" | "brdrdashsm" => BorderStyle::Dashed,
-                    "brdrdashd" | "brdrdashdd" => BorderStyle::DotDash,
-                    "brdrtriple" => BorderStyle::Triple,
-                    "brdrwavy" => BorderStyle::Wave,
-                    _ => BorderStyle::Single,
-                };
-                let b = (style != BorderStyle::None).then_some(Border { style, ..Border::single(0.5) });
-                if let Some(slot) = self.cell_border_slot() {
-                    *slot = b;
-                }
-            }
-            "brdrw" if self.cell_side.is_some() || self.st.border_side.is_some() => {
-                let width = (pv as f32 / 20.0).clamp(0.25, 6.0);
-                if let Some(Some(b)) = self.cell_border_slot() {
-                    b.width = width;
-                }
-            }
-            "brdrcf" if self.cell_side.is_some() || self.st.border_side.is_some() => {
-                let color = self.colors.get(pv.max(0) as usize).copied().flatten();
-                if let Some(Some(b)) = self.cell_border_slot() {
-                    b.color = color;
-                }
-            }
             "paperw" => self.page.w = Some(pv),
             "paperh" => self.page.h = Some(pv),
             "margl" => self.page.left = Some(pv),
@@ -314,6 +359,31 @@ impl Reader {
         }
     }
 
+    /// `\nosupersub`: turn off superscript/subscript and the exact `\up`/`\dn` position shift,
+    /// which is part of the script state the word turns off.
+    fn clear_script(&mut self) {
+        self.st.fmt.sup = false;
+        self.st.fmt.sub = false;
+        if let Some(extra) = self.st.fmt.extra.as_mut() {
+            extra.position = None;
+        }
+    }
+
+    /// `\up` and `\dn`: the parameter is a half-point amount of baseline shift, which the run
+    /// carries as `w:position`. A missing or non-positive amount is the reset.
+    fn baseline_shift(&mut self, up: bool, p: Option<i32>) {
+        let x = self.st.fmt.extra.get_or_insert_with(Default::default);
+        let half = p.unwrap_or(6);
+        if half > 0 {
+            let points = half as f32 / 2.0;
+            x.position = Some(if up { points } else { -points }.clamp(-1584.0, 1584.0));
+            self.st.fmt.sup = false;
+            self.st.fmt.sub = false;
+        } else {
+            x.position = None;
+        }
+    }
+
     fn destination_for_word(&mut self, w: &str) -> Option<Dest> {
         match w {
             "fonttbl" => Some(Dest::FontTbl),
@@ -329,7 +399,7 @@ impl Reader {
             "fldinst" => Some(Dest::FldInst),
             // Transparent wrapper: read the nested pict without changing the destination.
             "pict" => Some(Dest::Pict),
-            "bkmkstart" => Some(Dest::Bookmark),
+            "bkmkstart" | "bkmkend" => Some(Dest::Bookmark),
             "atrfstart" | "atrfend" | "atnid" | "atnauthor" | "atndate" | "atntime" | "atnref"
                 if self.marks_on
                     && self.hf.is_none()
@@ -347,8 +417,8 @@ impl Reader {
                 }))
             }
             "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf" | "footnote" | "annotation" | "pntext"
-            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "bkmkend" | "atnid" | "atnauthor" | "comment" | "shpinst"
-            | "do" | "operator" | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages"
+            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "atnid" | "atnauthor" | "comment" | "shpinst" | "do"
+            | "operator" | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages"
             | "nofwords" | "nofchars" | "edmins" | "vern" | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl"
             | "rsidtbl" | "generator" | "mmathPr" | "pgdsctbl" | "filetbl" | "listpicture" | "userprops" | "docvar" | "objdata" | "fontemb"
             | "fontfile" | "panose" | "falt" | "mhtmltag" | "htmltag" | "pnseclvl" | "background" | "sp" | "pn" | "pgptbl" => Some(Dest::Skip),
@@ -382,9 +452,13 @@ impl Reader {
         true
     }
 
+    /// The words that open a header or footer story. Inside a note or comment one is skipped, as
+    /// a note inside a header is: it belongs to a section, and starting it there would take the
+    /// body read so far with it when the note's group closes (storytold/wordcraft#6304).
     fn start_header_footer_word(&mut self, word: &str) -> bool {
         if !matches!(word, "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf")
             || self.hf.is_some()
+            || self.sub.is_some()
             || self.st.dest != Dest::Body
             || self.st.intbl
         {
@@ -401,7 +475,7 @@ impl Reader {
     }
 
     fn skip_ignorable_destination(&mut self, word: &str, starred: bool, first_in_group: bool) -> bool {
-        if !starred || !first_in_group || matches!(word, "fldinst" | "bkmkstart") {
+        if !starred || !first_in_group || matches!(word, "fldinst" | "bkmkstart" | "bkmkend") {
             return false;
         }
         self.st.dest = Dest::Skip;
@@ -442,6 +516,8 @@ impl Reader {
                     "f" => def.font = Some(value),
                     "rtlpar" | "rtldir" => def.rtl = Some(true),
                     "ltrpar" | "ltrdir" => def.rtl = Some(false),
+                    "widctlpar" => def.widow = Some(true),
+                    "nowidctlpar" => def.widow = Some(false),
                     _ => {}
                 }
                 true

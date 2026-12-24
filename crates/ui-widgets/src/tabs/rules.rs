@@ -16,14 +16,58 @@ pub enum DocumentTabLook {
     /// prefix), stand the inline gap apart, and a modified tab shows the marker dot in place of the `*`.
     Shrinking,
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
-    /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
-    /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
+    /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it
+    /// and the app's [`TabTitleWidth`] is `Condensed`. The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
     /// fill rather than the selected tab's.
     Semibold,
     /// FilmCraft's tabs: whole titles as [`Whole`](Self::Whole), on the strip's own surface with no fill and no
     /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,
     /// as a panel tab in [`PanelTabLook::Underline`] is.
     Underline,
+}
+
+/// The height of standard-size document tabs app-wide. An app sets it at its root (`RootEnv::values`).
+/// Large document tabs and other tab kinds keep their own sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DocumentTabHeight {
+    /// The theme's document tab height.
+    #[default]
+    Standard,
+    /// Targets one tight gap shorter than Standard while keeping room for the text, close icon and underline.
+    /// Large interface text can require the standard height or more.
+    Compact,
+}
+
+impl DocumentTabHeight {
+    /// The standard-size tab height for this theme and document tab look.
+    pub fn resolve(self, tokens: &crate::style::UiTokens, look: DocumentTabLook) -> f32 {
+        match self {
+            Self::Standard => tokens.size.bar.tab,
+            Self::Compact => {
+                let underline_gap = if look == DocumentTabLook::Underline { 2.0 * tokens.space.gap.tight } else { 0.0 };
+                let title_height = tokens.typography.label.line_height + tokens.stroke.thick + underline_gap;
+                let text_height = title_height.max(tokens.typography.caption.line_height);
+                (tokens.size.bar.tab - tokens.space.gap.tight).max(tokens.size.icon.md).max(text_height)
+            }
+        }
+    }
+}
+
+/// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
+/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
+/// are in the body type, and the other looks are unaffected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TabTitleWidth {
+    /// The tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
+    #[default]
+    Condensed,
+    /// The label's semibold face at the label's size (`craft_theme::TypeRole::Label`), as where the stack has no
+    /// tab-title family.
+    Regular,
 }
 
 /// The kind of tab that shows a dialog's row of categories app-wide (a tabbed form dialog's pages). An app sets it
@@ -118,7 +162,7 @@ pub enum PanelTabLook {
     PillCaption,
     /// VectorCraft 0.24's tabs: the shown tab a square `surface.control` block as tall as the strip, a tab under the
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
-    /// strip's middle.
+    /// strip's middle. Short of room, the tabs shrink as plain tabs do, and a cut label ends in an ellipsis.
     Block,
     /// FilmCraft's tabs: labels on the panel surface with no fill, the shown tab's label in the text colour and
     /// underlined, as a text tab's is. A dock group's strip lies on `surface.panel`, and its panel menu button stands
@@ -128,9 +172,16 @@ pub enum PanelTabLook {
 
 impl PanelTabLook {
     /// Whether a label too long for its tab is clipped at the tab's edge, where the tab shrinks to its first letters,
-    /// instead of ending in an ellipsis: every look but [`Underline`](Self::Underline).
+    /// instead of ending in an ellipsis: every look but [`Block`](Self::Block) and [`Underline`](Self::Underline).
     pub fn clips_label(self) -> bool {
-        self != Self::Underline
+        !matches!(self, Self::Block | Self::Underline)
+    }
+
+    /// Whether a tab shrunk to its least letters keeps room for an ellipsis after them: only under
+    /// [`Underline`](Self::Underline). A [`Block`](Self::Block) tab ends a cut label in an ellipsis too, but shrinks to
+    /// the least width of the plain look, so its strip lays out as a plain strip does.
+    pub fn least_ellipsis(self) -> bool {
+        self == Self::Underline
     }
 
     /// Whether the shown tab keeps its whole title while the other tabs shrink: every look but
@@ -169,6 +220,10 @@ pub enum TabKind {
     /// or close button. Whole titles, every tab in the overflow menu: a dialog's row of categories where the app asks
     /// for it (`DialogTabLook::Filled`).
     Filled,
+    /// Icon tabs: each tab shows its icon alone on a tool-button-square face, the label being its accessible name and
+    /// tooltip. The tabs share the strip in equal pitches, each capped at the face plus the tight gap; the shown tab
+    /// carries the selection edge. No overflow, close button or divider.
+    Icon,
 }
 
 /// How tab widths are fitted to the strip.
@@ -224,6 +279,10 @@ pub enum TabWidth {
     /// strip's start: FilmCraft's Essential Graphics Browse and Edit. The underline's colour and the shown label's
     /// weight come from the app's [`TextTabLook`], as on every text tab.
     Even,
+    /// Every tab takes an equal share of the strip's whole width, its label centred with a segment's pad on each side,
+    /// the room between labels inside the shares; where a label does not fit its share the strip falls back to
+    /// [`Even`](Self::Even)'s widths and gaps.
+    Fill,
 }
 
 /// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
@@ -260,10 +319,11 @@ pub enum OverflowMenu {
 }
 
 impl TabKind {
-    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
+    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs. Icon tabs
+    /// answer whole, though their strip shares its room in equal pitches and never consults this.
     pub fn fit_mode(self) -> FitMode {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => FitMode::Whole,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => FitMode::Whole,
             Self::Panel => FitMode::Shrink { keep_selected: self.keeps_active_width() },
         }
     }
@@ -298,7 +358,8 @@ impl TabKind {
     /// tabs.
     pub fn overflow_place(self) -> OverflowPlace {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowPlace::StripEnd,
+            // Icon tabs never overflow (their pitch shrinks instead); the arm keeps the answer total.
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowPlace::StripEnd,
             Self::Panel => OverflowPlace::AfterTabs,
         }
     }
@@ -306,7 +367,7 @@ impl TabKind {
     /// Which tabs the overflow menu lists: every tab for document and text tabs, the hidden ones for panel tabs.
     pub fn overflow_menu(self) -> OverflowMenu {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowMenu::AllTabs,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowMenu::AllTabs,
             Self::Panel => OverflowMenu::HiddenOnly,
         }
     }
@@ -319,6 +380,13 @@ impl TabKind {
     /// Whether closable tabs show a close button on the tab: document and panel tabs.
     pub fn shows_close(self) -> bool {
         matches!(self, Self::Document | Self::Panel)
+    }
+
+    /// Whether a tab's close button gives way before the first letters of its title (panel tabs): the least a tab
+    /// takes is its letters without the button, and it shows the button only when its rect holds both. A tab without
+    /// it still closes on a middle click and from the panel menu.
+    pub fn close_gives_way(self) -> bool {
+        self == Self::Panel
     }
 
     /// Whether tabs draw only their label, with no surface, indicator or strip fill: text and ribbon tabs.

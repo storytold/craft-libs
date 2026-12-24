@@ -1,14 +1,14 @@
 //! `TimecodeReadout`: one row of the Timecode panel, a time over its caption.
 
-use craft_behavior::{Axis, Proposal, Sense};
+use craft_behavior::{Axis, Insets, Proposal, Sense};
 use craft_theme::{Stateful, States};
-use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, PaintUi, Props as _, Role, Styled as _};
+use craft_ui::contract::{Common, Component, Cx, Input, LeastWidth, MeasureCx, PaintUi, Props, Role, Show, Styled as _};
 use craft_ui::display::grown_role;
 use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{DocRun, DocText, Span, TextLayout, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, Metrics, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, Metrics, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use egui::{Pos2, Response, Vec2};
 
 /// The look of a readout: the time in the timecode type, the caption under it.
@@ -30,6 +30,8 @@ pub(crate) struct TimecodeReadoutStyle {
     /// A filling first row's time: at least the type scale's largest role, grown to the panel's width less this
     /// margin on each side ([`TimecodeScale::FillWidth`]); `None` for a row that keeps to the type roles.
     fill: Option<FillTime>,
+    /// The quiet well of a toolbar clock, absent in a timecode panel.
+    well: Option<Box<SurfaceLook>>,
 }
 
 /// How a [`TimecodeScale::FillWidth`] first row sizes its time.
@@ -81,13 +83,27 @@ pub(crate) struct TimecodeReadout<'a> {
     /// keeping the room of the row under it.
     #[prop(vis = "pub(crate)", quantity = "points")]
     max_height: Option<f32>,
+    /// The least width of a toolbar clock.
+    #[style_key]
+    clock: Option<LeastWidth>,
+    sample: &'a str,
 }
 
 impl<'a> TimecodeReadout<'a> {
     /// `value` over `caption`, named `spoken` for a screen reader.
     pub(crate) fn new(spoken: impl Into<Label>, value: &'a str, caption: &'a str) -> Self {
-        TimecodeReadout { common: Common::new(), value, caption, captions: true, accent: false, scale: TimecodeScale::Fixed, max_height: None }
-            .label(spoken)
+        TimecodeReadout {
+            common: Common::new(),
+            value,
+            caption,
+            captions: true,
+            accent: false,
+            scale: TimecodeScale::Fixed,
+            max_height: None,
+            clock: None,
+            sample: "",
+        }
+        .label(spoken)
     }
 
     fn value_run(&self, role: TypeRole) -> TextRun<'a> {
@@ -117,6 +133,31 @@ impl<'a> TimecodeReadout<'a> {
     }
 }
 
+/// A read-only toolbar clock. Its caption stands over the trailing edge of the time. It keeps
+/// room for `sample` (for example, four digits of bars) and widens for a longer time. Unlike a
+/// panel row it is not a Tab stop. The value is the label and the host can supply a spoken hint.
+pub fn toolbar_clock<'a>(value: &'a str, caption: &'a str, sample: &'a str, width: LeastWidth) -> impl Props + Show<Output = Response> + 'a {
+    let mut clock = TimecodeReadout::new(value.to_owned(), value, caption);
+    clock.clock = Some(width);
+    clock.sample = sample;
+    clock
+}
+
+fn clock_digits(text: &str) -> TextRun<'_> {
+    TextRun::spans(vec![Span::new(text).tabular()]).role(TypeRole::PageTitle).size_scale(14.0 / 13.0)
+}
+
+fn clock_caption(text: &str) -> TextRun<'_> {
+    TextRun::new(text).role(TypeRole::Caption).size_scale(0.8)
+}
+
+/// Stack the painted glyphs, without the font's extra leading between the lines. Both the
+/// measure and placement follow the font and the selected text size.
+fn clock_ink(run: &TextLayout) -> (f32, f32) {
+    let ink = run.galley.mesh_bounds;
+    if ink.is_finite() && ink.height() > 0.0 { (ink.top(), ink.height()) } else { (0.0, run.size().y) }
+}
+
 impl TimecodeReadout<'static> {
     /// The first row of a panel, for the suite.
     fn sample() -> Self {
@@ -137,6 +178,24 @@ impl Component for TimecodeReadout<'_> {
     fn style(cx: &StyleCx<'_>, key: TimecodeReadoutStyleKey) -> TimecodeReadoutStyle {
         let colors = &cx.tokens.color;
         let ink = |color: StyleColor| Stateful::new(color).off(States::new(color, color, color, cx.color(colors.text.disabled)));
+        if let Some(width) = key.clock {
+            let tight = cx.tokens.space.gap.tight;
+            let padding = Insets::new(0.0, cx.tokens.space.pad.control, tight, tight);
+            let size = Vec2::new(width.points(cx.tokens), cx.tokens.size.bar.options);
+            let mut well = cx.quiet_field();
+            well.fill = Stateful::new(cx.color(colors.surface.background));
+            let readable =
+                |color| ink(cx.color(craft_theme::ensure_contrast(color, colors.surface.background, craft_theme::text_contrast_min(cx.contrast()))));
+            return TimecodeReadoutStyle {
+                metrics: Metrics::new().padding(padding).min_size(size),
+                focus: cx.focus_look(),
+                value: TextLook::new(TypeRole::PageTitle, readable(colors.accent.indicator)),
+                caption: TextLook::new(TypeRole::Caption, readable(colors.text.faint)),
+                gap: cx.tokens.stroke.thin,
+                fill: None,
+                well: Some(Box::new(well)),
+            };
+        }
         let value = cx.color(if key.accent { colors.accent.text } else { colors.text.normal });
         let filling = key.scale == TimecodeScale::FillWidth;
         let fill = (filling && key.accent)
@@ -148,21 +207,37 @@ impl Component for TimecodeReadout<'_> {
             caption: TextLook::new(TypeRole::Caption, ink(cx.color(colors.text.muted))),
             gap: cx.tokens.space.gap.stack,
             fill,
+            well: None,
         }
     }
 
+    fn keys(&self) -> KeyUse {
+        if self.clock.is_some() { KeyUse::of(Input::Display) } else { Self::KEYS }
+    }
+
     fn sense(&self) -> Sense {
+        if self.clock.is_some() {
+            return Sense::HOVER;
+        }
         Sense::CLICK | Sense::CONTEXT_CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
     }
 
     /// The readout spans its room, so the time and the caption centre in the panel.
     fn fills(&self) -> Option<Axis> {
-        Some(Axis::X)
+        self.clock.is_none().then_some(Axis::X)
     }
 
     /// Under `TimecodeScale::Grown` the panel's first row grows its time, up to the display type, to the width it is offered, so the rows under it
     /// stack right after it; the other rows and a least measure keep the timecode type.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.clock.is_some() {
+            let value = cx.layout_at(&clock_digits(self.value), f32::INFINITY);
+            let sample = cx.layout_at(&clock_digits(self.sample), f32::INFINITY);
+            let caption = cx.layout_at(&clock_caption(self.caption), f32::INFINITY);
+            let width = value.size().x.max(sample.size().x).max(caption.size().x);
+            let height = clock_ink(&value).1.max(clock_ink(&sample).1) + cx.style.gap + clock_ink(&caption).1;
+            return Vec2::new(width, height);
+        }
         let caption = if self.captions { cx.layout(&self.caption_run(cx.style.caption.role)).size() } else { Vec2::ZERO };
         let below = if self.captions { cx.style.gap + caption.y } else { 0.0 };
         if let Some(fill) = cx.style.fill {
@@ -194,6 +269,18 @@ impl Component for TimecodeReadout<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rect = cx.content_rect;
         let draw = ui.draw();
+        if let Some(well) = &cx.style.well {
+            draw.surface_look(cx.rect, well, cx.state());
+            let caption = draw.layout(&clock_caption(self.caption).color(cx.resolve(&cx.style.caption.color)), f32::INFINITY);
+            let value = draw.layout(&clock_digits(self.value).color(cx.resolve(&cx.style.value.color)), f32::INFINITY);
+            let end = |run: &TextLayout| if cx.flow.is_rtl() { rect.left() } else { rect.right() - run.size().x };
+            let (above, height) = clock_ink(&caption);
+            let (offset, digits) = clock_ink(&value);
+            let top = rect.center().y - (height + cx.style.gap + digits) / 2.0;
+            draw.galley(Pos2::new(end(&caption), top - above), &caption);
+            draw.galley(Pos2::new(end(&value), top + height + cx.style.gap - offset), &value);
+            return;
+        }
         let centred = |top: f32, size: Vec2| Pos2::new(rect.left() + (rect.width() - size.x).max(0.0) / 2.0, top);
         let caption =
             self.captions.then(|| draw.layout(&self.caption_run(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)), rect.width()));

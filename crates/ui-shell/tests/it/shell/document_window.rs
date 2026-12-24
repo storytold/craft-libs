@@ -455,3 +455,28 @@ fn placed_frame(windows: &Windows, info: ViewportInfo, place: &mut Rect) -> (cra
     });
     (out, reported)
 }
+
+/// A document window its caller places only when it opens (a second window of a document) keeps the minimum its
+/// caller set: its content gives its OS window no minimum, so the user can make it smaller than its content.
+#[trial]
+fn a_document_window_placed_only_when_it_opens_keeps_its_callers_minimum() {
+    const CONTENT: Vec2 = Vec2::new(400.0, 300.0);
+    let windows = Windows::new();
+    let place = Rect::from_min_size(pos2(100.0, 70.0), vec2(500.0, 350.0));
+    let mut least = None;
+    for pass in 0..6 {
+        windows.child_info(normal(place));
+        let out = windows.frame(vec![], vec![], |ui| {
+            let window =
+                DocumentWindow::new("Second window").id_salt("second-window").overlay(|overlay| overlay.size_limits(SizeLimits::at_least(MIN)));
+            let window = if pass == 0 { window.first_placed(place) } else { window };
+            window.show(ui, |ui, _| {
+                ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+            });
+        });
+        let sent = out.builders.iter().rev().find(|(id, builder)| *id != ViewportId::ROOT && builder.min_inner_size.is_some());
+        least = sent.and_then(|(_, builder)| builder.min_inner_size).or(least);
+    }
+    let least = least.expect("the document window's OS window has a minimum size");
+    assert!(least.x < CONTENT.x && least.y < CONTENT.y, "the window's minimum {least:?} is its caller's, smaller than its content {CONTENT:?}");
+}

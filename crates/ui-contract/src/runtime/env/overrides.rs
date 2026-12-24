@@ -149,6 +149,10 @@ pub enum WheelScope {
     /// scope, so open it in a `Ui` limited to the bar's own space (not a panel or column that also holds the canvas),
     /// or the canvas is inside the area.
     Bar,
+    /// No value control takes the wheel, focused, armed or not: the wheel and a trackpad's swipe scroll the region
+    /// around them (a develop workspace's column of settings, where a scroll must never move a value). Other takers
+    /// are unchanged.
+    Scroll,
 }
 
 /// Changes to the inherited values for a stretch of code.
@@ -264,6 +268,16 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` in `ui` itself with `set`'s app values over the inherited ones. No child `Ui` is made, so what `body`
+/// shows takes its place in `ui`'s own flow as it would without them: for values that change no layout
+/// (`PressKeepsFocus` around a header's items). A change of size, direction or enablement goes through [`with_env`].
+pub fn with_values<R>(ui: &mut Ui, set: impl FnOnce(&mut AppValues), body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut values = AppValues::default();
+    set(&mut values);
+    let inner = Env::of(ui).derive(|scoped| scoped.extend_values(&values));
+    Env::run_in(ui, inner, body)
 }
 
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content

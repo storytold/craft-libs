@@ -5,7 +5,11 @@ use egui::{Context, FullOutput, Plugin, RawInput, Ui};
 
 /// The runtime's plugin. egui holds a plugin's mutex while it calls a hook, so the struct holds no state:
 /// every record lives in context data behind its own lock.
-struct RuntimePlugin;
+#[derive(Default)]
+struct RuntimePlugin {
+    #[cfg(target_arch = "wasm32")]
+    access: super::web_access::Bridge,
+}
 
 impl Plugin for RuntimePlugin {
     fn debug_name(&self) -> &'static str {
@@ -13,8 +17,13 @@ impl Plugin for RuntimePlugin {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
-        crate::runtime::egui::input_filter::input_hook(ctx, input);
-        frame::input_hook(ctx, input);
+        #[cfg(target_arch = "wasm32")]
+        self.access.input(input);
+        // The input of a window that shows a layer above the palettes goes to the layer's own window, ahead of the
+        // filter: the window-input policy and an open platform menu treat it as that window's own.
+        let lifted = crate::runtime::windows::lifted_input(ctx, input);
+        let admitted = crate::runtime::egui::input_filter::input_hook(ctx, input);
+        frame::input_hook(ctx, input, (lifted, admitted));
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
@@ -31,7 +40,15 @@ impl Plugin for RuntimePlugin {
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
         crate::runtime::egui::access::settle_output(ctx, output);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(update) = &output.platform_output.accesskit_update {
+            self.access.output(update);
+        }
         crate::runtime::egui::output::open_requested(ctx, output);
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn on_exit(&mut self, _ctx: &Context) {
+        self.access.close();
     }
 }
 
@@ -42,5 +59,17 @@ pub(crate) fn is_registered(ctx: &Context) -> bool {
 
 /// Adds the runtime plugin to `ctx`.
 pub(crate) fn register(ctx: &Context) {
-    ctx.add_plugin(RuntimePlugin);
+    ctx.add_plugin(RuntimePlugin::default());
+}
+
+/// Opt this runtime into browser accessibility for its own canvas.
+/// Call after registering the runtime and attaching the canvas to the document.
+#[cfg(target_arch = "wasm32")]
+pub fn attach_accessibility_canvas(ctx: &Context, canvas: &web_sys::HtmlCanvasElement) -> bool {
+    let attached = ctx.plugin_opt::<RuntimePlugin>().is_some_and(|plugin| plugin.lock().access.attach(ctx, canvas));
+    if attached {
+        ctx.enable_accesskit();
+        ctx.request_repaint();
+    }
+    attached
 }

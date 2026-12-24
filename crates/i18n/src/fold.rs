@@ -26,6 +26,24 @@ use icu_properties::{CodePointMapData, CodePointSetData};
 
 use crate::scripts::{Direction, direction};
 
+/// `text` in upper case for display: [`str::to_uppercase`], with Georgian left as written. Georgian has no capitals in
+/// ordinary writing, and Unicode maps Mkhedruli (`U+10D0`..) to Mtavruli (`U+1C90`..), a display style that many Georgian
+/// fonts lack, so it would draw as boxes. Every other character, including one that grows (`ß` to `SS`), goes to upper
+/// case as `str::to_uppercase` does it.
+pub fn to_display_upper(text: &str) -> String {
+    let mut upper = String::with_capacity(text.len());
+    text.chars().for_each(|c| push_display_upper(&mut upper, c));
+    upper
+}
+
+fn push_display_upper(out: &mut String, c: char) {
+    if c.to_uppercase().all(|u| ('\u{1C90}'..='\u{1CBF}').contains(&u)) {
+        out.push(c);
+    } else {
+        out.extend(c.to_uppercase());
+    }
+}
+
 /// Folds text for one locale. Cheap to build and copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -57,18 +75,18 @@ impl Folder {
         self.turkic
     }
 
-    /// `text` in upper case for the folder's locale: in a Turkic locale `i` maps to `İ` and `ı` to `I` first, otherwise
-    /// [`str::to_uppercase`].
+    /// `text` in upper case for the folder's locale, as [`to_display_upper`] does: in a Turkic locale `i` maps to `İ` and `ı`
+    /// to `I` first.
     pub fn to_upper(&self, text: &str) -> String {
         if !self.turkic() {
-            return text.to_uppercase();
+            return to_display_upper(text);
         }
         let mut upper = String::with_capacity(text.len());
         for c in text.chars() {
             match c {
                 'i' => upper.push('İ'),
                 'ı' => upper.push('I'),
-                other => upper.extend(other.to_uppercase()),
+                other => push_display_upper(&mut upper, other),
             }
         }
         upper
@@ -437,5 +455,17 @@ mod tests {
         let english = Folder::new("en").to_upper(word);
         assert!(!english.contains('İ'), "{english}");
         assert_eq!(english.matches('I').count(), word.matches(['i', 'ı']).count(), "{english}");
+    }
+
+    #[test]
+    fn upper_case_keeps_georgian_as_written() {
+        // Mkhedruli would become Mtavruli (U+1C90..), which many Georgian fonts do not draw; the rest goes to capitals.
+        let text = "Straße ფაილი ﬁle 12 ა";
+        assert_eq!(to_display_upper(text), "STRASSE ფაილი FILE 12 ა");
+        for locale in ["en", "ka", "tr"] {
+            let upper = Folder::new(locale).to_upper(text);
+            assert!(!upper.chars().any(|c| ('\u{1C90}'..='\u{1CBF}').contains(&c)), "{locale} {upper}");
+            assert!(upper.contains("ფაილი ") && upper.starts_with("STRASSE"), "{locale} {upper}");
+        }
     }
 }

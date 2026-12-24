@@ -1,10 +1,10 @@
 //! Stories of the buttons.
 
 use super::{
-    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, LinkLook, PopupMark, PressFocus, PushButtonLook,
-    SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
+    PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
-use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
+use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity, clicked};
 use crate::display::{Picture, PictureSize, Shade, Text};
 use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
@@ -77,6 +77,21 @@ fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .show(ui);
     }
     StoryOutput::default()
+}
+
+/// Push buttons that are drag sources and still click: a mixer's channel names, which a drag moves and a click picks.
+#[story(Button<'static>, covers = [], drive = Drive::Activate)]
+fn button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Row::new()
+        .show(ui, |ui, _| {
+            let mut output = StoryOutput::from(Button::new("Drums").drag_source("Drums", crate::contract::DragPreview::None).show(ui));
+            for name in ["Bass", "Keys"] {
+                output.clicked |= StoryOutput::from(Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui)).clicked;
+            }
+            output
+        })
+        .inner
+        .unwrap_or_default()
 }
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
@@ -198,6 +213,13 @@ fn icon_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("settings")).label("Settings").show(ui).into()
 }
 
+/// The round shape: the fill under the pointer and while pressed is the button's inscribed circle, as on a title row's
+/// bare close x.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Round")]
+fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
+}
+
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
 /// label, with the picked row as its value, and the picked row carries the check mark.
 #[story(IconButton<'static>, covers = [], title = "Choice")]
@@ -220,14 +242,17 @@ fn icon_button_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button.into()
 }
 
-/// A button whose press leaves the editor focused.
+/// A button whose press leaves the editor focused. Its click moves no focus, so the story reports it as its own.
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Keep focus")]
 fn icon_button_keep_focus(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Row::new().show(ui, |ui, _| {
         crate::text::TextField::new("Text", Bind::bound(data.value("focus_text", String::new()))).show(ui);
-        IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui);
+        clicked(&IconButton::new(IconId::new("close")).label("Close").press_focus(PressFocus::Keep).show(ui))
     });
-    shown.into()
+    let closed = shown.inner == Some(true);
+    let mut output = StoryOutput::from(shown);
+    output.clicked |= closed;
+    output
 }
 
 /// A tool strip: the first tool selected, as the gallery card shows it.
@@ -303,7 +328,7 @@ fn icon_button_bar_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Over a picture")]
 fn icon_button_over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let image = || sample_picture(3, [256, 128]);
-    let photo = Picture::new("", 3, &image).aspect(ThumbAspect::new(2, 1)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+    let photo = Picture::new("", 3, image).aspect(ThumbAspect::new(2, 1)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
     Row::new()
         .show_at(ui, photo.rect, |ui, _| {
             IconButton::new(IconId::new("pause")).label("Pause").variant(IconButton::OVER_PICTURE).id_salt("playing").show(ui);
@@ -367,9 +392,23 @@ fn button_stacked_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let shown = Row::new().show(ui, |ui, _| {
         for (label, key, aspect, pixels) in [("Equation", 3, ThumbAspect::SQUARE, [64, 64]), ("Fraction", 5, ThumbAspect::new(2, 1), [128, 64])] {
             let image = move || sample_picture(key, pixels);
-            let picture = Picture::new("", key, &image);
+            let picture = Picture::new("", key, image);
             Button::new(label).picture(aspect, picture).arrangement(Arrangement::Stacked).id_salt(label).show(ui);
         }
+    });
+    shown.into()
+}
+
+/// A pad that holds the pointer while it is pressed: dragging it adds its motion to the readout beside it, on past the
+/// window's edge, with the pointer hidden until the release puts it back where the press began.
+#[story(Button<'static>, covers = [], drive = Drive::Never, group = "Press and hold", title = "Hold pad")]
+fn button_hold_pad(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let travel = data.value("travel", egui::Vec2::ZERO);
+    let shown = Row::new().show(ui, |ui, _| {
+        let image = || sample_picture(7, [64, 64]);
+        let pad = Button::new("Move").picture(ThumbAspect::SQUARE, Picture::new("", 7, image)).holds_pointer().show(ui);
+        *travel += pad.drag_delta;
+        Text::new(format!("{:.0}, {:.0}", travel.x, travel.y)).show(ui);
     });
     shown.into()
 }
@@ -462,6 +501,18 @@ fn button_as_page_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         },
     )
     .into()
+}
+
+/// The two states of a labelled toggle with a filled resting face.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never)]
+fn toggle_button_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).filled());
+        },
+        |ui| toggle_button_on(ui, data),
+    )
 }
 
 /// One toggle off and one on with an icon, as the gallery card shows them.
@@ -604,7 +655,7 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
-/// box as tall as a named one.
+/// box as tall as a named one. The empty slot paints no label and keeps an accessible name.
 #[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
 fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let shown = with_env(
@@ -614,8 +665,9 @@ fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         },
         |ui| {
             Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
-                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
-                    Button::new(name.to_owned())
+                for (at, (name, painted)) in [("Reverb", "Reverb"), ("Compressor", "Compressor"), ("Empty effect slot", "")].into_iter().enumerate() {
+                    Button::new(name)
+                        .painted(painted)
                         .frame(super::ButtonFrame::Dropdown)
                         .sizing(Sizing::FillWidth)
                         .trailing_icon(IconId::new("chevron_down"))
@@ -891,4 +943,24 @@ fn icon_button_held(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let out = IconButton::new(IconId::new("eye")).label("Hold to preview").show(ui);
     Text::new(if out.held { "Held" } else { "Not held" }).shade(Shade::Muted).show(ui);
     out.into()
+}
+
+/// A preview that is its own button: the picture is the whole face at the size the row gives it, the label "Enlarge
+/// preview" names it, and the selected look marks the enlarged window as open.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Picture face")]
+fn button_picture_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    let shown = Row::new().show(ui, |ui, _| {
+        let image = || sample_picture(9, [96, 96]);
+        let picture = Picture::new("", 9, image).extent(PictureSize::Thumb(ThumbSize::Large));
+        let pressed = Button::new("Enlarge preview").picture_face(picture).selected(*open).show(ui);
+        if crate::contract::clicked(&pressed) {
+            *open = !*open;
+        }
+        Stack::new().show(ui, |ui, _| {
+            Text::new("Scale").show(ui);
+            Text::new("Rotation").show(ui);
+        });
+    });
+    shown.into()
 }

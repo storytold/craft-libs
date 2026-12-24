@@ -1,13 +1,14 @@
-//! Stories of the Levels editor: RGB with a histogram, a stale histogram, a host's rows, mixed levels and a refused
-//! value.
+//! Stories of the Levels editor: RGB with a histogram, a stale histogram, a host's rows, fields on demand, outputs
+//! that keep their sides, mixed levels and a refused value.
 
-use super::{Levels, LevelsEditor, LevelsPart};
+use super::{Levels, LevelsEditor, LevelsFields, LevelsOutputs, LevelsPart};
 use crate::ui::curve::stories::story_bins;
-use crate::ui::histogram::{ChannelColor, HistogramData};
+use crate::ui::histogram::{ChannelColor, HistogramData, QuarterGuides};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Show as _, Validity};
 use craft_ui::display::{Shade, Text};
 use craft_ui::runtime::env::Message;
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use craft_ui::value_drag::Thumb;
 use egui::Ui;
@@ -19,7 +20,7 @@ fn identity() -> Levels {
 #[story(LevelsEditor<'static>, covers = [Default], drive = Drive::DragChild(Grip::part(Thumb::PART.at(0))))]
 fn levels_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let bins = story_bins(0.0);
-    let histogram = HistogramData::tone(&bins, ChannelColor::Neutral);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Channel(DataChannel::Luma));
     let (levels, levels_at) = data.value_at("levels", identity());
     let output = LevelsEditor::new("Levels", levels_at.bind(&mut *levels)).histogram(&histogram).value("RGB channel").show(ui);
     let facts = output.into();
@@ -32,9 +33,9 @@ fn levels_editor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(LevelsEditor<'static>, covers = [], drive = Drive::Never)]
 fn levels_editor_stale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let bins = story_bins(12.0);
-    let histogram = HistogramData::tone(&bins, ChannelColor::Red);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Channel(DataChannel::Red));
     LevelsEditor::new("Levels", data.bind("stale", identity()))
-        .channel(ChannelColor::Red)
+        .channel(ChannelColor::Channel(DataChannel::Red))
         .histogram(&histogram)
         .stale(true)
         .value("Red channel")
@@ -47,12 +48,40 @@ fn levels_editor_stale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(LevelsEditor<'static>, covers = [], drive = Drive::Never)]
 fn levels_editor_host_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let bins = story_bins(0.0);
-    let histogram = HistogramData::tone(&bins, ChannelColor::Neutral);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Channel(DataChannel::Luma));
     LevelsEditor::new("Levels", data.bind("host", Levels::new(30.0, 1.4, 220.0, 10.0, 245.0)))
         .histogram(&histogram)
         .locked(LevelsPart::Gamma)
-        .fields(false)
+        .fields(LevelsFields::Never)
         .transfer()
+        .value("RGB channel")
+        .show(ui)
+        .into()
+}
+
+/// Fields on demand, closed: each thumb's value prints under it, and a double click or Enter on a thumb opens the
+/// five fields.
+#[story(LevelsEditor<'static>, covers = [], drive = Drive::Never)]
+fn levels_editor_on_demand(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let bins = story_bins(0.0);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Channel(DataChannel::Luma));
+    LevelsEditor::new("Levels", data.bind("on-demand", Levels::new(18.0, 1.25, 236.0, 0.0, 255.0)))
+        .histogram(&histogram)
+        .fields(LevelsFields::OnDemand)
+        .value("RGB channel")
+        .show(ui)
+        .into()
+}
+
+/// Inverted outputs that keep their sides, over a plot with quarter guides: output black stays above output white.
+#[story(LevelsEditor<'static>, covers = [], drive = Drive::Never)]
+fn levels_editor_kept_sides(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let bins = story_bins(0.0);
+    let histogram = HistogramData::tone(&bins, ChannelColor::Channel(DataChannel::Luma));
+    LevelsEditor::new("Levels", data.bind("kept-sides", Levels::new(0.0, 1.0, 255.0, 230.0, 25.0)))
+        .histogram(&histogram)
+        .outputs(LevelsOutputs::KeepSides)
+        .guides(QuarterGuides::Lines)
         .value("RGB channel")
         .show(ui)
         .into()

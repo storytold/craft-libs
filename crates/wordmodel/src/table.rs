@@ -211,11 +211,12 @@ impl Table {
         if self.rows.len() >= MAX_ROWS {
             return;
         }
-        let mut row = Row { props: src.props.clone(), cells: Vec::with_capacity(src.cells.len()), controls: ControlWrap::default() };
+        let mut row =
+            Row { props: src.props.clone().without_revisions(), cells: Vec::with_capacity(src.cells.len()), controls: ControlWrap::default() };
         row.props.header = false;
         for c in &src.cells {
             let mut nc = Cell::empty();
-            nc.props = c.props.clone();
+            nc.props = c.props.clone().without_revisions();
             if nc.props.vmerge == VMerge::Restart {
                 nc.props.vmerge = VMerge::None;
             }
@@ -580,11 +581,12 @@ impl Table {
             }
         } else if k == 1 && rows > 1 {
             let Some(src) = self.rows.get_mut(top) else { return false };
-            let mut like = Row { props: src.props.clone(), cells: Vec::with_capacity(src.cells.len()), controls: ControlWrap::default() };
+            let mut like =
+                Row { props: src.props.clone().without_revisions(), cells: Vec::with_capacity(src.cells.len()), controls: ControlWrap::default() };
             like.props.header = false;
             for (i, cell) in src.cells.iter_mut().enumerate() {
                 let mut nc = Cell::empty();
-                nc.props = cell.props.clone();
+                nc.props = cell.props.clone().without_revisions();
                 if i == ci {
                     cell.props.vmerge = VMerge::None;
                     nc.props.vmerge = VMerge::None;
@@ -786,5 +788,26 @@ mod tests {
         v.merge(0, 2, 0, 0);
         assert_eq!(v.rows[0].cells[0].props.vmerge, VMerge::Restart);
         assert_eq!(v.rows[2].cells[0].props.vmerge, VMerge::Continue);
+    }
+
+    /// A tracked merge or split of a cell stays with that cell: a row inserted beside it, or the rows
+    /// a cell is split into, are new cells the revision never touched.
+    #[test]
+    fn new_cells_take_no_tracked_cell_merge() {
+        use crate::props::{CellMergeChange, MergeMark};
+        let merged = Some(CellMergeChange { rev: 0, v_merge: None, v_merge_orig: Some(MergeMark::Continue) });
+        let mut t = Table::new(2, 2, 144.0);
+        for row in &mut t.rows {
+            for c in &mut row.cells {
+                c.props.merge_change = merged;
+            }
+        }
+        t.insert_row(1, 0);
+        assert_eq!(t.rows.len(), 3);
+        assert!(t.rows[1].cells.iter().all(|c| c.props.merge_change.is_none()), "the inserted row");
+        assert!(t.rows[0].cells.iter().all(|c| c.props.merge_change == merged), "the row it was copied from keeps its record");
+        assert!(t.split_cell_grid(0, 0, 1, 2));
+        let records = t.rows.iter().map(|r| r.cells.iter().filter(|c| c.props.merge_change.is_some()).count()).collect::<Vec<_>>();
+        assert_eq!(records, [2, 0, 0, 2], "the row the split adds takes none");
     }
 }

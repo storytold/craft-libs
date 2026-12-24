@@ -487,6 +487,8 @@ impl crate::contract::MemoProps for ShellEntry {
 }
 
 impl EnvValue for ShellEntry {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         ShellEntry(None)
     }

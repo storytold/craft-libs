@@ -24,6 +24,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.config/nextest.toml'
+      - 'scripts/ci-deny-warnings.py'
       - '.github/workflows/wasm-checks.yml'
   pull_request:
     paths:
@@ -43,6 +44,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.config/nextest.toml'
+      - 'scripts/ci-deny-warnings.py'
       - '.github/workflows/wasm-checks.yml'
 
 permissions:
@@ -75,12 +77,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check crates individually (default features, avoid cross-crate unification)
         run: |
-          cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
-          cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
-          cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
-          cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
+          python scripts/ci-deny-warnings.py cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
       - name: Check craft-doc (all features)
-        run: cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
+        run: python scripts/ci-deny-warnings.py cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
 
   wasm-msrv:
     name: Format crates WASM (1.95)
@@ -104,8 +106,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check format crates individually (1.95, preserve per-crate flate2 features)
         run: |
-          cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
-          cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
+          python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
+          python scripts/ci-deny-warnings.py --allow lints-cargo cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
 
   raster3d:
     # fmt, native clippy and the native tests run in the Workspace gate; this runs craft-raster3d's
@@ -144,7 +146,7 @@ jobs:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},cargo-nextest@0.9.150
           fallback: cargo-install
       - name: Clippy craft-raster3d for wasm32
-        run: cargo clippy -p craft-raster3d --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
+        run: python scripts/ci-deny-warnings.py cargo clippy -p craft-raster3d --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
       - name: Run the headless wasm32 tests
         run: 'cargo test -p craft-raster3d --locked --target wasm32-unknown-unknown --test it headless::'
       - name: Build the headless_scene example for wasm32

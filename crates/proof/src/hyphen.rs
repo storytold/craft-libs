@@ -18,13 +18,14 @@
 //! **Indic languages** (Gujarati, Hindi, Marathi, Bengali, Assamese, Punjabi, Odia, Tamil, Telugu,
 //! Kannada, Malayalam): breaks between aksharas, never inside a conjunct or between a consonant
 //! and its vowel sign ([`crate::indic`], rules from the script's Unicode encoding); no pattern
-//! file.
+//! file, not even an installed pack's, whose exception words alone come first.
 //!
 //! **German**: the TeX German patterns for the reformed spelling ([`Patterns::de`]), also for
 //! Swiss text, whose `ss` the patterns split like any double consonant (`Stras-se`).
 //!
 //! **Installed Language packs** ([`crate::packs`]): a pack's `hyphenation.pat` for the language
-//! comes first, for every language but English (embedded). The Polish, Portuguese, Italian and
+//! comes first, for every language but English (embedded) and the Indic languages (only its
+//! exception words). The Polish, Portuguese, Italian and
 //! German patterns are embedded by default too until Language packs ship (CP4.4); a build with
 //! `CRAFT_PROOF_EMBED=en` leaves them to their packs.
 //!
@@ -38,7 +39,9 @@ use std::sync::OnceLock;
 
 pub use crate::lang::ProofLang;
 pub use dict::Dictionary;
-pub use patterns::Patterns;
+pub use patterns::{Opportunity, Patterns};
+mod nonstandard;
+pub use nonstandard::{hyphen_opportunities_in, hyphen_opportunities_including_all_caps};
 
 // The embedded Language data (`language-data/` of craft-i18n, see `build.rs`); each is empty when
 // it isn't embedded. The TeX files are hyph-utf8's `hyph-pl.tex`, `hyph-pt.tex`, `hyph-it.tex` and
@@ -127,6 +130,27 @@ pub enum Source {
     None,
 }
 
+/// Per-run UTF-8 limit for automatic hyphenation. Longer runs stay unbroken;
+/// neighbouring words, source offsets and explicit soft hyphens are unaffected.
+pub const MAX_HYPHENATION_RUN_BYTES: usize = patterns::MAX_WORD_CHARS;
+
+/// Stream letter runs with source-character offsets without retaining the whole input.
+fn word_runs(word: &str, lang: ProofLang) -> impl Iterator<Item = (usize, &str)> {
+    let mut chars = word.char_indices().enumerate().peekable();
+    std::iter::from_fn(move || {
+        while chars.peek().is_some_and(|(_, (_, c))| !is_word_char_in(*c, lang)) {
+            chars.next();
+        }
+        let (offset, (start, _)) = *chars.peek()?;
+        let mut end = start;
+        while let Some(&(_, (byte, c))) = chars.peek().filter(|(_, (_, c))| is_word_char_in(*c, lang)) {
+            end = byte + c.len_utf8();
+            chars.next();
+        }
+        word.get(start..end).map(|run| (offset, run))
+    })
+}
+
 fn is_apostrophe(c: char) -> bool {
     matches!(c, '\'' | '’' | 'ʼ')
 }
@@ -149,6 +173,14 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
     if n < 2 {
         return (vec![], Source::None);
     }
+    // Words of the Indic languages break between aksharas ([`crate::indic`]), whatever an
+    // installed pack's patterns say; only a pack's exception word overrides the rules. Other
+    // words in their runs (`WordCraft`) are hyphenated as English.
+    if let Some(script) = crate::indic::Script::of(lang.built_in())
+        && core.iter().all(|&c| script.is_letter(c))
+    {
+        return indic_breaks(script, crate::packs::hyphenation(lang).as_deref(), core);
+    }
     // An installed Language pack's patterns come before the embedded ones and the rules, for a
     // word in the language's script; any other word goes on as before (a Latin word in a Russian
     // run is hyphenated as English).
@@ -167,13 +199,6 @@ fn core_breaks(core: &[char], lang: ProofLang) -> (Vec<usize>, Source) {
     // (`WordCraft`, `email`) are hyphenated as English, as in any other language.
     if lang == ProofLang::Bg && core.iter().all(|&c| crate::bg::is_letter(c)) {
         return (crate::bg::points(core), Source::Rules);
-    }
-    // Words of the Indic languages break between aksharas ([`crate::indic`]); other words in their runs
-    // (`WordCraft`) are hyphenated as English.
-    if let Some(script) = crate::indic::Script::of(lang)
-        && core.iter().all(|&c| script.is_letter(c))
-    {
-        return (crate::indic::points(script, core), Source::Rules);
     }
     // A suffix written after an apostrophe (`Ankara'dan`, `Türkiye'nin`) is hyphenated part by
     // part; no break goes next to the apostrophe ([`word_breaks_in`] drops those).
@@ -243,23 +268,32 @@ fn composed_chars(core: &[char]) -> (Vec<char>, Vec<Option<usize>>) {
     (nfc, starts)
 }
 
-/// Does a pack's `pats` hyphenate `core` in `lang`? Russian, Bulgarian, Turkish and the Indic
-/// languages: a word in their script (the guard their rules use; for the Indic ones, the script's
-/// letters and marks and the joiners inside a conjunct, [`crate::indic`]) whose letters the
-/// patterns know, so a word with a letter the pack never mentions goes on to the fallback rules. Polish, Portuguese, Italian
-/// and German: every word, as their embedded patterns do. Any other language: a word whose letters
-/// the patterns know.
+/// Does a pack's `pats` hyphenate `core` in `lang`? Russian, Bulgarian and Turkish: a word in
+/// their script (the guard their rules use) whose letters the patterns know, so a word with a
+/// letter the pack never mentions goes on to the fallback rules. Polish, Portuguese, Italian and
+/// German: every word, as their embedded patterns do. The Indic languages: no word, since their
+/// akshara rules decide ([`indic_breaks`]). Any other language: a word whose letters the patterns
+/// know.
 fn pack_patterns_fit(lang: ProofLang, pats: &Patterns, core: &[char]) -> bool {
     match lang {
         ProofLang::Ru => core.iter().all(|&c| crate::ru::is_cyrillic(c)) && pack_knows(pats, core),
         ProofLang::Bg => core.iter().all(|&c| crate::bg::is_letter(c)) && pack_knows(pats, core),
         ProofLang::Tr => core.iter().all(|&c| crate::tr::hyphen::is_letter(c)) && pack_knows(pats, core),
         ProofLang::Pl | ProofLang::Pt | ProofLang::It | ProofLang::De => true,
-        _ if crate::indic::Script::of(lang).is_some() => {
-            crate::indic::Script::of(lang).is_some_and(|s| core.iter().all(|&c| s.is_letter(c))) && pack_knows(pats, core)
-        }
+        _ if crate::indic::Script::of(lang).is_some() => false,
         _ => pats.values(core).is_some(),
     }
+}
+
+/// Break points of `core`, a word in an Indic `script`: an installed `pack`'s exception word if
+/// it has one, else the akshara rules ([`crate::indic`]). The pack's patterns are not used: the
+/// TeX patterns break after vowels and before consonants, also inside a conjunct after a
+/// non-joiner, after a dead consonant and inside Tamil's KSSA and SHRII, where the rules don't.
+fn indic_breaks(script: crate::indic::Script, pack: Option<&Patterns>, core: &[char]) -> (Vec<usize>, Source) {
+    if let Some(p) = pack.and_then(|p| p.exception(&core.iter().collect::<String>())) {
+        return (p.to_vec(), Source::Dictionary);
+    }
+    (crate::indic::points(script, core), Source::Rules)
 }
 
 /// Do `pats` know `core`: an exception word, or a word whose letters the patterns mention?
@@ -307,6 +341,38 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
         return (p, Source::Patterns);
     }
     (heuristic_points(core), Source::Heuristic)
+}
+
+/// Returns unrestricted breaks supplied by installed patterns for one alphabetic run.
+/// Indices count Unicode scalar values in the original run; callers apply their own
+/// margins and split punctuation. `None` lets the caller keep its existing fallback.
+/// `Some(vec![])` means the installed pack accepts the run but has no legal break points.
+/// In the Indic languages only a pack's exception words count: their akshara rules decide other
+/// words ([`hyphen_points_in`]), not the pack's patterns.
+pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
+    use unicode_normalization::char::is_combining_mark;
+
+    let mut chars = run.chars();
+    if !chars.next()?.is_alphabetic() {
+        return None;
+    }
+    // An Indic language's run is a word of its script, joiners in its conjuncts included, as in
+    // [`word_breaks_in`]; any other run there (a Latin word) is not the pack's to break.
+    match crate::indic::Script::of(lang.built_in()) {
+        Some(script) if !run.chars().all(|c| script.is_letter(c)) => return None,
+        None if !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) => return None,
+        _ => {}
+    }
+    let patterns = crate::packs::hyphenation(lang)?;
+    let lowered = run.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
+    let (core, starts) = composed_chars(&lowered);
+    let spelling = core.iter().collect::<String>();
+    let points = match patterns.exception(&spelling) {
+        Some(points) => points.to_vec(),
+        None if pack_patterns_fit(lang.built_in(), &patterns, &core) => patterns.points(&core)?,
+        None => return None,
+    };
+    Some(points.into_iter().filter(|&p| p > 0 && p < core.len()).filter_map(|p| starts.get(p).copied().flatten()).collect())
 }
 
 /// Unrestricted break points of an English `word` ([`word_breaks_in`] with [`ProofLang::En`]).
@@ -367,6 +433,22 @@ pub fn hyphen_points(word: &str, lim: &Limits) -> Vec<usize> {
 /// Allowed hyphenation points in `word`, a word in `lang`, as char indices (a hyphen goes before
 /// that char), with the paragraph limits applied to each letter run.
 pub fn hyphen_points_in(word: &str, lim: &Limits, lang: ProofLang) -> Vec<usize> {
+    points_with_caps(word, lim, lang, false)
+}
+
+/// Collect bounded per-run points, with the requested all-caps policy.
+fn points_with_caps(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (offset, run) in word_runs(word, lang) {
+        if run.len() <= MAX_HYPHENATION_RUN_BYTES {
+            out.extend(points_for_run(run, lim, lang, all_caps).into_iter().map(|at| offset + at));
+        }
+    }
+    out
+}
+
+/// Map a bounded run through normalization and pattern matching to source offsets.
+fn points_for_run(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -> Vec<usize> {
     let chars: Vec<char> = word.chars().collect();
     let (pts, _) = word_breaks_in(word, lang);
     if pts.is_empty() {
@@ -416,7 +498,7 @@ pub fn hyphen_points_in(word: &str, lim: &Limits, lang: ProofLang) -> Vec<usize>
             if n < lim.min_word.max(2) {
                 return false;
             }
-            if n > 1 && count(&upper, a, b) == n {
+            if !all_caps && n > 1 && count(&upper, a, b) == n {
                 return false;
             }
             if !lim.capitalized && chars.get(a).is_some_and(|c| c.is_uppercase()) {
@@ -434,14 +516,23 @@ pub fn hyphenate_word(word: &str, lim: &Limits) -> String {
 
 /// `word`, a word in `lang`, with `-` at every hyphenation point (tests and diagnostics).
 pub fn hyphenate_word_in(word: &str, lim: &Limits, lang: ProofLang) -> String {
-    let mut pts = hyphen_points_in(word, lim, lang);
-    pts.sort_unstable();
+    hyphenated_output(word, hyphen_opportunities_in(word, lim, lang))
+}
+
+/// Render ordered break opportunities without repeatedly searching earlier points.
+fn hyphenated_output(word: &str, mut pts: Vec<Opportunity>) -> String {
+    pts.sort_unstable_by_key(|p| p.at);
     // Walk the points alongside the chars rather than searching them for each char.
     let mut next = pts.into_iter().peekable();
     let mut s = String::with_capacity(word.len() + 8);
     for (i, ch) in word.chars().enumerate() {
-        if next.next_if_eq(&i).is_some() {
-            while next.next_if_eq(&i).is_some() {}
+        if next.peek().is_some_and(|p| p.at == i) {
+            if let Some(p) = next.next() {
+                s.push_str(&p.suffix);
+            }
+            while next.peek().is_some_and(|p| p.at == i) {
+                next.next();
+            }
             s.push('-');
         }
         s.push(ch);

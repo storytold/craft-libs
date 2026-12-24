@@ -1,13 +1,13 @@
 //! [`StrokeCells`]: the stroke width cell and the Stroke style button, shared by the Shape bar, the Appearance section
 //! of the panel and the Pen tools' Shape mode.
 
-use super::panel::NumberCell;
+use super::panel::{NumberCell, length_menu};
 use super::{ShapeAppearance, ShapeChange, ShapeWords};
 use crate::ui::stroke::StrokeButton;
 use craft_behavior::{EditEvent, EditEvents};
 use craft_ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::form::Field;
-use craft_ui::runtime::env::{Env, Units};
+use craft_ui::runtime::env::{Env, UnitKind, Units};
 use craft_ui::text::RangeAlert;
 use egui::Ui;
 
@@ -55,6 +55,11 @@ pub(super) fn style_button(
 ///   [`ShapeChange::ENABLED_STROKE_WIDTH`].
 /// - The style button shows only with [`stroke_open`](Self::stroke_open) and is off while the width is 0.
 /// - A width typed past its range is clamped and reported once in [`StrokeCellsOutput::out_of_range`].
+/// - With [`bar_field`](Self::bar_field) only a caption would scrub the width (it has none shown): a drag on the field
+///   selects its text, as in an options bar.
+/// - With [`length_unit`](Self::length_unit) the width shows in that unit and a right click opens its units menu
+///   (Pixels, Inches, Centimeters, Millimeters, Points, Picas); a pick, or a typed length in another of those units,
+///   is reported in [`StrokeCellsOutput::unit`]. The width itself stays in pixels.
 #[must_use = "show the cells with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct StrokeCells<'a> {
@@ -63,12 +68,15 @@ pub struct StrokeCells<'a> {
     corners: bool,
     stroke_open: Option<Bind<'a, bool>>,
     keeps_decimals: bool,
+    unit: Option<UnitKind>,
+    bar: bool,
+    on_commit: bool,
 }
 
 impl<'a> StrokeCells<'a> {
     /// The cells for `appearance`, in a document of `pixels_per_inch`.
     pub fn new(appearance: &'a ShapeAppearance, pixels_per_inch: f64) -> Self {
-        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false }
+        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None, bar: false, on_commit: false }
     }
 
     /// Whether the style popover offers corner joins; off for an ellipse.
@@ -91,27 +99,62 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
+    /// The width is an options bar's field: a drag on it selects its text and never scrubs, and the pointer over it is
+    /// the text cursor. Off by default (the drag on the field scrubs).
+    pub fn bar_field(mut self) -> Self {
+        self.bar = true;
+        self
+    }
+
+    /// Shows the width in `unit`, with the units menu on a right click; the pick comes back in
+    /// [`StrokeCellsOutput::unit`] for the host to keep. Without it the width shows in pixels and has no menu.
+    pub fn length_unit(mut self, unit: UnitKind) -> Self {
+        self.unit = Some(unit);
+        self
+    }
+
+    /// While the width field has the focus, typing and the step keys change only its text; the width changes when the
+    /// text commits (Enter, Tab, a click elsewhere) and Escape puts the text back. Off by default: the width applies
+    /// as it is typed.
+    pub fn applies_on_commit(mut self) -> Self {
+        self.on_commit = true;
+        self
+    }
+
     /// Adds the cells to the bar's row `ui` and reports each change.
     pub fn show(self, ui: &mut Ui) -> StrokeCellsOutput {
-        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals } = self;
+        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar, on_commit } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
         let cell = width_cell(&words, &units, pixels_per_inch, appearance);
+        let cell = if bar { cell.bar_field() } else { cell };
+        let cell = if on_commit { cell.applies_on_commit() } else { cell };
         let cell = if keeps_decimals { cell.step_keeps_decimals() } else { cell };
+        let cell = match unit {
+            Some(unit) => cell.shown_in(&units, unit),
+            None => cell,
+        };
+        let menu = unit.map(|_| length_menu(&units));
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
-        let (width, out_of_range) = Field::new(cell.caption.clone())
+        let (width, out_of_range, unit) = Field::new(cell.caption.clone())
             .id_salt(cell.key)
             .side(hidden)
             .sizing(Sizing::Content)
-            .show(ui, |ui, _| cell.show(ui))
+            .show(ui, |ui, _| match menu.as_deref() {
+                Some(menu) => cell.show_with_units(ui, menu),
+                None => {
+                    let (events, alert) = cell.show(ui);
+                    (events, alert, None)
+                }
+            })
             .inner
             .unwrap_or_default();
         take_width(appearance, width, &mut events);
         if let Some(open) = stroke_open.as_mut() {
             style_button(ui, &words, appearance, open, corners, &mut events);
         }
-        StrokeCellsOutput { events, out_of_range }
+        StrokeCellsOutput { events, out_of_range, unit }
     }
 }
 
@@ -124,4 +167,7 @@ pub struct StrokeCellsOutput {
     pub events: Vec<EditEvent<ShapeChange>>,
     /// A width typed past its range this pass, which the field clamped: the app answers with its range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// The unit picked from the width's units menu, or named by the typed text, with
+    /// [`length_unit`](StrokeCells::length_unit): the host shows the width in it from then on.
+    pub unit: Option<UnitKind>,
 }

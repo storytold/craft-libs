@@ -179,10 +179,22 @@ fn with_workspace<T>(app: &Rc<RefCell<App>>, f: impl FnOnce(&VanishingPointWorks
 
 /// The workspace over `session` with `tool` picked and `verdicts` for the planes, settled.
 fn open_with(tool: VanishingTool, session: VanishingPointSession, verdicts: Vec<PlaneCheck>, limits: StampLimits) -> (Fixture, Rc<RefCell<App>>) {
+    open_hosted(tool, session, verdicts, limits, false)
+}
+
+/// [`open_with`], with the host holding OK for the app's answer when `held`.
+fn open_hosted(
+    tool: VanishingTool,
+    session: VanishingPointSession,
+    verdicts: Vec<PlaneCheck>,
+    limits: StampLimits,
+    held: bool,
+) -> (Fixture, Rc<RefCell<App>>) {
     let mut workspace = VanishingPointWorkspace::new(VanishingPointOpen::new(LAYER, "Photo", limits).session(session));
     workspace.tool(tool);
     let mut host = DialogHost::new();
-    host.open(HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts } })));
+    let hosted = HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts } }));
+    host.open(if held { hosted.held_ok() } else { hosted });
     let app = Rc::new(RefCell::new(App { host, events: Vec::new(), closed: None, rerun: false }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -365,6 +377,28 @@ fn delete_removes_the_plane_and_escape_drops_a_half_plane_first() {
     );
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(app.borrow().closed, Some(DialogResult::Cancel), "with nothing pending Escape cancels");
+}
+
+// The app holds OK to run the command itself (a background job it may give back): a click on OK files the command
+// and keeps the workspace open until the app answers, and the accepted answer closes it with that command.
+#[trial]
+fn a_held_ok_click_files_the_command_for_the_app() {
+    let (mut fixture, app) = open_hosted(VanishingTool::CreatePlane, VanishingPointSession::default(), Vec::new(), LIMITS, true);
+    draw_plane(&mut fixture);
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    let filed = app.borrow_mut().host.get_mut::<Hosted>().and_then(HostedWorkspace::take_ok);
+    assert_eq!(filed.map(|command| command.planes.len()), Some(1), "OK files the command with the drawn plane");
+    assert!(app.borrow().closed.is_none(), "the workspace waits for the app's answer");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    assert!(fixture.tree().is_disabled_key(ok.node), "OK waits disabled for the app's answer");
+
+    if let Some(hosted) = app.borrow_mut().host.get_mut::<Hosted>() {
+        hosted.answer_ok(Ok(()));
+    }
+    fixture.idle(4);
+    let closed = app.borrow_mut().closed.take();
+    assert!(matches!(closed, Some(DialogResult::Ok(command)) if command.planes.len() == 1), "the accepted OK closes it with the command");
 }
 
 /// The first four corners of the planes the command trial writes: a drawn plane, and a plane torn off its bottom edge.

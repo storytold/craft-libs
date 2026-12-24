@@ -1,6 +1,7 @@
 //! A disabled component reports its effective state on the response it returns, without disabling its native parent.
 
 use craft_ui::buttons::Button;
+use craft_ui::contract::overlay::{Anchor, Dismiss};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -89,6 +90,92 @@ fn a_disabled_opener_closes_its_popover_by_the_anchor_gone_rule() {
     enabled.set(false);
     fixture.idle(3);
     assert_eq!(closes.borrow().first(), Some(&CloseReason::AnchorGone), "the disabled opener's popover closes: {:?}", closes.borrow());
+}
+
+/// A rect beside the 100-point view, apart from the opener wherever a scroll puts it.
+const APART: Rect = Rect { min: Pos2::new(400.0, 20.0), max: Pos2::new(480.0, 60.0) };
+
+/// The close reasons of a popover opened by a button in a 100-point view whose scroll offset the test sets, with
+/// `dismiss`; it hangs from the button, or from [`APART`] when `apart` holds. The opener is enabled while `enabled`
+/// holds.
+struct ScrolledOpener {
+    fixture: Fixture,
+    offset: Rc<Cell<f32>>,
+    enabled: Rc<Cell<bool>>,
+    open: Rc<Cell<bool>>,
+    shown: Rc<Cell<bool>>,
+    closes: Rc<RefCell<Vec<CloseReason>>>,
+}
+
+fn scrolled_opener(dismiss: Dismiss, apart: bool) -> ScrolledOpener {
+    let (offset, enabled, open, shown) =
+        (Rc::new(Cell::new(0.0_f32)), Rc::new(Cell::new(true)), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let closes = Rc::new(RefCell::new(Vec::new()));
+    let (scroll, on, is_open, seen, seen_closes) = (offset.clone(), enabled.clone(), open.clone(), shown.clone(), closes.clone());
+    let fixture = Fixture::new(move |ui| {
+        let view = egui::ScrollArea::vertical().max_height(100.0).vertical_scroll_offset(scroll.get()).show(ui, |ui| {
+            let opener = Button::new("Options").enabled(on.get()).show(ui).response;
+            ui.add_space(1000.0);
+            opener
+        });
+        let opener = view.inner;
+        seen.set(opener.interact_rect.is_positive());
+        let mut open = is_open.get();
+        let mut popover = Popover::new("Options card", Bind::bound(&mut open)).opened_by(&opener).dismiss(dismiss);
+        if apart {
+            popover = popover.overlay(|overlay| overlay.opener_anchor(Anchor::Rect(APART)));
+        }
+        let out = popover.show(ui, |ui, _| {
+            Text::new("Body").show(ui);
+        });
+        is_open.set(open);
+        if let Some(why) = out.output.closed {
+            seen_closes.borrow_mut().push(why);
+        }
+    });
+    ScrolledOpener { fixture, offset, enabled, open, shown, closes }
+}
+
+impl ScrolledOpener {
+    /// Opens the popover, then scrolls its opener out of the view.
+    fn open_and_scroll_away(&mut self) {
+        self.fixture.settle();
+        self.open.set(true);
+        self.fixture.idle(3);
+        assert!(self.open.get() && self.closes.borrow().is_empty(), "premise: the popover opened: {:?}", self.closes.borrow());
+        assert!(self.fixture.by_label("Body").is_some(), "premise: the popover shows its body");
+        self.offset.set(500.0);
+        self.fixture.idle(3);
+        assert!(!self.shown.get(), "premise: the scroll moved the opener out of the view");
+    }
+}
+
+#[trial]
+fn a_popover_hung_from_its_opener_closes_when_a_scroll_hides_the_opener() {
+    let mut case = scrolled_opener(Dismiss::new(), false);
+    case.open_and_scroll_away();
+    assert_eq!(case.closes.borrow().first(), Some(&CloseReason::AnchorGone), "the hidden opener's popover closes: {:?}", case.closes.borrow());
+    assert!(!case.open.get(), "its open binding is off");
+}
+
+#[trial]
+fn a_popover_hung_apart_from_its_opener_stays_open_when_a_scroll_hides_the_opener() {
+    let mut case = scrolled_opener(Dismiss::new(), true);
+    case.open_and_scroll_away();
+    assert!(case.open.get() && case.closes.borrow().is_empty(), "the popover stays open: {:?}", case.closes.borrow());
+    assert!(case.fixture.by_label("Body").is_some(), "its body is still shown");
+}
+
+#[trial]
+fn a_popover_that_leaves_out_the_opener_out_of_view_stays_open_and_closes_when_the_opener_is_disabled() {
+    let mut case = scrolled_opener(Dismiss::new().opener_out_of_view(false), false);
+    case.open_and_scroll_away();
+    assert!(case.open.get() && case.closes.borrow().is_empty(), "the popover stays open: {:?}", case.closes.borrow());
+    assert!(case.fixture.by_label("Body").is_some(), "its body is still shown");
+    case.enabled.set(false);
+    case.fixture.idle(3);
+    assert_eq!(case.closes.borrow().first(), Some(&CloseReason::AnchorGone), "the disabled opener's popover closes: {:?}", case.closes.borrow());
+    assert!(!case.open.get(), "its open binding is off");
 }
 
 const FIELD: Rect = Rect { min: Pos2::new(20.0, 140.0), max: Pos2::new(200.0, 180.0) };
