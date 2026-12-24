@@ -412,7 +412,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   feature; the OAuth client, the stored account and the interface stay in the app. From FilmCraft.
 - [`craft-artcraft-account`](crates/artcraft-account/README.md): the ArtCraft account without its
   screens: sign-in through the browser with a code to compare, the session check, the credit balance
-  and its notices, and sign-out. One sign-in, kept in the suite's shared account store, serves every
+  and its notices, the person's own pictures and folders to list and download, and sign-out. One sign-in, kept in the suite's shared account store, serves every
   Craft app.
 - [`craft-offcrypto`](crates/offcrypto/README.md): clean-room Office document cryptography ([MS-OFFCRYPTO]): password-encrypted OOXML packages on `craft-cfb` (agile and standard encryption read, with the integrity check enforced; agile written), unsupported schemes named, the RC4 and RC4 CryptoAPI encryption of the Office 97-2003 binary formats, and the password hashes of document and sheet protection.
 - [`craft-ods`](crates/ods/README.md): OpenDocument spreadsheets (`.ods`, `.ots`) on `craft-odf`: the tables of `content.xml` with typed values, displayed text, formulas as text, style names, repeats expanded and merged cells, with dates and durations as serial numbers. Bounded cells, merges and text; strict XML.

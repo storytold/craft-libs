@@ -3,6 +3,7 @@ use crate::{
     config::AccountConfig,
     error::{Error, ErrorKind},
     http::{Fail, Http},
+    library::Library,
     service::Core,
     session::Session,
     sign_in::PendingSignIn,
@@ -31,14 +32,16 @@ impl Account {
     }
 
     pub(crate) fn read(body: &Value) -> Option<Self> {
-        let text = |field: &str| {
-            let text = body.pointer(field)?.as_str()?;
-            // The server allows ASCII names only, so a hidden or look-alike character is refused.
-            let plain = text.bytes().all(|b| b.is_ascii_graphic());
-            (plain && !text.is_empty() && text.len() <= MAX_TEXT).then(|| text.to_owned())
-        };
-        Some(Self { id: text("/user/user_token")?, username: text("/user/username")? })
+        // The server allows ASCII names only, so a hidden or look-alike character is refused.
+        Some(Self { id: plain_text(body.pointer("/user/user_token")?)?, username: plain_text(body.pointer("/user/username")?)? })
     }
+}
+
+/// A name or an identifier of visible ASCII characters.
+pub(crate) fn plain_text(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let plain = text.bytes().all(|b| b.is_ascii_graphic());
+    (plain && !text.is_empty() && text.len() <= MAX_TEXT).then(|| text.to_owned())
 }
 
 /// A sign-out that did not finish.
@@ -106,6 +109,11 @@ impl ArtCraftAccount {
     pub fn new(config: AccountConfig) -> Result<Self, Error> {
         let local = config.is_local()?;
         Ok(Self { core: Arc::new(Core { http: Http::new(&config, local), clock: config.clock, local }) })
+    }
+
+    /// The pictures and folders of the person this session belongs to. Sends nothing.
+    pub fn library(&self, session: &Session) -> Library {
+        Library::new(Arc::clone(&self.core), session.clone())
     }
 
     /// Asks the server for a link to approve in the browser. Sends one request and never repeats

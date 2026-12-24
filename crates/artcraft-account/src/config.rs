@@ -16,9 +16,11 @@ pub struct AccountConfig {
     pub base: String,
     /// How long to wait for a connection.
     pub connect_timeout: Duration,
-    /// How long one request may take in all.
+    /// How long one request may take in all, the download of a small picture included.
     pub request_timeout: Duration,
-    /// The time a sign-in waits by.
+    /// How long the download of one whole picture may take in all.
+    pub download_timeout: Duration,
+    /// The time a sign-in waits by, and the age of a session check in the library.
     pub clock: Arc<dyn Clock>,
 }
 
@@ -35,6 +37,7 @@ impl AccountConfig {
             base: base.into(),
             connect_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(20),
+            download_timeout: Duration::from_secs(120),
             clock: Arc::new(SystemClock::default()),
         }
     }
@@ -45,11 +48,15 @@ impl AccountConfig {
         if self.base == SERVICE {
             return Ok(false);
         }
-        let address = self.base.strip_prefix("http://").and_then(|rest| rest.parse::<SocketAddr>().ok());
-        if address.is_some_and(|address| address.ip().is_loopback()) {
+        if self.base.strip_prefix("http://").is_some_and(is_this_computer) {
             Ok(true)
         } else {
             Err(Error::new(ErrorKind::InvalidRequest, "the ArtCraft account address is not the ArtCraft service"))
         }
     }
+}
+
+/// Whether `host` is an address and port of this computer, such as `127.0.0.1:8080`.
+pub(crate) fn is_this_computer(host: &str) -> bool {
+    host.parse::<SocketAddr>().is_ok_and(|address| address.ip().is_loopback())
 }

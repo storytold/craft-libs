@@ -1,11 +1,13 @@
-//! Calls to the account service. No cookies, no redirects, and no server text in an error.
+//! Calls to the account service and the picture host. No cookies, no redirects, and no server text
+//! or picture address in an error.
 use crate::{
+    clock::CancelToken,
     config::AccountConfig,
     error::{Error, ErrorKind},
     session::Session,
 };
 use serde_json::Value;
-use std::io::Read;
+use std::{io::Read, time::Duration};
 use ureq::{
     Agent, Body, Proxy, Timeout,
     config::Config,
@@ -15,8 +17,15 @@ use ureq::{
 
 /// More than any account answer needs.
 const MAX_REPLY: u64 = 64 * 1024;
+/// More than a page of pictures or of folders needs.
+const MAX_LIST: u64 = 4 * 1024 * 1024;
+/// How much of a picture is read between two looks at the cancel token.
+const PIECE: u64 = 64 * 1024;
 /// Where the HTTP client writes the raw bytes of every request and answer at trace level.
 const RAW_LOG: &str = "ureq_proto::util";
+/// Where the HTTP client decides whether to write a whole address. It does so while this target is
+/// on at trace level, and hides the path otherwise.
+const ADDRESS_LOG: &str = "ureq::util";
 
 /// A call that gave no usable answer.
 pub(crate) struct Fail {
@@ -70,6 +79,7 @@ pub(crate) struct Reply {
 pub(crate) struct Http {
     base: String,
     settings: Config,
+    download_timeout: Duration,
 }
 
 impl Http {
@@ -85,7 +95,7 @@ impl Http {
             .timeout_connect(Some(config.connect_timeout))
             .timeout_global(Some(config.request_timeout))
             .build();
-        Self { base: config.base.clone(), settings }
+        Self { base: config.base.clone(), settings, download_timeout: config.download_timeout }
     }
 
     /// A new agent for every call. The server also sends the session as a cookie, and an agent
@@ -95,8 +105,40 @@ impl Http {
     }
 
     pub fn get(&self, path: &str, session: &Session) -> Result<Reply, Fail> {
+        self.get_up_to(MAX_REPLY, path, session)
+    }
+
+    /// Like [`Self::get`], for an answer with many entries.
+    pub fn get_list(&self, path: &str, session: &Session) -> Result<Reply, Fail> {
+        self.get_up_to(MAX_LIST, path, session)
+    }
+
+    fn get_up_to(&self, limit: u64, path: &str, session: &Session) -> Result<Reply, Fail> {
         log_is_safe()?;
-        decode(self.agent().get(format!("{}{path}", self.base)).header("session", session.expose()).call())
+        decode(self.agent().get(format!("{}{path}", self.base)).header("session", session.expose()).call(), limit)
+    }
+
+    /// Downloads a picture of up to `limit` bytes. The picture host gets no session.
+    ///
+    /// The caller has checked that `address` is on the picture host. A `small` picture gets the time
+    /// of an ordinary request.
+    pub fn picture(&self, address: &str, limit: u64, small: bool, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
+        picture_log_is_safe()?;
+        let mut request = self.agent().get(address);
+        if !small {
+            request = request.config().timeout_global(Some(self.download_timeout)).build();
+        }
+        let response = request.call().map_err(|_| Error::new(ErrorKind::Network, "could not reach ArtCraft's pictures"))?;
+        let status = response.status().as_u16();
+        if !response.status().is_success() {
+            let retry_after = response.headers().get("retry-after").and_then(|s| s.to_str().ok()?.parse().ok());
+            return Err(no_picture(status, retry_after));
+        }
+        let body = response.into_body();
+        if body.content_length().is_some_and(|length| length > limit) {
+            return Err(too_large());
+        }
+        read_picture(body.into_reader(), limit, cancel)
     }
 
     pub fn post(&self, path: &str, body: &Value, session: Option<&Session>) -> Result<Reply, Fail> {
@@ -105,8 +147,47 @@ impl Http {
         if let Some(session) = session {
             request = request.header("session", session.expose());
         }
-        decode(request.send(body.to_string().as_bytes()))
+        decode(request.send(body.to_string().as_bytes()), MAX_REPLY)
     }
+}
+
+/// What a status other than success says about a picture.
+fn no_picture(status: u16, retry_after: Option<u64>) -> Error {
+    match status {
+        300..=399 => Error::new(ErrorKind::UnknownAddress, "ArtCraft sent this picture's request to another address, which was not opened"),
+        404 | 410 => Error::new(ErrorKind::Gone, "this picture is no longer available"),
+        _ => Fail::refused(status, false, retry_after).error,
+    }
+}
+
+pub(crate) fn too_large() -> Error {
+    Error::new(ErrorKind::TooLarge, "this picture is too large")
+}
+
+/// Reads up to `limit` bytes and stops at the first one past it, without waiting for the rest of a
+/// piece.
+fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    let mut left = limit;
+    loop {
+        cancel.check()?;
+        let read = from.by_ref().take(PIECE.min(left.saturating_add(1))).read_to_end(&mut bytes);
+        let read = read.map_err(|_| Error::new(ErrorKind::Network, "the download of the picture was interrupted"))?;
+        left = u64::try_from(read).ok().and_then(|read| left.checked_sub(read)).ok_or_else(too_large)?;
+        if read == 0 {
+            return Ok(bytes);
+        }
+    }
+}
+
+/// Refuses to download while the program's log would record the picture's address.
+fn picture_log_is_safe() -> Result<(), Error> {
+    log_is_safe().map_err(|fail| fail.error)?;
+    if log::log_enabled!(target: ADDRESS_LOG, log::Level::Trace) {
+        let message = "ArtCraft pictures are off while the log records web addresses; turn off trace logging";
+        return Err(Error::new(ErrorKind::Internal, message));
+    }
+    Ok(())
 }
 
 /// Refuses to send while the program's log would record the raw bytes of a request.
@@ -145,17 +226,17 @@ fn is_failed_look_up(error: &std::io::Error) -> bool {
     }
 }
 
-fn decode(reply: Result<Response<Body>, ureq::Error>) -> Result<Reply, Fail> {
+fn decode(reply: Result<Response<Body>, ureq::Error>, limit: u64) -> Result<Reply, Fail> {
     let mut response = reply.map_err(|e| Fail::no_answer("could not reach ArtCraft", may_have_arrived(&e)))?;
     let header = |name: &str| Some(response.headers().get(name)?.to_str().ok()?.to_owned());
     let status = response.status();
     if !status.is_success() {
         let retry_after = header("retry-after").and_then(|s| s.parse().ok());
-        let ours = status.as_u16() == 401 && read(&mut response).is_ok_and(|body| succeeded(&body) == Some(false));
+        let ours = status.as_u16() == 401 && read(&mut response, MAX_REPLY).is_ok_and(|body| succeeded(&body) == Some(false));
         return Err(Fail::refused(status.as_u16(), ours, retry_after));
     }
     let date = header("date");
-    let body = read(&mut response)?;
+    let body = read(&mut response, limit)?;
     if succeeded(&body) != Some(true) {
         return Err(Fail::unexpected());
     }
@@ -167,11 +248,11 @@ fn succeeded(body: &Value) -> Option<bool> {
     body.get("success")?.as_bool()
 }
 
-fn read(response: &mut Response<Body>) -> Result<Value, Fail> {
+fn read(response: &mut Response<Body>, limit: u64) -> Result<Value, Fail> {
     let mut bytes = Vec::new();
-    let mut reader = response.body_mut().as_reader().take(MAX_REPLY + 1);
+    let mut reader = response.body_mut().as_reader().take(limit + 1);
     reader.read_to_end(&mut bytes).map_err(|_| Fail::no_answer("the connection to ArtCraft was interrupted", true))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_REPLY {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
         return Err(Fail::unreadable());
     }
     serde_json::from_slice(&bytes).map_err(|_| Fail::unreadable())
@@ -180,6 +261,82 @@ fn read(response: &mut Response<Body>) -> Result<Value, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use log::{LevelFilter, Log, Metadata, Record};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The one target the log records at trace level for the test on this thread.
+        static TRACED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    struct OneTarget;
+
+    impl Log for OneTarget {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            TRACED.get() == Some(metadata.target())
+        }
+
+        fn log(&self, _: &Record<'_>) {}
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn no_picture_is_asked_for_while_the_log_records_its_address() {
+        log::set_logger(&OneTarget).unwrap();
+        log::set_max_level(LevelFilter::Trace);
+        for target in [RAW_LOG, ADDRESS_LOG] {
+            TRACED.set(Some(target));
+            assert_eq!(picture_log_is_safe().unwrap_err().kind, ErrorKind::Internal, "{target}");
+        }
+        TRACED.set(None);
+        picture_log_is_safe().unwrap();
+    }
+
+    /// Gives bytes without end and cancels at the first read.
+    struct Endless<'a>(&'a CancelToken, usize);
+
+    impl Read for Endless<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.0.cancel();
+            self.1 += buffer.len();
+            Ok(buffer.len())
+        }
+    }
+
+    #[test]
+    fn a_cancel_stops_a_download_between_two_pieces() {
+        let cancel = CancelToken::new();
+        let mut endless = Endless(&cancel, 0);
+        let stopped = read_picture(&mut endless, 100 * PIECE, &cancel).unwrap_err();
+        assert_eq!(stopped.kind, ErrorKind::Cancelled);
+        assert!((endless.1 as u64) < 100 * PIECE);
+    }
+
+    #[test]
+    fn a_download_may_be_as_long_as_the_limit_and_no_longer() {
+        let limit = PIECE + 10;
+        let read = |length| read_picture(std::io::repeat(7).take(length), limit, &CancelToken::new());
+        assert_eq!(read(limit).unwrap().len() as u64, limit);
+        assert_eq!(read(limit + 1).unwrap_err().kind, ErrorKind::TooLarge);
+    }
+
+    /// Fails every read, as a connection does that brings nothing more until the time is up.
+    struct Stalled;
+
+    impl Read for Stalled {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    #[test]
+    fn a_download_past_the_limit_is_too_large_also_when_it_stalls_there() {
+        let limit = PIECE + 10;
+        let read = |length| read_picture(std::io::repeat(7).take(length).chain(Stalled), limit, &CancelToken::new());
+        assert_eq!(read(limit + 1).unwrap_err().kind, ErrorKind::TooLarge);
+        assert_eq!(read(limit).unwrap_err().kind, ErrorKind::Network);
+    }
 
     #[test]
     fn only_a_call_that_never_connected_counts_as_not_sent() {

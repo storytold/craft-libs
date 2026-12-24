@@ -161,10 +161,14 @@ impl PendingSignIn {
     pub fn wait(self, cancel: &CancelToken, on_change: &mut dyn FnMut(WaitState)) -> Result<UnconfirmedSignIn, SignInEnded> {
         let mut pace = Pace::new(self.interval, on_change);
         let mut answer_lost = false;
-        // A wait that starts this close to the end asks at once: the pause would end with the request.
-        let mut late = self.time_left() <= LAST_QUESTION;
+        let stopped = |reason| if cancel.is_cancelled() { EndReason::Cancelled } else { reason };
+        let mut first = true;
         loop {
-            let pause = if std::mem::take(&mut late) { Duration::ZERO } else { self.next_pause(pace.pause) };
+            // Read once, so the time cannot pass the last question between the check and the pause.
+            let left = self.time_left();
+            // A wait that starts this close to the end asks at once: the pause would end with the request.
+            let late = std::mem::take(&mut first) && left <= LAST_QUESTION;
+            let pause = if late { Duration::ZERO } else { next_pause(left, pace.pause) };
             self.core.clock.pause(pause, Some(cancel));
             if cancel.is_cancelled() {
                 return Err(if answer_lost { self.collect() } else { EndReason::Cancelled.into() });
@@ -185,7 +189,7 @@ impl PendingSignIn {
                 // A session under a state this version does not know is not trusted or left open.
                 Ok(Answer::Stray(session)) => {
                     let unsaved = Unsaved::new(Arc::clone(&self.core), session);
-                    return Err(end(unsaved, EndReason::Failed(unknown_state())));
+                    return Err(end(unsaved, stopped(EndReason::Failed(unknown_state()))));
                 }
                 Err(fail) if fail.again => {
                     answer_lost |= fail.lost;
@@ -197,16 +201,8 @@ impl PendingSignIn {
                 Ok(Answer::Ended(reason)) => (reason, answer_lost),
                 Err(fail) => (EndReason::Failed(fail.error), answer_lost),
             };
-            let reason = if cancel.is_cancelled() { EndReason::Cancelled } else { reason };
-            return Err(SignInEnded::unsure(reason, maybe_open));
+            return Err(SignInEnded::unsure(stopped(reason), maybe_open));
         }
-    }
-
-    /// Shortens the pause so the last question comes just before the request ends.
-    fn next_pause(&self, usual: Duration) -> Duration {
-        let left = self.time_left();
-        let last = left.saturating_sub(LAST_QUESTION);
-        usual.min(if last.is_zero() { left } else { last })
     }
 
     /// Fetches the session a lost answer may have held, and ends it.
@@ -260,6 +256,12 @@ impl PendingSignIn {
             return Err(end(unsaved, reason));
         }
     }
+}
+
+/// Shortens the pause so the last question comes just before the request ends, `left` from now.
+fn next_pause(left: Duration, usual: Duration) -> Duration {
+    let last = left.saturating_sub(LAST_QUESTION);
+    usual.min(if last.is_zero() { left } else { last })
 }
 
 fn end(unsaved: Unsaved, reason: EndReason) -> SignInEnded {

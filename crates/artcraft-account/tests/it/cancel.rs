@@ -1,4 +1,4 @@
-use crate::fake::{CHECK, Fake, LOGOUT, approved, busy, cut_off, pending, signed_in, state, status};
+use crate::fake::{CHECK, Fake, LOGOUT, SESSION, approved, busy, cut_off, json, pending, signed_in, state, status};
 use craft_artcraft_account::{CancelToken, Clock, EndReason, SystemClock, WaitState};
 use std::time::Duration;
 
@@ -54,6 +54,21 @@ fn an_approval_that_arrives_after_the_cancel_is_ended() {
     assert!(!fake.session_open());
     // The canceled account is not looked up.
     assert_eq!(fake.asked(CHECK), 0);
+}
+
+#[test]
+fn a_session_under_an_unknown_state_after_the_cancel_is_ended_as_cancelled() {
+    let cancel = CancelToken::new();
+    let press = cancel.clone();
+    let body = format!(r#"{{"success":true,"status":"paused","maybe_signed_session":"{SESSION}"}}"#);
+    let fake = Fake::new().poll(move || {
+        press.cancel();
+        json(&body)
+    });
+    let ended = fake.sign_in_with(&cancel, &mut |_| {}).unwrap_err();
+    assert_eq!(ended.reason, EndReason::Cancelled);
+    assert!(ended.still_open.is_none());
+    assert_eq!((fake.polled(), fake.asked(LOGOUT)), (1, 1));
 }
 
 #[test]
