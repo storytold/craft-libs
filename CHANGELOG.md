@@ -893,6 +893,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
 
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

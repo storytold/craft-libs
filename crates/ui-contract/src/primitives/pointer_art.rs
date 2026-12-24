@@ -177,7 +177,13 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::TypeOn { path, .. } => type_on(&pen, *path),
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
-        PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::Arrow { hollow, toward, badge, .. } => {
+            // The arrow goes on top: a wide mark never covers it.
+            if let Some(badge) = badge {
+                self::badge(&pen, v(ARROW_BADGE), *badge);
+            }
+            arrow(&pen, *hollow, *toward);
+        }
         PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::BadgedArrow { badge, .. } => {
