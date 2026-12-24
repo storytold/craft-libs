@@ -27,14 +27,14 @@ fn the_frame_is_found_past_stray_bytes() {
 }
 
 /// The guard judges the frame that zune-jpeg finds, which reads a length after a restart marker and
-/// (0.5.15) a byte past an APP0 that holds four.
+/// (0.5.15) a byte past an APP0 that holds four, and skips a frame of a coding it doesn't know.
 #[test]
 fn a_finer_component_is_found_where_zune_jpeg_finds_the_frame() {
     let frame = |marker, first| [0xFF, marker, 0, 14, 8, 0, 8, 0, 8, 2, 1, first, 0, 2, 0x22, 0];
     let after = |before: &[u8], frame: [u8; 16]| finer_than_first(&[&[0xFF, 0xD8], before, &frame].concat());
     let finer = frame(0xC2, 0x11);
     let inside_app1 = [&[0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1, 0, 18][..], &finer].concat();
-    for before in [&[][..], &[0], &[0xFF, 0], &[0xFF, 0xE0, 0, 4, 0, 0], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9]] {
+    for before in [&[][..], &[0], &[0xFF, 0], &[0xFF, 0xE0, 0, 4, 0, 0], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9], &[0xFF, 0xC5, 0, 2]] {
         assert!(after(before, finer), "after {before:x?}");
         assert!(!after(before, frame(0xC2, 0x22)), "an even frame after {before:x?}");
         assert!(!after(before, frame(0xC0, 0x11)), "a baseline frame after {before:x?}");

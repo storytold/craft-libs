@@ -36,14 +36,14 @@ fn headers<'a>(file: &'a DecoderBytes) -> Option<JpegDecoder<ZCursor<&'a [u8]>>>
 /// The number of colour components the frame header of JPEG `bytes` declares, whatever it is;
 /// `None` when they aren't a JPEG whose headers can be read.
 pub fn jpeg_components(bytes: &[u8]) -> Option<usize> {
-    let file = DecoderBytes::exact(bytes).ok()?;
+    let file = DecoderBytes::headers(bytes).ok()?;
     Some(usize::from(headers(&file)?.info()?.components))
 }
 
 /// The width and height the frame header of JPEG `bytes` declares, for any colour type; `None`
 /// when they aren't a JPEG whose headers can be read (which includes sides past 16384 pixels).
 pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let file = DecoderBytes::exact(bytes).ok()?;
+    let file = DecoderBytes::headers(bytes).ok()?;
     let (w, h) = headers(&file)?.dimensions()?;
     Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
 }
@@ -51,7 +51,7 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// The ICC profile of JPEG `bytes`, put together from all its numbered `ICC_PROFILE` APP2
 /// segments; `None` without one, when it is empty, and when the headers can't be read.
 pub fn jpeg_icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
-    let file = DecoderBytes::exact(bytes).ok()?;
+    let file = DecoderBytes::headers(bytes).ok()?;
     headers(&file)?.icc_profile().filter(|icc| !icc.is_empty())
 }
 

@@ -1732,10 +1732,11 @@ Breaking (migrate as shown):
   between two segments that belong to neither, as the pixels are. Such a byte used to end the read, so a progressive
   file reported no frame and no coefficients, and a CMYK file with its APP14 marker after it decoded with inverted inks.
 - `decode` reads a file with 0xFF 0x00 between two segments, which it could refuse as one that ends early.
-- Where a panic ends the process, as in the browser, a restart marker in the headers no longer hides a frame that the
-  JPEG decoder panics on. `craft_jpeg::finer_than_first` finds such a frame too.
-- `probe_stored_size` refuses a JPEG with Extended XMP when two copies of the file are over `max_alloc`, because it now
-  holds two.
+- Where a panic ends the process, as in the browser, a restart marker or a frame header of an unsupported coding no
+  longer hides a frame that the JPEG decoder panics on. `craft_jpeg::finer_than_first` finds such a frame too, and is
+  false for a frame of a coding that decoder never reads (SOF6, SOF10, SOF14).
+- `probe_stored_size` refuses a JPEG with Extended XMP when two copies of its headers are over `max_alloc`, because it
+  now holds two.
 
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 

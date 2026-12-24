@@ -215,13 +215,13 @@ pub fn frame(b: &[u8]) -> Option<FrameKind> {
 /// shortcut: remove this check (and its callers' early return) once `Cargo.lock` has zune-jpeg
 /// 0.5.16 or later.
 pub fn finer_than_first(bytes: &[u8]) -> bool {
-    [0, 1].into_iter().filter_map(|extra| zune_frame_segment(bytes, extra)).any(|(marker, seg)| progressive_and_finer(marker, seg))
+    [0, 1].into_iter().filter_map(|extra| zune_frame_segment(bytes, extra)).any(|(marker, seg)| marker == 0xC2 && later_is_finer(seg))
 }
 
 /// The first frame's marker and segment, from its length on, as zune-jpeg finds them: any byte but
 /// 0x00 and 0xFF after a 0xFF is a marker, and a length follows each one, the restart markers
-/// included. It reads `extra` bytes past an APP0 that holds four: one in 0.5.15, none in later
-/// releases.
+/// included. Only SOF0 to SOF2 are frames to it, and it skips the others as unknown segments. It
+/// reads `extra` bytes past an APP0 that holds four: one in 0.5.15, none in later releases.
 fn zune_frame_segment(b: &[u8], extra: usize) -> Option<(u8, &[u8])> {
     if b.get(..2) != Some(&[0xFF, 0xD8]) {
         return None;
@@ -237,7 +237,7 @@ fn zune_frame_segment(b: &[u8], extra: usize) -> Option<(u8, &[u8])> {
         if m == 0xDA {
             return None;
         }
-        if matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
+        if matches!(m, 0xC0..=0xC2) {
             return Some((m, b.get(i..)?));
         }
         let len = usize::from(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]));
@@ -248,11 +248,9 @@ fn zune_frame_segment(b: &[u8], extra: usize) -> Option<(u8, &[u8])> {
     }
 }
 
-/// Whether the frame header `seg` of `marker` is what [`finer_than_first`] looks for.
-fn progressive_and_finer(marker: u8, seg: &[u8]) -> bool {
-    if !matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE) {
-        return false;
-    }
+/// Whether the frame header `seg`, from its length on, samples a component after the first more
+/// finely, across or down.
+fn later_is_finer(seg: &[u8]) -> bool {
     // Length (2), precision (1), height (2), width (2), components (1), then id, sampling and
     // table for each component.
     let n = usize::from(seg.get(7).copied().unwrap_or(0));

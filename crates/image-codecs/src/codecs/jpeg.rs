@@ -592,6 +592,13 @@ impl<'a> DecoderBytes<'a> {
         Self::hide(b, EXTENDED_XMP_FIELDS)
     }
 
+    /// As [`Self::exact`], for a reader of the headers alone: nothing after the first scan's header
+    /// is given to it, or copied.
+    pub(crate) fn headers(b: &'a [u8]) -> Result<Self, CodecError> {
+        let end = decoder_segments(b).find(|(marker, _)| *marker == 0xDA).map_or(b.len(), |(_, scan)| scan.end);
+        Self::exact(&b[..end])
+    }
+
     /// `b` where a fragment too short for its fields is no error either.
     fn lenient(b: &'a [u8]) -> Result<Self, CodecError> {
         Self::hide(b, 0)
@@ -633,12 +640,13 @@ impl std::ops::Deref for DecoderBytes<'_> {
 /// horizontal or vertical sampling factor of the frame. zune-jpeg 0.5 sizes its upsampler's
 /// scratch row from the first component and asserts on some such frames (jpeg-encoder writes
 /// CMYK that way: C, M and Y at 1×1, K larger). `false` when no frame header can be read. The
-/// frame is the one zune-jpeg finds ([`decoder_segments`]).
+/// frame is the one zune-jpeg finds ([`decoder_segments`]); it skips a frame header of a coding it
+/// doesn't know, any but SOF0 to SOF2, as an unknown segment.
 fn first_component_subsampled(b: &[u8]) -> bool {
     if b.get(..2) != Some(&[0xFF, 0xD8]) {
         return false;
     }
-    let Some((_, seg)) = decoder_segments(b).find(|(m, _)| matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC)) else {
+    let Some((_, seg)) = decoder_segments(b).find(|(m, _)| matches!(m, 0xC0..=0xC2)) else {
         return false;
     };
     let seg = &b[seg];
@@ -2047,10 +2055,15 @@ mod tests {
                 let probe = || crate::probe_stored_size(&file, &Limits::default());
                 assert_eq!(refusal::count(probe), 1, "the copy");
                 assert_eq!(probe().unwrap(), (16, 16));
-                // The copy and the header reader's own are held at once.
-                let within = |max_alloc| crate::probe_stored_size(&file, &Limits { max_alloc, ..Default::default() }).is_ok();
-                let both = 2 * file.len() as u64;
-                assert_eq!((within(both), within(both - 1)), (true, false));
+                // The copy and the header reader's own are held at once, both of the headers alone.
+                let within = |file: &[u8], max_alloc| crate::probe_stored_size(file, &Limits { max_alloc, ..Default::default() }).is_ok();
+                let headers = DecoderBytes::headers(&file).unwrap().len();
+                assert!(headers < file.len() && file.len() < 2 * headers);
+                let both = 2 * headers as u64;
+                assert_eq!((within(&file, both), within(&file, both - 1)), (true, false));
+                // A file longer than that needs no more than its own length.
+                let long = [&file[..], &vec![0; 2 * headers]].concat();
+                assert!(within(&long, long.len() as u64));
             }
             // The copy is one more allocation that can be refused.
             let [with, without] = [&file, &plain].map(|file| refusal::count(|| validate_jpeg_rgba8(file, 256)));
@@ -2406,11 +2419,11 @@ mod tests {
     #[test]
     fn jpeg_sampling_guard_finds_frame_after_marker_padding() {
         let header = progressive_frame_header(&[(1, 1), (1, 1), (1, 1), (2, 2)]);
-        // Exercise the shared header guard, without a pixel payload. The last padding is a restart
-        // marker, whose length covers an end marker.
+        // Exercise the shared header guard, without a pixel payload. The last two paddings are a
+        // restart marker, whose length covers an end marker, and an SOF5, which the decoder skips.
         for split in [2, 8] {
             let (before, after) = header.split_at(split);
-            for padding in [&[0][..], &[0x7F, 0][..], &[0xFF, 0][..], &[0xFF][..], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9]] {
+            for padding in [&[0][..], &[0x7F, 0][..], &[0xFF, 0][..], &[0xFF][..], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9], &[0xFF, 0xC5, 0, 2]] {
                 let padded = [before, padding, after].concat();
                 assert!(first_component_subsampled(&padded), "offset {split}, padding {padding:?}");
                 let got = validate_jpeg_rgba8_with_panic_policy(&padded, 64, true);

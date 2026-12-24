@@ -288,9 +288,9 @@ pub fn probe_stored_size(bytes: &[u8], limits: &crate::Limits) -> Result<(u32, u
         Format::Tiff => image::ImageFormat::Tiff,
         _ => return Err(CodecError::unsupported(format, "stored-size probe is not available for this format")),
     };
-    let jpeg = (format == Format::Jpeg).then(|| crate::codecs::jpeg::DecoderBytes::exact(bytes)).transpose()?;
-    // The reader's copy is held beside one with the Extended XMP hidden.
-    if jpeg.as_ref().is_some_and(|file| file.is_copy()) && u64::try_from(bytes.len()).map_or(true, |len| len > limits.max_alloc / 2) {
+    let jpeg = (format == Format::Jpeg).then(|| crate::codecs::jpeg::DecoderBytes::headers(bytes)).transpose()?;
+    // The reader's copy of the headers is held beside one with the Extended XMP hidden.
+    if jpeg.as_ref().is_some_and(|file| file.is_copy() && u64::try_from(file.len()).map_or(true, |len| len > limits.max_alloc / 2)) {
         return Err(CodecError::malformed(format, "JPEG input exceeds the allocation budget"));
     }
     // Preserve detect's BigTIFF selection; image's signature guesser only knows classic TIFF.
