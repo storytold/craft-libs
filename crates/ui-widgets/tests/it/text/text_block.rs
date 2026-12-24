@@ -178,11 +178,13 @@ fn check_long_log_leaves_the_wheel_at_its_end(scale: f32) {
     });
     fixture.pixels_per_point(scale).room(Vec2::new(400.0, 200.0)).settle();
     let seen = text(&fixture).1;
+    let copy = |fixture: &Fixture| fixture.by_label("Copy").expect("a Copy button").rect.top();
     // The first turn leaves the text at a fraction of a point.
-    for turned in [-10.3, -1_000_000.0, -7.0, -20.0] {
-        let before = text(&fixture).0.bottom();
+    for (turned, moves_page) in [(-10.3, false), (-1_000_000.0, false), (-7.0, true), (-20.0, true)] {
+        let (text_before, page_before) = (text(&fixture).0.bottom(), copy(&fixture));
         wheel(&mut fixture, seen, Vec2::new(0.0, turned));
-        assert!(text(&fixture).0.bottom() < before - 1.0, "the wheel moves the text, then the page: {turned} at {scale}");
+        assert!(text(&fixture).0.bottom() < text_before - 1.0, "the wheel moves the text, then the page: {turned} at {scale}");
+        assert_eq!(copy(&fixture) < page_before - 1.0, moves_page, "the page waits for the end of the text: {turned} at {scale}");
         fixture.advance(1.0);
     }
 }
