@@ -1,6 +1,6 @@
 [package]
 name = "craft-gis"
-description = "Clean-room GIS vector readers: ESRI Shapefile (.shp with its .dbf attribute table and .prj) and GeoJSON, to features with attributes, bounded on hostile input."
+description = "Clean-room GIS vector readers: ESRI Shapefile (.shp with its .dbf attribute table and .prj) and GeoJSON, to features with attributes. Limits bound the decoded features and coordinates, not the parse; callers cap the input size."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
