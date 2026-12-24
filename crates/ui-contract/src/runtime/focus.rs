@@ -1612,6 +1612,20 @@ pub(crate) fn focus_visible(ctx: &Context, id: Id) -> bool {
     is_focused(ctx, id) && with(ctx, |state| state.visible)
 }
 
+/// Whether a request that moves the focus now shows the ring where it goes: the ring shows already, or the last press
+/// was a key, an app command's included (`State::enter_stop`).
+pub(crate) fn request_rings(ctx: &Context) -> bool {
+    with(ctx, |state| state.visible || state.keyed)
+}
+
+/// `request_now` with no ring where the focus goes, whatever was pressed last. The next key that shows the ring shows it
+/// there. It counts as a focus write, so a component's facts read before it are read again.
+pub(crate) fn request_ringless(ctx: &Context, target: FocusTarget) {
+    request_now(ctx, target);
+    with(ctx, |state| state.visible = false);
+    WRITES.fetch_add(1, Ordering::AcqRel);
+}
+
 /// The part of `id` that is the focus stop, when one is.
 pub(crate) fn active_part(ctx: &Context, id: Id) -> Option<PartRef> {
     focused_stop(ctx).filter(|(focused, _)| *focused == id).and_then(|(_, part)| part)

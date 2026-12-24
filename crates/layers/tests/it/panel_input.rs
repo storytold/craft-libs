@@ -298,6 +298,21 @@ fn an_alt_drag_of_the_only_layer_copies_it_beside_itself() {
     }
 }
 
+/// The host's rule on where a layer move lands also covers a copy beside itself: the side it refuses shows no marker and
+/// reports nothing, the other side still takes the copy.
+#[trial]
+fn an_alt_drag_of_the_only_layer_keeps_out_of_a_place_the_host_refuses() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Only", LayerKind::Pixel), false);
+    tree.refused_layer_move = Some((layer, LayerPosition::Before));
+    let (mut fixture, app) = rig(tree);
+    let shown = row(&fixture, "Only");
+    fixture.hold(Modifiers::ALT);
+    assert_eq!(marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.1)), (None, None), "above, which the host refuses");
+    let below = marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.9)).1;
+    assert_eq!(below, Some((vec![layer], layer, LayerPosition::After, true)), "below");
+}
+
 /// A group beside another layer still takes no copy of itself, and an Alt-drag of every layer copies them at the gap.
 #[trial]
 fn an_alt_drag_of_several_layers_names_the_place_it_is_released_at() {
