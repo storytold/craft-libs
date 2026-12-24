@@ -160,6 +160,8 @@ fn the_area_moved_to_shows_the_selected_command() {
     };
     let mut shown = rig(tune);
     shown.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    // The pass spends the selection's own request to come into view.
+    shown.pass();
     switch(&mut shown, true);
     assert_eq!(area(&shown), "app");
     assert!(place(&shown, "Save").is_some(), "the menu over it is open: {:?}", rows(&shown));
@@ -175,7 +177,6 @@ fn the_area_moved_to_shows_the_selected_command() {
 #[trial]
 fn moving_to_another_area_opens_the_closed_group_and_ends_the_recording() {
     let mut rig = rig(|options| {
-        options.area_tabs = true;
         options.own_areas = true;
         options.areas = vec![
             Area::new("menus", "Menus", |def| !def.paths.is_empty()),
@@ -185,7 +186,7 @@ fn moving_to_another_area_opens_the_closed_group_and_ends_the_recording() {
     rig.fixture.click(&rig.named("File", Role::HEADING));
     rig.pass();
     assert!(place(&rig, "Save").is_none(), "the group is closed: {:?}", rows(&rig));
-    rig.click("Favorites");
+    rig.choose("Show:", "Favorites");
     rig.click("Save: ⌘S");
     assert!(rig.shared.borrow().state.is_recording());
     switch(&mut rig, true);
@@ -220,18 +221,36 @@ fn a_call_without_the_options_leaves_show_alone() {
 /// Go to Conflict into an area whose commands the rule hides before the next pass: the dialog does not stay there.
 #[trial]
 fn an_area_gone_to_can_go_too() {
-    let mut rig = rig(|options| {
-        options.own_areas = true;
-        options.visible = Some(no_tools_when_switched);
-        options.areas = vec![Area::new("menus", "Menus", |def| !def.paths.is_empty()), Area::new("tools", "Tools", is_tool)];
+    SWITCHED.set(false);
+    let mut keymap = fixture::keymap(Platform::Mac);
+    let mut options = fixture::options();
+    options.own_areas = true;
+    options.visible = Some(no_tools_when_switched);
+    options.areas = vec![Area::new("menus", "Menus", |def| !def.paths.is_empty()), Area::new("tools", "Tools", is_tool)];
+    let mut state = DialogState::new();
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let areas = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        ShortcutsDialog::new(&mut keymap).options(&options).show(ui, &mut state);
+        let area = state.snapshot(&keymap).expect("the dialog has shown").area;
+        // The app hides the tools in the frame that goes to one.
+        SWITCHED.set(SWITCHED.get() || area == "tools");
+        areas.borrow_mut().push(area);
     });
-    rig.click("Save: ⌘S");
-    rig.press(egui::Modifiers::NONE, egui::Key::M);
-    let go = rig.find("Accept and Go to Conflict");
-    rig.fixture.click(&go);
-    switch(&mut rig, true);
-    assert_eq!(area(&rig), "menus");
-    assert!(place(&rig, "Save").is_some(), "{:?}", rows(&rig));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    fixture.settle();
+    let click = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("no control labelled {label:?}"));
+        fixture.click(&target);
+        fixture.settle();
+    };
+    click(&mut fixture, "Save: ⌘S");
+    fixture.key(egui::Key::M, egui::Modifiers::NONE);
+    fixture.settle();
+    click(&mut fixture, "Accept and Go to Conflict");
+    let shown = shown.borrow();
+    assert!(shown.iter().any(|area| area == "tools"), "it went to the tool: {shown:?}");
+    assert_eq!(shown.last().map(String::as_str), Some("menus"));
 }
 
 /// While the rule hides every command Show has no entry; the dialog takes the first one Show has again.
@@ -324,8 +343,8 @@ fn the_mouse_column_takes_the_clicks_at_once() {
 #[trial]
 fn a_changed_language_shows_at_once() {
     let host = |code: &str, file: &str| {
-        let (i18n, problems) = craft_i18n::I18n::from_owned([(code.to_owned(), String::new(), format!("File\t{file}\n"))], &[code]);
-        assert!(problems.is_empty(), "{problems:?}");
+        let (i18n, problems) = craft_i18n::I18n::from_owned([(code.to_owned(), String::new(), format!("\tFile\t{file}\n"))], &[code]);
+        assert!(problems.is_empty() && i18n.check_all().is_empty(), "{problems:?} {:?}", i18n.check_all());
         let lang = i18n.from_code(code).expect("the language is offered");
         Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build())
     };

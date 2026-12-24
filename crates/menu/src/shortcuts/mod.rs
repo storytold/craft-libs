@@ -1010,7 +1010,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin_pass(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

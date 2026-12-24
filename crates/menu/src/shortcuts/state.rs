@@ -589,7 +589,7 @@ impl DialogState {
 
     /// Each pass that shows the dialog: [`begin`](Self::begin), then what the app's rules and options changed since the
     /// last pass. A call from outside a pass begins only, since it may come without the options the dialog shows with.
-    pub(crate) fn begin_pass(&mut self, env: &mut Env) {
+    pub(crate) fn begin_shown(&mut self, env: &mut Env) {
         self.begin(env);
         if self.phase == Phase::Open {
             let area = self.area.clone();
