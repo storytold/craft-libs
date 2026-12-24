@@ -418,7 +418,7 @@ impl<'a> TextStylesPanel<'a> {
             reveal,
         } = self;
         // The list shows no value of a kept binding, so several rows would be selected unseen.
-        let pick_several = pick_several && !highlighting && selection.value().is_some();
+        let pick_several = pick_several && !highlighting && matches!(selection.reborrow().get(), Some(Mixed::Same(_)));
 
         let words = Env::of(ui).words::<TextStylesWords>();
         let paragraph = kind == TextStyleKind::Paragraph;
