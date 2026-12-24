@@ -146,7 +146,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if !doc.numbering.nums.is_empty() || !doc.numbering.abstracts.is_empty() {
         rels.add(rt::NUMBERING, "numbering.xml", false);
         let mut prels = PartRels::default();
-        let numbering = numbering_xml(&mut wr, &mut prels);
+        let numbering = numbering_xml(&mut wr, &mut prels, None);
         push_part(&mut entries, &mut overrides, "word/numbering.xml", numbering, &format!("{CT_WML}numbering+xml"), prels);
     }
     rels.add(rt::SETTINGS, "settings.xml", false);

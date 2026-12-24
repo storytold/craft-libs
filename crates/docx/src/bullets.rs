@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use craft_wordmodel::Document;
 use craft_wordmodel::graphic::{Embedded, EmbeddedRef};
-use craft_wordmodel::numbering::Level;
+use craft_wordmodel::numbering::{Level, Num};
 
 use crate::package::{MAX_EMBEDDED_RELS, fingerprint, manifest_field_ok};
 
@@ -62,13 +62,11 @@ impl PictureBullets {
         self.levels.get(&(list, i)).filter(|(_, p)| *p == print(level)).map(|(id, _)| *id)
     }
 
-    /// [`PictureBullets::of`] for a level `num` defines itself. A `num` the file didn't have was made
-    /// by restarting another one of its abstract list, `siblings`, and has copies of its levels.
-    pub fn of_num(&self, num: u32, i: usize, level: &Level, mut siblings: impl Iterator<Item = u32>) -> Option<u32> {
-        if self.nums.contains(&num) {
-            return self.of(ListId::Num(num), i, level);
-        }
-        siblings.find_map(|n| self.of(ListId::Num(n), i, level))
+    /// [`PictureBullets::of`] for a level `num` defines itself. One the file didn't have shows what the
+    /// list it restarts does, whose levels it copied: a picture, or none.
+    pub fn of_num(&self, num: &Num, i: usize, level: &Level) -> Option<u32> {
+        let list = if self.nums.contains(&num.id) { Some(num.id) } else { num.restart_of.filter(|n| self.nums.contains(n)) };
+        self.of(ListId::Num(list?), i, level)
     }
 
     /// The picture bullets kept in `doc`: `B\tid\tmarkup` per bullet, then `R\tid\trelationship

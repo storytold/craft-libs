@@ -5,6 +5,7 @@ use super::{
 use crate::bullets::{ListId, MAX_PICTURE_BULLETS, PictureBullets};
 use crate::units::tw_i16;
 use craft_wordmodel::props::PropChange;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn numbering_level_index(value: Option<&str>) -> Option<usize> {
@@ -459,7 +460,7 @@ impl Reader<'_> {
                 }
             }
             pictures.nums.insert(id);
-            nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides });
+            nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides, ..Default::default() });
         }
         // Abstracts that only link to a numbering style take that style's list levels.
         for (aid, style) in links {
@@ -484,22 +485,28 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// The picture bullets the numbering part `path` (parsed as `root`) defines, with the parts
-    /// they need kept. One that can't be written back whole is left out.
+    /// The picture bullets that levels of the numbering part `path` (parsed as `root`) show, with
+    /// their pictures kept. One that can't be written back whole is left out.
     fn picture_bullets(&mut self, root: &El, path: &str) -> PictureBullets {
         let mut out = PictureBullets::default();
         if root.child("w:numPicBullet").is_none() {
             return out;
         }
+        let own = root.children("w:num").flat_map(|n| n.children("w:lvlOverride"));
+        let levels = root.children("w:abstractNum").chain(own).flat_map(|l| l.children("w:lvl"));
+        let used: BTreeSet<u32> = levels.filter_map(|l| l.child_val("w:lvlPicBulletId").and_then(u32_of)).collect();
         let rels = self.pkg.rels(path);
-        for el in root.children("w:numPicBullet").take(MAX_PICTURE_BULLETS) {
+        for el in root.children("w:numPicBullet") {
             let Some(id) = el.attr("w:numPicBulletId").and_then(u32_of) else { continue };
-            if out.bullets.contains_key(&id) {
+            if !used.contains(&id) || out.bullets.contains_key(&id) {
                 continue;
             }
-            match self.keep_embedded(el, &rels, &[]) {
+            if out.bullets.len() >= MAX_PICTURE_BULLETS {
+                break;
+            }
+            match self.keep_picture(el, &rels) {
                 Some(b) => {
-                    out.bullets.insert(id, Arc::unwrap_or_clone(b));
+                    out.bullets.insert(id, b);
                 }
                 None => log::warn!("docx: picture bullet {id} can't be kept; its levels show their text"),
             }

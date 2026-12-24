@@ -123,9 +123,18 @@ fn a_picture_bullet_whose_picture_is_missing_falls_back_to_its_text() {
 
 /// `docx(true)` with `from` replaced by `to` in its numbering part.
 fn numbering_changed(from: &str, to: &str) -> Vec<u8> {
+    changed("word/numbering.xml", from, to, &[])
+}
+
+/// `docx(true)` with `from` replaced by `to` in `part`, and with the parts `more`.
+fn changed(part: &str, from: &str, to: &str, more: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in more {
+        zw.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(bytes).unwrap();
+    }
     for (name, mut bytes) in unzip(&docx(true)) {
-        if name == "word/numbering.xml" {
+        if name == part {
             let xml = String::from_utf8(bytes).unwrap();
             assert!(xml.contains(from), "{xml}");
             bytes = xml.replace(from, to).into_bytes();
@@ -171,7 +180,6 @@ fn a_restarted_list_shows_the_pictures_of_the_list_it_restarts() {
 
 #[test]
 fn of_a_level_defined_twice_the_definition_kept_has_the_picture_or_not() {
-    let plain = |pic: u32| lvl(pic).replace(&format!(r#"<w:lvlPicBulletId w:val="{pic}"/>"#), "");
     // An abstract list keeps its last definition of a level.
     let saved = |from: &str, to: &str| shown(&craft_docx::write(&craft_docx::read(&numbering_changed(from, to)).unwrap()).unwrap());
     assert_eq!(saved(&lvl(1), &(lvl(1) + &plain(1))), [None, Some(RED.to_vec())]);
@@ -180,4 +188,74 @@ fn of_a_level_defined_twice_the_definition_kept_has_the_picture_or_not() {
     let own = |l: String| format!(r#"<w:lvlOverride w:ilvl="0">{l}</w:lvlOverride>"#);
     assert_eq!(saved(&own(lvl(0)), &(own(lvl(0)) + &own(plain(0)))), [Some(BLUE.to_vec()), Some(RED.to_vec())]);
     assert_eq!(saved(&own(lvl(0)), &(own(plain(0)) + &own(lvl(0)))), [Some(BLUE.to_vec()), None]);
+}
+
+/// The level of `docx` that shows picture bullet `pic`, without it.
+fn plain(pic: u32) -> String {
+    lvl(pic).replace(&format!(r#"<w:lvlPicBulletId w:val="{pic}"/>"#), "")
+}
+
+#[test]
+fn a_restarted_list_shows_its_own_source_not_a_list_like_it() {
+    // List 3's own level is like list 2's, with the other picture, or with none.
+    for (level, expected) in [(lvl(1), Some("1")), (plain(1), None)] {
+        let third =
+            format!(r#"<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">{level}</w:lvlOverride></w:num></w:numbering>"#);
+        let mut doc = craft_docx::read(&numbering_changed("</w:numbering>", &third)).unwrap();
+        let numbering = Arc::make_mut(&mut doc.numbering);
+        let once = numbering.restart(3).unwrap();
+        let again = numbering.restart(once).unwrap();
+        let xml = craft_xml::parse(&unzip(&craft_docx::write(&doc).unwrap())["word/numbering.xml"]).unwrap();
+        for num in [3, once, again] {
+            let list = xml.children("w:num").find(|n| n.attr("w:numId") == Some(&num.to_string())).unwrap();
+            let level = list.find("w:lvl").unwrap();
+            assert_eq!(level.child_attr("w:lvlPicBulletId", "w:val"), expected, "list {num}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_bullet_no_level_shows_is_not_kept() {
+    let doc = craft_docx::read(&numbering_changed(&lvl(0), &plain(0))).unwrap();
+    assert!(!doc.passthrough.contains_key("word/media/red.gif"));
+    let saved = craft_docx::write(&doc).unwrap();
+    assert_eq!(shown(&saved), [Some(BLUE.to_vec()), None]);
+    assert_eq!(String::from_utf8(unzip(&saved)["word/numbering.xml"].clone()).unwrap().matches("<w:numPicBullet ").count(), 1);
+}
+
+#[test]
+fn a_picture_bullet_brings_only_its_picture() {
+    const OTHER: &[u8] = b"<other/>";
+    let holds = |bytes: &[u8]| unzip(bytes).values().any(|b| b == OTHER);
+    let save = |bytes: &[u8]| craft_docx::write(&craft_docx::read(bytes).unwrap()).unwrap();
+    // A bullet related to a part that isn't a picture, by its relationship or its content type.
+    for (from, to) in
+        [(r#"/image" Target="media/red.gif""#, r#"/glossaryDocument" Target="other.xml""#), (r#"Target="media/red.gif""#, r#"Target="other.xml""#)]
+    {
+        let saved = save(&changed("word/_rels/numbering.xml.rels", from, to, &[("word/other.xml", OTHER)]));
+        assert_eq!(shown(&saved), [Some(BLUE.to_vec()), None], "{to}");
+        assert!(!holds(&saved), "{to}");
+    }
+    // What the file relates to the picture itself.
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/customXml" Target="../other.xml"/></Relationships>"#
+    );
+    let more: [(&str, &[u8]); 2] = [("word/other.xml", OTHER), ("word/media/_rels/red.gif.rels", rels.as_bytes())];
+    let saved = save(&changed("word/document.xml", "", "", &more));
+    assert_eq!(shown(&saved), [Some(BLUE.to_vec()), Some(RED.to_vec())]);
+    assert!(!holds(&saved));
+}
+
+#[test]
+fn a_rebuilt_glossary_has_the_picture_bullets_of_its_entries_lists_only() {
+    use craft_wordmodel::{Block, BuildingBlock, Paragraph, props::NumRef};
+    for (num, expected) in [(None, 0), (Some(1), 1), (Some(2), 2)] {
+        let mut doc = craft_docx::read(&docx(true)).unwrap();
+        let mut p = Paragraph::default();
+        p.props.numbering = num.map(|num| NumRef { num, level: 0 });
+        doc.glossary.push(BuildingBlock { name: "Entry".into(), blocks: vec![Arc::new(Block::Para(p))], ..Default::default() });
+        let files = unzip(&craft_docx::write(&doc).unwrap());
+        let count = |part: &str| String::from_utf8(files[part].clone()).unwrap().matches("<w:numPicBullet ").count();
+        assert_eq!((count("word/glossaryNumbering1.xml"), count("word/numbering.xml")), (expected, 2), "{num:?}");
+    }
 }

@@ -2,6 +2,9 @@
 //! entries differ from the file's (an untouched glossary is written back verbatim: see
 //! `read::glossary`).
 
+use std::collections::BTreeSet;
+
+use craft_wordmodel::walk::each_para;
 use craft_wordmodel::{Document, QUICK_PARTS_GALLERY};
 
 use super::{CT_WML, PartRels, Writer, numbering_xml, push_part, styles_xml};
@@ -28,6 +31,15 @@ pub(super) fn edited(doc: &Document) -> bool {
         Some(read) => read.as_slice() != print.as_bytes(),
         None => print != glossary_fingerprint(&[]),
     }
+}
+
+/// The lists the entries' paragraphs are in, their own or a style's.
+fn lists_used(doc: &Document) -> BTreeSet<u32> {
+    let mut used: BTreeSet<u32> = doc.styles.styles.iter().filter_map(|s| s.para.numbering.as_ref()).map(|n| n.num).collect();
+    for b in doc.glossary.iter().flat_map(|e| e.blocks.iter()) {
+        each_para(b, 0, &mut |p| used.extend(p.props.numbering.as_ref().map(|n| n.num)));
+    }
+    used
 }
 
 impl Writer<'_> {
@@ -90,7 +102,7 @@ impl Writer<'_> {
         push_part(entries, overrides, styles, styles_xml(self), &format!("{CT_WML}styles+xml"), PartRels::default());
         if lists {
             let mut list_rels = PartRels::default();
-            let xml = numbering_xml(self, &mut list_rels);
+            let xml = numbering_xml(self, &mut list_rels, Some(&lists_used(doc)));
             push_part(entries, overrides, numbering, xml, &format!("{CT_WML}numbering+xml"), list_rels);
         }
     }

@@ -2,7 +2,9 @@ use super::{Level, LevelSuffix, ParaProps, PartRels, Style, StyleKind, TablePart
 use crate::bullets::{ListId, PictureBullets};
 use crate::write::props::open_change;
 use craft_wordmodel::Document;
+use craft_wordmodel::numbering::Num;
 use craft_wordmodel::styles::TableStyleParts;
+use std::collections::BTreeSet;
 
 /// Built-in names Word keeps in lower case in styles.xml.
 fn file_style_name(name: &str) -> String {
@@ -257,22 +259,32 @@ fn style_property_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style) {
     }
 }
 
-/// `word/numbering.xml`, with what its picture bullets relate to added to `rels`.
-pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8> {
+/// `word/numbering.xml`, with what its picture bullets relate to added to `rels`. Only the lists
+/// `used` have their picture bullets (`None`: every list): each takes from what the document's
+/// embedded objects may fill.
+pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels, used: Option<&BTreeSet<u32>>) -> Vec<u8> {
     let doc = wr.doc;
     let mut w = W::new();
     let ns = xml::body_ns();
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     w.open("w:numbering", &ns_refs);
     // First in the part (CT_Numbering's order). One whose picture is gone isn't written, nor named
-    // by any level.
+    // by any level; one no level shows any more isn't either.
     let mut pictures = PictureBullets::parse(doc);
-    pictures.bullets.retain(|_, b| match wr.embedded_xml(b, rels, None) {
-        Some(xml) => {
-            w.raw(&xml);
-            true
+    let is_used = |num: &Num| used.is_none_or(|used| used.contains(&num.id));
+    let abstracts: BTreeSet<u32> = doc.numbering.nums.iter().filter(|n| is_used(n)).map(|n| n.abstract_id).collect();
+    let abstract_used = |id: u32| used.is_none() || abstracts.contains(&id);
+    let of_abstracts = doc.numbering.abstracts.iter().filter(|a| abstract_used(a.id));
+    let of_abstracts = of_abstracts.flat_map(|a| a.levels.iter().enumerate().filter_map(|(i, l)| pictures.of(ListId::Abstract(a.id), i, l)));
+    let of_nums = doc.numbering.nums.iter().filter(|n| is_used(n));
+    let of_nums = of_nums.flat_map(|n| n.level_overrides.iter().filter_map(|(i, l)| pictures.of_num(n, (*i).min(8) as usize, l)));
+    let shown: BTreeSet<u32> = of_abstracts.chain(of_nums).collect();
+    pictures.bullets.retain(|id, b| {
+        let xml = if shown.contains(id) { wr.embedded_xml(b, rels, None) } else { None };
+        if let Some(xml) = &xml {
+            w.raw(xml);
         }
-        None => false,
+        xml.is_some()
     });
     let written = |id: &u32| pictures.bullets.contains_key(id);
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -315,8 +327,7 @@ pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8>
                 w.val("w:startOverride", &start.to_string());
             }
             if let Some(level) = level {
-                let siblings = doc.numbering.nums.iter().filter(|m| m.abstract_id == n.abstract_id).map(|m| m.id);
-                write_level(&mut w, lvl as usize, level, pictures.of_num(n.id, lvl as usize, level, siblings).filter(written));
+                write_level(&mut w, lvl as usize, level, pictures.of_num(n, lvl as usize, level).filter(written));
             }
             w.close("w:lvlOverride");
         }
