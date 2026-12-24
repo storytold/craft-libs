@@ -107,6 +107,10 @@ The `ui` feature adds `policy::apply` (the frame decision on an `egui::ViewportB
 `desktop::fits`. Without it, the crate is pure decision and bookkeeping logic with no egui
 dependency.
 
+`caps_lock(backend)` tells whether Caps Lock is on. On native Wayland only the window with the keyboard is told, so
+the `wayland` feature adds `watch_caps_lock(window)` (Linux): while the returned watch lives, `caps_lock` answers for
+that window. The feature links libwayland-client.
+
 ### macOS traffic lights
 
 `mac::measure` measures the zoom button of a titled full-size-content window and returns the
@@ -146,7 +150,7 @@ craft-ui-shell's `AppSpec::new` passes it to `ShellInfo::double_click`.
 ## The application menu bar
 
 `native_menu` makes the platform's own menu bar (macOS, feature `appkit`, built on muda) from a plain
-description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, shortcut }`, submenus,
+description: `Bar` of `Menu`s of `Node`s (`Item { id, label, enabled, checked, mixed, shortcut }`, submenus,
 separators, and the platform's own items such as Services and Zoom). `NativeBar::install` makes it the
 application's menu bar, `NativeBar::apply` keeps it in step (a changed `structure` key rebuilds, a changed
 `windows` key rebuilds only the Windows menu, anything else updates in place; `NativeBar::failed` reports a
@@ -168,6 +172,8 @@ The platform items include Undo, Redo, Cut, Copy, Paste, Delete and Select All. 
   else the nearest, else the primary; sizes clamp to the monitor's usable area and `min`. Positions
   are physical pixels (negative left of or above the primary). `Defaults::no_position` (Wayland)
   neither reads nor returns a position. Full screen returns only with `Defaults::restore_fullscreen`.
+- `place_framed(saved, frame, monitors, &Defaults) -> Placement` is `place` for an opened window with a
+  title bar or borders of `frame` points around the saved size.
 - `Store::for_settings::<T>()` keeps `window.json` beside the `config.toml` of the app's
   `craft_settings::Settings` type `T`: the same folder name, portable marker and portable folder.
   An app that opens its settings with its own `Location` or `Probe` passes the same ones to

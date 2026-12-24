@@ -402,10 +402,10 @@ fn active_request_paste_within_budget_does_not_start_concurrent_read() {
     assert_eq!(fired[1].pasted.as_ref().and_then(|c| c.text.as_deref()), Some("second"));
 }
 
-/// If an unanswered `RequestPaste` expires past the backend's delivery budget (e.g. a failed Wayland transfer emits no `Event::Paste`),
-/// a later paste request restarts clipboard acquisition without discarding previously accepted commands.
+/// A `RequestPaste` that got no answer within the backend's budget (a failed Wayland transfer sends no `Event::Paste`)
+/// has failed with the command that asked: a later paste, asked for or pressed, is not delivered to that command.
 #[trial]
-fn expired_request_paste_restarts_acquisition_without_dropping_queued_commands() {
+fn a_paste_request_without_an_answer_is_dropped() {
     use egui::ViewportCommand;
 
     let defs = vec![
@@ -431,16 +431,19 @@ fn expired_request_paste_restarts_acquisition_without_dropping_queued_commands()
         "later request restarts RequestPaste after prior read timed out"
     );
 
-    frames.frame(vec![Event::Paste("first".into())], &mut show);
-    frames.frame(vec![Event::Paste("second".into())], &mut show);
+    frames.frame(vec![Event::Paste("new".into())], &mut show);
     frames.idle(1, &mut show);
     let fired = take_output(&frames.ctx).fired;
-    assert!(
-        fired.iter().any(|f| f.command.id == "edit.pasteText" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("first")),
-        "accepted earlier command stays queued: {fired:?}"
-    );
-    assert!(
-        fired.iter().any(|f| f.command.id == "edit.pasteMerge" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("second")),
-        "restarted command also delivers: {fired:?}"
-    );
+    assert_eq!(fired.len(), 1, "only the command chosen after the failure fires: {fired:?}");
+    assert_eq!(fired[0].command.id, "edit.pasteMerge");
+    assert_eq!(fired[0].pasted.as_ref().and_then(|c| c.text.as_deref()), Some("new"));
+    assert!(!frames.ctx.viewport(|v| v.commands.contains(&ViewportCommand::RequestPaste)), "nothing is asked for again");
+
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteText"), FireSource::Menu));
+    frames.idle(1, &mut show);
+    frames.advance(4.5);
+    frames.frame(vec![Event::Paste("pressed".into())], &mut show);
+    frames.idle(1, &mut show);
+    let fired = take_output(&frames.ctx).fired;
+    assert!(fired.iter().all(|f| f.command.id != "edit.pasteText"), "a pressed Paste is not the failed command's: {fired:?}");
 }

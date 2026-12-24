@@ -139,6 +139,14 @@ macro_rules! layout_component {
                 self
             }
 
+            /// One drag sets every check box under the container it crosses, across the nested stacks and columns too
+            /// ([`ContainerProps::toggle_sweep`]). A nested container with its own `toggle_sweep`, a container with a header,
+            /// a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+            pub fn toggle_sweep(mut self) -> Self {
+                self.props = self.props.toggle_sweep(true);
+                self
+            }
+
             /// The container, everything it shows and every layer opened from inside it resolve their tokens through
             /// `theme`.
             pub fn theme(mut self, theme: ThemeScope) -> Self {
@@ -214,14 +222,14 @@ layout_component!(
     /// a collection that fills it.
     Stack,
     StackStyleKey,
-    [command_scope, surface, fallback_collection],
+    [command_scope, surface, framed_surface, fallback_collection],
     <'a> { header: Option<RegionFn<'a>>, footer: Option<RegionFn<'a>> }
 );
 layout_component!(
     /// Children side by side.
     Row,
     RowStyleKey,
-    [fit_rank, fallback_collection]
+    [fit_rank, command_scope, surface, framed_surface, fallback_collection]
 );
 layout_component!(
     /// Children row-major over a column list: a child in flow takes the next cell.
@@ -360,6 +368,23 @@ impl Row {
     /// Whether children continue on a new line.
     pub fn wrap(mut self, on: bool) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).wrap(on);
+        self
+    }
+
+    /// Makes the children one roving group: one Tab entry whose members the arrows move between. With
+    /// `Roving::grid_row` the row is one row of a grid of controls, and Up and Down go to the rows beside it.
+    #[must_use]
+    pub fn roving(mut self, roving: craft_behavior::Roving) -> Self {
+        self.props = self.props.roving(roving);
+        self
+    }
+
+    /// Centre the line vertically when the row is given a height, including when it fills the
+    /// height of a taller sibling, and in its [`least_height`](Row::least_height). The line keeps its inline padding.
+    /// Wrapping rows and rows that scroll vertically keep their usual placement.
+    #[must_use]
+    pub fn center_line(mut self) -> Self {
+        self.props.center_line = true;
         self
     }
 

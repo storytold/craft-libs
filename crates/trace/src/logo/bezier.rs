@@ -153,6 +153,131 @@ mod tests {
     use super::*;
     use crate::logo::geom::sample_cubics;
 
+    // Retain the former allocating fitter as the output reference for shared curve fitting.
+    fn allocating_reparam(c: &Cubic, p: &[Point], u: &[f64]) -> Vec<f64> {
+        p.iter()
+            .zip(u)
+            .map(|(q, &t)| {
+                let s = 1.0 - t;
+                let d = bez(c, t) - *q;
+                let (v0, v1, v2) = (c[1] - c[0], c[2] - c[1], c[3] - c[2]);
+                let d1 = (v0 * (s * s) + v1 * (2.0 * s * t) + v2 * (t * t)) * 3.0;
+                let d2 = ((v1 - v0) * s + (v2 - v1) * t) * 6.0;
+                let den = d1.dot(d1) + d.dot(d2);
+                if den.abs() > 1e-12 { (t - d.dot(d1) / den).clamp(0.0, 1.0) } else { t }
+            })
+            .collect()
+    }
+
+    fn allocating_rec(p: &[Point], t1: Vec2, t2: Vec2, tol: f64, depth: usize, out: &mut Vec<Cubic>) {
+        let (Some(&a), Some(&b)) = (p.first(), p.last()) else { return };
+        if p.len() == 2 {
+            let d = a.distance(b) / 3.0;
+            out.push([a, a + t1 * d, b + t2 * d, b]);
+            return;
+        }
+        let mut u = chord(p);
+        let Some(mut c) = fit_one(p, &u, t1, t2) else { return };
+        for _ in 0..4 {
+            let (e, _) = max_err(&c, p, &u);
+            if e < tol {
+                out.push(c);
+                return;
+            }
+            if e > tol * 6.0 {
+                break;
+            }
+            u = allocating_reparam(&c, p, &u);
+            match fit_one(p, &u, t1, t2) {
+                Some(n) => c = n,
+                None => break,
+            }
+        }
+        let (e, split) = max_err(&c, p, &u);
+        let short = p.len() < 6;
+        let capped = depth >= MAX_DEPTH;
+        if e < tol || ((short || capped) && max_distance(&c, p) <= tol) {
+            out.push(c);
+            return;
+        }
+        let s = if short {
+            split.clamp(1, p.len() - 2)
+        } else if capped {
+            p.len() / 2
+        } else {
+            split.clamp(2, p.len() - 3)
+        };
+        let tc = match (p.get(s - 1), p.get(s + 1)) {
+            (Some(&x), Some(&y)) if x.distance(y) > 1e-12 => (x - y) / x.distance(y),
+            _ => t1,
+        };
+        allocating_rec(p.get(..=s).unwrap_or(p), t1, tc, tol, depth + 1, out);
+        allocating_rec(p.get(s..).unwrap_or(p), -tc, t2, tol, depth + 1, out);
+    }
+
+    #[test]
+    fn in_place_reparam_matches_allocating_parameter_updates() {
+        let samples = [Point::new(-2.0, 0.0), Point::new(0.7, 1.5), Point::new(1.5, -0.5), Point::new(2.3, 0.3), Point::new(5.0, 0.0)];
+        let initial = [0.0, 0.125, 0.5, 0.875, 1.0];
+        let curves = [
+            [Point::ZERO, Point::new(0.5, 4.0), Point::new(2.0, -3.0), Point::new(3.0, 0.0)],
+            [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 0.0), Point::new(3.0, 0.0)],
+            [Point::new(1.0, 1.0); 4],
+        ];
+        for c in curves {
+            let mut expected = initial.to_vec();
+            let mut actual = initial;
+            for _ in 0..3 {
+                // Retain the allocation-based update as the reference for the in-place one.
+                expected = allocating_reparam(&c, &samples, &expected);
+                reparam(&c, &samples, &mut actual);
+                assert_eq!(actual.map(f64::to_bits).as_slice(), expected.iter().map(|p| p.to_bits()).collect::<Vec<_>>().as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn fitted_cubics_match_the_allocating_reference_bit_for_bit() {
+        let arc = (0..=48)
+            .map(|i| {
+                let angle = f64::from(i) / 48.0 * std::f64::consts::FRAC_PI_2;
+                Point::new(20.0 * angle.cos(), 20.0 * angle.sin())
+            })
+            .collect();
+        let mut ring: Vec<Point> = (0..64)
+            .map(|i| {
+                let angle = f64::from(i) / 64.0 * std::f64::consts::TAU;
+                Point::new(20.0 * angle.cos(), 20.0 * angle.sin())
+            })
+            .collect();
+        ring.push(ring[0]);
+        let uneven = [(0.0, 0.0), (0.02, -0.01), (0.04, -0.02), (1.0, 1.0)].map(Point::from).to_vec();
+        let crossing = [(0.0, 0.0), (0.5, 0.4), (1.0, 0.0)].map(Point::from).to_vec();
+        let wave = (0..80).map(|i| Point::new(f64::from(i) * 0.1, (f64::from(i) * 0.2).sin())).collect();
+        let right = Vec2::new(1.0, 0.0);
+        let up = Vec2::new(0.0, 1.0);
+        let cases = [
+            ("arc", arc, up, right, 0.05),
+            ("ring", ring, up, -up, 0.05),
+            ("uneven run", uneven, right, -up, 0.12),
+            ("three points", crossing, right, -right, 0.01),
+            ("wave", wave, right, -right, 0.02),
+        ];
+        let bits = |c: &Cubic| c.map(|p| [p.x.to_bits(), p.y.to_bits()]);
+        for (case, points, t1, t2, tol) in cases {
+            let mut expected = Vec::new();
+            allocating_rec(&points, t1, t2, tol, 0, &mut expected);
+            assert!(!expected.is_empty(), "{case}: reference produces curves");
+            let actual = fit_cubics(&points, t1, t2, tol);
+            assert_eq!(actual.len(), expected.len(), "{case}: curve count");
+            for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(bits(a), bits(b), "{case}: curve {i}");
+            }
+            assert_eq!(fit_cubics(&points, t1, t2, tol), actual, "{case}: repeated fitting is deterministic");
+            assert!(fit_cubics(&points, t1, t2, 0.0).is_empty(), "{case}: zero tolerance has no fitted curves");
+        }
+    }
+
     fn dev(cs: &[Cubic], pts: &[Point]) -> f64 {
         let s = sample_cubics(cs, 0.01);
         pts.iter().map(|p| s.iter().map(|q| q.distance(*p)).fold(f64::MAX, f64::min)).fold(0.0, f64::max)

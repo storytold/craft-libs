@@ -73,6 +73,8 @@ pub struct ReferencePointStyle {
     square: f32,
     /// The width of the `Squares` line and of the unpicked squares' outline.
     line: StrokeWidth,
+    /// Whether the line between the squares is broken while the picker is disabled: at high contrast.
+    breaks: bool,
     /// The length of a long text bar of an alignment cell.
     bar: f32,
     /// The length of an alignment cell's short text bar.
@@ -248,6 +250,7 @@ impl Component for ReferencePoint<'_> {
             arrow_ink: look(cx.color(colors.text.muted)),
             square: SQUARES_SQUARE,
             line: StrokeWidth::Thin,
+            breaks: cx.contrast() == craft_theme::Contrast::High,
             bar: cx.tokens.size.icon.sm,
             bar_short: cx.tokens.size.icon.sm * BAR_SHORT,
             bar_gap: cx.tokens.size.icon.sm * BAR_GAP,
@@ -272,8 +275,8 @@ impl Component for ReferencePoint<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let current = Self::position_of(cx.value());
         let words = cx.words::<PickerWords>();
-        let names: Vec<Label> = Anchor9::ALL.iter().map(|point| Self::name_of(*point, &words).clone()).collect();
-        for (at, name) in names.into_iter().enumerate() {
+        for (at, point) in Anchor9::ALL.into_iter().enumerate() {
+            let name = Self::name_of(point, &words).clone();
             let part = cx.part(Self::part(at), Self::cell_rect(rect, at)).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer().tooltip(name);
             if current == Some(at) {
                 part.flags(Flags::CHECKED).selected();
@@ -357,11 +360,17 @@ impl Component for ReferencePoint<'_> {
                 })
                 .collect();
             let (half, outline) = (cx.style.square / 2.0, cx.resolve(&cx.style.arrow_ink));
+            // The line between two squares of a disabled picker has a gap in its middle at high contrast.
+            let pieces: &[(f32, f32)] =
+                if cx.style.breaks && cx.state().is_disabled() { &[(0.0, 1.0 / 3.0), (2.0 / 3.0, 1.0)] } else { &[(0.0, 1.0)] };
             // Each side of the ring runs between the squares it joins, so the line never crosses a square.
             for (from, to) in RING.iter().zip(RING.iter().cycle().skip(1)) {
                 let (from, to) = (centres[*from], centres[*to]);
                 let along = (to - from).normalized() * half;
-                draw.stroke(&PaintShape::Path(vec![from + along, to - along]), cx.style.line, outline);
+                let (from, to) = (from + along, to - along);
+                for (start, end) in pieces {
+                    draw.stroke(&PaintShape::Path(vec![from.lerp(to, *start), from.lerp(to, *end)]), cx.style.line, outline);
+                }
             }
             for (at, centre) in centres.iter().enumerate() {
                 let square = PaintShape::Rect(Rect::from_center_size(*centre, Vec2::splat(cx.style.square)), CornerRadius::ZERO);

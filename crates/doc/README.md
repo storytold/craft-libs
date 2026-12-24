@@ -103,7 +103,7 @@ PhotoCraft layer pixel decoding are separate operations.
 | | `.vectorcraft` | `.pcraft` | `.ecproj` |
 |---|---|---|---|
 | Container | JSON, plain or gzip; since version 4, large members after the JSON (`\n\0VCBLOBS\0`) | ZIP of STORE or DEFLATE entries | JSON |
-| Version read | `version` up to 6 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
+| Version read | `version` up to 7 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
 | Writer | `generator` | `generator` | `savedBy` |
 | Renditions | `preview` (Thumbnail) and `pdf` (Pdf), when the file was saved with them | the `thumbnail` and flattened composite the manifest names | none |
 | Pages | artboards, in points | none | compositions by item id, in pixels, with frame rate and duration |
@@ -185,8 +185,9 @@ from the layer-pixel reader's counting of parsed layer and tile-reference lists.
 profile does not bypass manifest limits. Limits apply per call; a consumer reading
 several layers and a profile must also bound its combined work and retained memory.
 
-This call takes no cancellation callback. It returns payload bytes rather than a parsed or
-validated color profile and does not promise that a renderer honors those bytes.
+`pcraft_layer_rgba_with_cancel` and `pcraft_icc_profile_with_cancel` accept a cancellation
+callback and return `Error::Cancelled` when it requests a stop at a checkpoint. The existing
+entry points and their limits still apply. Profile reads return opaque payload bytes.
 
 ## Limits
 
