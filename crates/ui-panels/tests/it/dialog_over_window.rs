@@ -2,7 +2,9 @@
 
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogHost, DialogId, DialogResult, DialogStack, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id};
+use craft_ui::dialog::{
+    ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id,
+};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{pointer, trial};
 use craft_ui_test_kit::windows::{Out, Windows};
@@ -15,6 +17,8 @@ const NEXT_QUESTION: &str = "Reset the others too?";
 struct Settings {
     open: bool,
     clicks: usize,
+    /// Finishes at its next show.
+    finish: bool,
 }
 
 impl StackDialog for Settings {
@@ -36,7 +40,7 @@ impl StackDialog for Settings {
                     *clicks += 1;
                 }
             });
-        shown.output.closed.map(|_| DialogResult::Cancel)
+        (self.finish || shown.output.closed.is_some()).then_some(DialogResult::Cancel)
     }
 }
 
@@ -60,7 +64,7 @@ impl Scene {
             ..Default::default()
         });
         let mut host = DialogHost::new();
-        let settings = host.open(Settings { open: true, clicks: 0 });
+        let settings = host.open(Settings { open: true, clicks: 0, finish: false });
         let out = windows.frame(vec![], vec![], |ui| host.run(ui));
         let mut scene = Scene { windows, host, settings, out };
         scene.idle();
@@ -97,10 +101,11 @@ impl Scene {
     }
 
     fn click(&mut self, text: &str) {
-        let (_, at) = self.place(text).unwrap_or_else(|| panic!("{text} shows"));
-        self.frame(vec![pointer::moved(at)]);
-        self.frame(vec![pointer::press(at)]);
-        self.frame(vec![pointer::release(at)]);
+        let (window, at) = self.place(text).unwrap_or_else(|| panic!("{text} shows"));
+        for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+            self.windows.send(window, vec![event]);
+            self.frame(vec![]);
+        }
         self.idle();
     }
 
@@ -190,4 +195,79 @@ impl StackDialog for SecondQuestion {
             .show(ui, |_, _| {});
         shown.output.closed.map(|_| DialogResult::Ok(()))
     }
+}
+
+/// A dialog in a window of its own, opened over another, that asks for the second question once told.
+struct Inner {
+    open: bool,
+    ask: bool,
+}
+
+impl StackDialog for Inner {
+    type Result = usize;
+
+    fn id(&self) -> DialogId {
+        dialog_id("inner")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<usize>> {
+        let shown = Dialog::new("Inner").viewport().opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
+            ui.set_min_size(vec2(500.0, 300.0));
+            Button::new("Inner button").show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+
+    fn take_child(&mut self) -> Option<ChildDialog> {
+        std::mem::take(&mut self.ask).then(|| ChildDialog::new(SecondQuestion { open: true }))
+    }
+}
+
+#[trial]
+fn a_question_over_a_window_opened_from_a_window_shows_in_the_topmost() {
+    let mut scene = Scene::new();
+    let (outer, _) = scene.place("Count").expect("the dialog shows");
+    let inner = scene.host.open_child(Inner { open: true, ask: false }, scene.settings);
+    scene.idle();
+    let (window, _) = scene.place("Inner button").expect("the inner dialog shows");
+    assert!(window != outer && window != ViewportId::ROOT, "the inner dialog has a window of its own");
+    scene.ask(QUESTION, inner);
+    assert_eq!(scene.place(QUESTION).map(|(shown, _)| shown), Some(window), "the question shows over the dialog that asked");
+    scene.click("Yes");
+    assert_eq!(scene.answer(), Some(PromptChoice::Proceed));
+    assert!(scene.place(QUESTION).is_none() && scene.host.is_open::<Inner>(), "only the question closed");
+}
+
+#[trial]
+fn a_question_cancelled_from_outside_and_asked_again_at_once_starts_anew() {
+    let mut scene = Scene::new();
+    scene.ask(QUESTION, scene.settings);
+    scene.key(Key::Tab);
+    scene.key(Key::Enter);
+    assert_eq!(scene.answer(), Some(PromptChoice::Cancel), "Tab moves to No");
+
+    let asked = scene.ask(QUESTION, scene.settings);
+    scene.key(Key::Tab);
+    assert!(scene.host.cancel_by_id(&scene.windows.ctx, asked));
+    scene.ask(QUESTION, scene.settings);
+    scene.key(Key::Enter);
+    assert_eq!(scene.answer(), Some(PromptChoice::Proceed), "the question asked again starts on its default button");
+}
+
+#[trial]
+fn a_dialog_that_finishes_drops_what_the_dialogs_over_it_ask_for() {
+    let mut scene = Scene::new();
+    scene.host.cancel_by_id(&scene.windows.ctx, scene.settings);
+    let below = scene.host.open(SecondQuestion { open: true });
+    let opening = scene.host.open_serial(below);
+    scene.settings = scene.host.open(Settings { open: true, clicks: 0, finish: false });
+    scene.host.open_child(Inner { open: true, ask: false }, scene.settings);
+    scene.idle();
+    scene.host.get_mut::<Inner>().expect("the inner dialog is open").ask = true;
+    scene.host.get_mut::<Settings>().expect("the dialog is open").finish = true;
+    scene.idle();
+    assert!(scene.host.take::<Settings>().is_some(), "the dialog finished");
+    assert!(scene.host.take::<Inner>().is_some(), "the one over it closed with it");
+    assert!(!scene.host.is_open::<Settings>() && !scene.host.is_open::<Inner>());
+    assert_eq!(scene.host.open_serial(below), opening, "the question it asked for replaced nothing");
 }

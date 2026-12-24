@@ -506,12 +506,25 @@ struct OpenedDialog {
     /// opening, `None` until it opens: the dialog closes when that opening does, whichever other dialogs share either
     /// id.
     parent: Option<(DialogId, Option<u64>)>,
+    /// The window it last showed in: the host's, or that of a dialog it was opened over. Its layers end there.
+    window: Option<ViewportId>,
 }
 
 impl OpenedDialog {
     /// The dialog it was opened from, for a child.
     fn parent_id(&self) -> Option<DialogId> {
         self.parent.map(|(parent, _)| parent)
+    }
+
+    /// Whether it was opened from one of `openings` (serials).
+    fn opened_from(&self, openings: &[u64]) -> bool {
+        self.parent.and_then(|(_, serial)| serial).is_some_and(|serial| openings.contains(&serial))
+    }
+
+    /// Ends the shown life of its layers, in the window it showed in.
+    fn end_shown(&self, ctx: &Context) {
+        let window = self.window.unwrap_or_else(|| ctx.viewport_id());
+        crate::runtime::overlay::end_stack_dialog_in(ctx, window, self.id());
     }
 
     /// Whether it was opened from an opening that is not among `open` (serials of the open dialogs).
@@ -572,6 +585,14 @@ struct OverDialog {
     child: Option<Box<dyn AnyStackDialog>>,
 }
 
+/// How the show of one of [`OverWindow`]'s dialogs ended: its answer, or a child it asked for.
+struct Settled {
+    id: DialogId,
+    serial: u64,
+    result: Option<Box<dyn Any + Send>>,
+    child: Option<Box<dyn AnyStackDialog>>,
+}
+
 /// Shows the dialogs opened over the running host dialog in that dialog's own OS window, from its body: the host's
 /// window lies under it and would show them covered. Does nothing in the host's window, where the host shows them.
 pub(super) fn show_in_window(ui: &mut Ui) {
@@ -583,21 +604,61 @@ pub(super) fn show_in_window(ui: &mut Ui) {
     // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
     let Some(mut over) = OverSlot::with(&ctx, |slot| slot.take_if(|over| window != over.host && opener == over.host)) else { return };
     over.shown = true;
-    let stack = &over.stack;
-    // A dialog that finished in an earlier run of the body in this frame stays closed.
-    for dialog in over.dialogs.iter_mut().filter(|dialog| dialog.result.is_none()) {
+    show_over(ui, &over.stack, &mut over.dialogs);
+    OverSlot::with(&ctx, |slot| *slot = Some(over));
+}
+
+/// Shows `dialogs` in the running window, bottom first. One that stands in an OS window of its own shows the dialogs
+/// opened over it there, as the host's do.
+fn show_over(ui: &mut Ui, stack: &DialogStack, dialogs: &mut Vec<OverDialog>) {
+    let ctx = ui.ctx().clone();
+    let window = ctx.viewport_id();
+    // The openings that need no show here: a window over this one showed them, or they close with their parent.
+    let mut settled: Vec<u64> = Vec::new();
+    let mut next = 0;
+    while next < dialogs.len() {
+        let at = next;
+        next += 1;
+        if settled.contains(&dialogs[at].opened.serial) {
+            continue;
+        }
+        let mut family = vec![dialogs[at].opened.serial];
+        for dialog in &dialogs[at + 1..] {
+            if dialog.opened.opened_from(&family) {
+                family.push(dialog.opened.serial);
+            }
+        }
+        // A dialog that finished in an earlier run of the body in this frame stays closed, and what it opened with it.
+        if dialogs[at].result.is_some() {
+            settled.extend(family);
+            continue;
+        }
+        let (over, rest): (Vec<_>, Vec<_>) = dialogs.drain(at + 1..).partition(|dialog| family.contains(&dialog.opened.serial));
+        dialogs.extend(rest);
+        let inner = OverWindow { host: window, stack: stack.clone(), dialogs: over, shown: false };
+        OverSlot::with(&ctx, |slot| *slot = Some(inner));
+        let dialog = &mut dialogs[at];
+        dialog.opened.window = Some(window);
         let OverDialog { opened, id, place, values, .. } = dialog;
         let shown = crate::runtime::overlay::stack_place(ui, *place, *id, id.with(0_usize), |ui| show_with(ui, values.clone(), &mut **opened, stack));
         if let Some(child) = dialog.opened.take_child_erased() {
             dialog.child = Some(child);
         }
-        if shown.is_some() {
+        let finished = shown.is_some();
+        if finished {
             // Its layers are this window's, so they end here.
             crate::runtime::overlay::end_stack_dialog(&ctx, dialog.id);
             dialog.result = shown;
         }
+        if let Some(inner) = OverSlot::with(&ctx, Option::take) {
+            if inner.shown || finished {
+                settled.extend(family);
+            }
+            dialogs.extend(inner.dialogs);
+            // Back in the host's order, which is the order of their places.
+            dialogs[at + 1..].sort_by_key(|dialog| dialog.place);
+        }
     }
-    OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
 /// Shows `dialog` with `values`, those its key has over the app's own.
@@ -801,15 +862,20 @@ impl DialogHost {
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
+            dialog.window = Some(ctx.viewport_id());
             let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| show_with(ui, values, &mut **dialog, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
-            if let Some(over) = OverSlot::with(&ctx, |slot| std::mem::replace(slot, outer)) {
-                shown_ids.extend(self.put_back(&ctx, over));
-                pending = self.stack.ids().filter(|id| pending.contains(id) && !shown_ids.contains(id)).collect();
-            }
+            let over = OverSlot::with(&ctx, |slot| std::mem::replace(slot, outer)).map(|over| self.put_back(over)).unwrap_or_default();
+            shown_ids.extend(over.iter().map(|dialog| dialog.id));
+            pending.retain(|id| !shown_ids.contains(id));
             let Some(result) = shown else {
+                if !over.is_empty() {
+                    self.settle(&ctx, over);
+                    // An answer or a request of theirs can close or move dialogs of the stack.
+                    pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
+                }
                 if let Some(child) = child {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
                     self.open_with_parent(child, Some(id));
@@ -818,9 +884,10 @@ impl DialogHost {
                 }
                 continue;
             };
+            // What the dialogs over it answered or asked for in this pass is dropped: they close with it.
             let (mut dialog, shown) = self.remove_at(at);
             if shown {
-                crate::runtime::overlay::end_stack_dialog(&ctx, id);
+                dialog.end_shown(&ctx);
             }
             self.store_result(&mut dialog, result);
             self.cancel_orphans(Some(&ctx));
@@ -846,7 +913,7 @@ impl DialogHost {
         let mut taken = Vec::new();
         for next in at + 1..self.open.len() {
             let dialog = &self.open[next];
-            if dialog.parent.and_then(|(_, serial)| serial).is_some_and(|parent| family.contains(&parent)) {
+            if dialog.opened_from(&family) {
                 family.push(dialog.serial);
                 if pending.contains(&dialog.id()) && self.position_by_id(dialog.id()) == Some(next) {
                     taken.push((next, self.values_of(next)));
@@ -867,32 +934,39 @@ impl DialogHost {
         Some(OverWindow { host: ctx.viewport_id(), stack: self.stack.clone(), dialogs, shown: false })
     }
 
-    /// Puts the dialogs of [`take_over_window`](DialogHost::take_over_window) back where they stood and settles those
-    /// their parent's window showed. Returns the ids it showed; none when the host is to show them itself.
-    fn put_back(&mut self, ctx: &Context, over: OverWindow) -> Vec<DialogId> {
+    /// Puts the dialogs of [`take_over_window`](DialogHost::take_over_window) back where they stood. Returns how the show
+    /// of each ended; nothing when their parent's window did not show them and the host is to.
+    fn put_back(&mut self, over: OverWindow) -> Vec<Settled> {
         let mut settled = Vec::new();
         for dialog in over.dialogs {
-            settled.push((dialog.id, dialog.opened.serial, dialog.result, dialog.child));
+            settled.push(Settled { id: dialog.id, serial: dialog.opened.serial, result: dialog.result, child: dialog.child });
             self.open.insert(dialog.at, dialog.opened);
         }
-        if !over.shown {
-            return Vec::new();
-        }
-        let shown = settled.iter().map(|(id, ..)| *id).collect();
-        for (id, serial, result, child) in settled {
-            // A dialog whose parent finished in this pass closed with it.
-            let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) else { continue };
+        if over.shown { settled } else { Vec::new() }
+    }
+
+    /// Stores the results of the dialogs a window over the host's showed, then opens the children they asked for. Each
+    /// is found by its serial: one step can close or move the dialogs of the next.
+    fn settle(&mut self, ctx: &Context, over: Vec<Settled>) {
+        let mut asked = Vec::new();
+        for Settled { id, serial, result, child } in over {
             match (result, child) {
                 (Some(result), _) => {
+                    // One whose parent finished in this pass closed with it.
+                    let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) else { continue };
                     let (mut dialog, _) = self.remove_at(at);
                     self.store_result(&mut dialog, result);
                     self.cancel_orphans(Some(ctx));
                 }
-                (None, Some(child)) => _ = self.open_with_parent(child, Some(id)),
+                (None, Some(child)) => asked.push((id, serial, child)),
                 (None, None) => {}
             }
         }
-        shown
+        for (id, serial, child) in asked {
+            if self.open.iter().any(|dialog| dialog.serial == serial) {
+                self.open_with_parent(child, Some(id));
+            }
+        }
     }
 
     /// Takes the open dialog at `at` off the host and the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
@@ -1056,10 +1130,9 @@ impl DialogHost {
             return false;
         }
         let Some(result) = self.open[at].confirm_erased(ctx) else { return false };
-        let id = self.open[at].id();
         let (mut dialog, shown) = self.remove_at(at);
         if shown {
-            crate::runtime::overlay::end_stack_dialog(ctx, id);
+            dialog.end_shown(ctx);
         }
         self.store_result(&mut dialog, result);
         self.cancel_orphans(Some(ctx));
@@ -1113,10 +1186,9 @@ impl DialogHost {
     }
 
     fn cancel_at(&mut self, ctx: &Context, at: usize) -> bool {
-        let id = self.open[at].id();
         let (mut dialog, shown) = self.remove_at(at);
         if shown {
-            crate::runtime::overlay::end_stack_dialog(ctx, id);
+            dialog.end_shown(ctx);
         }
         dialog.release(ctx);
         let result = dialog.cancelled();
@@ -1329,7 +1401,7 @@ impl DialogHost {
                 child.parent = Some((id, Some(self.opens)));
             }
         }
-        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent });
+        self.open.push(OpenedDialog { dialog, serial: self.opens, opener, parent, window: None });
         self.sync_stack();
         id
     }
@@ -1359,7 +1431,7 @@ impl DialogHost {
             match ctx {
                 Some(ctx) => {
                     if shown {
-                        crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                        dialog.end_shown(ctx);
                     }
                     dialog.release(ctx);
                     self.keep_actions(&mut *dialog);
@@ -1373,7 +1445,7 @@ impl DialogHost {
     fn release_replaced(&mut self, ctx: &Context) {
         for (mut dialog, shown) in std::mem::take(&mut self.replaced) {
             if shown {
-                crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
+                dialog.end_shown(ctx);
             }
             dialog.release(ctx);
             self.keep_actions(&mut *dialog);

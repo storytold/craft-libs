@@ -1140,9 +1140,10 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, en
 
 /// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
 /// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
-/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
-pub(crate) fn end_scope(ctx: &Context, id: Id) {
-    with(ctx, |state| {
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is. `viewport` is the window
+/// the layer showed in.
+pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
+    with_viewport(ctx, viewport, |state| {
         if let Some(scope) = state.scopes.get_mut(&id) {
             scope.closing = true;
         }
