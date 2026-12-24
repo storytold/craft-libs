@@ -143,11 +143,67 @@ pub enum Blend {
     Luminosity,
 }
 
+/// The two fountain geometries decoded from a CDR fill record (R86).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FountainKind {
+    Linear,
+    Radial,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FountainStop {
+    /// Position from 0 to 1 in the file's direction: along a linear fill, or edge to center for a radial fill.
+    pub offset: f64,
+    pub color: Color,
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R92).
+    pub opacity: f32,
+}
+
+/// A shape's fountain fill before it is placed on the shape's geometry (R86, R87).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct FountainFill {
+    pub kind: FountainKind,
+    /// Degrees counterclockwise from the shape's x axis.
+    pub angle: f64,
+    /// Center displacement in fractions of the shape's width and height, y up.
+    pub center_offset: [f64; 2],
+    /// Width and height multipliers along the fill's axes.
+    pub scale: [f64; 2],
+    /// For a tagged linear fountain, the run axis and the direction of its bands, as the two
+    /// columns of a matrix in units of the object's width and height (R91).
+    pub linear_frame: Option<Matrix>,
+    /// The stored midpoint in percent, not applied to the stop positions.
+    pub midpoint: u8,
+    /// The signed edge-offset field, retained without applying it to the stop positions.
+    pub edge_offset: i16,
+    /// Stops sorted by offset; stops at the same offset retain their file order.
+    pub stops: Box<[FountainStop]>,
+}
+
+/// A graded object transparency: a grayscale fountain mask in the object's own space (R93).
+/// The mask's luminance sets the object's opacity; it is not the alpha of a fill's stops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpacityMask {
+    /// The grayscale fountain fill whose stops make the mask. All stop colors are [`Color::Gray`].
+    pub fill: Arc<FountainFill>,
+    /// The opaque end and the transparent end of the mask's run, in the object's own space.
+    pub ends: [Pt; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
     pub fill: Option<Color>,
+    /// The fountain paint in place of a uniform fill, from an opt-in CDR read. Shapes sharing a
+    /// fill record share its stops.
+    pub fountain: Option<Arc<FountainFill>>,
+    /// The first and last colors' points in the object's own space, when its linear fill records them (R91).
+    pub linear_fountain_ends: Option<[Pt; 2]>,
+    /// A graded object transparency from an opt-in CDR read (R93), separate from `fountain`.
+    pub opacity_mask: Option<Arc<OpacityMask>>,
     pub outline: Option<Outline>,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
@@ -161,7 +217,19 @@ pub struct Shape {
 impl Shape {
     /// An opaque, shown shape filled even-odd.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
-        Shape { geometry, matrix, fill, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
+        Shape {
+            geometry,
+            matrix,
+            fill,
+            fountain: None,
+            linear_fountain_ends: None,
+            opacity_mask: None,
+            outline,
+            nonzero: false,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            flags: Flags::default(),
+        }
     }
 }
 
@@ -259,6 +327,9 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
+    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R90).
+    /// Its pixel data and matrix stay unchanged outside this outline.
+    pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
     /// the bitmap; on a 1-bit bitmap they give [`Image::mono`].
     pub fill: Option<Color>,
@@ -338,7 +409,7 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// Text before version 7 or from version 18, bitmaps before version 6 or in color models not
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
@@ -349,7 +420,7 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Fountain, pattern, texture and PostScript fills.
+    /// Pattern, texture and PostScript fills, and fountain fills the reader or its caller does not take.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
@@ -378,7 +449,7 @@ pub enum Warning {
 /// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
+    /// Text objects the reader leaves out: those before version 7 or from version 18, and those
     /// without a `txsm` chunk, with a damaged one, or past the text limits.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is

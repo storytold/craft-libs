@@ -6,6 +6,8 @@ mod bench;
 mod bitmap;
 mod cmx;
 mod cmx_write;
+mod fountain;
 mod provenance;
 mod read;
+mod text_tagged;
 mod write;

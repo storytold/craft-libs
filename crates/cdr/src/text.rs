@@ -1,16 +1,23 @@
-//! Artistic and paragraph text of versions 7 to 15: the `txsm` chunk a text object's list holds
+//! Artistic and paragraph text: the `txsm` chunk a text object's list holds in versions 7 to 15
 //! (R81), its paragraphs and character styles (R82), the characters (R83) and the `font` records
 //! that name the fonts (R85). Fonts, sizes and alignments that a paragraph's style gives come from
 //! the style table (`styles.rs`, R84).
 
 use crate::bytes::Rd;
 
+mod tagged;
+pub(crate) use tagged::Paragraph as TaggedParagraph;
+
 /// Object types (R6).
 pub(crate) const ARTISTIC: u32 = 4;
 pub(crate) const PARAGRAPH: u32 = 6;
-/// The versions whose `txsm` chunk this module reads (R81): 7 to 15.
+/// The binary-style layouts (R81) precede the tagged layouts (R88).
 pub(crate) const FIRST: u16 = 700;
-pub(crate) const AFTER: u16 = 1600;
+const TAGGED_FROM: u16 = 1600;
+
+pub(crate) fn reads(version: u16) -> bool {
+    (FIRST..TAGGED_FROM).contains(&version) || tagged::VERSIONS.contains(&version)
+}
 
 /// What one character style sets (R82); the rest comes from the paragraph's style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -50,7 +57,10 @@ pub(crate) struct Para {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
+    pub(crate) tagged: Option<Vec<TaggedParagraph>>,
+    pub(crate) point: bool,
     pub(crate) on_path: bool,
+    pub(crate) approximated: bool,
     pub(crate) taken: usize,
     pub(crate) frames: usize,
 }
@@ -104,10 +114,16 @@ struct Variant {
 const VARIANTS: [Variant; 3] =
     [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
 
-/// The `txsm` chunk `b` of a drawing of `version` (7 to 15). Its paragraphs, characters and
-/// character styles are counted before they are read, against the `left` the read may still take; a layout whose
-/// counts go past it is refused at the limit when no other layout reads the chunk.
+/// The `txsm` chunk `b` of a drawing of `version` (R81, R88). Its paragraphs, characters and
+/// styles are counted before they are read, against the `left` the read may still take.
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
+    if tagged::VERSIONS.contains(&version) {
+        return tagged::read(b, version, left);
+    }
+    if !(FIRST..TAGGED_FROM).contains(&version) {
+        return Err(Refused::Damaged);
+    }
+    let point = Rd::new(b).u32().ok_or(Refused::Damaged)? != 0;
     let mut refused = Refused::Damaged;
     for var in VARIANTS {
         let mut walk = Walk { on_path: false, frames: 0, left, over: false };
@@ -119,7 +135,7 @@ pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused>
         if let Some((paras, end)) = read
             && end == b.len()
         {
-            return Ok(Txsm { paras, on_path: walk.on_path, taken: left - walk.left, frames: walk.frames });
+            return Ok(Txsm { paras, tagged: None, point, on_path: walk.on_path, approximated: false, taken: left - walk.left, frames: walk.frames });
         }
     }
     Err(refused)

@@ -18,6 +18,7 @@ synth = []
 craft-codepage = { workspace = true }
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

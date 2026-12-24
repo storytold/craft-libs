@@ -2117,10 +2117,10 @@ fn objects_left_out_are_counted_by_kind() {
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
     assert_eq!(d.left_out.objects(), 5);
-    // From version 16 neither kind of text is read, and both count as text.
-    let v = V(1600);
+    // From version 18 neither kind of text is read, and both count as text.
+    let v = V(1800);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
-    let d = read(&clip_drawing(1600, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
+    let d = read(&clip_drawing(1800, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
     assert_eq!(d.left_out, LeftOut { text: 2, ..LeftOut::default() });
     assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
 }

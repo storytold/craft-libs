@@ -952,7 +952,7 @@ impl Writer {
     /// A shape as one curve, or as a group of curves when its path holds more than
     /// [`MAX_CURVE_POINTS`] points.
     fn shape(&mut self, s: &Shape, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked;
+        self.left_out |= s.opacity_mask.is_some() || s.fountain.is_some() || s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked;
         // A path's nodes are at least as many as its segments and starts; a path past what the
         // limits leave is refused before its points are made.
         if let Geometry::Path(p) = &s.geometry {

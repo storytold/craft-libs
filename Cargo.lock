@@ -2342,6 +2342,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

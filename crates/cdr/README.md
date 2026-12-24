@@ -24,12 +24,15 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Ellipses, arcs and pies | ellipses, and paths for arcs and pies |
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
+| Linear and radial fountain fills on shapes: the tagged 45-byte stop layout from version 15 (R86) and the 24-byte layout of version 13 (R94) | opt-in `read_with_fountains`: shared stop colors and offsets, shape-relative placement, the stored midpoint and edge offset, and stop opacity from supported 1700 placement records (R92). When present, linear fills also keep the affine frame or the object's gradient endpoints (R91) |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
+| Linear graded object transparency (versions 13 and 15, opt-in fountain read, R93–R94) | a `Shape::opacity_mask` with the referenced grayscale fountain and its opaque-to-transparent endpoints in the shape's own space |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
-| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
+| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once. Supported bitmap crop outlines (R90) are kept separately from the pixels and their transform |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
+| Artistic and paragraph text of versions 16 and 17 (`txsm`, R88–R89) | editable text with the supported JSON style fields: Latin family and character set, size, weight, italic, alignment, and solid RGB/CMYK fills; UTF-16 code units, including private-use glyphs, are retained. Column layout, text on a path, typography beyond those fields and complex text paints are not reproduced. |
 
 In text, a byte reads in the code page of its font's character set, and a carriage return becomes
 a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
@@ -43,10 +46,17 @@ as straight text, and characters that their style turns or shifts are read in pl
 unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
 warning.
 
-Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups (blends, contours, brush strokes), B-spline curves, fountain, pattern, texture and
+`read` still leaves out fountain fills and graded object transparency; a caller must opt in and
+handle `Shape::fountain` and `Shape::opacity_mask` to use them. Both readers leave out conical
+and square fountains, hue sweeps, other stop layouts, and fountains on text and bitmaps.
+Graded transparency other than the linear versions 13 and 15 form (R93–R94), pattern masks, lenses
+and masks on text or bitmaps remain unsupported. The CDR writer refuses a shape with a fountain fill or
+graded transparency instead of losing it; the CMX writer reports that it left paint out.
+
+Text before version 7 and from version 18, bitmaps before version 6 and in other color models,
+linked groups (blends, contours, brush strokes), B-spline curves, pattern, texture and
 PostScript fills, outline arrowheads, lenses, transparency other than uniform transparency of
-version 7 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
+version 7 and later and the linear graded masks of versions 13 and 15 (R93–R94), merge modes without a VectorCraft blend mode, and groups that a bitmap or a
 text object would clip are not read; the drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
 objects of other types left out, and the clipping containers, bitmaps and text objects that lost

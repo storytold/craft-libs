@@ -846,6 +846,66 @@ pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64
     }
 }
 
+/// A single tagged paragraph and frame in versions 16 and 17 (R88). `styles[0]` is the default;
+/// the other styles override it. Each character carries its style number and a UTF-16 code unit.
+pub fn tagged_text_object(v: V, artistic: bool, styles: &[&str], chars: &[(u8, u16)], matrix: Option<[f64; 6]>) -> Node {
+    let mut txsm = vec![u8::from(artistic), 0, 0, 0];
+    txsm.extend([0; 32]);
+    txsm.extend(v.0.to_le_bytes());
+    txsm.extend([0; 3]);
+    txsm.extend(1u32.to_le_bytes());
+    txsm.extend([0; 64]);
+    if !artistic {
+        txsm.extend([0; 16]);
+        tagged_style(&mut txsm, v, r#"{"frame":{}}"#);
+    }
+    txsm.extend(1u32.to_le_bytes());
+    txsm.extend([0; 5]);
+    if artistic {
+        txsm.push(0);
+    } else if v.0 < 1700 {
+        tagged_style(&mut txsm, v, "{}");
+    }
+    tagged_style(&mut txsm, v, styles.first().copied().unwrap_or("{}"));
+    txsm.extend((styles.len().max(1) as u32).to_le_bytes());
+    txsm.extend([0; 6]);
+    for s in styles.iter().skip(1) {
+        txsm.extend([0, 0, 2, 0, 0, 0]);
+        tagged_style(&mut txsm, v, s);
+    }
+    txsm.extend((chars.len() as u32).to_le_bytes());
+    for &(style, unit) in chars {
+        txsm.extend([u8::from(unit > 0x7f), 0, style << 1, 0, 0, 0, 0, 0]);
+    }
+    let bytes = chars.iter().map(|(_, u)| if *u > 0x7f { 2 } else { 1 }).sum::<u32>();
+    txsm.extend(bytes.to_le_bytes());
+    for &(_, unit) in chars {
+        txsm.push(unit as u8);
+        if unit > 0x7f {
+            txsm.push((unit >> 8) as u8);
+        }
+    }
+    txsm.push(0);
+    let coords = [frame_arg(v, 120.0, 80.0)];
+    match object(v, if artistic { 4 } else { 6 }, if artistic { &[] } else { &coords }, matrix) {
+        Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", txsm));
+            Node::List(form, kids)
+        }
+        other => other,
+    }
+}
+
+fn tagged_style(out: &mut Vec<u8>, v: V, json: &str) {
+    if v.0 < 1700 {
+        out.extend((json.encode_utf16().count() as u32).to_le_bytes());
+        out.extend(json.encode_utf16().flat_map(u16::to_le_bytes));
+    } else {
+        out.extend((json.len() as u32).to_le_bytes());
+        out.extend(json.as_bytes());
+    }
+}
+
 /// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R81): 4 bytes,
 /// then the width and height.
 pub fn frame_arg(v: V, w: f64, h: f64) -> (u32, Vec<u8>) {
@@ -967,6 +1027,20 @@ pub fn bitmap_object(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f6
 
 /// A bitmap object as [`bitmap_object`] builds it, with the arguments `extra` after argument 30.
 pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, extra: &[(u32, Vec<u8>)]) -> Node {
+    let arg = bitmap_coordinates(v, id, top_left, bottom_right);
+    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
+    object(v, 5, &args, matrix)
+}
+
+/// A bitmap with an explicit object-local crop path (R90), separate from its pixel rectangle.
+pub fn cropped_bitmap(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, outline: &[(f64, f64, u8)]) -> Node {
+    let mut arg = bitmap_coordinates(v, id, top_left, bottom_right);
+    arg.extend(v.points(outline));
+    arg.extend([0; 4]);
+    object(v, 5, &[(30, arg)], matrix)
+}
+
+fn bitmap_coordinates(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64)) -> Vec<u8> {
     let mut arg = Vec::new();
     for c in [top_left.0, top_left.1, bottom_right.0, bottom_right.1] {
         arg.extend(v.coord(c));
@@ -974,8 +1048,7 @@ pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f6
     arg.extend([0; 32]);
     arg.extend(id.to_le_bytes());
     arg.extend([0; 20]);
-    let args: Vec<(u32, Vec<u8>)> = std::iter::once((30, arg)).chain(extra.iter().cloned()).collect();
-    object(v, 5, &args, matrix)
+    arg
 }
 
 /// A property list (R11, R12) of 12-byte color `color` and, when `name` is given, a type 8

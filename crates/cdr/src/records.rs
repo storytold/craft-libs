@@ -1,9 +1,13 @@
 //! Hand-written decoders of the records a drawing's objects refer to: the `loda` argument table
 //! (R6), transforms (R8), colors (R14), fills (R11) and outlines (R12, R13).
 
+use std::sync::Arc;
+
 use crate::bytes::Rd;
+use crate::fountain;
 use crate::layout::{ColorLayout, Profile};
-use crate::model::{Blend, Cap, Color, Join, Matrix, Outline};
+use crate::limits::Budget;
+use crate::model::{Blend, Cap, Color, FountainFill, Join, Matrix, Outline, Pt};
 use crate::riff::push;
 use crate::{Limits, Warning};
 
@@ -267,35 +271,51 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
     rgb.map(|v| (1.0 - (1.0 - v) / tint).clamp(0.0, 1.0))
 }
 
-/// A fill record: its id, and its color (`None`: no fill). Fills of other kinds read as none with
-/// a warning (R11).
-pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Option<Color>)> {
-    let mut r = Rd::new(b);
-    let id = r.u32()?;
-    let body = if p.tagged { tagged_body(&mut r)? } else { r.bytes(r.left())? };
+/// A decoded fill record. A missing, unsupported or empty paint has no fill.
+#[derive(Clone)]
+pub(crate) enum Fill {
+    Uniform(Color),
+    Fountain(Arc<FountainFill>),
+}
+
+/// A fill record (R11, R86). A malformed fill is damage; known unsupported paints are named in
+/// the warnings and leave the geometry intact.
+pub(crate) fn fill(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Option<Fill>> {
+    let mut r = Rd::at(b, 4); // The caller already indexed the record by its id.
+    let (body, complete) = if p.tagged { tagged_body(&mut r)? } else { (r.bytes(r.left())?, true) };
     let mut r = Rd::new(body);
-    let kind = r.u16()?;
-    let color = match kind {
-        0 => None,
+    match r.u16()? {
+        0 => Some(None),
         1 if p.tagged => {
             if r.u32()? != TAG_1300 {
-                push(warn, Warning::Damaged);
-                return Some((id, None));
+                return None;
             }
-            // A uniform fill whose color can't be read is damage, not a fill of none.
             let len = r.u32()? as usize;
-            Some(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
+            Some(Some(Fill::Uniform(property_color(r.bytes(len.min(r.left()))?, p, warn)?)))
         }
         1 => {
             r.skip(2)?;
-            Some(color(&mut r, p, warn)?)
+            Some(Some(Fill::Uniform(color(&mut r, p, warn)?)))
+        }
+        2 if p.fountain && budget.reads_fountains() => {
+            if !complete || r.u32()? != TAG_1300 {
+                return None;
+            }
+            let len = r.u32()? as usize;
+            let fountain = r.bytes(len)?;
+            Some(match fountain::read(fountain, r, p, budget, warn) {
+                Ok(gradient) => Some(Fill::Fountain(Arc::new(gradient))),
+                Err(warning) => {
+                    push(warn, warning);
+                    None
+                }
+            })
         }
         _ => {
             push(warn, Warning::UnsupportedFills);
-            None
+            Some(None)
         }
-    };
-    Some((id, color))
+    }
 }
 
 /// What a fill record is to a transparency made of it (R69), which does not use its color.
@@ -311,19 +331,22 @@ pub(crate) struct FillKind {
 /// give are left out.
 pub(crate) fn fill_kind(b: &[u8], p: &Profile) -> FillKind {
     let mut r = Rd::at(b, 4);
-    let kind = if p.tagged { tagged_body(&mut r).and_then(|body| Rd::new(body).u16()) } else { r.u16() };
+    let kind = if p.tagged { tagged_body(&mut r).and_then(|(body, _)| Rd::new(body).u16()) } else { r.u16() };
     let mut warn = Vec::new();
-    let damaged = fill(b, p, &mut warn).is_none() || warn.contains(&Warning::Damaged);
+    // A fresh budget without the fountain opt-in classifies the fill without charging stops.
+    let mut budget = crate::limits::Budget::new(Default::default());
+    let damaged = fill(b, p, &mut budget, &mut warn).is_none() || warn.contains(&Warning::Damaged);
     FillKind { kind, damaged }
 }
 
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).
-fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+/// The flag distinguishes a complete body from one clamped for the uniform-fill reader.
+fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<(&'a [u8], bool)> {
     for _ in 0..=MAX_SKIPPED {
         let (tag, len) = (r.u32()?, r.u32()? as usize);
         let body = r.bytes(len.min(r.left()))?;
         if tag == TAG_1300 {
-            return Some(body);
+            return Some((body, body.len() == len));
         }
     }
     None
@@ -414,20 +437,26 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     Some((id, Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with })))
 }
 
-/// The transparency an argument 8000 holds (R47).
+/// The transparency an argument 8000 holds (R47, R93).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Transparency {
     pub(crate) opacity: f32,
     pub(crate) blend: Blend,
     /// The id of the fill it is made of (R69).
     pub(crate) fill: u32,
+    /// A graded object transparency's opaque-to-transparent endpoints in the object's own space
+    /// (R93); `None` for a uniform transparency.
+    pub(crate) mask_ends: Option<[Pt; 2]>,
 }
 
-/// The transparency of argument 8000 (R47). From version 13 the argument holds records of a u32
-/// version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
+/// The transparency of argument 8000 (R47, R93). From version 13 the argument holds records of a
+/// u32 version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
 /// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
-/// opaque and 100 clear. `None` for any other argument, such as a lens, for a version whose layout
-/// no source gives, and for a value out of range or a merge mode without a VectorCraft blend mode.
+/// opaque and 100 clear. Versions 13 to 15 also store a linear grayscale mask in the same body
+/// when byte 29 is 1 and the type at 37 is 1 (R93): the endpoints at bytes 41 and 49 are the mask's
+/// opaque end first, in the object's own space, with 0 and 100 at bytes 61 and 69. `None` for any
+/// other argument, such as a lens, for a version whose layout no source gives, and for a value out
+/// of range or a merge mode without a VectorCraft blend mode.
 pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
     let at = p.transparency?;
     let body = if p.tagged { transparency_body(b)? } else { b };
@@ -440,7 +469,17 @@ pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
         return None;
     }
     let blend = blend(*body.get(at.merge)?)?;
-    Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill: Rd::at(body, at.fill).u32()? })
+    let fill = Rd::at(body, at.fill).u32()?;
+    if p.graded_mask && Rd::at(body, 29).u32()? == 1 && Rd::at(body, 37).u16()? == 1 {
+        if Rd::at(body, 9).u32()? != 1 || percent != 0.0 || Rd::at(body, 69).f64()? != 100.0 {
+            return None;
+        }
+        let mut points = Rd::at(body, 41);
+        let start = Pt { x: coord(&mut points, p)?, y: coord(&mut points, p)? };
+        let end = Pt { x: coord(&mut points, p)?, y: coord(&mut points, p)? };
+        return Some(Transparency { opacity: 1.0, blend, fill, mask_ends: Some([start, end]) });
+    }
+    Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill, mask_ends: None })
 }
 
 /// What argument 8000 starts with when it holds a transparency; a lens has 1 there (R47).

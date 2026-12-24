@@ -815,6 +815,12 @@ impl<'d> Writer<'d> {
     /// One shape's object list (R19, R22): flags, then its `loda` and its transform in a `lgob`
     /// list. `clip` names the group it clips.
     fn shape(&mut self, out: &mut Out, s: &Shape, clip: Option<u32>) -> Result<(), Error> {
+        if s.opacity_mask.is_some() {
+            return Err(Error::Unwritable("graded transparency"));
+        }
+        if s.fountain.is_some() {
+            return Err(Error::Unwritable("fountain fills"));
+        }
         self.take_object()?;
         // The arguments the shape's `loda` takes, counted before its points are encoded: the
         // outline, the fill and the coordinates, and the winding, transparency and container
