@@ -108,6 +108,12 @@ fn an_arrowhead_row_scrub_reports_the_whole_value_from_the_popover_and_the_panel
 
 /// Types `text` over the field named `label` and commits it with Enter.
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    type_without_commit(fixture, label, text);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+/// Types `text` over the whole text of the field named `label` and leaves the edit open.
+fn type_without_commit(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND);
@@ -116,7 +122,6 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     } else {
         fixture.type_text(text);
     }
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
 }
 
 struct AlertingPopover {
@@ -589,7 +594,10 @@ fn star_points_take_3_to_20_and_polygon_sides_keep_3_to_100() {
 fn the_bar_s_weight_reports_text_it_cannot_read_and_keeps_its_leading_number() {
     let (mut fixture, host) = line_bar(10.0);
     for (count, (text, kept)) in [("50%", 50.0), ("abc", 50.0), ("7 up", 7.0)].into_iter().enumerate() {
-        type_into(&mut fixture, "Weight", text);
+        type_without_commit(&mut fixture, "Weight", text);
+        fixture.settle();
+        assert_eq!(host.borrow().invalid.len(), count, "{text}: nothing is reported while it is typed");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
         let host = host.borrow();
         assert_eq!((host.weight, host.invalid.len()), (kept, count + 1), "{text}: kept, with one invalid entry");
         assert!(host.alerts.is_empty(), "{text}: no range alert");

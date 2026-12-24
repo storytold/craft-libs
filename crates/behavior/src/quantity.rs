@@ -241,7 +241,9 @@ impl Reader {
     pub fn leading_number(&self, text: &str, start: Option<f64>) -> Option<f64> {
         let raw: Vec<char> = text.trim().chars().collect();
         let sign = raw.first().copied().filter(|c| matches!(c, '+' | '-'));
-        let digits = raw.get(usize::from(sign.is_some())..)?;
+        // A sign may stand apart from its number ("+ 5"), as in `squeeze`.
+        let unsigned = raw.get(usize::from(sign.is_some())..)?;
+        let digits = unsigned.get(unsigned.iter().take_while(|c| c.is_whitespace()).count()..)?;
         let other = match self.decimal {
             '.' => Some(','),
             ',' => Some('.'),
@@ -540,6 +542,7 @@ mod tests {
                 ("50%".to_owned(), Some(50.0)),
                 (" 12abc".to_owned(), Some(12.0)),
                 ("-3 foo".to_owned(), Some(-3.0)),
+                ("- 3%".to_owned(), Some(-3.0)),
                 (format!("2{decimal}5?"), Some(2.5)),
                 (format!("1{other}000x"), Some(1.0)),
                 (format!("12{other}"), Some(12.0)),
@@ -552,7 +555,9 @@ mod tests {
             ] {
                 assert_eq!(reader.leading_number(&text, Some(100.0)), number.map(|n| n * 2.0), "{decimal}: {text:?}");
             }
-            assert_eq!(reader.leading_number("+5x", Some(100.0)), Some(110.0), "a leading plus adds to the start");
+            for text in ["+5x", "+ 5%"] {
+                assert_eq!(reader.leading_number(text, Some(100.0)), Some(110.0), "{text:?}: a leading plus adds to the start");
+            }
         }
         assert_eq!(Reader::new().leading_number(&"9".repeat(400), None), None, "a number past the largest is none");
     }
