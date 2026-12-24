@@ -3219,6 +3219,7 @@ pub(crate) mod raw_focus_tests {
     }
 
     fn fired_from_the_root_pass() -> Result<(), String> {
+        use crate::runtime::egui::input::RawInput;
         use crate::runtime::egui::memory::unique;
 
         let command = CommandRef::new("keyWindow.command");
@@ -3237,7 +3238,7 @@ pub(crate) mod raw_focus_tests {
             board.here.focused = vec![(ViewportId::ROOT, vec![root_canvas]), (child, vec![child_canvas])];
         });
         for (focused, expected) in [(child, child_canvas), (ViewportId::ROOT, root_canvas)] {
-            let mut input = egui::RawInput::default();
+            let mut input = RawInput::default();
             for viewport in [ViewportId::ROOT, child] {
                 input.viewports.insert(viewport, egui::ViewportInfo { focused: Some(viewport == focused), ..Default::default() });
             }
