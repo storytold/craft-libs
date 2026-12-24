@@ -1257,8 +1257,9 @@ even when the embedding binary disables defaults.
   well and the gap round it used to cover a corner of the mark. The question mark is beside the front well, and the dash
   is under or over it. In a round well the mark is in the crescent. A mark with too little room is drawn smaller.
 - `Draw::mixed_well_in` and `paint_mixed_ring_in` paint a mixed well with its mark in a part of the well, for a host that
-  paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, and
-  scales it down where the rect is smaller.
+  paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, turned
+  as the run is, and scales it down where the whole pixels of the rect hold less. In a rect too small for the smallest
+  glyph, the mark is cut to the rect.
 
 ### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
 

@@ -1086,7 +1086,8 @@ fn a_mixed_wells_mark_stays_in_the_room_it_is_given() {
                 let case = format!("{mark:?}, {side} points, ring {ring}, in {inside:?}");
                 if room == strip {
                     assert_eq!(marks.len(), 1, "{case}: one mark: {marks:?}");
-                    // A glyph takes a pixel at least, all of the room there is in the very small ring.
+                    // A glyph takes a pixel at least. In the very small ring `Draw::mark_within` cuts the question mark to
+                    // the room with a clip rect, which these shapes do not carry.
                     let whole = side > 2.0 || mark == MixedMark::Dash;
                     assert!(!whole || inside.expand(0.01).contains_rect(marks[0]), "{case}: the mark {:?} is inside", marks[0]);
                 } else {

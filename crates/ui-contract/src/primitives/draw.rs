@@ -13,9 +13,9 @@ use crate::runtime::egui::{areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
-use egui::emath::GuiRounding as _;
+use egui::emath::{GuiRounding as _, Rot2, TSTransform};
 use egui::epaint::{CircleShape, RectShape};
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rangef, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -27,6 +27,34 @@ const NONE_DISC_DIAGONAL_INSET: f32 = 0.25;
 
 /// The most times a mark is scaled down to fit the room it is painted in.
 const MARK_FITS: usize = 4;
+
+/// The share of a pixel a mark may lie outside its room: what the arithmetic from points to pixels is off by.
+const PIXEL_SLACK: f32 = 0.01;
+
+/// Where a mark goes along one axis of its room, in physical pixels. A line of text is painted from a whole pixel, which
+/// egui rounds its origin to.
+struct PixelFit {
+    /// The whole pixel the mark's origin is at: the nearest one to the middle of the room that keeps the mark inside it.
+    origin: f32,
+    /// Whether the room holds the mark painted from `origin`.
+    fits: bool,
+    /// The factor that brings the mark to the pixels the room has for it, a pixel at least: 1 for a mark that fits.
+    shrink: f32,
+}
+
+impl PixelFit {
+    /// The place in `room` of a mark that covers `ink` when its origin is at 0.
+    fn new(room: Rangef, ink: Rangef) -> Self {
+        let middle = (room.center() - ink.center()).round();
+        let first = (room.min - ink.min - PIXEL_SLACK).ceil();
+        let last = (room.max - ink.max + PIXEL_SLACK).floor();
+        if first <= last {
+            return Self { origin: middle.clamp(first, last), fits: true, shrink: 1.0 };
+        }
+        let size = ink.span();
+        Self { origin: middle, fits: false, shrink: ((size - (first - last)).max(1.0) / size).min(1.0) }
+    }
+}
 
 /// The corners of the polygon a round well's checkerboard is cut to.
 const DISC_CHECKER_CORNERS: usize = 32;
@@ -518,16 +546,8 @@ impl<'a> Draw<'a> {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
-        // On a zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
-        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
-        let scaled = (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
-            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
-            .flatten();
-        let (galley, at, scale) = match scaled {
-            Some(galley) => (galley, Pos2::new(pos.x * scale, pos.y * scale), scale),
-            None => (layout.galley.clone(), pos, 1.0),
-        };
-        let mut shape = egui::epaint::TextShape::new(at, galley, ink);
+        let (galley, scale) = self.sharp(layout);
+        let mut shape = egui::epaint::TextShape::new(Pos2::new(pos.x * scale, pos.y * scale), galley, ink);
         if layout.rotation != 0.0 {
             shape = shape.with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
         }
@@ -541,6 +561,16 @@ impl<'a> Draw<'a> {
                 layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
             super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
         }
+    }
+
+    /// The galley of `layout` as this layer paints it, and the factor on the layout's sizes it is laid out at. On a
+    /// zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+    fn sharp(&self, layout: &TextLayout) -> (Arc<egui::Galley>, f32) {
+        let scale = areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
+            .flatten()
+            .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
     }
 
     /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
@@ -940,28 +970,42 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// Paints `run`, a mark of a glyph or two, with the glyphs' own bounds centered in `room`, scaled down where they are
-    /// larger than it. A `room` with no area paints nothing.
+    /// Paints `run`, a mark of a glyph or two, with the glyphs' own bounds, turned as the run is, centered in `room` to the
+    /// nearest pixel, scaled down where the whole pixels of `room` hold less. A glyph takes a pixel at least: where no size
+    /// fits, the smallest one tried is cut to `room`, so a part of the mark shows and nothing outside it is painted. A
+    /// `room` with no area paints nothing.
     pub fn mark_within(&self, run: &TextRun<'_>, room: Rect) {
         if !room.is_positive() {
             return;
         }
-        let laid = |scale: f32| self.layout(&run.clone().size_scale(run.size_scale * scale), f32::INFINITY);
-        let mut scale = 1.0;
-        let mut layout = laid(scale);
-        // A glyph is drawn in whole pixels, so one scaled to fit can come out a pixel larger and is scaled again.
-        for _ in 0..MARK_FITS {
-            let ink = layout.galley.mesh_bounds;
-            let fit = (room.width() / ink.width()).min(room.height() / ink.height());
-            // Not `fit >= 1.0`: a font that draws nothing for the mark gives no number to scale by.
-            if !(fit > 0.0 && fit < 1.0) {
-                break;
+        let ctx = self.painter.ctx();
+        let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
+        let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
+        let to_pixels = TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen;
+        let room_pixels = to_pixels * room;
+        let (mut scale, mut tries) = (1.0, 0);
+        loop {
+            let layout = self.layout(&run.clone().size_scale(run.size_scale * scale), f32::INFINITY);
+            let (galley, drawn) = self.sharp(&layout);
+            // The glyph's own bounds are centered: a line of text has more room above its letters than below them.
+            let ink = galley.mesh_bounds.rotate_bb(Rot2::from_angle(layout.rotation)) * (to_pixels.scaling / drawn);
+            if !ink.is_finite() {
+                // The font draws nothing for the mark.
+                return self.galley(room.center(), &layout);
             }
-            scale *= fit;
-            layout = laid(scale);
+            let (x, y) = (PixelFit::new(room_pixels.x_range(), ink.x_range()), PixelFit::new(room_pixels.y_range(), ink.y_range()));
+            let origin = to_pixels.inverse() * Pos2::new(x.origin, y.origin);
+            let shrink = x.shrink.min(y.shrink);
+            if x.fits && y.fits {
+                return self.galley(origin, &layout);
+            }
+            if tries == MARK_FITS || shrink >= 1.0 {
+                return self.clipped(room, |draw| draw.galley(origin, &layout));
+            }
+            // A glyph is drawn in whole pixels, so one scaled to fit can come out a pixel larger and is scaled again.
+            scale *= shrink;
+            tries += 1;
         }
-        // The glyph's own bounds are centered: a line of text has more room above its letters than below them.
-        self.galley(room.center() - layout.galley.mesh_bounds.center().to_vec2(), &layout);
     }
 
     /// The `tokens.color.data` colour of `channel` from the env's tokens, through the same data mode as a data colour
