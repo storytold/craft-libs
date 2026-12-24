@@ -966,6 +966,39 @@ fn migration_repairs_a_listed_accounts_entry_and_leaves_the_account_in_use() {
     assert_eq!(list.current_for_service(SERVICE).map(|a| &a.id), Some(&second.id));
 }
 
+/// Something edited the service of the listed account, so the store never hands out its token.
+#[test]
+fn migration_keeps_the_file_while_the_listed_account_does_not_match_its_handle() {
+    for held in [false, true] {
+        let suite = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let keychain = Memory::new();
+        let store = Store::at(Some(suite.path().to_path_buf()), keychain.clone());
+        let account = store.sign_in(&new_account(), &Secret::new("earlier-token"), NOW).unwrap();
+        let mut list = store.accounts().unwrap();
+        list.accounts[0].service = "https://elsewhere.example.com".to_owned();
+        accounts::write(&store.path().unwrap(), &list).unwrap();
+        if !held {
+            keychain.remove(&account.id).unwrap();
+        }
+        let path = legacy_file(app.path());
+
+        let kept = crate::migrate::adopt(&store, &path, NOW + 1).unwrap();
+        assert!(matches!(kept, Adopted::Kept { .. }), "held: {held}, got {kept:?}");
+        assert!(path.exists(), "held: {held}");
+        assert_eq!(store.accounts().unwrap(), list, "held: {held}");
+        assert_eq!(keychain.has(&account.id), held);
+
+        store.sign_in(&new_account(), &Secret::new("new-token"), NOW + 2).unwrap();
+        assert!(matches!(crate::migrate::adopt(&store, &path, NOW + 3).unwrap(), Adopted::Taken(_)), "held: {held}");
+        assert!(!path.exists(), "held: {held}");
+        match store.shared() {
+            Shared::Session { token, .. } => assert_eq!(token, Secret::new("new-token"), "held: {held}"),
+            other => panic!("expected a session, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn migration_leaves_a_legacy_file_alone_once_it_changed_after_being_read() {
     let suite = tempfile::tempdir().unwrap();
