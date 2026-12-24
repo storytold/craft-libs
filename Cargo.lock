@@ -2181,6 +2181,7 @@ dependencies = [
 name = "craft-artcraft-account"
 version = "0.1.0"
 dependencies = [
+ "craft-image-codecs",
  "craft-suite-account",
  "jiff",
  "log",

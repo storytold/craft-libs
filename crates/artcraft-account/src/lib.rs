@@ -1,5 +1,6 @@
 //! The ArtCraft account: signing in through the browser, checking the session, reading the credit
-//! balance and signing out. It draws nothing and opens nothing; the app does both.
+//! balance, listing and downloading the person's own pictures, and signing out. It draws nothing and
+//! opens nothing; the app does both.
 //!
 //! ```text
 //! ArtCraftAccount::start_sign_in   one request; gives the link and the code to show
@@ -12,6 +13,9 @@
 //! [`SuiteStore`] keeps the sign-in in the suite's shared account store ([`craft_suite_account`]), so
 //! one sign-in serves every Craft app. The accounts of other services there, such as cloud storage,
 //! stay as they are.
+//!
+//! [`ArtCraftAccount::library`] gives the [`Library`] of a session: its pictures page by page, its
+//! folders, the small version of a picture and the picture itself. It only reads.
 //!
 //! Invariants:
 //!
@@ -27,11 +31,16 @@
 //!   this crate logs nothing. The HTTP client writes raw bytes to the log at trace level under the
 //!   target `ureq_proto::util`. No request is sent while that is on, but it can be turned on while
 //!   an answer is on its way, so an app's logger must always drop that target.
+//! - The address of a picture is a secret too: it does not appear in `Debug` output or an error, and an
+//!   app cannot read it. The HTTP client writes whole addresses to the log while the target
+//!   `ureq::util` is on at trace level. No picture is asked for while it is on.
+//! - Only the ArtCraft service gets the session. Pictures come from ArtCraft's picture host alone, over
+//!   HTTPS and without redirects.
 //! - Every call blocks, some for minutes, so an app runs them away from its interface thread and
 //!   closes its dialog without waiting for them.
 //!
-//! Signing in and out is a person's decision. An app must not offer these calls to scripts, recorded
-//! actions, plug-ins, its control channel or automation clients.
+//! Signing in and out and opening the library are a person's decision. An app must not offer these
+//! calls to scripts, recorded actions, plug-ins, its control channel or automation clients.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod account;
@@ -39,8 +48,11 @@ mod clock;
 mod config;
 mod confirm;
 mod error;
+mod folders;
 mod http;
+mod library;
 mod notice;
+mod picture;
 mod save;
 mod service;
 mod session;
@@ -55,7 +67,10 @@ pub use config::AccountConfig;
 pub use confirm::{Confirmed, NotRestored, SaveFailed, UnconfirmedSignIn};
 pub use craft_suite_account::Secret;
 pub use error::{Error, ErrorKind};
+pub use folders::{Folder, FolderId};
+pub use library::{Library, LibraryPage, LibraryView, NextPage};
 pub use notice::{CreditNotice, LOW_BELOW_PICTURES, credit_notice};
+pub use picture::{Picture, PictureFile, PictureFormat};
 pub use session::{Session, StillOpen};
 pub use sign_in::{EndReason, PendingSignIn, SignInEnded, WaitState};
 pub use store::{SavedSignIn, SignInStore};

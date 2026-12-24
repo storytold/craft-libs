@@ -3,6 +3,7 @@
 mod account;
 mod cancel;
 mod fake;
+mod library;
 mod notice;
 mod save;
 mod secrets;

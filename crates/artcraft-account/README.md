@@ -1,8 +1,8 @@
 # craft-artcraft-account
 
 The ArtCraft account for the Craft apps: signing in through the browser, checking the session, reading
-the credit balance and signing out. The crate has no user interface and does not open a browser. The app
-does both. It builds for the desktop and not for the web.
+the credit balance, listing and downloading the person's own pictures, and signing out. The crate has no
+user interface and does not open a browser. The app does both. It builds for the desktop and not for the web.
 
 ## Use
 
@@ -66,10 +66,56 @@ fn sign_in(is_this_you: fn(&str) -> bool, open: fn(&str)) -> Result<(), Box<dyn 
 
 Every call blocks, some for minutes. Run them away from the interface thread.
 
+## The library
+
+`ArtCraftAccount::library` gives the pictures and folders of the signed-in person. It only reads: there is no
+call to delete, move, rename or upload.
+
+```rust,no_run
+use craft_artcraft_account::{ArtCraftAccount, CancelToken, Error, LibraryView, Session};
+
+fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) -> Result<(), Error> {
+    let library = account.library(session);
+    let mut page = library.first_page(&LibraryView::AllPictures, cancel)?;
+    for picture in &page.pictures {
+        println!("{:?} {:?}", picture.title, picture.created);
+        let _tile = library.thumbnail(picture, cancel)?; // `None` for a WebP picture
+    }
+    if let Some(next) = &page.next {
+        page = library.next_page(next, cancel)?;
+    }
+    if let Some(picture) = page.pictures.first() {
+        let _file = library.download(picture, cancel)?;
+    }
+    for folder in library.folders(cancel)? {
+        println!("{}{}", "  ".repeat(folder.depth), folder.name);
+        library.first_page(&LibraryView::Folder(folder.id), cancel)?;
+    }
+    Ok(())
+}
+```
+
+- A page has up to 60 new pictures, newest first. Pictures that an earlier page gave are left out.
+- A page can have no pictures and a `next`: the call read five pages with nothing to show, and the list goes
+  on. The library or the folder is empty when the first page has neither, and `unreadable` is 0.
+- `ErrorKind::Auth` means that the session has ended. A list alone does not show that, so `first_page` checks
+  the session each time, and `next_page` and `folders` when the last check is more than a minute old.
+- `ErrorKind::Network`, `ErrorKind::Provider` and `ErrorKind::RateLimited` say nothing about the session. The
+  person stays signed in.
+- `ErrorKind::OtherAccount` means that the session belongs to another account than the list. Clear the list
+  and read the first page.
+- When pictures are deleted on the website while the person reads on in `LibraryView::AllPictures`, as many of
+  the next ones are missing. Read the first page again to refresh the list.
+- After `CancelToken::cancel` a call ends at once with `ErrorKind::Cancelled`. A cancel is permanent, so take a
+  new token for the next calls. The connection of a canceled call can stay open until its time is up, so load
+  a few small pictures at a time.
+- A download has up to 32 MiB and 100 megapixels, and a small picture has up to 2 MiB and 4 megapixels. Both are
+  PNG, JPEG, GIF or WebP. The bytes were checked and not decoded.
+
 ## Rules for an app
 
-- Offer signing in and out to the person only. Scripts, recorded actions, plug-ins, the control channel
-  and automation clients must not reach these calls.
+- Offer signing in and out and the library to the person only. Scripts, recorded actions, plug-ins, the
+  control channel and automation clients must not reach these calls.
 - Show `SignInEnded::still_open`, `SignInEnded::maybe_open`, `SaveFailed::still_open`,
   `SaveFailed::not_restored` and `Confirmed::replaced` when they are set. Each names a session that is, or
   may be, still open on the server.
@@ -77,6 +123,8 @@ Every call blocks, some for minutes. Run them away from the interface thread.
   one attempt to end the session and does not report a failure.
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
+- Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
+  to the log, and the crate downloads no pictures.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept
@@ -106,6 +154,7 @@ certificates.
 
 `AccountConfig::new` accepts the ArtCraft service and addresses on this computer such as
 `http://127.0.0.1:8080`, so a test can answer from its own server. `AccountConfig::clock` takes a test clock.
+With such an address, pictures are downloaded from this computer only.
 
 Do not use `SuiteStore::open` with a test server: it reads and replaces the person's own sign-in. Use
 `SuiteStore::new` over a `craft_suite_account::Store` with a temporary folder and its `Memory` token store.

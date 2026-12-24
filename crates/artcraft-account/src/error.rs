@@ -23,9 +23,22 @@ pub enum ErrorKind {
     Damaged,
     /// The call cannot be made as the program is set up now.
     Internal,
+    /// A [`crate::CancelToken`] stopped the call.
+    Cancelled,
+    /// The folder or the picture is no longer there, or this account may no longer see it.
+    Gone,
+    /// The session belongs to another account than the list being read. Clear the list and read the
+    /// first page.
+    OtherAccount,
+    /// ArtCraft gave an address for a picture that this crate does not download from.
+    UnknownAddress,
+    /// The picture has more bytes or more pixels than this crate accepts.
+    TooLarge,
+    /// The file is damaged or is not a picture of a kind in [`crate::PictureFormat`].
+    NotAPicture,
 }
 
-/// A failure. The message is in English, is for people and holds no session.
+/// A failure. The message is in English, is for people and holds no session and no picture address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Error {

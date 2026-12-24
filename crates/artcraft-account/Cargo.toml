@@ -1,6 +1,6 @@
 [package]
 name = "craft-artcraft-account"
-description = "The ArtCraft account for the Craft apps: browser sign-in, session check, credit balance, credit notices and sign-out, saved once for every app"
+description = "The ArtCraft account for the Craft apps: browser sign-in, session check, credit balance, credit notices, the person's own pictures and sign-out, saved once for every app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Reads the size of a downloaded picture from its header. PNG, JPEG, GIF and WebP need no feature for that.
+craft-image-codecs = { path = "../image-codecs", default-features = false }
 craft-suite-account = { workspace = true }
 jiff = { workspace = true }
 log = "0.4"

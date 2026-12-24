@@ -1,30 +1,43 @@
 //! No secret in the log, in `Debug` output, in an error or in a panic.
 use crate::fake::{APPROVAL, DEVICE, Fake, SESSION, created, cut_off, link, status};
+use crate::library::{PATH, file, one_picture, png};
 use crate::stores::{RefusingStore, TestStore};
-use craft_artcraft_account::{CancelToken, ErrorKind, Session, SignInStore};
+use craft_artcraft_account::{CancelToken, ErrorKind, LibraryView, Session, SignInStore};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
 thread_local! {
-    /// What the log records for the test on this thread. Requests are sent on its thread too.
+    /// What the log records for the test on this thread. A sign-in sends its requests on it too.
     static LEVEL: Cell<LevelFilter> = const { Cell::new(LevelFilter::Off) };
     static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What the library's own threads log, from every test that runs meanwhile.
+static LIBRARY_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn on_a_library_thread() -> bool {
+    std::thread::current().name() == Some("artcraft-library")
 }
 
 struct Recorder;
 
 impl Log for Recorder {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= LEVEL.get()
+        let level = if on_a_library_thread() { LevelFilter::Debug } else { LEVEL.get() };
+        metadata.level() <= level
     }
 
     fn log(&self, record: &Record<'_>) {
         if self.enabled(record.metadata()) {
             let line = format!("{} {}", record.target(), record.args());
-            LINES.with_borrow_mut(|lines| lines.push(line));
+            if on_a_library_thread() {
+                LIBRARY_LINES.lock().unwrap().push(line);
+            } else {
+                LINES.with_borrow_mut(|lines| lines.push(line));
+            }
         }
     }
 
@@ -76,6 +89,32 @@ fn the_log_shows_no_secret() {
     for line in lines {
         assert_clean("the log", &line);
     }
+}
+
+#[test]
+fn the_library_shows_no_session_and_no_picture_address() {
+    let (host, shelf, picture) = one_picture(|request| if request.path.contains("width=") { status(500) } else { file(&png(4, 4)) });
+    let page = shelf.first(&LibraryView::AllPictures);
+    let whole = shelf.library.download(&picture, &CancelToken::new());
+    logged(LevelFilter::Debug, || {
+        shelf.library.download(&picture, &CancelToken::new()).unwrap();
+        shelf.library.thumbnail(&picture, &CancelToken::new()).unwrap_err();
+    });
+    let lines = LIBRARY_LINES.lock().unwrap().clone();
+    assert!(lines.iter().any(|line| line.contains("GET") && line.contains(&host.url)), "recorded");
+    for line in &lines {
+        assert_clean("the log", line);
+    }
+
+    let small = shelf.library.thumbnail(&picture, &CancelToken::new());
+    let refused = small.as_ref().unwrap_err();
+    assert_clean("a failed download", &format!("{refused} {refused:?}"));
+    assert_clean("a panic with a failed download", &panic_text(small));
+    assert_clean("a library", &format!("{:?}", shelf.library));
+    assert_clean("a page", &format!("{page:?}"));
+    assert_clean("a panic with a page", &panic_text(Err::<(), _>(page)));
+    assert_clean("a file", &format!("{whole:?}"));
+    assert!(host.recorded().iter().all(|request| request.path.contains(PATH)), "the address was used");
 }
 
 #[test]
