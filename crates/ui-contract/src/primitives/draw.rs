@@ -739,6 +739,12 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::rule::Rule::edge(&look, rect, side, self.painter.pixels_per_point()));
     }
 
+    /// Paints the line `look` along the `side` edge of `rect`, as `edge_rule` does: a rule in a component's own colour or
+    /// width.
+    pub fn edge_rule_with(&self, look: &crate::style::RuleLook, rect: Rect, side: RectSide) {
+        self.painter.extend(super::rule::Rule::edge(look, rect, side, self.painter.pixels_per_point()));
+    }
+
     /// Paints the scroll bar in `track` along `axis` for `span`, in the bar's `state` (`ScrollBar::shapes`;
     /// `CxCore::scroll_bar_state` gives it).
     pub fn scroll_bar(

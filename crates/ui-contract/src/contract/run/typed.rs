@@ -169,6 +169,7 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
         let style = steps::style::<C>(ctx, scx, self.comp.get_ref().style_key());
         self.style = Some(Arc::clone(&style));
+        self.hooks.shared_looks(scx);
         style
     }
 

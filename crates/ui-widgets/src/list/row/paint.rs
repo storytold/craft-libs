@@ -325,7 +325,7 @@ impl ListRow<'_> {
         let rect = cx.rect;
         if let Some((color, width)) = self.stripe {
             let sizes = &cx.style.sizes;
-            let (bar, corner) = match self.stripe_look {
+            let (bar, corner) = match sizes.stripe.unwrap_or(self.stripe_look) {
                 StripeLook::Bar => {
                     let room = placed.band.shrink2(Vec2::new(0.0, sizes.bar_inset.y));
                     (Flow::new(room, rtl).span(sizes.bar_inset.x, draw.width(width)), sizes.bar_corner)

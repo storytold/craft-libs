@@ -5,6 +5,7 @@ mod canvas_layer;
 mod change;
 mod collection;
 mod container;
+mod container_style;
 mod cx;
 pub(crate) mod editor;
 pub use editor::{EditorHandle, EditorStep};
@@ -88,6 +89,7 @@ pub use container::{
     PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
     WrapWidth,
 };
+pub use container_style::ContainerStyle;
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
 pub use cx::{

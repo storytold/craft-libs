@@ -27,11 +27,11 @@ use crate::contract::{
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{PaintShape, RectSide, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::runtime::windows::{self, OnMoveBand, WindowHit};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, RuleLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::fit::{FitItem, fit_items};
 use craft_behavior::{
     CursorIcon, Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
@@ -201,8 +201,8 @@ fn equal_pitch(pitch: Pitch, natural: &[f32], room: f32) -> Option<f32> {
     }
 }
 
-/// The look of a strip: the focus ring of its end items and of the tab the keyboard is on; its row is as high as its
-/// tabs.
+/// The look of a strip: the band and the rule an app gives it, the focus ring of its end items and of the tab the
+/// keyboard is on, and a ribbon strip's underline; its row is as high as its tabs.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TabStripStyle {
@@ -212,6 +212,11 @@ pub struct TabStripStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// A surface under the whole strip: a frame round it, a fill. The `metrics` padding keeps the tabs off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
+    /// A rule along the bottom edge of the strip, under its tabs.
+    pub rule: Option<RuleLook>,
     /// The text line a wheel notch given in lines counts.
     pub line: f32,
     /// The colour of the one underline a ribbon strip slides under its shown tab.
@@ -1219,6 +1224,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         TabStripStyle {
             metrics: Metrics::new().padding(Insets::new(lead, 0.0, 0.0, 0.0)),
             focus: cx.focus_look(),
+            surface: None,
+            rule: None,
             line: tokens.typography.body.line_height,
             underline: cx.color(tokens.color.accent.indicator),
             underline_inset: tokens.stroke.thick / 2.0,
@@ -1396,6 +1403,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             if end.opens_menu() {
                 node.has_popup(PopupKind::Menu);
             }
+        }
+    }
+
+    /// The rule of the strip, which lies over its band and under its tabs.
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(rule) = &cx.style.rule {
+            ui.draw().edge_rule_with(rule, cx.rect, RectSide::Bottom);
         }
     }
 

@@ -84,6 +84,8 @@ pub struct Sizes {
     pub bar_inset: Vec2,
     /// A `StripeLook::Bar` stripe's corners: `radius.sm`.
     pub bar_corner: CornerRadius,
+    /// How a row draws its stripe (`ListRow::stripe`); `None` keeps the row's own `StripeLook`.
+    pub stripe: Option<StripeLook>,
     /// The line widths, for the room a `StripeLook::Bar` stripe takes. Closed: the stripe is drawn in the tokens' widths;
     /// a `TokenAdjust` changes both.
     pub(super) stroke: StrokeTokens,
@@ -190,6 +192,7 @@ impl Sizes {
             handle: tokens.size.handle.sm,
             bar_inset: Vec2::new(tokens.space.gap.inline, tokens.space.pad.control),
             bar_corner: UiTokens::corner(tokens.shape.radius.sm),
+            stripe: None,
             stroke: tokens.stroke,
         }
     }
@@ -688,7 +691,7 @@ impl ListRow<'_> {
     /// The room a `StripeLook::Bar` stripe takes before the label: its inset and its width. An `Edge` stripe takes none.
     pub(super) fn stripe_room(&self, sizes: &Sizes) -> f32 {
         match self.stripe {
-            Some((_, width)) if self.stripe_look == StripeLook::Bar => sizes.bar_inset.x + sizes.line(width),
+            Some((_, width)) if sizes.stripe.unwrap_or(self.stripe_look) == StripeLook::Bar => sizes.bar_inset.x + sizes.line(width),
             _ => 0.0,
         }
     }
@@ -1071,6 +1074,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         bar_inset: Vec2::new(4.0, 6.0),
         // design: allow[literal-size/corner-radius](the test fixture's fixed sizes, as its other fields)
         bar_corner: CornerRadius::same(2),
+        stripe: None,
         stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
     let detail = TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(StyleColor(egui::Color32::PLACEHOLDER)));

@@ -4,9 +4,9 @@ use super::inherit::{BodyScope, register_instances};
 use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
-    LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of, paint_bracket,
-    paint_edge_rule, paint_rules, shared_labels, shared_line,
+    LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, end_gap_of, footer_gap_of, footer_in_body,
+    footer_in_end, footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of,
+    paint_bracket, paint_edge_rule, paint_rules, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -99,6 +99,10 @@ fn at_least_line(least: Option<f32>, ui: &Ui, place: &Env, filled: f32) -> f32 {
 }
 
 impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
+    fn shared_looks(&mut self, scx: &StyleCx<'_>) {
+        self.take_looks(super::looks::SharedLooks::of::<C::Style>(scx));
+    }
+
     fn shape(&self) -> crate::contract::steps::ShapeKind {
         crate::contract::steps::ShapeKind::Body
     }
@@ -376,7 +380,7 @@ impl BodyHooks<'_> {
         self.egui_cell = env.egui_cell;
         self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
-        self.header_room = header_room_of(props, self.pads(props, scx.tokens).y);
+        self.header_room = header_room_of(props, self.container_look(), self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         self.fit_header_room(props, frame.y, scx.tokens);
         let measured = self.measured_body.map(|body| Vec2::new(body.x, self.body_height())).unwrap_or(Vec2::ZERO);
@@ -693,8 +697,8 @@ impl BodyHooks<'_> {
         let inner = self.inner_rect(&props, tokens, content, band);
         let room = self.room_size(&props, ui.ctx(), id, (rect, content, inner));
         let regions = self.regions(&props, inner, pad, room, self.measured_sizes(), !ui.is_sizing_pass()).below(&props, content.min.y, band);
-        let mut slots = header.map_or_else(PartSlots::default, |(header, parts)| {
-            self.header_line(regions.header, pad_of(tokens, header.inset), parts, self.frame_rtl).1
+        let mut slots = header.map_or_else(PartSlots::default, |(_, parts)| {
+            self.header_line(regions.header, self.header_inset(&props, tokens), parts, self.frame_rtl).1
         });
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
         Some(std::rc::Rc::new(slots))
@@ -1055,14 +1059,14 @@ impl BodyHooks<'_> {
         self.layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
         self.read_direction(env);
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
-        self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
-        self.header_gap = header_gap_of(props, &env.tokens);
+        self.end_gap = end_gap_of(props, self.container_look(), &env.tokens);
+        self.header_gap = header_gap_of(props, self.container_look(), &env.tokens);
         // The padding edges are the ones the last extent or measuring run set (`given`, `fixed_height`), which the real
         // run's frame keeps too.
-        self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
+        self.header_room = header_room_of(props, self.container_look(), self.pads(props, &env.tokens).y);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
+        self.rules = RuleBands::of(props, env, self.container_look(), (crate::runtime::egui::scale::pixels_per_point(&ctx), start));
         self.least_width = least_of(&env.tokens, props.least_width).max(props.least_points);
         self.most_width = most_of(&env.tokens, props.most_width);
         stage.is_peek() || crate::runtime::measure::active(&ctx)
@@ -1933,9 +1937,9 @@ impl BodyHooks<'_> {
             Some(share),
             plan.id,
         )
-        .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
+        .with_header_room(keeps_header_room(props, self.container_look()).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
-        let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
+        let inset = self.header_inset(props, &env.tokens);
         // A container that takes its width from its content holds a fill-width child of its header at its measured
         // width and shows it across the header's band in the real run too, as it does in its body.
         let column = !self.wide();
@@ -2667,7 +2671,7 @@ impl BodyHooks<'_> {
         };
         // The region's size counts the rule's band, the gap and the inset (they are part of what the footer took), so
         // the content starts below the band and the gap and stays the inset away from the sides and the foot.
-        let lead = props.footer.and_then(|footer| footer.gap).map_or(0.0, |gap| gap_of(&env.tokens, gap));
+        let lead = footer_gap_of(props, self.container_look(), &env.tokens);
         let inset = props.footer.map_or(0.0, |footer| pad_of(&env.tokens, footer.inset));
         let (rule_over, rule_under) = if footer_rule_under(props) { (0.0, self.rules.footer) } else { (self.rules.footer, 0.0) };
         footer_rect.min.y += rule_over + lead;
@@ -2733,13 +2737,16 @@ impl BodyHooks<'_> {
         if let Some(kind) = props.surface {
             plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction, props.framed_surface);
         }
-        if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
+        let look = self.container_look();
+        let own = props.header.and_then(|header| header.fill);
+        let fill = look.header_fill.map(|fill| fill.egui()).or_else(|| own.and_then(|band| band_color(&env.tokens, band)));
+        if let (Some(band), Some(fill)) = (plan.regions.band, fill) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));
-            let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
-            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
+            let radius = look.header_radius.unwrap_or(CornerRadius { sw: 0, se: 0, ..style.radius });
+            ui.painter().set(plan.band_slot, Shape::rect_filled(band, radius, fill));
         }
-        paint_rules(ui, env, &plan.regions);
-        paint_edge_rule(ui, props, env, plan.rect);
+        paint_rules(ui, &look.rule, &plan.regions);
+        paint_edge_rule(ui, props, env, &look.rule, plan.rect);
     }
 }
 
@@ -2826,11 +2833,11 @@ impl BodyHooks<'_> {
         self.last = BodyView::default();
         self.offset = ScrollPos::default();
         self.region_gap = gap_of(&at.env.tokens, Gap::Tight);
-        self.end_gap = gap_of(&at.env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
-        self.header_gap = header_gap_of(&props, &at.env.tokens);
+        self.end_gap = end_gap_of(&props, self.container_look(), &at.env.tokens);
+        self.header_gap = header_gap_of(&props, self.container_look(), &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
+        self.rules = RuleBands::of(&props, at.env, self.container_look(), (crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start));
         self.most_width = most_of(&at.env.tokens, props.most_width);
         // A body a role's width wide measures in that width at any width it is asked at.
         // One the row narrows measures as a content-sized body in the row's least measure.
@@ -2846,7 +2853,7 @@ impl BodyHooks<'_> {
         self.scroll_room = self.passes_scroll_room(&props, (at.ui, at.place), at.at);
         // The room round a ruled header comes from the padding above the regions, which depends on the padding edges
         // `given` and `fixed_height` set.
-        self.header_room = header_room_of(&props, self.pads(&props, at.scx.tokens).y);
+        self.header_room = header_room_of(&props, self.container_look(), self.pads(&props, at.scx.tokens).y);
         // A body at most `most_width` wide measures its content in that width, as the real run places it: a child that
         // wraps to its width (a swatch table) takes as many rows here as it shows. A body that fills the width it is
         // given lays its content across that room instead (`regions`). Its frame's padding edges depend on `given` and
@@ -3028,6 +3035,7 @@ impl BodyHooks<'_> {
             open: self.open,
             open_at_read: self.open,
             presence: self.presence,
+            looks: self.looks.clone(),
             open_given: true,
             shown_closed: fading,
             reuse: true,

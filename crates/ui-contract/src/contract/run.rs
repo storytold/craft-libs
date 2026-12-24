@@ -225,6 +225,9 @@ pub(crate) trait ShapeHooks<C: Component> {
         0.0
     }
 
+    /// Takes the shared looks the shape measures and draws with, right after step 2 and from the same style context.
+    fn shared_looks(&mut self, _scx: &StyleCx<'_>) {}
+
     /// What the shape adds to the content size at step 5, before padding and `min_size`. `place` is the env the parent
     /// `ui`'s children are placed under.
     fn extent(&mut self, _comp: &C, _ui: &Ui, _place: &Env, _at: ShowAt, _id: Id, _scx: &StyleCx<'_>) -> Vec2 {
