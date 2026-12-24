@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Patch mesh shadings (types 6 and 7) as Coons patches in ink space, for [`Paint::Mesh`].
 //!
 //! Each source patch becomes a 4 × 4 control net in page space: the one a Coons patch's
