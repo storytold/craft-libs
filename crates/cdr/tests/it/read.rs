@@ -2144,6 +2144,119 @@ fn an_object_left_out_of_a_clipped_group_does_not_move_its_container() {
     assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
 }
 
+/// Damage or a limit met elsewhere in the file does not change how a linked group is placed, be it
+/// before the group, after it or in what a container in it clips.
+#[test]
+fn damage_outside_a_linked_group_does_not_move_its_objects() {
+    let v = V(1200);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let linked = || synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    let damaged = || synth::object(v, 1, &[], None);
+    let lost = || chunk(b"lost", vec![0; 4]);
+    let cases = [
+        ("before", vec![damaged(), linked()]),
+        ("after", vec![linked(), lost()]),
+        ("in a group", vec![list(b"grp ", vec![lost()]), linked()]),
+        ("in a linked group around it", vec![synth::linked_group(v, 15, None, None, vec![linked(), lost()])]),
+    ];
+    for (at, objects) in cases {
+        let d = read(&overrun(clip_drawing(1200, Vec::new(), objects)), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]], "{at}");
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{at}");
+    }
+    let container = clip_rect(v, 100.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let linked = synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(1200, vec![(0x77, vec![unplaced(v)])], vec![linked]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0], [10, 0, 0]]);
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+}
+
+/// A linked group that damage took objects from, or the place or points of one, is not measured
+/// whole: the objects read need only lie inside its box, as these do without the matrix.
+#[test]
+fn damage_in_a_linked_group_leaves_its_objects_inside_the_box() {
+    let v = V(1200);
+    let stretch = Some([10.0, 0.0, 0.0, 1.0, -190.0, 0.0]);
+    let placed = |more: Vec<synth::Node>| {
+        let mut objects = vec![clip_rect(v, 20.0, &[], [100.0, 0.0])];
+        objects.extend(more);
+        let linked = synth::linked_group(v, 28, stretch, Some([0.0, 20.0, 1000.0, 0.0]), objects);
+        let d = read(&overrun(clip_drawing(1200, Vec::new(), vec![linked])), Limits::default()).unwrap();
+        let first = d.pages[0].layers[0].objects.iter().find_map(|o| if let Object::Group { objects, .. } = o { objects.first() } else { None });
+        let Some(Object::Shape(s)) = first else { panic!("{:?}", d.pages[0].layers[0].objects) };
+        (s.matrix.0[0].round() as i64, d.warnings)
+    };
+    // With nothing left out, the objects lie nearer the box with the matrix.
+    assert_eq!(placed(vec![]), (10, vec![]));
+    let lost = || chunk(b"lost", vec![0; 4]);
+    let args = [(30, v.rect(10.0, 10.0, 0.0))];
+    let without_trfd = list(b"obj ", vec![list(b"lgob", vec![chunk(b"loda", v.loda(1, &args)), list(b"trfl", vec![lost()])])]);
+    let moved = list(b"trfl", vec![chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, 50.0, 0.0]]))]);
+    let covered_trfd = list(b"obj ", vec![list(b"lgob", vec![chunk(b"loda", v.loda(1, &args)), list(b"lost", vec![]), moved])]);
+    let mut points = v.points(&[(100.0, 0.0, 0x00), (110.0, 0.0, 0x40), (110.0, 10.0, 0x40)]);
+    points[..4].copy_from_slice(&4u32.to_le_bytes());
+    let cut_curve = synth::object(v, 3, &[(30, points)], None);
+    let inner = synth::linked_group(v, 28, Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]), None, vec![unplaced(v)]);
+    let cases = [
+        ("an object without its coordinates", synth::object(v, 1, &[], None)),
+        ("a matrix that can't be read", unplaced(v)),
+        ("a matrix that is lost", without_trfd),
+        ("a matrix that another list takes for its own", covered_trfd),
+        ("a curve cut short", cut_curve),
+        ("in a linked group", inner),
+        ("in a group", list(b"grp ", vec![unplaced(v)])),
+        ("chunks lost", lost()),
+        ("chunks lost in a group", list(b"grp ", vec![lost()])),
+    ];
+    for (what, object) in cases {
+        assert_eq!(placed(vec![object]), (1, vec![Warning::Damaged]), "{what}");
+    }
+}
+
+/// Inside a linked group whose matrix can't be read, another's objects are not where its box is
+/// measured, so they need only lie inside it: here they do either way, and its matrix is applied.
+#[test]
+fn a_linked_group_in_one_whose_matrix_is_lost_is_not_measured_whole() {
+    let v = V(1200);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let inner = || synth::linked_group(v, 28, half, Some([0.0, 200.0, 200.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    let around = |trfd, object| {
+        let own = vec![chunk(b"loda", v.loda(28, &[])), list(b"trfl", vec![trfd])];
+        list(b"lnkg", vec![list(b"lgob", own), object])
+    };
+    let outer = |object| around(chunk(b"trfd", vec![0; 2]), object);
+    let read_with = |groups, object| read(&overrun(clip_drawing(1200, groups, vec![object])), Limits::default()).unwrap();
+    // The same objects nearer the box without the matrix, where nothing is lost.
+    assert_eq!(rects(&read_with(vec![], inner()).pages[0].layers[0].objects), [[100, 0, 0]]);
+    let d = read_with(vec![], outer(inner()));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+    let d = read_with(vec![], around(chunk(b"lost", vec![0; 4]), inner()));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    let d = read_with(vec![], outer(list(b"grp ", vec![inner()])));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let d = read_with(vec![(0x77, vec![inner()])], outer(container));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[40, 0, 0], [50, 25, 25]]);
+}
+
+/// A 10 by 10 rectangle whose `trfd` chunk is too short to read.
+fn unplaced(v: V) -> synth::Node {
+    let own = vec![chunk(b"loda", v.loda(1, &[(30, v.rect(10.0, 10.0, 0.0))])), list(b"trfl", vec![chunk(b"trfd", vec![0; 2])])];
+    list(b"obj ", vec![list(b"lgob", own)])
+}
+
+/// `file` with the size of its `lost` chunk or list, if it has one, past the end of the list around
+/// it. The list around it loses the chunks after it, and a chunk itself.
+fn overrun(mut file: Vec<u8>) -> Vec<u8> {
+    if let Some(at) = file.windows(4).position(|w| w == b"lost") {
+        // A list's size comes before its form type.
+        let size = if file[..at - 4].ends_with(b"LIST") { at - 4 } else { at + 4 };
+        file[size..size + 4].copy_from_slice(&0x7fff_fff0u32.to_le_bytes());
+    }
+    file
+}
+
 /// The box of a linked group inside another is one on the page: it is compared with the objects
 /// where both groups' matrices place them.
 #[test]

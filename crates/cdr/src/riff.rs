@@ -71,11 +71,20 @@ pub(crate) struct Index<'a> {
     /// The lists past the depth limit that hold bytes, by source and start; their chunks were not
     /// read.
     cut: BTreeSet<(u32, u32)>,
+    /// The lists that lost chunks to damage or a limit.
+    lossy: BTreeSet<Owner>,
 }
+
+/// The list that counts as having lost a chunk, by source and start, and whether the chunk was in
+/// a `lgob` or `trfl` list. Those hold what the list around them keeps for itself, so that list is
+/// the one that lost it.
+type Owner = ((u32, u32), bool);
 
 /// A list still to be split into its children.
 struct Pending {
     entry: usize,
+    /// What counts as having lost the chunks this list loses.
+    owner: Owner,
     src: u32,
     /// Its children's bytes.
     start: usize,
@@ -154,9 +163,10 @@ impl<'a> Index<'a> {
             shared_left: Cell::new(budget.limits.member),
             vrsn: None,
             cut: BTreeSet::new(),
+            lossy: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
-        let mut queue = vec![Pending { entry: 0, src: 0, start: 12, end, pool: None, depth: 0 }];
+        let mut queue = vec![Pending { entry: 0, owner: ((0, 12), false), src: 0, start: 12, end, pool: None, depth: 0 }];
         while let Some(p) = queue.pop() {
             ix.split(p, &mut queue, budget, warn)?;
         }
@@ -211,6 +221,19 @@ impl<'a> Index<'a> {
         !self.cut.is_empty() && self.cut.contains(&(c.src, c.start))
     }
 
+    /// Whether list `c`, or a `lgob` or `trfl` list in it, lost chunks to damage or a limit, those
+    /// that a list in it with too large a size takes for its own included. What the other lists it
+    /// holds lost does not count.
+    pub(crate) fn is_lossy(&self, c: &Chunk) -> bool {
+        self.lossy.contains(&((c.src, c.start), false)) || self.lost_own(c)
+    }
+
+    /// Whether list `c` lost chunks of its `lgob` or `trfl` list, which hold what it keeps for
+    /// itself.
+    pub(crate) fn lost_own(&self, c: &Chunk) -> bool {
+        self.lossy.contains(&((c.src, c.start), true))
+    }
+
     pub(crate) fn root(&self) -> Option<&Chunk> {
         self.chunks.first()
     }
@@ -239,12 +262,14 @@ impl<'a> Index<'a> {
 
     /// Split list `p` into its children, appended to the table together; their lists are queued.
     fn split(&mut self, p: Pending, queue: &mut Vec<Pending>, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<(), Error> {
+        let owner = |c: &Chunk| if c.is_list(b"lgob") || c.is_list(b"trfl") { (p.owner.0, true) } else { ((c.src, c.start), false) };
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
         while at < p.end {
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
+                self.lossy.insert(p.owner);
                 break;
             };
             if cut {
@@ -258,14 +283,23 @@ impl<'a> Index<'a> {
                 Read::Chunk(chunk) => chunk,
                 Read::Lost => {
                     push(warn, Warning::Damaged);
+                    self.lossy.insert(p.owner);
                     continue;
                 }
-                Read::PastLimit => continue,
+                Read::PastLimit => {
+                    self.lossy.insert(p.owner);
+                    continue;
+                }
                 Read::SharedPastLimit => {
                     push(warn, Warning::TooDeep);
+                    self.lossy.insert(p.owner);
                     continue;
                 }
             };
+            if cut {
+                // What came after it in this list reads as its own.
+                self.lossy.extend([p.owner, owner(&chunk)]);
+            }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
                 self.vrsn = Some(self.span(chunk.src, at, at + chunk.len as usize).and_then(|b| Rd::new(b).u16()));
@@ -292,18 +326,24 @@ impl<'a> Index<'a> {
                 push(warn, Warning::TooDeep);
                 if c.len > 0 {
                     self.cut.insert((c.src, c.start));
+                    self.lossy.insert(owner(&c));
                 }
                 continue;
             }
             let (start, end) = (c.start as usize, c.start as usize + c.len as usize);
             if c.form == CMPR && p.pool.is_none() {
                 match self.inflate_cmpr(c.src, start, end) {
-                    Ok((s, e, pool)) => queue.push(Pending { entry: i, src: 0, start: s, end: e, pool: Some(pool), depth: p.depth + 1 }),
+                    Ok((s, e, pool)) => {
+                        queue.push(Pending { entry: i, owner: owner(&c), src: 0, start: s, end: e, pool: Some(pool), depth: p.depth + 1 });
+                    }
                     Err(Error::Limit(what)) => return Err(Error::Limit(what)),
-                    Err(_) => push(warn, Warning::Damaged),
+                    Err(_) => {
+                        push(warn, Warning::Damaged);
+                        self.lossy.insert(owner(&c));
+                    }
                 }
             } else {
-                queue.push(Pending { entry: i, src: c.src, start, end, pool: p.pool, depth: p.depth + 1 });
+                queue.push(Pending { entry: i, owner: owner(&c), src: c.src, start, end, pool: p.pool, depth: p.depth + 1 });
             }
         }
         Ok(())
