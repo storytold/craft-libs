@@ -155,7 +155,8 @@ A craft-libs patch, labeled `Craft patch (ICC threads)` in code comments, runs a
 conversion of 131072 pixels or more (two pieces of 65536), such as a page-sized CMYK image's,
 in pieces on rayon's pool; the bytes are those of one transform call. hayro-interpret depends
 on `rayon` except on wasm, where the conversion stays on the calling thread, as it does if
-rayon's pool could not start. Tests: `icc_piece_tests` in `color.rs`.
+rayon's pool could not start: the pool is started fallibly, so asking for it does not panic.
+Tests: `icc_piece_tests` in `color.rs`.
 
 The shared snapshot adds immutable per-document ordinary decode limits, threaded through
 initial xrefs, object streams, fallback and repair. Existing constructors retain their
