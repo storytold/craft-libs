@@ -68,13 +68,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
-### craft-text: the style options editor as a page of a dialog
-
-- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
-  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
-  so only the next one presses the dialog's OK. The dialog picks the rows of each page. Without it nothing changes.
-- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
-
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
@@ -1383,6 +1376,13 @@ Breaking (migrate as shown):
   also keeps a `DeviceHealth` for the device calls `DeviceHealth::record_device_loss` with the loss detail from that
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
+
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. The dialog picks the rows of each page. Without it nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 
 ### Windows tool windows
 

@@ -224,7 +224,7 @@ pub struct TextStyleOptions<'a> {
     /// The editor is the page of this name in a dialog, which has the title and the close button: no title row, the
     /// page's name as a heading with a line under it between the name field and the rows, and the Enter that ends an
     /// edit stays in its field, so only the next one reaches the dialog's OK.
-    #[prop]
+    #[prop(into)]
     page: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`.
     #[cfg(feature = "font-picker")]
@@ -478,7 +478,13 @@ impl<'a> TextStyleOptions<'a> {
         };
         let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
             if page.is_some() {
-                with_env(ui, |env| env.values.set(NumberEnter::EndsEdit), &mut body);
+                with_env(
+                    ui,
+                    |env| {
+                        env.values.set(NumberEnter::EndsEdit);
+                    },
+                    &mut body,
+                );
             } else {
                 body(ui);
             }

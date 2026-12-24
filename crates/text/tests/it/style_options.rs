@@ -40,24 +40,31 @@ fn a_row_left_out_of_the_style_takes_no_input_and_its_check_includes_it() {
     assert_eq!(changes(&edits), vec![StyleOptionsChange::include(StyleAttribute::Size, true)], "the check of a row that is not included includes it");
 }
 
+/// The value of [`dialog`]: a style's name and size.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Style {
+    name: String,
+    size: f32,
+}
+
 /// A dialog around the editor, shown as its page or with the editor's own title row; how often its OK answered, and the
-/// size and name it holds.
-fn dialog(page: bool) -> (Fixture, Rc<RefCell<(u32, StyleOptionValues)>>) {
-    let character = CharacterValues { size: Some(12.0), ..Default::default() };
-    let mut values = StyleOptionValues::new("Emphasis", character);
-    values.included = vec![StyleAttribute::Size];
-    let state = Rc::new(RefCell::new((0, values)));
+/// style it holds.
+fn dialog(page: bool) -> (Fixture, Rc<RefCell<(u32, Style)>>) {
+    let state = Rc::new(RefCell::new((0, Style { name: "Emphasis".into(), size: 12.0 })));
     let held = state.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let (oks, values) = &mut *held.borrow_mut();
+        let (oks, style) = &mut *held.borrow_mut();
         let mut opened = true;
-        let shown = FormDialog::new("Style", Bind::bound(values)).opened(Bind::bound(&mut opened)).show(ui, |ui, _, values| {
-            let editor = TextStyleOptions::new("Style Options", values, &[StyleAttribute::Size], &[], &[]);
+        let shown = FormDialog::new("Style", Bind::bound(style)).opened(Bind::bound(&mut opened)).show(ui, |ui, _, style| {
+            let character = CharacterValues { size: Some(style.size), ..Default::default() };
+            let mut values = StyleOptionValues::new(style.name.clone(), character);
+            values.included = vec![StyleAttribute::Size];
+            let editor = TextStyleOptions::new("Style Options", &values, &[StyleAttribute::Size], &[], &[]);
             let out = if page { editor.page("Basic Character Formats") } else { editor }.show(ui);
             for change in out.edits.iter().filter_map(EditEvent::value).cloned().collect::<Vec<_>>() {
                 match change {
-                    StyleOptionsChange::Rename(name) => values.name = name,
-                    StyleOptionsChange::Character(CharacterChange::Size(size)) => values.character.size = Some(size),
+                    StyleOptionsChange::Rename(name) => style.name = name,
+                    StyleOptionsChange::Character(CharacterChange::Size(size)) => style.size = size,
                     _ => {}
                 }
             }
@@ -77,8 +84,8 @@ fn on_a_dialog_page_the_enter_that_ends_an_edit_stays_in_its_field() {
         fixture.click(&target).idle(2);
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 0, "{field}: the first Enter only commits");
-        let values = state.borrow().1.clone();
-        assert!(values.name == typed || values.character.size == Some(20.0), "{field}: the first Enter commits: {values:?}");
+        let style = state.borrow().1.clone();
+        assert!(style.name == typed || style.size == 20.0, "{field}: the first Enter commits: {style:?}");
         fixture.key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 1, "{field}: the second Enter is OK");
     }
