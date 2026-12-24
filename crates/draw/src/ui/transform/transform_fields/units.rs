@@ -75,6 +75,8 @@ pub(super) struct Conversion {
     pub(super) relative: bool,
     /// The most decimals a length field shows for its unit; `None` takes the unit's own ([`UnitKind::decimals`]).
     pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The document's resolution; `None` takes the one the X ruler's unit implies.
+    pub(super) pixels_per_inch: Option<f64>,
     /// The most decimals X and Y show for their unit; `None` takes [`length_decimals`](Self::length_decimals).
     pub(super) position_decimals: Option<fn(UnitKind) -> usize>,
 }
@@ -261,7 +263,8 @@ impl Conversion {
                     _ => self.side(axis),
                 }
                 .max(NO_SIDE);
-                units.document_reader(kind, side, pixels_per_inch(self.rulers.x, points), points)
+                let resolution = self.pixels_per_inch.unwrap_or_else(|| pixels_per_inch(self.rulers.x, points));
+                units.document_reader(kind, side, resolution, points)
             }
         };
         NumberCodec::new(reader, decimals)
