@@ -16,7 +16,7 @@ use crate::contract::{
     Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::display::lamp::lamp_face;
-use crate::display::{Badge, Picture};
+use crate::display::{Badge, EmptyFace, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
 use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -564,6 +564,14 @@ pub struct Tile<'a> {
     /// whole tile, picture included; `plateless` changes nothing there.
     #[prop(flag)]
     plateless: bool,
+    /// The face shown in the picture area in place of the picture and its well. While it is set the thumb and the picture
+    /// are neither painted nor asked for, so a render that failed shows no failure icon; an icon or a glyph, the
+    /// badges and the selection still show. An unmade tile's icon and glyph read in the faint ink, and its glyph in
+    /// the body type. In a tile whose actions sit in a band the waiting face is its edge alone, so the selection shows
+    /// through it. A summary card has no picture area and ignores it.
+    #[style_key]
+    #[prop]
+    empty_face: EmptyFace,
     /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
     #[style_key]
     #[prop]
@@ -709,6 +717,7 @@ impl<'a> Tile<'a> {
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
             plateless: false,
+            empty_face: EmptyFace::None,
             picture_edge: PictureEdge::Open,
             ruled_row: false,
             card_mark: CardMark::Picture,
@@ -1163,13 +1172,14 @@ impl Component for Tile<'_> {
                 .when(Flags::CURRENT, accent)
         };
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
-        let rest = if framed { thin } else { 0.0 };
+        // An empty face draws its own edge.
+        let rest = if framed && key.empty_face == EmptyFace::None { thin } else { 0.0 };
         let page_card = key.card && key.card_text.flat();
         // A card marked as a whole (`CardMark::Card`) has no ring round its picture; it is outlined as a band tile is.
         let card_marked = key.card && key.card_mark == CardMark::Card;
         let whole = key.action_place == TileActionPlace::Band || page_card || card_marked;
         let ring_width = if band_framed {
-            Stateful::new(thin)
+            Stateful::new(rest)
         } else if key.action_place == TileActionPlace::Band || filled || card_marked {
             Stateful::new(0.0)
         } else {
@@ -1200,6 +1210,9 @@ impl Component for Tile<'_> {
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
         let plate = c(colors.surface.scrim);
         let on_bar = |ink: StyleColor, side: f32| IconLook::new(side, Stateful::new(ink)).on(Stateful::new(plate));
+        // Something not made yet is quieter than what is there.
+        let unmade = key.empty_face == EmptyFace::Unmade;
+        let (glyph_role, glyph_ink) = [(TypeRole::Title, c(text.normal)), (TypeRole::Body, c(text.faint))][usize::from(unmade)];
         TileStyle {
             surface,
             metrics: Metrics::new()
@@ -1222,7 +1235,7 @@ impl Component for Tile<'_> {
                 if key.card { key.card_text.name_role() } else { key.caption_type.role() },
                 if filled { ink(c(colors.status.bad.on_neutral)) } else { Stateful::new(c(colors.status.bad.on_neutral)) },
             ),
-            glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
+            glyph: TextLook::new(glyph_role, ink(glyph_ink)),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
@@ -1231,7 +1244,9 @@ impl Component for Tile<'_> {
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
             // A source card's glyph stands in the accent on the card itself, with no plate.
-            face: if key.card && key.card_text == CardText::Source {
+            face: if unmade {
+                IconLook::new(sizes.face, ink(c(text.faint)))
+            } else if key.card && key.card_text == CardText::Source {
                 IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
             } else {
                 IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
@@ -1493,6 +1508,11 @@ impl Component for Tile<'_> {
         let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
         // A source card's glyph stands on the card itself: no well under it and no ring round it, as a flat thumbnail.
         let source_card = style.sizes.card && style.sizes.text == CardText::Source;
+        let page = self.framed_page(picture);
+        let empty = self.empty_face != EmptyFace::None;
+        if empty {
+            (self.first, self.picture) = (None, None);
+        }
         if !self.flat_thumbnail && !source_card {
             // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
             // A picture that shows the scrub line has its hover mark in that line, so its ring reads as at rest.
@@ -1505,21 +1525,16 @@ impl Component for Tile<'_> {
             let round = UiTokens::corner(state.resolve(&style.ring_radius));
             // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
             let strokes = [(halo, gap + ring, style.halo), (ring, gap, state.resolve(&style.ring))];
-            stroke_frame(ui, self.framed_page(picture), round, strokes);
+            stroke_frame(ui, page, round, strokes);
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
-            if self.action_place != TileActionPlace::Band {
-                if let Some(paper) = self.paper {
-                    ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
-                } else if style.sizes.card {
-                    ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
-                } else if !self.plateless {
-                    ui.draw().fill(&PaintShape::Rect(picture, flat), placeholder);
-                }
+            if self.action_place != TileActionPlace::Band && !empty {
+                self.paint_well(&ui.draw(), picture, style, placeholder);
             }
         }
+        self.paint_empty_face(&ui.draw(), cx, page);
         // Only over the sunken well: a flat thumbnail (a page outline on the card, as the New Document presets draw)
-        // has no well and takes no frame.
-        let framed = style.sizes.card && !self.flat_thumbnail && (self.first.is_some() || self.picture.is_some() || self.paper.is_some());
+        // has no well and takes no frame, and an empty face draws its own edge.
+        let framed = style.sizes.card && !self.flat_thumbnail && !empty && (self.first.is_some() || self.picture.is_some() || self.paper.is_some());
         if let Some(paint) = self.first.take() {
             let _ = ui.child("picture", picture, RowThumb::new(paint));
         }
@@ -1565,8 +1580,8 @@ impl Component for Tile<'_> {
                 };
                 let color = match (face.color, paper) {
                     (Some(color), _) => color,
-                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.ink_on(paper)),
-                    (None, None) => face_ink,
+                    (None, Some(paper)) if !empty => ui.with_style(Variant::SECONDARY, |cx| cx.ink_on(paper)),
+                    (None, _) => face_ink,
                 };
                 draw.icon(icon, &face.color(color));
             }
@@ -1699,6 +1714,27 @@ impl Tile<'_> {
         let mut run = TextRun::new(glyph);
         run.ltr = layout == GlyphLayout::Wide && craft_i18n::base_direction(glyph) != Some(craft_i18n::Direction::Rtl);
         run
+    }
+
+    /// Paints what lies under the picture: the paper, a card's sunken surface or the placeholder's fill.
+    fn paint_well(&self, draw: &crate::primitives::Draw<'_>, picture: Rect, style: &TileStyle, placeholder: StyleColor) {
+        let shape = PaintShape::Rect(picture, CornerRadius::ZERO);
+        if let Some(paper) = self.paper {
+            draw.data_fill(&shape, paper);
+        } else if style.sizes.card {
+            draw.surface(picture, SurfaceKind::Sunken, Corners::All);
+        } else if !self.plateless {
+            draw.fill(&shape, placeholder);
+        }
+    }
+
+    /// Paints the empty face, if the tile has one, in `page`, the rect its picture's frame hugs.
+    fn paint_empty_face(&self, draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, page: Option<Rect>) {
+        let Some(page) = page else { return };
+        // A card's face stands on the card's own raised surface. A band tile's selection shows through its picture
+        // area, so its face is the edge alone.
+        let ground = if cx.style.sizes.card { SurfaceKind::Raised } else { cx.env.surface() };
+        self.empty_face.paint(draw, page, (self.action_place != TileActionPlace::Band).then_some(ground));
     }
 
     fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
