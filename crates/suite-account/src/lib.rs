@@ -224,13 +224,14 @@ impl<S: TokenStore> Store<S> {
         self.tokens.available().map_err(Error::Keychain)
     }
 
-    /// Whether a readable token is stored for this account handle.
+    /// Whether a readable token is stored for this account handle. An entry whose bytes are not a
+    /// token answers `false`. A keychain that is locked or refuses the read is an error.
     ///
     /// Checked against isolation first, the same as every call that reaches the keychain. An
     /// isolated store answers [`Error::Isolated`] here too, before any keychain read.
     pub fn has_token(&self, id: &str) -> Result<bool, Error> {
         let _ = self.dir.as_deref().ok_or(Error::Isolated)?;
-        Ok(self.tokens.get(id).map_err(Error::Keychain)?.is_some())
+        self.tokens.holds_token(id).map_err(Error::Keychain)
     }
 
     /// Every account on file. An isolated store has none.
@@ -293,7 +294,8 @@ impl<S: TokenStore> Store<S> {
     /// partial-failure recovery").
     ///
     /// A list that cannot be read, or that would be too large to write, refuses the sign-in before
-    /// the keychain is touched. The token an earlier sign-in stored then stays as it was.
+    /// the keychain is changed. The token an earlier sign-in stored then stays as it was. An earlier
+    /// entry whose bytes are not a token does not refuse the sign-in, which replaces it.
     ///
     /// The token goes first. A list write the disk refuses then leaves the previous list intact and
     /// the new token in the keychain. The next sign-in for the same account overwrites that entry,
@@ -331,9 +333,10 @@ impl<S: TokenStore> Store<S> {
         let path = self.path().ok_or(Error::Isolated)?;
         let service = accounts::normalise(&new.service);
         let id = accounts::handle(&service, &new.user);
-        // A read of an entry the keychain asks the person about shows its question here, with no
-        // lock held. Other applications then do not wait for the answer. The value is not used.
-        self.tokens.get(&id).map_err(Error::Keychain)?;
+        // A keychain that asks the person about this entry shows its question here, with no lock
+        // held. Other applications then do not wait for the answer. An entry whose bytes are not a
+        // token passes, and the write below replaces it.
+        self.tokens.holds_token(&id).map_err(Error::Keychain)?;
 
         // Test only: holds here, right before the lock, so a test can change the list or run a
         // competing call to completion after this one has started (see `race_hook`).

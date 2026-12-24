@@ -142,7 +142,15 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     }
     let service = accounts::normalise(&legacy.service);
     let id = accounts::handle(&service, &legacy.user);
-    let existing = if store.has_token(&id)? { store.accounts()?.get(&id).cloned() } else { None };
+    let listed = store.accounts()?.get(&id).cloned();
+    let existing = match (store.has_token(&id)?, listed) {
+        (true, _) => store.accounts()?.get(&id).cloned(),
+        // A listed account whose entry is gone or is not a token gets the file's token. It is not a
+        // sign-in: the accounts in use stay as the person chose them. The generation is from before
+        // the keychain was read, so a sign-in that has landed since is not overwritten.
+        (false, Some(listed)) => Some(store.update_token(&id, listed.generation, &legacy.token, now)?),
+        (false, None) => None,
+    };
     if let Some(account) = existing {
         if file_still_holds(path, &legacy) {
             match std::fs::remove_file(path) {

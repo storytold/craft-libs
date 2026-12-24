@@ -39,6 +39,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   used to move to the first account on the list, whichever service that was for.
 - A sign-in, a token refresh or a sign-out refused because the account list cannot be read or would be too large to write
   no longer changes the keychain.
+- `Store::has_token` answers `false` for a keychain entry whose bytes are not a token, and `migrate::adopt` replaces that
+  entry. Both used to return an error.
+- `migrate::adopt` on an account that is on the list with no token stores the token from the file and leaves the accounts
+  in use, and the account's details, as they are. It used to sign the account in, which made it the current one.
+- `TokenStore::holds_token` is new, with a default that calls `get`. A sign-in calls it before it takes the accounts lock.
+  A `TokenStore` whose `get` fails on bytes that are not a token answers `Ok(false)` for them here, so that a sign-in can
+  replace the entry.
 - `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
   `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
   current account when that is at the service, and its most recently used account otherwise.

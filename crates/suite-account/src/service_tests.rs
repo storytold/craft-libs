@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{self, Account, Accounts, Tombstone};
-use crate::store::{Memory, TokenStore};
+use crate::store::{Memory, TokenStore, reads_as_token};
 use crate::{Error, NewAccount, Secret, Shared, Store, paths};
 
 const STORAGE: &str = "https://storage.example.com";
@@ -391,6 +391,102 @@ fn a_locked_keychain_is_reported_for_the_services_own_account() {
         }
         other => panic!("expected an unreadable session, got {other:?}"),
     }
+}
+
+/// A keychain whose entries hold bytes that are not text: every read fails until a write replaces
+/// the entry. [`reads_as_token`] answers for it as it does for the platform's keychain.
+#[derive(Clone, Default)]
+pub(crate) struct NotText {
+    pub(crate) written: Memory,
+}
+
+impl TokenStore for NotText {
+    fn available(&self) -> Result<(), String> {
+        self.written.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        match self.written.get(handle)? {
+            Some(token) => Ok(Some(token)),
+            None => Err("Password data is not valid UTF-8".to_owned()),
+        }
+    }
+    fn holds_token(&self, handle: &str) -> Result<bool, String> {
+        let not_text = || keyring::Error::BadEncoding(vec![0xff]);
+        reads_as_token(self.written.get(handle)?.ok_or_else(not_text))
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.written.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.written.remove(handle)
+    }
+}
+
+/// Signing in again is how a person repairs an entry that cannot be read.
+#[test]
+fn signing_in_again_replaces_a_keychain_entry_that_is_not_text() {
+    type SignIn = fn(&Store<NotText>, &NewAccount, &Secret, i64) -> Result<Account, Error>;
+    let sign_ins: [SignIn; 2] = [Store::sign_in, Store::sign_in_for_service];
+    for sign_in in sign_ins {
+        let (suite, storage) = suite_with_storage();
+        let path = suite.store.path().unwrap();
+        let keychain = NotText::default();
+        let store = Store::at(Some(suite.dir.path().to_path_buf()), keychain.clone());
+        assert!(matches!(store.shared_for_service(STORAGE), Ok(Shared::Unreadable { .. })));
+        let again = person(STORAGE, "sam");
+
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"this is not JSON").unwrap();
+        assert!(matches!(sign_in(&store, &again, &token("newer"), NOW + 10), Err(Error::Malformed(_))));
+        assert_eq!(keychain.written.count(), 0, "an unreadable list still refuses the sign-in before the keychain is changed");
+        std::fs::write(&path, &before).unwrap();
+
+        let account = sign_in(&store, &again, &token("newer"), NOW + 10).unwrap();
+        assert_eq!(account.id, storage.id);
+        assert_eq!(at_service(&store, STORAGE), session("sam", "newer"));
+    }
+}
+
+/// A person who dismisses the keychain's question is not asked again by the write, which holds the
+/// accounts lock: a refused read is an error, unlike an entry whose bytes are not a token.
+#[test]
+fn a_refused_read_is_an_error_and_bytes_that_are_not_a_token_are_none() {
+    let refused = || Box::new(std::io::Error::other("the person said no"));
+    assert_eq!(reads_as_token(Ok(token("earlier"))), Ok(true));
+    assert_eq!(reads_as_token(Err(keyring::Error::NoEntry)), Ok(false));
+    assert_eq!(reads_as_token(Err(keyring::Error::BadEncoding(vec![0xff]))), Ok(false));
+    assert_eq!(reads_as_token(Err(keyring::Error::BadDataFormat(vec![0xff], refused()))), Ok(false));
+    assert!(reads_as_token(Err(keyring::Error::NoStorageAccess(refused()))).is_err());
+    assert!(reads_as_token(Err(keyring::Error::PlatformFailure(refused()))).is_err());
+}
+
+/// A keychain that lets an entry be read and refuses to store one.
+struct ReadOnly(Memory);
+
+impl TokenStore for ReadOnly {
+    fn available(&self) -> Result<(), String> {
+        self.0.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.0.get(handle)
+    }
+    fn put(&self, _: &str, _: &Secret) -> Result<(), String> {
+        Err("the keychain is read-only".to_owned())
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.0.remove(handle)
+    }
+}
+
+#[test]
+fn a_sign_in_the_keychain_refuses_to_store_fails_and_leaves_the_list() {
+    let (suite, _) = suite_with_storage();
+    let before = std::fs::read(suite.store.path().unwrap()).unwrap();
+    let store = Store::at(Some(suite.dir.path().to_path_buf()), ReadOnly(suite.keychain.clone()));
+    let again = person(STORAGE, "sam");
+    assert!(matches!(store.sign_in(&again, &token("newer"), NOW + 10), Err(Error::Keychain(_))));
+    assert!(matches!(store.sign_in_for_service(&again, &token("newer"), NOW + 10), Err(Error::Keychain(_))));
+    assert_eq!(std::fs::read(suite.store.path().unwrap()).unwrap(), before);
 }
 
 #[test]
