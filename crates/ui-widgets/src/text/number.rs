@@ -562,6 +562,17 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and not implied by `whole_only`.
     #[prop]
     refuse_typed_decimal: bool,
+    /// Typing takes no letters and only the locale's own decimal separator: a typed letter, or the one of ".", "," and
+    /// the Arabic decimal separator (U+066B) the locale does not write, never reaches the text, so it neither replaces
+    /// the selection nor moves the caret (`TextOptions::refuse_keys`). Digits, signs and operators still type, and
+    /// pasted and composed text is unchanged. Off by default.
+    #[prop]
+    refuse_typed_letters: bool,
+    /// A typed number with a fraction stays a draft until it is committed: the field keeps the last whole number typed
+    /// ("5,5" holds 5 while typing). With [`whole_only`](Self::whole_only) the commit then rounds it and reports it in
+    /// [`NumberOutput::out_of_range`]. Off by default.
+    #[prop]
+    commit_fractions: bool,
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
@@ -792,6 +803,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
+            refuse_typed_letters: false,
+            commit_fractions: false,
             numeric_only: false,
             refuse_letters: false,
             clamp_display: false,
@@ -1416,6 +1429,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
+            refuse_typed_letters: self.refuse_typed_letters,
+            fractions_wait: self.commit_fractions,
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
@@ -2067,7 +2082,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || refuses_letters;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || self.refuse_typed_letters || refuses_letters;
         self.options.steps_draft = self.applies_on_commit;
         let enter = cx.env.get::<NumberEnter>();
         self.options.submits |= enter == NumberEnter::Commits;
