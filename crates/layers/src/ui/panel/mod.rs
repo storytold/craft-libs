@@ -117,6 +117,8 @@ craft_ui::words! {
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
         frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
+        /// The tooltip of a type layer's T thumbnail.
+        type_thumb_tip: "layersPanel.typeThumbTip" = "Indicates text layer";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
