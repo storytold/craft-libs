@@ -4,14 +4,14 @@ use craft_behavior::PixelSize;
 use craft_host::ManualJobs;
 use craft_host::queue::Cancel;
 use craft_ui::primitives::{
-    LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
-    TextureStoreOptions, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
+    LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLedger, TextureLoader, TextureState,
+    TextureStore, TextureStoreOptions, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context, Rect, TextureId, pos2};
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const SMALL: usize = 4;
 
@@ -976,6 +976,96 @@ fn packed_cancelled_job_does_not_publish_over_replacement() {
     });
     assert!(matches!(loader.cache().state(&ctx, &2, rev_2), TextureState::Missing));
 }
+/// A ledger that, once armed, cancels key 1's request from inside the store's first `put` of the frame — after
+/// the loader extracted the finished result and passed its token check, but before the packed publication. That
+/// is the exact boundary the cancellation token guards.
+struct CancelDuringPutLedger {
+    ctx: Context,
+    loader: std::sync::Mutex<Option<TextureLoader<u32>>>,
+    armed: AtomicBool,
+}
+
+impl TextureLedger for CancelDuringPutLedger {
+    fn held(&self, _bytes: usize) {}
+
+    fn evict_requested(&self) -> bool {
+        if self.armed.swap(false, Ordering::AcqRel)
+            && let Some(loader) = self.loader.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        {
+            loader.cancel(&self.ctx, &1);
+        }
+        false
+    }
+}
+
+#[trial]
+fn a_packed_result_cancelled_during_publication_never_publishes_its_pixels() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let jobs = Arc::new(ManualJobs::new());
+    let ledger = Arc::new(CancelDuringPutLedger { ctx: ctx.clone(), loader: std::sync::Mutex::new(None), armed: AtomicBool::new(false) });
+    let loader = TextureLoader::<u32>::in_context(
+        &ctx,
+        "test-packed-cancel-during-put",
+        LoaderOptions::new()
+            .store(TextureStoreOptions::thumbnails().packed(64))
+            .jobs(Arc::clone(&jobs) as Arc<dyn craft_host::Jobs>)
+            .ledger(Arc::clone(&ledger) as Arc<dyn TextureLedger>),
+    );
+    *ledger.loader.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader.clone());
+    let rev = Revision::new(1);
+
+    frame(&mut frames, || {
+        loader.submit(&ctx, 1, rev, Priority::VISIBLE, |_| Ok(LoadedPicture::Image(square(SMALL, shade(10)))));
+    });
+    jobs.run_all();
+    ctx.tex_manager().write().take_delta().clear();
+    ledger.armed.store(true, Ordering::Release);
+    // The ask polls the finished result: it is extracted, passes the loader's token check, and is cancelled by
+    // the ledger inside the packed put, before any packed publication.
+    let mut written_after_cancel: Vec<Color32> = Vec::new();
+    frame(&mut frames, || {
+        assert_eq!(loader.ask(&ctx, &1, rev, Priority::VISIBLE), None, "the cancelled result was not stored");
+        let mut delta = ctx.tex_manager().write().take_delta();
+        written_after_cancel = delta
+            .set
+            .values()
+            .flat_map(|deltas| {
+                deltas.iter().flat_map(|d| match &d.image {
+                    egui::ImageData::Color(img) => img.pixels.clone(),
+                })
+            })
+            .collect();
+        delta.clear();
+    });
+    assert!(!written_after_cancel.iter().any(|&p| p == shade(10)), "the cancelled packed pixels were never uploaded");
+    assert!(matches!(loader.cache().state(&ctx, &1, rev), TextureState::Missing));
+
+    // The replacement at the same revision publishes normally (the ledger fires only once).
+    frame(&mut frames, || {
+        loader.submit(&ctx, 1, rev, Priority::VISIBLE, |_| Ok(LoadedPicture::Image(square(SMALL, shade(200)))));
+    });
+    jobs.run_all();
+    let mut written: Vec<Color32> = Vec::new();
+    frame(&mut frames, || {
+        let Some(TextureState::Ready(tex)) = loader.ask(&ctx, &1, rev, Priority::VISIBLE) else {
+            panic!("the replacement settled");
+        };
+        let mut delta = ctx.tex_manager().write().take_delta();
+        written = delta.set.get(&tex.id).map_or_else(Vec::new, |deltas| {
+            deltas
+                .iter()
+                .flat_map(|d| match &d.image {
+                    egui::ImageData::Color(img) => img.pixels.clone(),
+                })
+                .collect()
+        });
+        delta.clear();
+    });
+    assert!(written.iter().any(|&p| p == shade(200)), "the replacement's pixels were uploaded");
+    assert!(!written.iter().any(|&p| p == shade(10)), "the cancelled result's pixels are nowhere on the page");
+}
+
 /// FredApps' packed-cancellation case: the old job has already finished and its result reached the loader when
 /// it is cancelled and replaced at the same revision, so the cancelled result must never publish over the
 /// replacement — checked on the uploaded pixels (the texture delta), not only on the settled revision.

@@ -328,7 +328,7 @@ impl Inner {
 
 /// The requested geometry of a picture (its side and region), remembered per key so a region patch is offered
 /// only when the resident texture was made at exactly this geometry.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ThumbGeometry {
     side: u32,
     region: Option<[u32; 4]>,
@@ -342,11 +342,24 @@ struct KeyState<K> {
     /// `(pending revision, geometry)` for renders queued or running as background jobs.
     pending_geometry: HashMap<K, (Revision, ThumbGeometry)>,
     force_full: HashSet<K>,
+    /// Rotating sweep cursors for `prune_stale_geometry`: each map's window advances by the sweep limit per
+    /// call (modulo its length), so stale records deeper than the first window are reached instead of the same
+    /// live head being rechecked forever.
+    geom_cursor: usize,
+    pending_cursor: usize,
+    full_cursor: usize,
 }
 
 impl<K> Default for KeyState<K> {
     fn default() -> Self {
-        Self { geometry: HashMap::new(), pending_geometry: HashMap::new(), force_full: HashSet::new() }
+        Self {
+            geometry: HashMap::new(),
+            pending_geometry: HashMap::new(),
+            force_full: HashSet::new(),
+            geom_cursor: 0,
+            pending_cursor: 0,
+            full_cursor: 0,
+        }
     }
 }
 
@@ -483,28 +496,84 @@ impl<K: TextureKey> Thumbnails<K> {
     }
 
     /// Bounds the geometry bookkeeping when it outgrows the store: a bounded number of candidates is checked per
-    /// call (its store/loader lookups take their own locks), and only records whose texture is gone and whose job
-    /// has settled are dropped, so a record still describing a live texture or job survives the sweep.
+    /// call (its store/loader lookups take their own locks), starting where the last sweep stopped so the window
+    /// rotates through the whole map instead of rechecking the same head forever. A geometry record is retired
+    /// when the resident texture is gone or is at a different revision; a settled pending record is promoted when
+    /// its revision is the resident one and dropped when it never landed (its job settled at another revision),
+    /// while a pending record whose job is still running is always kept.
     fn prune_stale_geometry(&self, ctx: &Context) {
         const SWEEP_LIMIT: usize = 16;
+        fn sweep_window<'a, K: Clone + 'a>(len: usize, start: usize, mut keys: impl Iterator<Item = &'a K> + Clone) -> Vec<K> {
+            if len == 0 {
+                return Vec::new();
+            }
+            let limit = SWEEP_LIMIT.min(len);
+            let start = start % len;
+            let mut out: Vec<K> = keys.by_ref().skip(start).take(limit).cloned().collect();
+            if out.len() < limit {
+                out.extend(keys.take(limit - out.len()).cloned());
+            }
+            out
+        }
         let threshold = self.loader.cache().statistics(ctx).entries.max(64);
-        let (geom_candidates, pending_candidates, full_candidates): (Vec<K>, Vec<K>, Vec<K>) = {
-            let keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            let geom = if keys.geometry.len() > threshold { keys.geometry.keys().take(SWEEP_LIMIT).cloned().collect() } else { Vec::new() };
-            let pending =
-                if keys.pending_geometry.len() > threshold { keys.pending_geometry.keys().take(SWEEP_LIMIT).cloned().collect() } else { Vec::new() };
-            let full = if keys.force_full.len() > threshold { keys.force_full.iter().take(SWEEP_LIMIT).cloned().collect() } else { Vec::new() };
+        let (geom_candidates, pending_candidates, full_candidates) = {
+            let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            let geom_keys = if keys.geometry.len() > threshold {
+                let start = keys.geom_cursor % keys.geometry.len();
+                keys.geom_cursor = start + SWEEP_LIMIT;
+                sweep_window(keys.geometry.len(), start, keys.geometry.keys())
+            } else {
+                Vec::new()
+            };
+            let geom: Vec<(K, Revision)> = geom_keys.iter().filter_map(|k| keys.geometry.get(k).map(|(rev, _)| (k.clone(), *rev))).collect();
+            let pending_keys = if keys.pending_geometry.len() > threshold {
+                let start = keys.pending_cursor % keys.pending_geometry.len();
+                keys.pending_cursor = start + SWEEP_LIMIT;
+                sweep_window(keys.pending_geometry.len(), start, keys.pending_geometry.keys())
+            } else {
+                Vec::new()
+            };
+            let pending: Vec<(K, Revision, ThumbGeometry)> =
+                pending_keys.iter().filter_map(|k| keys.pending_geometry.get(k).map(|(rev, geom)| (k.clone(), *rev, *geom))).collect();
+            let full: Vec<K> = if keys.force_full.len() > threshold {
+                let start = keys.full_cursor % keys.force_full.len();
+                keys.full_cursor = start + SWEEP_LIMIT;
+                sweep_window(keys.force_full.len(), start, keys.force_full.iter())
+            } else {
+                Vec::new()
+            };
             (geom, pending, full)
         };
-        let gone_geom: Vec<K> = geom_candidates.into_iter().filter(|k| !self.loader.cache().has_texture(ctx, k)).collect();
-        let gone_pending: Vec<K> =
-            pending_candidates.into_iter().filter(|k| self.loader.waited(ctx, k).is_none() && !self.loader.cache().has_texture(ctx, k)).collect();
-        let gone_full: Vec<K> =
-            full_candidates.into_iter().filter(|k| self.loader.waited(ctx, k).is_none() && !self.loader.cache().has_texture(ctx, k)).collect();
-        if !gone_geom.is_empty() || !gone_pending.is_empty() || !gone_full.is_empty() {
+        let mut gone_geom: Vec<K> = Vec::new();
+        for (key, rev) in &geom_candidates {
+            if self.loader.cache().texture_revision(ctx, key) != Some(*rev) {
+                gone_geom.push(key.clone());
+            }
+        }
+        let mut gone_pending: Vec<K> = Vec::new();
+        let mut promoted: Vec<(K, Revision, ThumbGeometry)> = Vec::new();
+        for (key, rev, geom) in pending_candidates {
+            if self.loader.waited(ctx, &key).is_some() {
+                continue;
+            }
+            if self.loader.cache().texture_revision(ctx, &key) == Some(rev) {
+                promoted.push((key, rev, geom));
+            } else {
+                gone_pending.push(key);
+            }
+        }
+        let gone_full: Vec<K> = full_candidates
+            .into_iter()
+            .filter(|k| self.loader.waited(ctx, k).is_none() && self.loader.cache().texture_revision(ctx, k).is_none())
+            .collect();
+        if !gone_geom.is_empty() || !gone_pending.is_empty() || !promoted.is_empty() || !gone_full.is_empty() {
             let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
             for k in &gone_geom {
                 keys.geometry.remove(k);
+            }
+            for (key, rev, geom) in &promoted {
+                keys.geometry.insert(key.clone(), (*rev, *geom));
+                keys.pending_geometry.remove(key);
             }
             for k in &gone_pending {
                 keys.pending_geometry.remove(k);
@@ -1029,4 +1098,84 @@ fn make_fake_picture(frame: PixelSize, hue: f32, bars: u32, opaque: bool) -> Col
         let mix = |i: usize| (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * t).round() as u8;
         [mix(0), mix(1), mix(2), 255]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The prune sweep must rotate through the whole backlog: with the first candidates kept resident, stale
+    /// records deeper in the maps are still reached and retired, settled pending records that never landed are
+    /// dropped even while an older resident texture remains, and matching resident/pending revisions survive.
+    #[test]
+    fn prune_sweep_rotates_and_retires_obsolete_geometry() {
+        let ctx = Context::default();
+        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-sweep-test", ThumbnailOptions::new());
+        let geom = ThumbGeometry { side: 16, region: None };
+        let rev = Revision::new(1);
+        let never_landed = Revision::new(555);
+        let image = ColorImage::filled([4, 4], Color32::GRAY);
+
+        // Sixteen keepers stay resident at `rev` for the whole test.
+        for key in 0..16u32 {
+            thumbs.cache().put(&ctx, key, rev, image.clone());
+        }
+        {
+            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in 0..16u32 {
+                keys.geometry.insert(key, (rev, geom));
+            }
+            // Stale geometry: textures long gone.
+            for key in 100..300u32 {
+                keys.geometry.insert(key, (rev, geom));
+            }
+            // Settled pending that never landed (no texture, no job): obsolete.
+            for key in 600..850u32 {
+                keys.pending_geometry.insert(key, (never_landed, geom));
+                keys.force_full.insert(key);
+            }
+            // A pending record at the resident revision promotes; one at another revision never landed, even
+            // though key 8's older texture is still resident.
+            keys.pending_geometry.insert(7, (rev, geom));
+            keys.pending_geometry.insert(8, (never_landed, geom));
+            // A force-full intent backed by a resident texture is kept.
+            keys.force_full.insert(0);
+        }
+
+        // Churn: keep the maps over the sweep threshold so sweeps keep running while new stale keys arrive in
+        // every map. Retirement is asserted on the original keys below; the bounded tail the threshold retains
+        // (at most the threshold plus one window) is checked separately.
+        for round in 0..300u32 {
+            thumbs.prune_stale_geometry(&ctx);
+            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in 1000 + round * 15..1000 + round * 15 + 15 {
+                keys.geometry.insert(key, (rev, geom));
+            }
+            for key in 2000 + round * 15..2000 + round * 15 + 15 {
+                keys.pending_geometry.insert(key, (never_landed, geom));
+                keys.force_full.insert(key);
+            }
+        }
+        for _ in 0..300 {
+            thumbs.prune_stale_geometry(&ctx);
+        }
+
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        for key in 0..16u32 {
+            assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} keeps its matching geometry");
+        }
+        for key in 100..300u32 {
+            assert!(!keys.geometry.contains_key(&key), "stale geometry {key} was retired");
+        }
+        assert!(!keys.pending_geometry.contains_key(&7), "promoted pending left the pending map");
+        assert!(!keys.pending_geometry.contains_key(&8), "never-landed pending was retired despite the resident texture");
+        assert_eq!(keys.geometry.get(&8), Some(&(rev, geom)), "key 8's resident geometry is untouched");
+        for key in 600..850u32 {
+            assert!(!keys.pending_geometry.contains_key(&key), "obsolete pending {key} was retired");
+            assert!(!keys.force_full.contains(&key), "settled force-full {key} was retired");
+        }
+        assert!(keys.force_full.contains(&0), "resident-backed force-full is kept");
+        assert!(keys.pending_geometry.len() <= 80, "pending bookkeeping stays bounded near the threshold");
+        assert!(keys.force_full.len() <= 80, "force-full bookkeeping stays bounded near the threshold");
+    }
 }
