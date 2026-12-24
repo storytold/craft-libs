@@ -114,7 +114,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
     let entries = format_menu::entries(&d.filters);
     // The allowed types go first, before the name, as rfd and the earlier sheet set them: AppKit fits the name field
     // to them.
-    let selected = (!entries.is_empty()).then(|| format_menu::initial(&name, &d.filters, &entries));
+    let selected = (!entries.is_empty()).then(|| format_menu::initial(&name, &d.filters, &entries, composed));
     match selected {
         Some(selected) => set_types(&panel, &format_menu::allowed(&d.filters, &entries, selected)),
         None => {

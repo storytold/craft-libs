@@ -59,32 +59,35 @@ fn answered_type(
     chosen: usize,
 ) -> Option<usize> {
     let chosen = entries.get(chosen).copied()?;
-    let Some(ext) = listed_suffix(returned, entries.iter().filter_map(|&at| filters.get(at))) else { return Some(chosen) };
-    let kept_opened =
-        kept == Some(returned) && opened_with.and_then(|name| listed_suffix(name, filters.iter())) == listed_suffix(returned, filters.iter());
+    let Some(ext) = listed_suffix(returned, entries.iter().filter_map(|&at| filters.get(at)), str::to_owned) else { return Some(chosen) };
+    let suffix = |name: &str| listed_suffix(name, filters.iter(), str::to_owned);
+    let kept_opened = kept == Some(returned) && opened_with.and_then(suffix) == suffix(returned);
     if filters.get(chosen).is_some_and(|f| f.extensions.iter().any(|e| ends_with_extension(returned, e))) || kept_opened {
         return Some(chosen);
     }
-    Some(entries.iter().copied().find(|&at| filters.get(at).is_some_and(|f| lists(f, &ext))).unwrap_or(chosen))
+    Some(entries.iter().copied().find(|&at| filters.get(at).is_some_and(|f| lists(f, &ext, str::to_owned))).unwrap_or(chosen))
 }
 
 /// The menu position chosen when the panel opens: the type with the longest extension `name` ends with, else the first.
-pub(crate) fn initial(name: &str, filters: &[Filter], entries: &[usize]) -> usize {
-    let Some(ext) = listed_suffix(name, entries.iter().filter_map(|&at| filters.get(at))) else { return 0 };
-    entries.iter().position(|&at| filters.get(at).is_some_and(|f| lists(f, &ext))).unwrap_or(0)
+/// Extensions are compared in the one spelling `spelled` gives and in any letter case ([`folded`]).
+pub(crate) fn initial(name: &str, filters: &[Filter], entries: &[usize], spelled: fn(&str) -> String) -> usize {
+    let fold = |name: &str| folded(name, spelled);
+    let Some(ext) = listed_suffix(name, entries.iter().filter_map(|&at| filters.get(at)), fold) else { return 0 };
+    entries.iter().position(|&at| filters.get(at).is_some_and(|f| lists(f, &ext, fold))).unwrap_or(0)
 }
 
 /// The name the panel shows once `chosen` is picked: an extension `chosen` lists stays; one that another of
 /// `filters` lists becomes `chosen`'s first; any other is part of the name (`art.v2`), and `chosen`'s first extension
 /// is added after it. The extension is the longest listed one, and the last part of one counts too
-/// ([`listed_suffix`]). An empty name stays empty.
-pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter]) -> String {
+/// ([`listed_suffix`]). Extensions are compared as in [`initial`]. An empty name stays empty.
+pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter], spelled: fn(&str) -> String) -> String {
     let Some(first) = first_extension(chosen) else { return name.to_owned() };
     if name.is_empty() {
         return String::new();
     }
-    match listed_suffix(name, filters.iter()) {
-        Some(ext) if lists(chosen, &ext) => name.to_owned(),
+    let fold = |name: &str| folded(name, spelled);
+    match listed_suffix(name, filters.iter(), fold) {
+        Some(ext) if lists(chosen, &ext, fold) => name.to_owned(),
         Some(ext) => format!("{}.{first}", stem(name, &ext)),
         None => format!("{name}.{first}"),
     }
@@ -141,11 +144,9 @@ impl Passed {
         Self { names: Vec::new(), last: None, extensions, spelled, share_a_type }
     }
 
-    /// `name` in the one spelling and in lowercase, as extensions are compared: `É` and `é` are one, which ignoring ASCII
-    /// case misses once each is one character. `Σ`, `σ` and `ς` are one too: `str::to_lowercase` makes a `Σ` one or the
-    /// other by the letters around it, which differ between a name and an extension alone.
+    /// `name` as extensions are compared ([`folded`]).
     fn folded(&self, name: &str) -> String {
-        (self.spelled)(name).chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+        folded(name, self.spelled)
     }
 
     /// Keeps the names of a choice.
@@ -234,7 +235,7 @@ impl Passed {
         entries: &[usize],
         chosen: usize,
     ) -> Option<usize> {
-        let suffix = |name: &str| listed_suffix(name, filters.iter());
+        let suffix = |name: &str| listed_suffix(name, filters.iter(), str::to_owned);
         let same_name = |kept: &str| (self.spelled)(kept) == (self.spelled)(returned);
         let kept = kept.filter(|kept| same_name(kept) && opened_with.and_then(suffix) == suffix(returned));
         let (kept, opened_with) = (kept.map(|name| self.folded(name)), opened_with.map(|name| self.folded(name)));
@@ -260,7 +261,8 @@ impl Passed {
     /// The name `name` was made for, without an extension, if `name` is one of the passing names, as it is or with an
     /// extension the panel added.
     fn taken_back(&self, name: &str) -> Option<String> {
-        let may_be_added = |ext: &String| self.extensions.iter().any(|allowed| allowed == ext || (self.share_a_type)(allowed, ext));
+        let same = |allowed: &str, ext: &str| self.folded(allowed) == self.folded(ext) || (self.share_a_type)(allowed, ext);
+        let may_be_added = |ext: &String| self.extensions.iter().any(|allowed| same(allowed, ext));
         let without_added = extension(name).filter(may_be_added).map(|ext| stem(name, &ext));
         [Some(name), without_added].into_iter().flatten().find_map(|name| {
             let spelled = (self.spelled)(name);
@@ -307,19 +309,20 @@ pub(crate) fn choose(
     let taken_back = passed.taken_back(name);
     let new_name = match &taken_back {
         Some(bare) => format!("{bare}.{first}"),
-        None => renamed(passed.last_shown_as(name).map_or(name, |last| last.name.as_str()), chosen, filters),
+        None => renamed(passed.last_shown_as(name).map_or(name, |last| last.name.as_str()), chosen, filters, passed.spelled),
     };
     let on_screen = passed.last_given_as(name).map_or(name, |last| last.shown.as_str());
+    let fold = |name: &str| passed.folded(name);
     // A name kept has an extension of the chosen type, maybe not its first.
-    let ext = listed_suffix(&new_name, std::iter::once(chosen)).unwrap_or(first);
+    let ext = listed_suffix(&new_name, std::iter::once(chosen), fold).unwrap_or(first);
     let bare = stem(&new_name, &ext).to_owned();
-    let listed = listed_suffix(name, filters.iter());
+    let listed = listed_suffix(name, filters.iter(), fold);
     // The sheet goes by the part of a name after its last dot, so `tar.gz` and `gz` have one type.
-    let share_a_type = |a: &str, b: &str| last_part(a) == last_part(b) || (passed.share_a_type)(last_part(a), last_part(b));
+    let share_a_type = |a: &str, b: &str| fold(last_part(a)) == fold(last_part(b)) || (passed.share_a_type)(last_part(a), last_part(b));
     let another_type = listed.as_ref().is_some_and(|old| !share_a_type(old, &ext));
     let passing = (new_name != name && !another_type).then(|| format!("{bare}.{PASSING}"));
     // The part the sheet changes: the one after the last dot, if that is an extension, or nothing yet.
-    let changed = listed_suffix(on_screen, filters.iter()).or_else(|| extension(on_screen).filter(|_| taken_back.is_some()));
+    let changed = listed_suffix(on_screen, filters.iter(), fold).or_else(|| extension(on_screen).filter(|_| taken_back.is_some()));
     let unchanged = changed.map_or(on_screen, |old| stem(on_screen, last_part(&old)));
     let shown = if new_name == on_screen { new_name.clone() } else { format!("{unchanged}.{}", last_part(&ext)) };
     let passing_shown = passing.is_some().then(|| format!("{unchanged}.{PASSING}"));
@@ -371,12 +374,25 @@ fn first_extension(filter: &Filter) -> Option<String> {
     filter.extensions.iter().map(|e| normal(e)).find(|e| !e.is_empty())
 }
 
+/// `name` in the one spelling `spelled` gives and in lowercase, as extensions are compared: `É` and `é` are one, which
+/// ignoring ASCII case misses once each is one character. `Σ`, `σ` and `ς` are one too: `str::to_lowercase` makes a `Σ`
+/// one or the other by the letters around it, which differ between a name and an extension alone.
+fn folded(name: &str, spelled: fn(&str) -> String) -> String {
+    spelled(name).chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+}
+
 /// The extension of one of `filters` that `name` ends with, the longest if several match (`tar.gz` before `gz`). With
 /// none, `name`'s last extension if it is the last part of a listed one: the panel puts `gz` alone on a name for
-/// `tar.gz` ([`allowed`]).
-fn listed_suffix<'a>(name: &str, filters: impl Iterator<Item = &'a Filter> + Clone) -> Option<String> {
-    let whole = filters.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(name, e)).map(|e| normal(e)).max_by_key(String::len);
-    whole.or_else(|| extension(name).filter(|ext| filters.clone().flat_map(compound).any(|e| last_part(&e) == ext)))
+/// `tar.gz` ([`allowed`]). The answer is spelled as the filter has it. `fold` gives a name or an extension as it is
+/// compared ([`folded`]), or as it is; ASCII case is ignored either way.
+fn listed_suffix<'a>(name: &str, filters: impl Iterator<Item = &'a Filter> + Clone, fold: impl Fn(&str) -> String) -> Option<String> {
+    let folded_name = fold(name);
+    let listed = filters.clone().flat_map(|f| &f.extensions).map(|e| (fold(e), e));
+    let whole = listed.filter(|(folded, _)| ends_with_extension(&folded_name, folded)).max_by_key(|(folded, _)| normal(folded).len());
+    whole.map(|(_, e)| normal(e)).or_else(|| {
+        let ext = fold(&extension(name)?);
+        filters.flat_map(compound).map(|e| last_part(&e).to_owned()).find(|part| fold(part) == ext)
+    })
 }
 
 /// The extensions of `filter` with a dot in them (`tar.gz`), without globs.
@@ -405,9 +421,10 @@ fn has_extension_of(name: &str, filter: &Filter) -> bool {
     filter.extensions.iter().any(|e| ends_with_extension(name, e) || matches_suffix_pattern(name, e))
 }
 
-/// Whether `filter` lists `ext` (already [`normal`]).
-fn lists(filter: &Filter, ext: &str) -> bool {
-    filter.extensions.iter().any(|e| normal(e) == ext)
+/// Whether `filter` lists `ext`, both as `fold` gives them ([`listed_suffix`]).
+fn lists(filter: &Filter, ext: &str, fold: impl Fn(&str) -> String) -> bool {
+    let ext = normal(&fold(ext));
+    filter.extensions.iter().any(|e| normal(&fold(e)) == ext)
 }
 
 #[cfg(test)]
