@@ -2013,7 +2013,7 @@ pub(crate) struct Walk {
     /// The key of the font store, none until the walk finds that the store exists.
     store_key: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
-    /// The keys of the folders in `store_dirs`.
+    /// The keys of the folders the store's walk listed.
     seen_store_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     /// The keys of the files the store's walk reached, also those a walk of a system folder around the store found first.
@@ -2066,9 +2066,9 @@ impl Walk {
 
     /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
     /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
-    /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
-    /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
-    /// one outside the store is not. Tells whether `dir` is a confined folder or in one.
+    /// folders already listed is listed again to mark its files. With [`Found::in_store`] a folder another walk listed
+    /// first is listed again to mark its files as the store's, counting its entries toward the store's limit; only one
+    /// inside the store is recorded as one of the store's folders. Tells whether `dir` is a confined folder or in one.
     pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
         let Found { named, in_store, .. } = found;
         // Another program can create the store during the walk.
@@ -2093,14 +2093,14 @@ impl Walk {
         let is_store = self.store_key.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
         let inside_store = self.store_key.as_ref().is_some_and(|store| key.starts_with(store));
-        let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
+        let newly_in_store = in_store && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named && !newly_in_store {
             return confined;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
         let stamp = (dir.to_path_buf(), modified(dir));
-        if newly_in_store {
+        if newly_in_store && (new || inside_store) {
             self.store_dirs.push(stamp.clone());
         }
         if new {
@@ -2109,8 +2109,8 @@ impl Walk {
         let Ok(entries) = std::fs::read_dir(dir) else { return confined };
         let mut paths: Vec<(PathBuf, bool, bool)> = Vec::new();
         for e in entries.flatten() {
-            // Listing a folder again counts nothing more toward the limit.
-            if new {
+            // Listing a folder again counts nothing more toward the limit, except for the store's walk, with its own.
+            if new || newly_in_store {
                 self.entries += 1;
             }
             if self.entries > MAX_ENTRIES {
@@ -2263,6 +2263,30 @@ mod walk_tests {
         for WalkedFile { path, key, .. } in &walk.files {
             assert_eq!(key, &walk.key(path));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The store's walk through a link into a folder another walk listed first marks the files there as the store's and
+    /// counts them toward its own limit.
+    #[cfg(unix)]
+    #[test]
+    fn the_store_walk_lists_an_already_walked_folder_behind_a_link() {
+        let dir = std::env::temp_dir().join(format!("craft-font-catalog-walk-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (system, store) = (dir.join("system"), dir.join("store"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(system.join("bare"), b"x").unwrap();
+        std::os::unix::fs::symlink(&system, store.join("link")).unwrap();
+        let mut walk = Walk::new(false, Some(store.clone()));
+        walk.dir(&system, Source::System, 0, Found::default());
+        walk.entries = 0;
+        walk.dir(&store, Source::Store, 0, Found { in_store: true, ..Found::default() });
+        assert_eq!(walk.files.len(), 1);
+        assert!(walk.files.iter().all(|file| walk.store_files.contains(&file.key)));
+        // The link in the store and the file behind it.
+        assert_eq!(walk.entries, 2);
+        assert_eq!(walk.store_dirs.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
