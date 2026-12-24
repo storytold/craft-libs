@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The drawn route on Windows: the job's ticket validated by the driver as for the standard
 //! route, converted to the DEVMODE a GDI job starts with, and every page drawn by the caller's
 //! [`SheetPainter`] into one GDI document.
