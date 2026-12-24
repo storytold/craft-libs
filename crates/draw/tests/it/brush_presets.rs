@@ -330,7 +330,7 @@ fn a_selection_told_of_new_keys_stays_on_its_brushes() {
     // The brushes in list order; a brush's key is its place.
     let order = Rc::new(RefCell::new(vec!["Ink", "Chalk", "Wash", "Rake"]));
     let shown = Rc::clone(&order);
-    let browser = Id::new("the brushes");
+    let browser = Id::unique("the brushes");
     let mut state = PresetState::new();
     state.view = PresetView::List;
     let mut diameter = 12.0;
