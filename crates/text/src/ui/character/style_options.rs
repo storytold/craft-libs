@@ -36,8 +36,8 @@ pub(crate) mod stories;
 
 craft_ui::words! {
     /// The words of the style options editor, English by default: the three short alignment names its rows show, and the
-    /// names of the case, position and Roman alignment rows, and what the Language list reads while the style sets no
-    /// language. The name field, the include checks and the close button are
+    /// names of the case, position and Roman alignment rows, what the Language list reads while the style sets no
+    /// language, and the two OpenType features the Character controls have no button for. The name field, the include checks and the close button are
     /// words the contract row does not list but the editor needs. The other labels come from the Character and Paragraph
     /// words.
     #[non_exhaustive]
@@ -53,6 +53,8 @@ craft_ui::words! {
         normal: "styleOptions.normal" = "Normal";
         upright_roman: "styleOptions.uprightRoman" = "Standard vertical Roman alignment";
         no_language: "styleOptions.noLanguage" = "Multiple";
+        oldstyle: "styleOptions.oldstyle" = "Oldstyle";
+        ornaments: "styleOptions.ornaments" = "Ornaments";
     }
 }
 
@@ -114,6 +116,10 @@ pub enum StyleAttribute {
     /// Language, below a line. It has no include check and takes input while the style does not define it: the list
     /// then reads "Multiple". The row shows once [`TextStyleOptions::languages`] is given.
     Language,
+    /// Ten OpenType features as checkboxes in two columns. They have no include check: a box is ticked while its tag is
+    /// in [`CharacterValues::opentype`], and a click reports [`CharacterChange::OpenType`]. An app whose text has a
+    /// feature on by default leaves it out of the values of a style that does not set it.
+    OpenType,
 }
 
 impl StyleAttribute {
@@ -584,6 +590,7 @@ impl<'a> TextStyleOptions<'a> {
                             select.sizing(Sizing::FillWidth).mixed_label(words.no_language.clone())
                         }))
                     }
+                    StyleAttribute::OpenType => opentype_boxes(ui, &words, &cw, &c.opentype),
                 }
             };
             let rows: Vec<StyleAttribute> = rows
@@ -658,6 +665,8 @@ fn attribute_name(attribute: StyleAttribute, words: &TextStyleOptionsWords, cw: 
         StyleAttribute::VerticalScale => cw.vertical_scale.clone(),
         StyleAttribute::HorizontalScale => cw.horizontal_scale.clone(),
         StyleAttribute::Language => cw.language.clone(),
+        // The boxes have names of their own and no include check.
+        StyleAttribute::OpenType => Label::default(),
     }
 }
 
@@ -692,6 +701,38 @@ fn toggle_field(
     change: fn(bool) -> CharacterChange,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     character(toggle_row(ui, None, &[Toggle::new(name, icon, on, Box::new(change))]))
+}
+
+/// The boxes of [`StyleAttribute::OpenType`], each ticked while its tag is in `on`.
+fn opentype_boxes(ui: &mut Ui, words: &TextStyleOptionsWords, cw: &CharacterWords, on: &[&'static str]) -> Vec<EditEvent<StyleOptionsChange>> {
+    let columns: [[(&'static str, &Label); 5]; 2] = [
+        [
+            ("liga", &cw.standard_ligatures),
+            ("calt", &cw.contextual_alternates),
+            ("dlig", &cw.discretionary_ligatures),
+            ("swsh", &cw.swash),
+            ("onum", &words.oldstyle),
+        ],
+        [
+            ("salt", &cw.stylistic_alternates),
+            ("titl", &cw.titling_alternates),
+            ("ornm", &words.ornaments),
+            ("ordn", &cw.ordinals),
+            ("frac", &cw.fractions),
+        ],
+    ];
+    let mut found = Vec::new();
+    Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+        for column in &columns {
+            Stack::new().show(ui, |ui, _| {
+                for &(tag, name) in column {
+                    let out = Checkbox::new(Bind::given(Mixed::Same(on.contains(&tag)))).label(name.clone()).show(ui);
+                    found.extend(character(out.events.map(|on| CharacterChange::OpenType { tag, on })));
+                }
+            });
+        }
+    });
+    found
 }
 
 /// The edits of a field without an include check: a number is the `change` it makes, an emptied field leaves
