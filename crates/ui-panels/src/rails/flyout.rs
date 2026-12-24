@@ -254,6 +254,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// mode button shows the current mode. Has no effect without `click`, nor while the button shows its `idle_icon`.
     #[prop(into)]
     face_icon: Option<IconId>,
+    /// The flyout's rows show the key of the `click` command, each row whose own command has no key: the click steps
+    /// through the rows, so its key reaches them all. Has no effect without `click`.
+    #[prop(flag)]
+    click_key_on_rows: bool,
     /// A right click selects the shown tool as well as opening the flyout.
     #[prop(flag)]
     context_selects: bool,
@@ -302,6 +306,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             lead_row: None,
             idle_icon: None,
             face_icon: None,
+            click_key_on_rows: false,
             context_selects: false,
             reveal_row: None,
             row_keys: None,
@@ -599,6 +604,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let lead = self.lead_row.clone().map(|label| (label, self.idle_glyph()));
         let name = self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_ref).map(|resolved| resolved.label.clone());
         let name = name.map_or(Label::Empty, Label::Shared);
+        // The click command's key as the keymap has it, for the rows whose own command has none.
+        let laid = self.laid.as_ref();
+        let click_key = laid.filter(|_| self.click_key_on_rows).and_then(|laid| laid.click.as_ref()?.chord_text.clone());
+        let own_key = |at: usize| laid.and_then(|laid| laid.resolved.get(at)?.as_ref()).is_some_and(|row| row.chord.is_some());
+        let row_keys_shown: Vec<Option<Label>> = (0..tools.len()).map(|at| click_key.clone().filter(|_| !own_key(at)).map(Label::Shared)).collect();
         let bar_name = cx.words::<RailWords>().tear_off.clone();
         let layer = menu::layer(false).place(Place::anchored(Anchor::Response, self.opens, Align::Start));
         // The rows show their tools' icons at the size of a scaled rail they open from, else at the scope's own.
@@ -631,6 +641,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                             let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
                             if let Some(icon) = &tool.icon {
                                 item = item.icon(icon.clone());
+                            }
+                            if let Some(key) = row_keys_shown.get(at).cloned().flatten() {
+                                item = item.shortcut(key);
                             }
                             // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
                             if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
