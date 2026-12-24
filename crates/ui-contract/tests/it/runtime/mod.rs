@@ -1,5 +1,6 @@
 pub(crate) mod alt_code;
 pub(crate) mod arrow_mods;
+pub(crate) mod caught_panic;
 pub(crate) mod chord_fallthrough;
 pub(crate) mod command_states;
 // `clipboard.rs` is platform-w3's trial (F-28); this file is shell-w1's, so its line is written here.
@@ -9,6 +10,7 @@ pub(crate) mod control_click;
 pub(crate) mod cursor;
 pub(crate) mod derived;
 pub(crate) mod disabled_requests;
+pub(crate) mod egui_style;
 pub(crate) mod elapsed;
 pub(crate) mod env;
 pub(crate) mod fingers;

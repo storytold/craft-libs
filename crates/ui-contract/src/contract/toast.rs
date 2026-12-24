@@ -63,7 +63,9 @@ impl ToastHost {
         let env = Env::of(ui);
         let id = sub(ui.scope_id(), "toast_host");
         let open = !cards.is_empty();
-        let presence = motion::layer_presence(ctx, id, id, env.motion, open, motion::spec::OPEN_FADE);
+        let overlay = Overlay::toast(body, alignment.unwrap_or_else(|| corner(&env)));
+        let policy = overlay::layer_motion(ctx, &overlay, env.motion);
+        let presence = motion::layer_presence(ctx, id, id, policy, open, motion::spec::OPEN_FADE);
         if !presence.visible {
             overlay::forget_layer(ctx, id, id);
             let _ = store::take::<Shown>(ctx, sub(id, "shown"));
@@ -77,7 +79,6 @@ impl ToastHost {
         if open {
             store::put(ctx, sub(id, "shown"), Shown(toasts.clone()));
         }
-        let overlay = Overlay::toast(body, alignment.unwrap_or_else(|| corner(&env)));
         let anchor = areas::layer_to_screen(ctx, ui.layer_id()) * body;
         let layer = Layer { id, owner: id, overlay: &overlay, anchor, env: &env, exiting: !open, fade: presence.t, size: None, region: None };
         overlay::host(ctx, &layer, &mut |ui| {
