@@ -12,8 +12,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-settings: a browser settings item over the cap opens the store read-only
 
 - `LocalStorageFiles` reads a stored item over its byte cap (4 MB by default) as a `FileTooLarge` error instead of
-  an absent item, so the store opens read-only with `ReadOnlyReason::Unreadable` and never saves over it. It used to
-  start on defaults, and the first save replaced the user's settings with a small item (storytold/craft-libs#9645).
+  an absent item. For `config.toml` the store then opens read-only with `ReadOnlyReason::Unreadable` and never saves
+  over it. It used to start on defaults, and the first save replaced the user's settings with a small item
+  (storytold/craft-libs#9645).
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 

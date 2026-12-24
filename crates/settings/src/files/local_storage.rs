@@ -10,7 +10,8 @@ use super::{Items, SettingsFiles};
 const MAX_ASIDE: u32 = 1000;
 
 /// Settings files kept as browser storage [`Items`] under a byte cap. A stored value over the cap fails to read with
-/// `ErrorKind::FileTooLarge`, so the store goes read-only and leaves it untouched. The backup is keyed by
+/// `ErrorKind::FileTooLarge`. For `config.toml` the store then goes read-only and leaves it untouched; for a legacy
+/// item the error goes to its parser, and if nothing imports the store stays writable. The backup is keyed by
 /// [`backup_path`](crate::recovery::backup_path).
 ///
 /// Each file is one item keyed by the path's text, so [`Location::Dir`](crate::Location::Dir) names the key prefix.
@@ -57,7 +58,7 @@ fn key(path: &Path) -> String {
 
 impl SettingsFiles for LocalStorageFiles {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        // An oversized item is an error, so the store goes read-only and never saves over it.
+        // An oversized item is an error, not an absent item.
         super::item_bytes(self.items.get(&key(path))?, self.cap)
     }
 
