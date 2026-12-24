@@ -747,7 +747,16 @@ impl State {
         self.sources.get(&seat.published_source?).filter(|source| source.local_read_sync.is_some() || echo_unfocused)
     }
 
+    /// The formats of the current offer that a caller sees: a source's marker is none of them.
     fn current_formats(&self) -> Vec<String> {
+        let mut formats = self.recorded_formats();
+        formats.retain(|mime| !is_source_marker(mime));
+        formats
+    }
+
+    /// The names recorded of the current offer, markers too: only their full number tells whether one may be missing
+    /// ([`offered_mime`]).
+    fn recorded_formats(&self) -> Vec<String> {
         let Some(seat_id) = self.active_seat_key() else {
             return Vec::new();
         };
@@ -757,11 +766,7 @@ impl State {
         if let Some(entry) = self.seat_published_source(seat_id) {
             return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
         }
-        seat.selection
-            .as_ref()
-            .filter(|sel| !sel.expired)
-            .map(|sel| sel.mimes.iter().filter(|mime| !is_source_marker(mime)).cloned().collect())
-            .unwrap_or_default()
+        seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.to_vec()).unwrap_or_default()
     }
 
     fn read_own_source(&self, seat_id: u32, mime: &str, limit: u64) -> Option<Result<Vec<u8>, ReadError>> {
@@ -889,7 +894,7 @@ fn handle_commands(
             }
             Command::Read { mime, marker, limit, end, reply } => {
                 drain_events(queue, state);
-                let formats = if marker.is_some() { state.current_formats() } else { Vec::new() };
+                let formats = if marker.is_some() { state.recorded_formats() } else { Vec::new() };
                 let target = match marker {
                     Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => offered_mime(&formats, &mime),
                     Some(_) => None,
@@ -2377,6 +2382,33 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
+    }
+
+    /// An offer recorded up to the cap may have lost an exact name to the markers in it, so a marked read does not take a
+    /// name that differs in case for the one asked.
+    #[test]
+    fn a_marked_read_of_a_cut_offer_takes_exact_names_only() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let owner = "application/x-craft-clipboard-owner";
+        let mut names = vec!["TEXT/HTML".to_owned(), owner.to_owned()];
+        names.extend((names.len()..511).map(|i| format!("application/x-{i}")));
+        names.extend([new_source_marker(), new_source_marker(), "text/html".to_owned()]);
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
+            names.into_iter().map(|name| (name.clone(), name.into_bytes())).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-cut-offer", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let formats = clip.formats().unwrap();
+        let read = |mime: &str| clip.read_marked(mime, owner, 1024, Instant::now() + READ_TIMEOUT);
+        let (other_case, exact) = (read("text/html"), read("TEXT/HTML"));
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert_eq!((formats.len(), formats.iter().any(|name| is_source_marker(name))), (511, false));
+        assert_eq!((other_case, exact), (Ok(None), Ok(Some(b"TEXT/HTML".to_vec()))));
     }
 
     /// A source's marker is not read as a format, and takes none of the 512 places of the offer it is in.
