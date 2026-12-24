@@ -200,41 +200,47 @@ fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_whe
 fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
     use PageDisplay::{Columns, Single, TwoUp};
     // At 313 % the area is wider than the window: the page has left it once its card is whole in view. The last views have
-    // no gaps: pages are a whole number of points wide, here rounded up, and the scroll range ends with the area.
+    // no gaps: pages are a whole number of points wide, here rounded up, and the scroll range ends with the area. In the
+    // very last, the page is also set on whole pixels, here 0.4 points closer to that end.
     let views = [
-        (Columns, 1, Fit::None, 2.0, true),
-        (Single, 1, Fit::None, 2.0, true),
-        (Single, 1, Fit::Width, 2.0, true),
-        (TwoUp, 1, Fit::None, 2.0, true),
-        (Single, 1, Fit::None, 3.13, true),
-        (Columns, 2, Fit::None, 1.5, true),
-        (Columns, 1, Fit::None, 0.85, false),
-        (Columns, 2, Fit::None, 1.5, false),
+        (Columns, 1, Fit::None, 2.0, true, false),
+        (Single, 1, Fit::None, 2.0, true, false),
+        (Single, 1, Fit::Width, 2.0, true, false),
+        (TwoUp, 1, Fit::None, 2.0, true, false),
+        (Single, 1, Fit::None, 3.13, true, false),
+        (Columns, 2, Fit::None, 1.5, true, false),
+        (Columns, 1, Fit::None, 0.85, false, false),
+        (Columns, 2, Fit::None, 1.5, false, false),
+        (Columns, 1, Fit::None, 1.7375, false, true),
     ];
-    for (display, min_columns, fit, zoom, page_gaps) in views {
+    for (display, min_columns, fit, zoom, page_gaps, whole_pixels) in views {
         let mut start = PageViewState::default();
         (start.display, start.fit, start.zoom, start.page_gaps) = (display, fit, zoom, page_gaps);
         let view = Rc::new(RefCell::new(start));
-        // The room, the pages and the comment's card of the last pass.
-        let seen = Rc::new(RefCell::new([Rect::NOTHING; 3]));
+        // The room, the pages, the same with the gap to a card, and the comment's card of the last pass.
+        let seen = Rc::new(RefCell::new([Rect::NOTHING; 4]));
         let (shown_view, shown) = (view.clone(), seen.clone());
         let (pages, comment) = (DemoPages::new(2), thread(1, "Note"));
         let deletion = Revision { kind: RevisionKind::Deleted, heading: "Bo".into(), details: vec!["Deleted: word".into()] };
         let mut fixture = Fixture::new(move |ui| {
             let options = LayoutOptions { markup: 216.0, min_columns, ..LayoutOptions::WORD };
             let mut room = Rect::NOTHING;
-            let out = PageView::new("Pages", &pages, &mut shown_view.borrow_mut(), PAPER).options(options).show(ui, |_, body| room = body.view.rect);
+            let mut state = shown_view.borrow_mut();
+            let view = PageView::new("Pages", &pages, &mut state, PAPER).options(options);
+            let view = if whole_pixels { view.pixel_aligned_pages() } else { view };
+            let out = view.show(ui, |_, body| room = body.view.rect);
             let Some(page) = out.pages.first() else { return };
             // The page of the first row that is farthest from the column.
             let on = if Env::of(ui).direction.is_rtl() { out.layout.columns - 1 } else { 0 };
             // The card fills the area but for its gap to the page and a quarter point, for the rounding of places on screen.
-            let width = (options.markup * page.scale) as f32 - Env::of(ui).tokens.space.gap.row - 0.25;
+            let gap = Env::of(ui).tokens.space.gap.row;
+            let width = (options.markup * page.scale) as f32 - gap - 0.25;
             let items = [BalloonItem::revision(&deletion, on, pos2(100.0, 40.0)), BalloonItem::thread(&comment, on, pos2(100.0, 80.0))];
             let mut state = CommentsPanelState::default();
             let balloons = CommentBalloons::new("Comments", &out.pages, &items, &mut state).width(width);
             let cards = ui.scope_builder(UiBuilder::new().max_rect(room), |ui| balloons.show(ui)).inner.cards;
             let pages = out.pages.iter().fold(Rect::NOTHING, |all, page| all.union(page.rect));
-            *shown.borrow_mut() = [room, pages, cards.first().map_or(Rect::NOTHING, |card| card.1)];
+            *shown.borrow_mut() = [room, pages, pages.expand(gap + 0.01), cards.first().map_or(Rect::NOTHING, |card| card.1)];
         });
         fixture.room(vec2(900.0, 600.0));
         for direction in [Direction::Ltr, Direction::Rtl] {
@@ -243,13 +249,14 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             // From the end where that page shows.
             view.borrow_mut().offset.0 = if direction.is_rtl() { 10_000.0 } else { -10_000.0 };
             fixture.direction(direction).settle();
-            let [room, pages, comment] = *seen.borrow();
+            let [room, pages, near, comment] = *seen.borrow();
             let card = revision(&fixture);
             if display == PageDisplay::TwoUp {
                 assert!(room.contains_rect(card), "{case}: with no area, the deletion's card is whole in view: {card:?} in {room:?}");
             } else {
-                let beside = if direction.is_rtl() { card.right() <= pages.left() } else { card.left() >= pages.right() };
-                assert!(beside, "{case}: the deletion's card is beside the pages: {card:?} {pages:?}");
+                let beside = if direction.is_rtl() { near.left()..=pages.left() } else { pages.right()..=near.right() };
+                let edge = if direction.is_rtl() { card.right() } else { card.left() };
+                assert!(beside.contains(&edge), "{case}: the deletion's card is beside the pages, a gap away at most: {card:?} {pages:?}");
             }
             assert!(room.contains_rect(comment), "{case}: the comment's card is whole in view: {comment:?} in {room:?}");
 

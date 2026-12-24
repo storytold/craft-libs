@@ -275,8 +275,9 @@ pub struct PlacedPage {
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
     /// The width the layout keeps beside the page for balloons ([`LayoutOptions::markup`]), screen points; 0 where it
-    /// keeps none, as in [`PageDisplay::TwoUp`]. A page scrolled out of view sideways stays listed while the area beside the
-    /// outermost page shows, where the balloons of all pages lie.
+    /// keeps none, as in [`PageDisplay::TwoUp`], and half a pixel less with [`PageView::pixel_aligned_pages`]. A page
+    /// scrolled out of view sideways stays listed while the area beside the outermost page shows, where the balloons of all
+    /// pages lie.
     pub markup: f32,
     /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
     /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
@@ -1216,13 +1217,16 @@ fn run_pass(
         preliminary_view.y1 * drawn_frame.zoom + drawn_frame.origin.y,
     );
     let pixel_scale = pixel_aligned_pages.then(|| ui.ctx().pixels_per_point());
+    // A page set on whole pixels may stand up to half a pixel further out, so that much of its area can be out of reach.
+    let (markup, out_of_reach) = (drawn.markup, pixel_scale.map_or(0.0, |ppp| 0.5 / f64::from(ppp)));
+    let markup_on_screen = |ratio: f64| (markup * ratio - out_of_reach).max(0.0) as f32;
     let preliminary: Vec<PlacedPage> = listed(&drawn, build.rtl, preliminary_view)
         .into_iter()
         .map(|page| {
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let ratio = shown.zoom / drawn_frame.zoom;
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            PlacedPage { markup: (drawn.markup * ratio) as f32, ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
+            PlacedPage { markup: markup_on_screen(ratio), ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
         })
         .collect();
     let slot = PaintSlot::reserve(&ui.painter_at(cx.rect));
@@ -1276,7 +1280,7 @@ fn run_pass(
         let place = |page: usize| {
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            PlacedPage { markup: (drawn.markup * ratio) as f32, ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
+            PlacedPage { markup: markup_on_screen(ratio), ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
         };
         // The page beside `placed` in its row, though it is out of view: a spread keeps its spine while one of its pages shows.
         let columns = drawn.layout.columns.max(1);

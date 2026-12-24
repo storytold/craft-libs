@@ -208,7 +208,8 @@ impl<'a> CommentBalloons<'a> {
         };
         // A card always lies whole inside the room: without room beside the pages it floats over their edge, so
         // its text is never cut off by the room's clip. Only a revision's card stays in the column, if the markup area
-        // beside its page holds it: the view scrolls there.
+        // beside its page holds it: the view scrolls there, but not past the area's end, so in an area without room for
+        // the whole gap the card stands closer to the pages.
         let x_of = |page: &PlacedPage, item: BalloonItem<'_>| {
             let preferred = match place {
                 BalloonPlace::Column => column,
@@ -216,7 +217,10 @@ impl<'a> CommentBalloons<'a> {
                 BalloonPlace::Floating => page.rect.right() + gap,
             };
             match (place, item) {
-                (BalloonPlace::Column, BalloonItem::Revision { .. }) if gap + width <= page.markup => preferred,
+                (BalloonPlace::Column, BalloonItem::Revision { .. }) if width <= page.markup => {
+                    let past_end = (gap + width - page.markup).max(0.0);
+                    if rtl { preferred + past_end } else { preferred - past_end }
+                }
                 _ => preferred.min(room.right() - width).max(room.left()),
             }
         };
