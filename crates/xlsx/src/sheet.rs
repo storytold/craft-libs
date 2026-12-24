@@ -483,7 +483,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The serial number of a `t="d"` value: `2024-02-29`, `2024-02-29T13:45:30`, `13:45` (a time
-/// alone), a trailing `Z` or `+hh:mm` ignored. Years 1900 (1904 in the 1904 system) to 9999;
+/// alone), a trailing `Z` or `+hh:mm`/`-hh:mm` ignored. Years 1900 (1904 in the 1904 system) to 9999;
 /// a day past the month's end counts on into the next month, as Excel's `DATE` does. In the
 /// 1900 system, dates before 1 March 1900 are one lower than the day count, for the 29 February
 /// 1900 that Excel counts.
@@ -514,7 +514,7 @@ pub fn iso_date_serial(s: &str, date_1904: bool) -> Option<f64> {
         serial = n as f64;
     }
     if let Some(t) = time {
-        let t = t.split('+').next().unwrap_or(t);
+        let t = t.split(['+', '-']).next().unwrap_or(t);
         let mut it = t.split(':');
         let h: f64 = it.next()?.parse().ok()?;
         let mi: f64 = it.next().unwrap_or("0").parse().ok()?;
@@ -537,6 +537,9 @@ mod tests {
         assert_eq!(iso_date_serial("1900-02-28", false), Some(59.0));
         assert_eq!(iso_date_serial("1900-03-01", false), Some(61.0));
         assert_eq!(iso_date_serial("2024-02-29T12:00:00Z", false), Some(45351.5));
+        assert_eq!(iso_date_serial("2024-02-29T12:00:00+05:00", false), Some(45351.5));
+        assert_eq!(iso_date_serial("2024-02-29T12:00:00-05:00", false), Some(45351.5));
+        assert_eq!(iso_date_serial("12:00:00-05:00", false), Some(0.5));
         assert_eq!(iso_date_serial("1904-01-02", true), Some(1.0));
         assert_eq!(iso_date_serial("06:00", false), Some(0.25));
         assert_eq!(iso_date_serial("2023-02-31", false), iso_date_serial("2023-03-03", false));
