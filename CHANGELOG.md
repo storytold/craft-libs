@@ -255,6 +255,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
 - A cursor whose type the driver does not report is still read as a pen.
 
+### craft-vectorcraft-format: version 7 for live hearts, arrows and gears
+
+- `VERSION` is 7, and `LIVE_FIGURE_SINCE` names the first version whose documents may hold VectorCraft's live hearts,
+  arrows and gears. VectorCraft writes them as plain paths for an older version, and a reader of version 6 refuses a
+  version 7 file with `Error::TooNew`.
+
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
