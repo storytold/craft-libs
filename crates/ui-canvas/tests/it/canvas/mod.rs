@@ -24,6 +24,7 @@ pub(crate) mod memo_reads;
 pub(crate) mod modal_wheel;
 
 pub(crate) mod momentary_modifiers;
+pub(crate) mod momentary_open_outline;
 
 pub(crate) mod momentary_other_window;
 
