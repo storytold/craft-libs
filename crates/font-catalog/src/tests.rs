@@ -385,6 +385,37 @@ fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
     assert_eq!(catalog.family("Listed Extensionless").as_deref(), Some("Listed Extensionless"));
 }
 
+/// The scan alone finds the store's fonts: one without an extension, and one deeper than other
+/// font folders are walked. A font still being installed is left out.
+#[test]
+fn the_scan_finds_store_fonts_by_header_and_in_deep_folders() {
+    let root = temp("store-walk");
+    let store = root.join("store");
+    write(&store.join("family/30112"), font(&spec("Bare Store", "Regular", 400)));
+    write(&store.join(".staging/1/face.part"), font(&spec("Staged Store", "Regular", 400)));
+    let deep = (0..16).fold(store.clone(), |dir, i| dir.join(i.to_string()));
+    write(&deep.join("Deep.ttf"), font(&spec("Deep Store", "Regular", 400)));
+    let cat = Catalog::new(FontEnv { font_store: Some(store), ..linux_env(&root) }).with_font_service(false);
+    assert_eq!(cat.family("Bare Store").as_deref(), Some("Bare Store"));
+    assert_eq!(cat.family("Deep Store").as_deref(), Some("Deep Store"));
+    assert_eq!(cat.family("Staged Store"), None);
+}
+
+/// A store inside a system font folder, which is walked first, still has its files read by their header and listed.
+#[test]
+fn nested_store_fonts_are_listed() {
+    let root = temp("store-in-system");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let store = fonts.join("store");
+    let listed = fonts.join("Listed.ttf");
+    write(&listed, font(&spec("Listed Sans", "Regular", 400)));
+    write(&store.join("family/30112"), font(&spec("Nested Store", "Regular", 400)));
+    let env = FontEnv { font_store: Some(store), ..env };
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || vec![listed.clone()]));
+    assert_eq!(&*cat.listed_families(), ["Listed Sans", "Nested Store"]);
+}
+
 #[test]
 fn lookup_by_every_name_kind() {
     let root = temp("lookup");

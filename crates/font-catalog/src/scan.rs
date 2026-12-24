@@ -750,6 +750,15 @@ pub(crate) fn confined_faces(path: &Path, max_read: u64, source: Source, confine
     Ok(reader_faces(confined::open_font(path, confinement)?, MAX_FACES, max_read, path, source))
 }
 
+/// Whether `path` is a regular file that starts as a TrueType or OpenType font or collection does. With a
+/// `confinement`, a file outside its folders is not read. An error when the file can't be opened.
+pub(crate) fn has_font_header(path: &Path, confinement: Option<&Confinement>) -> Result<bool, FontFileError> {
+    use std::io::Read;
+    let mut file = confined::open_font(path, confinement)?;
+    let mut tag = [0u8; 4];
+    Ok(file.read_exact(&mut tag).is_ok() && matches!(&tag, [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf"))
+}
+
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
 pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
