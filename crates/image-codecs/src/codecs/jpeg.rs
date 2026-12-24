@@ -1562,15 +1562,6 @@ mod tests {
         let held = info(&progressive).unwrap().held_coefficients;
         assert!(held > 0);
         assert_eq!(info(&file).unwrap().held_coefficients, held);
-
-        // After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the frame
-        // inside that APP1 rather than the one after it, which later releases read.
-        let length = (progressive.len() as u16).to_be_bytes();
-        let file = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1][..], &length, &progressive[2..], &small].concat();
-        let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..]));
-        decoder.decode_headers().unwrap();
-        let expected = if decoder.dimensions() == Some((40, 24)) { frame_coefficients(&progressive) } else { Vec::new() };
-        assert_eq!(frame_coefficients(&file), expected);
     }
 
     /// Bytes that belong to no segment, which `zune-jpeg` reads past, hide neither the frame and
@@ -1604,6 +1595,33 @@ mod tests {
         assert_eq!((info(&other), worst_case_coefficients(&other)), (None, 0));
     }
 
+    /// After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the picture inside
+    /// that APP1 rather than the one after it, which 0.5.17 reads. The coefficients are those of the
+    /// picture the decoder takes, whichever of the two needs more.
+    #[test]
+    fn the_coefficients_after_a_short_app0_are_those_of_the_picture_decoded() {
+        use crate::options::refusal;
+        let written = |width: u16, progressive| {
+            let mut out = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut out, 90);
+            enc.set_progressive(progressive);
+            enc.encode(&vec![90; usize::from(width) * 24 * 3], width, 24, jpeg_encoder::ColorType::Rgb).unwrap();
+            out
+        };
+        let (baseline, progressive) = (written(16, false), written(40, true));
+        let validated = |file: &[u8]| validate_jpeg_rgba8(file, 40 * 24);
+        for [inside, after] in [[&baseline, &progressive], [&progressive, &baseline]] {
+            // An APP1's length counts its own two bytes, as many as the SOI left out.
+            let length = (inside.len() as u16).to_be_bytes();
+            let file = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1][..], &length, &inside[2..], &after[2..]].concat();
+            let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..]));
+            decoder.decode_headers().unwrap();
+            let taken = if decoder.info().unwrap().width == 40 { &progressive } else { &baseline };
+            assert_eq!(frame_coefficients(&file), frame_coefficients(taken));
+            assert_eq!(refusal::count(|| validated(&file)), refusal::count(|| validated(taken)));
+        }
+    }
+
     /// The coefficients to make room for are those of the frame before the scan, found past metadata
     /// segments, fill bytes and stray bytes; a file whose segments cannot be followed to a frame has
     /// none.
@@ -1623,6 +1641,9 @@ mod tests {
             let held = frame_coefficients(&file(&[before, &frame(0xC2), &scan]));
             assert_eq!(held, [4 * block, block, block], "after {before:?}");
         }
+        // Without that byte zune-jpeg 0.5.15 misses the frame's marker.
+        let held = frame_coefficients(&file(&[&short_app0[..8], &frame(0xC2), &scan]));
+        assert_eq!(held.is_empty(), *SHORT_APP0_OVERREAD == 1);
         // One component sampled 4 × 4 still has one block for each 8 × 8 pixels of whole MCUs.
         let gray = [0xFF, 0xC2, 0, 11, 8, 0, 64, 0, 64, 1, 1, 0x44, 0];
         assert_eq!(frame_coefficients(&file(&[&gray, &scan])), [8 * 8 * block]);

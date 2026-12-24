@@ -664,7 +664,7 @@ impl Component for Pasteboard<'_> {
 
     /// The rename field over a page's name while a rename is open. The field ends the rename: Enter or a blur commits a
     /// changed, non-empty name, Escape or an unchanged name cancels. A page that went away or whose name is no longer
-    /// shown cancels it.
+    /// shown cancels it, and so does a close of the field from outside it.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("rename");
         let state = cx.keep::<Renaming>().clone();
@@ -694,11 +694,13 @@ impl Component for Pasteboard<'_> {
             Some(crate::text::rename_field(Bind::bound(&mut draft), &open.name).show_at(ui, at))
         });
         let Some(open) = state.open else { return };
-        // `None`: the popup is not shown yet (it opens at the end of the pass that began the rename).
-        let Some(editor) = editor else { return };
         let cancel = |reason| EditEvent::cancel(open.gesture, reason, Some(open.before()));
         let end = match editor {
-            Some(editor) => editor
+            // Not shown yet: the popup opens at the end of the pass that began the rename.
+            None if popup.is_open(cx) => return,
+            // The host or a command closed the popup (`overlay::end_popups`, `overlay::close_popups`).
+            None => Some(cancel(CancelReason::Dismissed)),
+            Some(Some(editor)) => editor
                 .events
                 .iter()
                 .rev()
@@ -711,7 +713,7 @@ impl Component for Pasteboard<'_> {
                 .or_else(|| editor.submitted.then(|| open.end(draft.clone(), CancelReason::Unchanged)))
                 .or_else(|| ui.closing(popup).map(|_| cancel(CancelReason::Dismissed))),
             // The page or its name is gone: nothing to edit.
-            None => Some(cancel(CancelReason::Removed)),
+            Some(None) => Some(cancel(CancelReason::Removed)),
         };
         match end {
             Some(end) => {

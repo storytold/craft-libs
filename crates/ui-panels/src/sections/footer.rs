@@ -9,7 +9,7 @@ use crate::contract::{
 use crate::layout_components::Row;
 use crate::primitives::{IconSpec, RectSide};
 use crate::runtime::access::Name;
-use crate::runtime::env::{Env, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, InDialogButtonRow, Label, with_values};
 use crate::runtime::focus;
 use crate::runtime::frame;
 use crate::runtime::keys;
@@ -641,9 +641,10 @@ impl FooterButton {
 
     /// Initial focus lands on this button instead of the default one, and Enter activates no button of its footer,
     /// this one included, while its dialog is the top modal: a click, a letter or Space on the focused button answers.
-    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer.
+    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer. In a
+    /// [`Dialog`](crate::dialog::Dialog), set `initial_focus(Initial::Default)` with it.
     #[must_use]
-    pub(crate) const fn focus_without_enter(mut self) -> Self {
+    pub const fn focus_without_enter(mut self) -> Self {
         self.focus_without_enter = true;
         self
     }
@@ -1189,7 +1190,13 @@ impl FooterBar {
                     // the end edge and continue on a new line when they do not fit beside the leading controls at their
                     // least. The buttons take their ids from the bar, so they keep them when they wrap.
                     let base = Some(bar.id);
-                    let ran = run_leading(ui, bar, end, leading);
+                    let mut leading = |ui: &mut Ui, bar: &mut BodyCx<'_>| {
+                        let beside_buttons = |values: &mut AppValues| {
+                            values.set(InDialogButtonRow(!column));
+                        };
+                        with_values(ui, beside_buttons, |ui| leading(ui, bar))
+                    };
+                    let ran = run_leading(ui, bar, end, &mut leading);
                     let probe = !matches!(end, EndGroup::Show { .. });
                     if !probe {
                         led = Some(ran);

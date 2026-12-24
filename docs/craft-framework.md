@@ -269,7 +269,7 @@ graph TD
 
 ### 3.3 The `craft` facade
 
-- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`.
+- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`. `craft-artcraft-ui` holds screens only and has no `ui` module, so its types are at the crate root: `craft::artcraft_ui::AccountPage`.
 - `craft::prelude` holds `AppInfo`, `Host`, `Section`, `Tokens`, `DialogStack` and `Outcome`. There are no other preludes.
 - A feature can move between crates as long as `craft::<family>` stays.
 
@@ -283,7 +283,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | --- | --- | --- |
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
-| Domain families | Features with core logic and egui UI | `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
+| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
@@ -1145,6 +1145,19 @@ Shared data model for AI connections, roles, requests and jobs. No egui.
 | `models` | Downloadable model manager | planned, step 4 |
 | `payload`, `provider`, `request`, `role`, `spec` | The provider trait, requests and payloads, roles, declarative routes | exists |
 | `ui::models`, `ui::settings` | Model download UI; AI settings page | planned, step 4 |
+
+#### craft-artcraft-ui
+
+The ArtCraft account screens the apps share. They take plain data and report the button pressed: no network, and never the approval link or the session. The facade exports them at `craft::artcraft_ui` with the feature `artcraft-ui`.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `account` | The account, its balance, who shares the sign-in, and what the page and row report | exists |
+| `identity` | Is this you?, asked before a sign-in is saved | exists |
+| `notices` | The account's notice: which shows, once announced, dismissed | exists |
+| `page`, `row` | The account page of Preferences; the account row of a panel | exists |
+| `sign_in` | The Sign In to ArtCraft dialog | exists |
+| `sign_out` | The Sign out of ArtCraft? dialog | exists |
 
 #### craft-atomic
 

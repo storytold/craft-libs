@@ -66,6 +66,61 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-artcraft-ui: the ArtCraft account screens
+
+- New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
+  browser page, counts down the time left and says what went wrong. `IdentityDialog` asks "Is this you?" before a
+  sign-in is saved. `AccountPage` and `AccountRow` show the account, its credits and a link to buy more on the website.
+  `SignOutDialog` signs out, or removes the sign-in from the computer when ArtCraft cannot be reached, and says when
+  the computer did not remove it.
+- The notices for a balance that is not known, a sign-in that ended, a locked password storage and a sign-in from
+  another Craft app show one at a time under the account and are announced once.
+- The screens take plain data and report the button pressed. A press that an automation client injected asks the app for
+  nothing. It can still cancel a dialog, choose Not Me or dismiss a notice.
+
+### craft-ui-widgets, craft-ui-panels: buttons at the start of a dialog's footer are as high as the others
+
+- A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
+  dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
+
+- The dismiss button of a `Notice` no longer makes its first line higher, so the padding above and below a message is
+  the same with and without the button.
+- `NoticeAction::primary` fills an action's button as the card's main one.
+- `NoticeAction::loading` dims an action's button and shows a spinner in it while its work runs. The button keeps the
+  focus, ignores presses and reports busy to a screen reader.
+
+### craft-ui-widgets: `IconButtonShape::Glyph`
+
+- An icon button of this shape is as wide as its glyph, and a ghost one has no fill, so it ends where the text and
+  controls of its panel end.
+
+### craft-ui-contract, craft-ui-widgets: `Row::center_line` centers in the row's least height
+
+- A row with `Row::least_height` and `Row::center_line` sets its children in the middle of that height. Without
+  `center_line` they stay at the top.
+
+### craft-ui-widgets: `DetailText::spoken`, `DetailText::wraps` and `DetailText::align`
+
+- `DetailText::spoken` sets the accessible name in place of the text, for a text a screen reader would misread, such as
+  a code spelled letter by letter.
+- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis, and
+  `DetailText::align` places its lines.
+
+### craft-ui-widgets: a card notice that fills the width, `IconButton::loading`, `Link::muted_sentence` and `keep_together`
+
+- A `Notice` in the `Card` layout with `Sizing::FillWidth` wraps its message at the width of its room. Before, its
+  surface filled the room and its message still wrapped at the card width.
+- `IconButton::loading` shows a spinner in the glyph's place while the work the button started runs. The button keeps
+  its box and the focus, ignores presses and reports busy to a screen reader.
+- `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
+  in a sentence on one line where the line can hold them.
+
+### craft-ui-panels: `FooterButton::focus_without_enter` is public
+
+- An app's own dialog can give a footer button the first focus while Enter answers nothing.
+
 ### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
 
 - `WindowHost::frame`, `WindowHost::lights_room` and `WindowInfo::insets` give the place of the macOS window buttons in
@@ -128,6 +183,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-artcraft-account: ArtCraft sign-in and credits (new crate)
+
+- `ArtCraftAccount` signs a person in through the browser, checks a saved session, reads the credit balance and signs
+  out. It draws nothing and opens nothing. A sign-in is saved only after the person confirms whose account it is.
+- `SuiteStore` keeps the sign-in in the suite's shared account store, so one sign-in serves every Craft app. The account
+  cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
+- The crate tries to end a sign-in that is refused, canceled or not saved on the server. When that fails, the app gets the
+  session back as a `StillOpen` and can try again. When the answer that held the session was lost, there is nothing to try
+  again with: `SignInEnded::maybe_open` is set, and the app warns the person. An app that drops an `UnconfirmedSignIn`
+  gets no `StillOpen`: the drop makes one attempt and does not report a failure. Call `UnconfirmedSignIn::reject` to get
+  the failure.
+- `credit_notice` compares a balance with the price of a picture.
+- `ArtCraftAccount::library` lists the person's own pictures and folders and downloads a picture or its small version. It
+  only reads.
+- `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
+
 ### craft-ui-contract: a fired command says whether a hold binding fired it
 
 - `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
@@ -184,6 +255,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Where the system does not say whether the app is active, switching to another app within that half second closes the
   layer when the half second is over. After it, the layer closes at once, as before.
 
+### craft-ui-contract: a popover placed from its panel follows the panel from inside a memoized view
+
+- An open layer that names `Anchor::Panel` or fills its panel runs its memoized view again when the panel moves or gets
+  another size. Before, a view whose own room stayed the same showed the layer at the place of the earlier panel.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
@@ -221,6 +297,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   come back when its own delay ended.
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
   does not blend with the desktop there, so the fade showed it as a black box.
+
+### craft-ui-contract, craft-ui-shell: a root window can lie over the desktop
+
+- On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
+  its bars and docks stay at the edges of the screen. The root's `AppShell` then paints no window background and no
+  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
+  smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
+  window. A modal of the root does not dim the desktop, and one in an embedded shell still dims that shell.
+  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms
+  or in a browser.
+- The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
+  clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -370,6 +458,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-ui-panels, craft-ui-canvas: a flyout or a page rename that the app closes stays closed
+
+- The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
+  The flyout used to open again two frames later from the value that still named it, and content that panics did so
+  again. An app that clears the value itself after `end_popups` no longer has to. A read-only or disabled
+  column cannot clear the value: while it shows, the flyout stays closed until the value names another panel or none, or
+  the user clicks its icon, and the column clears the value once it takes edits.
+- A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
+  closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
+- `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
+  `end_popups` closed one of them.
 
 ### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
 
@@ -710,6 +810,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
+
+### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
+
+- `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
+  and, for a two-color pattern, its two colors. `Shape::fill` stays `None` for it. Before, these shapes read
+  unfilled with `Warning::UnsupportedFills`; the warning is now given only for what of a tile fill is not read, so a
+  caller that does not draw tiles checks the field. In a linked group that its matrix moves, the first tile starts at
+  the corner of the shape's box after the move.
+- Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
+- `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
@@ -1434,6 +1544,16 @@ even when the embedding binary disables defaults.
 - `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
+
+- The well at the back of a `SwatchPair` shows its mixed mark in the part that the front well leaves in view. The front
+  well and the gap round it used to cover a corner of the mark. The question mark is beside the front well, and the dash
+  is under or over it. In a round well the mark is in the crescent. A mark with too little room is drawn smaller.
+- `Draw::mixed_well_in` and `paint_mixed_ring_in` paint a mixed well with its mark in a part of the well, for a host that
+  paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, turned
+  as the run is, and scales it down where the whole pixels of the rect hold less. In a rect too small for the smallest
+  glyph, the mark is cut to the whole pixels inside the rect, or to the pixel at its middle where it has none.
 
 ### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
 
