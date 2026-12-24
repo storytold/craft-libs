@@ -274,6 +274,7 @@ craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
 craft-font-instructions = { workspace = true, optional = true }
 craft-font-marks = { workspace = true, optional = true }
+craft-collab = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -444,6 +445,8 @@ cms = ["dep:craft-cms"]
 cms-serde = ["cms", "craft-cms/serde"]
 
 codepage = ["dep:craft-codepage"]
+
+collab = ["dep:craft-collab"]
 
 color = ["dep:craft-color"]
 
