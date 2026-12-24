@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-imaging: the Properties Curves channel views show the composite curve
+
+- `CurvesPanel` in `AdjustContext::properties` draws a changed RGB composite point curve as a faded neutral line
+  behind the Red, Green or Blue curve (storytold/photocraft#28110). Dialogs are unchanged.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
