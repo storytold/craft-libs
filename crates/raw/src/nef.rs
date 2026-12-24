@@ -463,11 +463,11 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     Ok(img)
 }
 
-/// The white level of a NEF that states none: the lowest saturation plateau of the CFA colours that have one, or
-/// `None` when none has. Only the samples inside `area` (the crop) count, because the columns right of the picture can
-/// hold high levels whatever was photographed: two at full scale on the NIKON D800 and D800E, and six with a repeating
-/// pattern of levels, up to about 4080 of 4095, on the D600 and D610. They passed for a saturation plateau, or hid the
-/// picture's own.
+/// The white level of a NEF that states none: the lowest saturation plateau of the CFA colours that have one, or that
+/// of all samples together when none has. `None` when the CFA isn't red, green and blue. Only the samples inside
+/// `area` (the crop) count, because the columns right of the picture can hold high levels whatever was photographed:
+/// two at full scale on the NIKON D800 and D800E, and six with a repeating pattern of levels, up to about 4080 of
+/// 4095, on the D600 and D610. They passed for a saturation plateau, or hid the picture's own.
 ///
 /// The colours of one file can saturate at different levels. On a NIKON D850 (461 uncompressed 14-bit NEFs from
 /// one body) red and blue run on to 16383 while green often stops near 16165, flat on most of the sensor but spread
@@ -516,6 +516,11 @@ fn lowest_colour_white(samples: &[u16], w: usize, area: Rect, cfa: &Cfa, bits: u
         })
         .min_by(f32::total_cmp)
         .map(|white| (white, crate::LevelSource::Inferred))
+        // a few samples of each colour can still make a plateau together
+        .or_else(|| {
+            let all: Vec<usize> = (0..levels).map(|v| hist.iter().skip(v).step_by(levels).sum()).collect();
+            Some(crate::shared::plateau_in_hist(&all, 1, counts.iter().sum(), bits))
+        })
 }
 
 /// Uncompressed strips: 16-bit words or 12-bit packed, told apart by the strip size. Packed 12-bit data is an MSB-first
@@ -1235,6 +1240,16 @@ mod tests {
         // green clipping with red and blue: the shared plateau, all of the headroom
         let shared = file(16383);
         assert!(shared.white[0] > white && shared.white[0] >= 16300.0, "{:?}", shared.white);
+    }
+
+    /// Twelve saturated samples of each colour are too few for a plateau of their own, but make one together.
+    #[test]
+    fn a_few_saturated_samples_of_each_colour_set_the_white_level() {
+        let level = |x: usize, y: usize| if x < 24 && (y == 1 || y == 2 && x.is_multiple_of(2)) { 3994u16 } else { 300 };
+        let strip = (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).flat_map(|(x, y)| level(x, y).to_be_bytes()).collect();
+        let raw = decode(&nef(1, 12, vec![strip], 64, 64, 64), Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(raw.level_sources.white, crate::LevelSource::Inferred);
+        assert!(raw.white[0] <= 3994.0, "{:?}", raw.white);
     }
 
     /// storytold/lightcraft#6369: columns outside the picture that hold high levels in every row, as on the
