@@ -406,7 +406,13 @@ pub struct ViewZoomStep {
 pub enum ViewZoom {
     /// One step in or out: a click, or the release of a rectangle drag that zooms out. The view stays when the click
     /// found it at its limit.
-    Step,
+    #[non_exhaustive]
+    Step {
+        /// The direction the press asked for, with the modifiers latched at its press: true is out, false is in. The
+        /// source view may not move that way (at its limit, or with the minimum-click toggle), so a view that steps
+        /// along takes the direction from here.
+        out: bool,
+    },
     /// A scrub, reported in every pass from its start to its release: the view is the press's view scaled so far.
     Scrub,
     /// The release of a zoom rectangle, which framed a part of the document.
@@ -416,7 +422,10 @@ pub enum ViewZoom {
         center: kurbo::Point,
         /// The rectangle's width and height along the screen, in document units.
         size: kurbo::Size,
-        /// Whether the rectangle fills the view, its shorter side meeting the view's edges, instead of fitting in it.
+        /// Whether the release asked to fill the view, its shorter side meeting the view's edges, instead of fitting
+        /// the rectangle in it. It is the request, not the result: the source document's zoom range still clamps the
+        /// zoom, so the source view may not fill, and a rectangle that runs onto the pasteboard is reported as
+        /// fitting.
         fill: bool,
     },
 }
@@ -855,7 +864,8 @@ impl<'m> ToolHost<'m> {
 
     /// The app supplied a temporary tool (for example from its spring-loaded tool selection).
     /// This semantic origin is latched with a press; no key polling or release-time reread is
-    /// needed. It only suppresses selected Zoom click receipts, not the tool's behavior.
+    /// needed. It only suppresses the Zoom receipts, [`zoom_step`](ToolHostResponse::zoom_step) and
+    /// [`zoom`](ToolHostResponse::zoom) (scrubs, rectangles and steps, also from a Zoom the Hand lends), not the tool's behavior.
     #[must_use]
     pub fn temporary_tool(mut self, temporary: bool) -> Self {
         self.temporary_tool = temporary;

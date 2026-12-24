@@ -1259,7 +1259,7 @@ impl CanvasTool for ZoomTool {
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),
             }
             if report {
-                cx.zoomed(ViewZoom::Step);
+                cx.zoomed(ViewZoom::Step { out });
                 if !self.lent {
                     cx.zoom_step(out);
                 }
@@ -1272,7 +1272,7 @@ impl CanvasTool for ZoomTool {
             let next = scheme.step(zoom::device(&view, ppp), -1, size);
             zoom::anchor(&mut view, anchor, start.to_doc(anchor), next, ppp);
             cx.set_view(view);
-            cx.zoomed(ViewZoom::Step);
+            cx.zoomed(ViewZoom::Step { out: true });
             return;
         }
         let mut drag = drag;

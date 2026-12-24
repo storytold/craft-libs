@@ -540,9 +540,11 @@ impl ZoomDrag {
     pub(super) fn released(&self, view: &CanvasView, out: bool, document: DocRect, least: f32) -> Option<ViewZoom> {
         let rect = self.sized_rect(least)?;
         if out {
-            return Some(ViewZoom::Step);
+            return Some(ViewZoom::Step { out: true });
         }
-        let size = Size::new(f64::from(rect.width()) / view.zoom, f64::from(rect.height()) / view.zoom);
+        // Each screen side through the view's inverse mapping, so the pixel aspect, the turn and the flip count.
+        let side = |along: Vec2| view.unmap_vec(along).hypot();
+        let size = Size::new(side(Vec2::new(rect.width(), 0.0)), side(Vec2::new(0.0, rect.height())));
         Some(ViewZoom::Rectangle { center: view.to_doc(rect.center()), size, fill: self.fills(view, rect, document) })
     }
 

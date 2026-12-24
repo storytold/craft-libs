@@ -32,6 +32,11 @@ struct Seen {
 /// Presses 60 points left of and 40 above the view's centre with `mods` (and Space, with `space`) held, drags by `by` in
 /// four moves and lets go.
 fn press(selected: Selected, options: NavigationOptions, mods: Modifiers, space: bool, by: Vec2) -> Seen {
+    press_on(1.0, selected, options, mods, space, by)
+}
+
+/// [`press`] on a view whose document pixels are `aspect` times as wide as they are tall.
+fn press_on(aspect: f64, selected: Selected, options: NavigationOptions, mods: Modifiers, space: bool, by: Vec2) -> Seen {
     let view = Rc::new(Cell::new(None));
     let reports = Rc::new(RefCell::new(Vec::new()));
     let (shown, seen) = (Rc::clone(&view), Rc::clone(&reports));
@@ -39,7 +44,7 @@ fn press(selected: Selected, options: NavigationOptions, mods: Modifiers, space:
     set.hand_selected(selected == Selected::Hand);
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
-        let current = shown.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 1.0));
+        let current = shown.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 1.0).aspect(aspect));
         let mut reply = None;
         let canvas = Canvas::new("Document").document(Size::new(1200.0, 900.0)).view(current).show(ui, |ui, body| {
             if let Some(pass) = tool_pass(&body.env) {
@@ -94,7 +99,12 @@ fn a_scrub_and_a_click_report_from_the_zoom_tool_and_from_the_hands_modifiers() 
         let zoomed = scrub.after.zoom / scrub.before.zoom;
         assert!(if by.x > 0.0 { zoomed > 1.1 } else { zoomed < 0.9 }, "{selected:?} {mods:?}: the drag scrubbed, by {zoomed}");
         let click = press(selected, scrubby, mods, false, Vec2::ZERO);
-        assert_eq!(click.reports, [ViewZoom::Step], "{selected:?} {mods:?}: a click");
+        let out = mods.alt;
+        assert!(
+            matches!(click.reports[..], [ViewZoom::Step { out: asked, .. }] if asked == out),
+            "{selected:?} {mods:?}: a click: {:?}",
+            click.reports
+        );
     }
 }
 
@@ -115,9 +125,15 @@ fn a_zoom_rectangle_reports_the_part_of_the_document_it_frames() {
         assert!((seen.after.zoom / framed - 1.0).abs() < 1e-3, "fill {fill}: {} for {framed}", seen.after.zoom);
     }
     let out = press(Selected::Zoom, still(|o| o.scrubby_zoom = false), Modifiers::ALT, false, by);
-    assert_eq!(out.reports, [ViewZoom::Step], "a rectangle that zooms out is a step");
+    assert!(matches!(out.reports[..], [ViewZoom::Step { out: true, .. }]), "a rectangle that zooms out is a step out: {:?}", out.reports);
     let lent_out = press(Selected::Hand, still(|o| o.scrubby_zoom = false), Modifiers::ALT, false, by);
-    assert_eq!(lent_out.reports, [ViewZoom::Step], "and so is the Hand's Alt drag");
+    assert!(matches!(lent_out.reports[..], [ViewZoom::Step { out: true, .. }]), "and so is the Hand's Alt drag: {:?}", lent_out.reports);
+    // A pixel twice as wide as tall: 100 points across frame 50 units of the document.
+    let wide = press_on(2.0, Selected::Zoom, still(|o| o.scrubby_zoom = false), Modifiers::NONE, false, by);
+    let [ViewZoom::Rectangle { center, size, .. }] = wide.reports[..] else { panic!("one rectangle: {:?}", wide.reports) };
+    assert!((size.width - 50.0).abs() < 1e-3 && (size.height - 50.0).abs() < 1e-3, "at 2 points per unit across: {size:?}");
+    let middle = wide.before.to_doc(wide.before.rect.center() - Vec2::new(60.0, 40.0) + by * 0.5);
+    assert!((center - middle).hypot() < 1e-3, "the middle of the drag: {center:?}, {middle:?}");
 }
 
 #[trial]
