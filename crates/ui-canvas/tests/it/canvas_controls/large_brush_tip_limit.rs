@@ -39,7 +39,7 @@ fn a_tip_wider_than_the_limit_on_screen_shows_the_precise_crosshair() {
 #[trial]
 fn full_size_reads_the_outline_it_draws() {
     let [normal, full] = [PaintingCursor::NormalBrushTip, PaintingCursor::FullSizeBrushTip].map(limited);
-    let soft = BrushTip::round(80.0, 60.0);
+    let soft = BrushTip::new(80.0, BrushTipOutline::round(40.0, 60.0));
     assert!(crosshair(&soft, full, 1.0), "a soft tip reaches beyond its diameter");
     assert!(!crosshair(&soft, normal, 1.0), "Normal reads the diameter");
     // Rings are not recentred: one off the centre is as wide as its points span, not twice its farthest one.
