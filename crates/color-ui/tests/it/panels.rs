@@ -1570,6 +1570,26 @@ fn a_secondary_click_on_an_unselected_palette_swatch_picks_it() {
     assert_eq!(reported.swatches, vec![4]);
 }
 
+/// A palette with cell keys keys each swatch by its index under the prefix, so a script clicks a colour by key and
+/// picks that swatch.
+#[trial]
+fn a_keyed_palette_swatch_is_found_and_picked_by_its_key() {
+    let swatches = palette_swatches();
+    let bound = Rc::new(Cell::new(swatch("Green")));
+    let c = bound.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = c.get();
+        let _ = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches).cell_keys("menu.color").show(ui);
+        c.set(current);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let blue = SWATCHES.iter().position(|(name, _)| *name == "Blue").expect("a blue swatch");
+    let node = *fixture.tree().find_key(&format!("menu.color{blue}")).first().expect("the blue swatch is keyed by its index");
+    let target = fixture.target(node).expect("the keyed swatch's bounds");
+    fixture.click(&target).settle();
+    assert_eq!(bound.get().to_rgba(), swatch("Blue").to_rgba(), "a click on the keyed swatch picks it");
+}
+
 /// What a palette reported over the passes since the last `take`.
 #[derive(Default)]
 struct PaletteReports {
@@ -2330,6 +2350,33 @@ fn a_swatch_dropped_on_a_folder_reaches_the_host_as_an_onto_drop() {
         let folder = fixture.by_label("Basics, 0 presets").expect("the foldout's target");
         fixture.drag(&red, folder.center() - red.center()).settle();
         assert_eq!(*received.borrow(), [("Red".to_owned(), "Basics".to_owned())], "{view:?}: a folder accepts the swatch");
+    }
+}
+
+#[trial]
+fn swatches_search_keeps_the_children_of_a_matching_group() {
+    use craft_ui::patterns::presets::PresetView;
+    use std::collections::BTreeMap;
+
+    for open_folder in [false, true] {
+        for query in ["Grays", "Translated group"] {
+            let groups = [
+                SwatchGroup { name: "Grays".into(), entries: vec![SwatchEntry::new("Studio Ink", SwatchColor::Rgb([1.0, 0.0, 0.0]))] },
+                SwatchGroup { name: "Other colors".into(), entries: vec![SwatchEntry::new("Other Ink", SwatchColor::Rgb([0.0, 0.0, 1.0]))] },
+            ];
+            let labels = BTreeMap::from([(SwatchKey::Group("Grays".into()), "Translated group".to_owned())]);
+            let mut state = SwatchesState::default();
+            state.browser.view = PresetView::List;
+            state.browser.filter = query.to_owned();
+            let mut fixture = Fixture::new(move |ui| {
+                let panel = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).labels(&labels).search(true);
+                let panel = if open_folder { panel.folder_navigation(Some("Grays")) } else { panel };
+                let _ = panel.show(ui);
+            });
+            fixture.room(Vec2::new(480.0, 400.0)).settle();
+            assert!(fixture.by_label("Studio Ink, #ff0000").is_some(), "{query}, folder {open_folder}");
+            assert!(fixture.by_label("Other Ink, #0000ff").is_none(), "{query}, folder {open_folder}");
+        }
     }
 }
 

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
+use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
@@ -22,7 +23,7 @@ use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::StageAccess;
@@ -30,7 +31,7 @@ use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{
-    FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+    FamilyInfos, Language, Listing, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
@@ -120,6 +121,22 @@ impl Slot {
         }
     }
 
+    /// Compare a borrowed key while scanning the slots, without copying each row's font names.
+    fn matches_key(&self, key: &SlotKey) -> bool {
+        match (self, key) {
+            (Slot::HostHeading { group, .. }, SlotKey::HostHeading(other)) => group == other,
+            (Slot::Host { group, at, .. }, SlotKey::Host { group: other_group, at: other_at }) => group == other_group && at == other_at,
+            (Slot::Family { row, .. }, SlotKey::Family { family, recent, language_group }) => {
+                &row.family == family && row.recent == *recent && row.language_group == *language_group
+            }
+            (Slot::Style { family, face, .. }, SlotKey::Style { family: other, style }) => family == other && &face.style == style,
+            (Slot::Gap(gap), SlotKey::Gap(other)) => gap == other,
+            (Slot::Heading(heading), SlotKey::Heading(other)) => heading == other,
+            (Slot::Action(at), SlotKey::Action(other)) => at == other,
+            _ => false,
+        }
+    }
+
     /// The family the slot stands for, which the lead rests on. A host row has no catalogue family to preview or
     /// rest on.
     fn family(&self) -> Option<&str> {
@@ -137,7 +154,7 @@ impl Slot {
 }
 
 fn slot_of<'s>(slots: &'s [Slot], key: &SlotKey) -> Option<&'s Slot> {
-    slots.iter().find(|slot| slot.key() == *key)
+    slots.iter().find(|slot| slot.matches_key(key))
 }
 
 /// The list's slots as a collection source: a tree two levels deep. A family row is as high as its sample needs.
@@ -160,7 +177,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
     }
 
     fn index_of(&self, key: &SlotKey) -> Option<usize> {
-        self.slots.iter().position(|slot| slot.key() == *key)
+        self.slots.iter().position(|slot| slot.matches_key(key))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -266,9 +283,9 @@ fn slots(
         }
         slots.extend(dividers(at, recents, grouped, emoji, layout));
         let open = styles.is_none() && !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
-        let (family, shown) = (row.family.clone(), row.shown.clone());
+        let styles_for = open.then(|| (row.family.clone(), row.shown.clone()));
         slots.push(Slot::Family { row, open });
-        if open {
+        if let Some((family, shown)) = styles_for {
             slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
                 family: family.clone(),
                 shown: shown.clone(),
@@ -428,8 +445,7 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
 /// or filter text does not widen the menu; with no width it is cut at the menu's.
 fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], (words, line, width): (&FontPickerWords, f32, Option<f32>)) {
     let env = Env::of(ui);
-    let sets: Vec<Label> =
-        sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).map(|set| env.view().resolve(&set.label)).collect();
+    let sets: Vec<Label> = active(sets, &filters.sets).into_iter().map(|set| env.view().resolve(&set.label)).collect();
     let others = filters.similar.is_some().then(|| FontFilters { similar: None, ..filters.clone() });
     let filtering = filtering_label(others.as_ref().unwrap_or(filters), &sets, words);
     let label = match (filters.similar.as_deref(), filtering) {
@@ -585,6 +601,77 @@ fn set_chip(ui: &mut egui::Ui, set: &FamilySet<'_>, keys: &mut Vec<String>) {
     }
 }
 
+/// How many sets a menu lists before its list has a search field.
+const SEARCHED_SETS: usize = 12;
+
+/// The menus the sets name ([`FamilySet::menu`]), each once, in the order of their first sets.
+fn set_menus<'s>(sets: &'s [FamilySet<'_>]) -> Vec<&'s Label> {
+    let mut menus: Vec<&Label> = Vec::new();
+    for menu in sets.iter().filter_map(|set| set.menu.as_ref()) {
+        if menus.iter().all(|other| other.as_str() != menu.as_str()) {
+            menus.push(menu);
+        }
+    }
+    menus
+}
+
+/// The host's family sets, with the colors their swatches show ([`FontPickerStyle::series`]).
+#[derive(Clone, Copy)]
+struct HostSets<'a> {
+    sets: &'a [FamilySet<'a>],
+    series: &'a [Srgba],
+}
+
+/// The dropdowns of the sets with a menu, one row: each menu's name, then Any and its sets.
+fn set_menu_row(ui: &mut egui::Ui, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let menus = set_menus(host.sets);
+    if menus.is_empty() {
+        return;
+    }
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for menu in &menus {
+            set_menu(ui, menu, host, keys, words);
+        }
+    });
+}
+
+/// The dropdown named `menu`: Any, then its sets under their section headings, each with the swatch of its color. A
+/// pick, also one of the entry it shows, turns the menu's other sets off, those it does not show as on included.
+fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let listed: Vec<&FamilySet<'_>> = host.sets.iter().filter(|set| set.menu_name() == Some(menu.as_str())).collect();
+    let mut entries: Vec<Entry<Option<String>>> = Vec::with_capacity(listed.len() + 1);
+    entries.push(Entry::new(None, words.any_property.clone()));
+    let mut section: Option<&Label> = None;
+    for set in &listed {
+        if set.section.as_ref().map(Label::as_str) != section.map(Label::as_str) {
+            section = set.section.as_ref();
+            entries.push(section.map_or_else(Entry::separator, |section| Entry::heading(section.clone())));
+        }
+        let mut entry = Entry::new(Some(set.key.to_owned()), set.label.clone()).key(set.key).enabled(set.enabled);
+        if let Some(color) = set.series.and_then(|index| host.series.iter().cycle().nth(usize::from(index))) {
+            entry = entry.swatch(*color);
+        }
+        if let Some(hint) = set.hint.as_ref().filter(|_| !set.enabled) {
+            entry = entry.disabled_reason(hint.clone());
+        }
+        entries.push(entry);
+    }
+    let shown = active(host.sets, keys).into_iter().find(|set| set.menu_name() == Some(menu.as_str())).map(|set| set.key.to_owned());
+    let mut picked = None;
+    Row::new().show(ui, |ui, _| {
+        Text::new(menu.clone()).show(ui);
+        // The quiet box fits the pick up to a field's length, so a long name does not widen the menu.
+        let select = Select::new(menu.clone(), Bind::given(shown.clone()), &entries).look(SelectLook::Quiet);
+        let edit = if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
+        picked = edit.events.committed().cloned();
+    });
+    // The arrow keys and the wheel only preview an entry; Escape keeps the sets as they were.
+    if let Some(chosen) = picked {
+        keys.retain(|key| !listed.iter().any(|set| key == set.key));
+        keys.extend(chosen);
+    }
+}
+
 /// The Sample Text dropdown over the host's `texts`, showing `chosen`; a pick writes its key to `key`.
 fn sample_text_select(
     ui: &mut egui::Ui,
@@ -594,12 +681,10 @@ fn sample_text_select(
     words: &FontPickerWords,
 ) {
     let Some(chosen) = chosen else { return };
-    let entries: Vec<Entry<String>> = texts.iter().map(|text| Entry::new(text.key.to_owned(), text.label.clone())).collect();
-    let mut picked = chosen.key.to_owned();
-    Select::new(words.sample_text.clone(), Bind::bound(&mut picked), &entries).show(ui);
-    if picked != chosen.key {
-        *key = Some(picked);
-    }
+    let entries: Vec<Entry<Option<String>>> = texts.iter().map(|text| Entry::new(Some(text.key.to_owned()), text.label.clone())).collect();
+    // Show the fallback when the stored key is absent or unavailable, without replacing it on open.
+    // Binding the actual key also commits an explicit pick of that fallback.
+    Select::new(words.sample_text.clone(), Bind::bound(key), &entries).unlisted_label(chosen.label.clone()).show(ui);
 }
 
 /// One Appearance choice: its name, then a dropdown of Any and each of `choices` named by it. Any clears `slot`.
@@ -686,14 +771,14 @@ struct PreviewChoices<'s, 'a> {
     key: &'s mut Option<String>,
 }
 
-/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology,
-/// Variable and, when `properties` is given, the Appearance chip, which opens the property dropdowns under it and,
-/// turned off, clears them; and a line, at least `line` points high, with the similar chip while Show Similar Fonts is
-/// on.
+/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; the dropdowns of the
+/// host sets with a menu; Font Technology, Variable and, when `properties` is given, the Appearance chip, which opens
+/// the property dropdowns under it and, turned off, clears them; and a line, at least `line` points high, with the
+/// similar chip while Show Similar Fonts is on.
 fn filter_chips(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
-    sets: &[FamilySet<'_>],
+    host: HostSets<'_>,
     scripts: &[FontScript],
     mut properties: Option<&mut bool>,
     (words, line): (&FontPickerWords, f32),
@@ -709,7 +794,7 @@ fn filter_chips(
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).show(ui);
-            for set in sets {
+            for set in host.sets.iter().filter(|set| set.menu.is_none()) {
                 set_chip(ui, set, &mut filters.sets);
             }
             choice_chip(ui, words.any_kind.clone(), &mut filters.class, None, None);
@@ -717,9 +802,10 @@ fn filter_chips(
                 choice_chip(ui, class_label(class, words), &mut filters.class, Some(class), None);
             }
         });
-        for hint in sets.iter().filter(|set| !set.enabled).filter_map(|set| set.hint.as_ref()) {
+        for hint in host.sets.iter().filter(|set| !set.enabled && set.menu.is_none()).filter_map(|set| set.hint.as_ref()) {
             Text::new(hint.clone()).show(ui);
         }
+        set_menu_row(ui, host, &mut filters.sets, words);
         let mut open = properties.as_deref_mut().map(|open| (*open || filters.properties.any(), open));
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(words.font_technology.clone()).show(ui);
@@ -749,25 +835,27 @@ fn filter_chips(
     });
 }
 
-/// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
-/// `properties` is given. `line` is the height of the line each keeps for what only an active filter shows.
+/// The filter area of a bound list: the `Chips` filters, or the filter bar with the dropdowns of the host sets with a
+/// menu under it and, when `properties` is given, the property rows. `line` is the height of the line each keeps for
+/// what only an active filter shows.
 fn filter_area(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
     chips: bool,
-    (sets, scripts): (&[FamilySet<'_>], &[FontScript]),
+    (host, scripts): (HostSets<'_>, &[FontScript]),
     properties: Option<&mut bool>,
     (hide_classes, family): (&mut bool, &str),
     (words, line, width): (&FontPickerWords, f32, Option<f32>),
 ) {
     if chips {
-        filter_chips(ui, filters, sets, scripts, properties, (words, line));
+        filter_chips(ui, filters, host, scripts, properties, (words, line));
     } else {
         filter_bar(ui, filters, hide_classes, family, scripts, words);
+        set_menu_row(ui, host, &mut filters.sets, words);
         if properties.is_some() {
             property_rows(ui, &mut filters.properties, true, words);
         }
-        summary_line(ui, filters, sets, (words, line, width));
+        summary_line(ui, filters, host.sets, (words, line, width));
     }
 }
 
@@ -978,7 +1066,7 @@ struct PickerControls<'a> {
     plain: bool,
     chips: bool,
     properties: bool,
-    sets: &'a [FamilySet<'a>],
+    host: HostSets<'a>,
     scripts: &'a [FontScript],
     words: &'a FontPickerWords,
     kept_line: f32,
@@ -1005,7 +1093,7 @@ impl PickerControls<'_> {
                 ui,
                 filters,
                 self.chips,
-                (self.sets, self.scripts),
+                (self.host, self.scripts),
                 open,
                 (hide_classes, self.reference),
                 (self.words, self.kept_line, self.rows_width),
@@ -1139,8 +1227,8 @@ fn banner_shown_name(slots: &[Slot], infos: &FamilyInfos, family: &str, language
 /// Reports `family` as rested once per open list: the host fetches a served family on it.
 fn rest<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, family: &str) {
     let typing = cx.memory::<Typing>();
-    if !typing.rested.iter().any(|f| f == family) {
-        typing.rested.push(family.to_owned());
+    if !typing.rested.contains(family) {
+        typing.rested.insert(family.to_owned());
         picker.rested = Some(family.to_owned());
     }
 }
@@ -1247,7 +1335,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let words = cx.words::<FontPickerWords>();
     let (query, drafting, lead, highlight, expanded) = {
         let typing = cx.memory::<Typing>();
-        (typing.draft.clone().unwrap_or_default(), typing.draft.is_some(), typing.lead.clone(), typing.highlight.clone(), typing.expanded.clone())
+        (
+            typing.draft.clone().unwrap_or_default(),
+            typing.draft.is_some(),
+            typing.lead.clone(),
+            typing.highlight.clone(),
+            Arc::clone(&typing.expanded),
+        )
     };
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
     let mut classes_room = cx.memory::<Typing>().classes_room;
@@ -1304,7 +1398,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
-    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { &expanded }, &layout);
+    let slots = slots(catalog, picker.host, &shown_host, found, if similar_view { &[] } else { expanded.as_slice() }, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
     announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
@@ -1314,7 +1408,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
+    let list_size =
+        ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, expanded.as_slice()));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
@@ -1347,8 +1442,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let popup_size = picker.popup_size.clone();
     let resizable = popup_size.is_some();
     let pad = 2.0 * cx.style.popup_pad;
+    let host = HostSets { sets, series: &cx.style.series };
     let controls =
-        PickerControls { plain, chips, properties, sets, scripts, words: &words, kept_line, rows_width, reference: &reference, texts, chosen };
+        PickerControls { plain, chips, properties, host, scripts, words: &words, kept_line, rows_width, reference: &reference, texts, chosen };
     let base_minimum = egui::vec2(list_size.star + list_size.least_name + pad, sample_size.row * LEAST_ROWS as f32 + pad);
     let minimum = popup_floor.unwrap_or_else(|| {
         let restored = popup_size.as_ref().filter(|_| open).and_then(|save| {
@@ -1429,7 +1525,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     ));
                 }
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
-                let height = list_size.height(room.y, sample_size.row);
+                // A fitted remembered popup can clip its body before the layout's available room ends.
+                // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
+                let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
+                let height = list_size.height(room_height, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
@@ -1559,9 +1658,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             CollectionEvent::Open(change) => {
                 if let Some(Slot::Family { row, .. }) = slot_of(&slots, &change.key) {
                     let typing = cx.memory::<Typing>();
-                    typing.expanded.retain(|f| *f != row.family);
+                    let expanded = Arc::make_mut(&mut typing.expanded);
+                    expanded.retain(|f| *f != row.family);
                     if change.open {
-                        typing.expanded.push(row.family.clone());
+                        expanded.push(row.family.clone());
                     }
                 }
             }
@@ -1671,6 +1771,39 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
             cx.set_draft(None);
         }
         popup.close(cx);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::{FamilyRow, Slot, Slots};
+    use craft_behavior::DisplayOrder;
+
+    #[test]
+    fn matching_family_keys_distinguishes_the_recent_and_language_rows() {
+        let row = |recent, language_group| Slot::Family {
+            row: FamilyRow {
+                family: "Inter".into(),
+                shown: "Inter".into(),
+                starred: false,
+                class: None,
+                format: None,
+                styles: 2,
+                recent,
+                language_group,
+                emoji: false,
+            },
+            open: false,
+        };
+        let rows = [row(true, false), row(false, true), row(false, false), Slot::Action(0)];
+        let slots = Slots { slots: &rows, style_search: false, row: 24.0, opens: true };
+        for (at, slot) in rows.iter().enumerate() {
+            let key = slot.key();
+            assert_eq!(slots.index_of(&key), Some(at));
+            for (other, candidate) in rows.iter().enumerate() {
+                assert_eq!(candidate.matches_key(&key), at == other);
+            }
+        }
     }
 }
 

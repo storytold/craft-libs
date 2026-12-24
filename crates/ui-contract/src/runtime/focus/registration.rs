@@ -32,6 +32,8 @@ pub struct Stop {
     pub name: Option<&'static str>,
     /// The roving group the stop belongs to.
     pub group: Option<Id>,
+    /// The column this stop belongs to for spatial Up and Down.
+    pub(crate) column: Option<Id>,
     /// The roving group of the innermost body the stop sits in, whether or not the stop joined it.
     pub body: Option<Id>,
     /// The arena root the stop is shown in (a canvas whose body holds it), whether or not it joined the arena: a text
@@ -56,6 +58,7 @@ impl Stop {
             default: false,
             name: None,
             group: None,
+            column: None,
             body: None,
             arena: None,
             host: false,

@@ -295,6 +295,8 @@ pub fn fixture<A: ShellApp + 'static>(app: std::rc::Rc<std::cell::RefCell<A>>) -
 /// app does.
 struct Driver<A> {
     app: A,
+    /// The root window lies over the desktop, so its frames are cleared to nothing.
+    over_desktop: bool,
     #[cfg(not(target_arch = "wasm32"))]
     requests: OpenRequests,
 }
@@ -321,6 +323,12 @@ impl<A: ShellApp> eframe::App for Driver<A> {
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.app.ui(ui);
+        self.over_desktop = crate::runtime::windows::WindowHost::of(ui.ctx()).over_desktop();
+    }
+
+    /// Nothing while the root lies over the desktop; else eframe's own color, which the shell paints over.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.over_desktop { [0.0; 4] } else { egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32() }
     }
 }
 
@@ -377,7 +385,8 @@ fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
 /// running system, then maximizes it again when it was saved maximized and gives it the saved size otherwise. macOS
 /// opens a new window on the primary display whatever position it is created at, so a window saved on another display
 /// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
-/// The restore fits the saved position and size when the display coordinates can be compared.
+/// The restore fits the saved position and size, with the title bar macOS draws above it, when the display coordinates
+/// can be compared.
 /// Without comparable display coordinates, the window keeps its startup size.
 ///
 /// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
@@ -397,8 +406,17 @@ pub fn restore_position_with_defaults(window: &winit::window::Window, placement:
     }
     let listed = embed::window_monitors(window);
     let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
-    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
-    match placement.outer_position(craft_host::target::Os::current()) {
+    let os = craft_host::target::Os::current();
+    // Only macOS adds its title bar. The outer size of a window on Windows also counts resize borders nobody sees.
+    let frame = if os == craft_host::target::Os::Mac {
+        let scale = window.scale_factor();
+        let (outer, inner) = (window.outer_size().to_logical::<f32>(scale), window.inner_size().to_logical::<f32>(scale));
+        [outer.width - inner.width, outer.height - inner.height]
+    } else {
+        [0.0; 2]
+    };
+    let placement = craft_window::restore::place_framed(placement, frame, &monitors, defaults);
+    match placement.outer_position(os) {
         Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
         Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
         _ => return,
@@ -463,6 +481,7 @@ fn create<A: ShellApp + 'static>(
         let _ = requests.ctx.set(cc.egui_ctx.clone());
         Ok(Box::new(Driver {
             app: make(&cc.egui_ctx),
+            over_desktop: false,
             #[cfg(not(target_arch = "wasm32"))]
             requests,
         }))
