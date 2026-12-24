@@ -1375,6 +1375,21 @@ fn a_missing_or_repeating_clipped_group_keeps_the_container() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
+/// A container whose clipped group holds a chunk the index can't read, so that what follows it is
+/// not read either, reads as a plain shape and is counted as one that lost what it clips (#5765).
+#[test]
+fn a_clipped_group_with_an_unreadable_chunk_is_counted() {
+    let v = V(1100);
+    let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let mut file = clip_drawing(1100, vec![(0x77, vec![chunk(b"zzzz", vec![0; 4]), clip_rect(v, 10.0, &[], [0.0, 0.0])])], vec![container]);
+    let at = file.windows(4).position(|w| w == b"zzzz").expect("the marker chunk is laid out as is");
+    file[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{:?}", d.pages[0].layers[0].objects);
+    assert!(d.warnings.contains(&Warning::Damaged), "{:?}", d.warnings);
+    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+}
+
 /// A container whose clipped group's objects were all left out reads as a plain shape and is
 /// counted, beside the objects by kind; one whose group holds no objects, or keeps one object it
 /// reads, is not counted. The text (type 4) here has no `txsm` chunk, so the text reader leaves it
