@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

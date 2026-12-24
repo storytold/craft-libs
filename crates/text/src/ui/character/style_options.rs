@@ -1,7 +1,7 @@
 //! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
 //! check with a field per row.
 
-use craft_behavior::{EditEvent, IconId, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Swatch};
@@ -12,9 +12,9 @@ use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
-use craft_ui::runtime::env::{Env, Label, WordTemplate, with_env};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::TypeRole;
-use craft_ui::text::{NumberEnter, TextField};
+use craft_ui::text::{NumberEnter, NumberPick, TextField};
 use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
@@ -23,8 +23,8 @@ use super::rows::{
     select_row, size_menu, string_entries, toggle_row,
 };
 use super::{
-    CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS,
-    TRACKING_RANGE, TWO_COLUMNS, TextAlign,
+    BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, Kerning, METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues,
+    ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS, TRACKING_RANGE, TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
 };
 use crate::ui::length::DocUnit;
 
@@ -35,9 +35,10 @@ use super::FontPickerSource;
 pub(crate) mod stories;
 
 craft_ui::words! {
-    /// The words of the style options editor, English by default: the three short alignment names its rows show. The
-    /// name field, the include checks and the close button are words the contract row does not list but the editor
-    /// needs. The other labels come from the Character and Paragraph words.
+    /// The words of the style options editor, English by default: the three short alignment names its rows show, and the
+    /// names of the case, position and Roman alignment rows. The name field, the include checks and the close button are
+    /// words the contract row does not list but the editor needs. The other labels come from the Character and Paragraph
+    /// words.
     #[non_exhaustive]
     pub struct TextStyleOptionsWords {
         left: "styleOptions.left" = "Left";
@@ -46,6 +47,10 @@ craft_ui::words! {
         name: "styleOptions.name" = "Style name";
         include: template "styleOptions.include" = "Include {attribute}";
         close: "styleOptions.close" = "Close";
+        case: "styleOptions.case" = "Case";
+        position: "styleOptions.position" = "Position";
+        normal: "styleOptions.normal" = "Normal";
+        upright_roman: "styleOptions.uprightRoman" = "Standard vertical Roman alignment";
     }
 }
 
@@ -90,10 +95,19 @@ pub enum StyleAttribute {
     SpaceAfter,
     /// Hyphenate.
     Hyphenate,
+    /// Kerning. In a row list, a Kerning row right before Tracking shares its line.
+    Kerning,
+    /// Normal, All Caps or Small Caps; a line sets it apart from the rows above.
+    Case,
+    /// Normal, Superscript or Subscript.
+    Position,
+    /// The standard vertical alignment of Roman letters, which stands them upright in vertical type.
+    UprightRoman,
 }
 
 impl StyleAttribute {
-    /// The rows of a character style.
+    /// The rows every character style editor offers. Kerning, Case, Position and UprightRoman are extra: an app that
+    /// stores them lists them itself.
     pub const CHARACTER: [StyleAttribute; 10] = [
         StyleAttribute::Font,
         StyleAttribute::Size,
@@ -205,6 +219,11 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
+/// The columns of a row that has a line to itself: the include check, then the field.
+const ROW: [ColumnWidth; 2] = TWO_COLUMNS;
+/// The columns of a row that shares its line: the include check only as wide as it is.
+const HALF_ROW: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
 #[must_use = "show the editor with `show`"]
@@ -273,6 +292,23 @@ impl<'a> TextStyleOptions<'a> {
         let leading_presets = leading_menu(&cw, values.character.leading, &size_presets);
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
 
+        // Metrics is what text has that sets no kerning, so it is checked for a missing value too.
+        let by_metrics = !matches!(values.character.kerning, Some(Kerning::Optical | Kerning::Manual(_)));
+        let kerning_presets = [
+            Entry::new(NumberPick::Choice(METRICS_ROW), cw.metrics.clone()).checked(by_metrics),
+            Entry::new(NumberPick::Choice(OPTICAL_ROW), cw.optical.clone()).checked(values.character.kerning == Some(Kerning::Optical)),
+        ];
+        let case_entries = [
+            Entry::new(Caps::Normal, words.normal.clone()),
+            Entry::new(Caps::AllCaps, cw.all_caps.clone()),
+            Entry::new(Caps::SmallCaps, cw.small_caps.clone()),
+        ];
+        let position_entries = [
+            Entry::new(BaselinePosition::Normal, words.normal.clone()),
+            Entry::new(BaselinePosition::Superscript, cw.superscript.clone()),
+            Entry::new(BaselinePosition::Subscript, cw.subscript.clone()),
+        ];
+
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
         let align_entries: Vec<Entry<String>> = ALIGNS
             .iter()
@@ -315,13 +351,10 @@ impl<'a> TextStyleOptions<'a> {
                 Divider::horizontal().show(ui);
             }
 
-            for &attribute in rows {
-                if !has_paragraph && StyleAttribute::PARAGRAPH.contains(&attribute) {
-                    continue;
-                }
+            let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, columns: &[ColumnWidth]| {
                 let on = values.includes(attribute);
-                let found = match attribute {
-                    StyleAttribute::Font => include_row(ui, &words.include, attribute, on, |ui| {
+                match attribute {
+                    StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
                         let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth), picker.as_mut());
                         #[cfg(not(feature = "font-picker"))]
@@ -338,7 +371,7 @@ impl<'a> TextStyleOptions<'a> {
                         )));
                         found
                     }),
-                    StyleAttribute::Size => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Size => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: cw.size.clone(),
                             side: text_side(&cw.size),
@@ -350,10 +383,10 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         character(number_change(event, CharacterChange::Size))
                     }),
-                    StyleAttribute::Leading => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Leading => include_row(ui, &words, columns, attribute, on, |ui| {
                         character(leading_row(&lengths, ui, &cw, text_side(&cw.leading), c.leading, c.size, &leading_presets))
                     }),
-                    StyleAttribute::Tracking => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Tracking => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = PlainRow {
                             label: cw.tracking.clone(),
                             side: text_side(&cw.tracking),
@@ -366,7 +399,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.plain(ui, row);
                         character(number_change(event, CharacterChange::Tracking))
                     }),
-                    StyleAttribute::BaselineShift => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::BaselineShift => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: cw.baseline_shift.clone(),
                             side: text_side(&cw.baseline_shift),
@@ -378,7 +411,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         character(number_change(event, CharacterChange::BaselineShift))
                     }),
-                    StyleAttribute::Color => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Color => include_row(ui, &words, columns, attribute, on, |ui| {
                         let color = mixed(c.color.map(Srgba::from));
                         let well = Field::new(cw.text_color.clone()).side(hidden_side()).show(ui, |ui, _| {
                             Swatch::new(cw.text_color.clone(), color).picker(STYLE_COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
@@ -388,19 +421,19 @@ impl<'a> TextStyleOptions<'a> {
                         }
                         Vec::new()
                     }),
-                    StyleAttribute::FauxBold => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FauxBold => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.faux_bold, "text_bold", c.faux_bold, CharacterChange::FauxBold)
                     }),
-                    StyleAttribute::FauxItalic => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FauxItalic => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.faux_italic, "text_italic", c.faux_italic, CharacterChange::FauxItalic)
                     }),
-                    StyleAttribute::Underline => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Underline => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.underline, "text_underline", c.underline, CharacterChange::Underline)
                     }),
-                    StyleAttribute::Strikethrough => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Strikethrough => include_row(ui, &words, columns, attribute, on, |ui| {
                         toggle_field(ui, &cw.strikethrough, "text_strikethrough", c.strikethrough, CharacterChange::Strikethrough)
                     }),
-                    StyleAttribute::Align => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Align => include_row(ui, &words, columns, attribute, on, |ui| {
                         let key = paragraph.align.and_then(|align| ALIGNS.iter().find(|(a, _)| *a == align)).map(|(_, key)| (*key).to_owned());
                         // The entries come from ALIGNS, so every key is found.
                         let align_of = |key: String| {
@@ -408,7 +441,7 @@ impl<'a> TextStyleOptions<'a> {
                         };
                         paragraph_changes(select_row(ui, &pw.alignment, hidden_side(), mixed(key), &align_entries, Some(Sizing::FillWidth), align_of))
                     }),
-                    StyleAttribute::FirstLineIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::FirstLineIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.first_line_indent.clone(),
                             side: text_side(&pw.first_line_indent),
@@ -420,7 +453,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::FirstLineIndent))
                     }),
-                    StyleAttribute::StartIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::StartIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.start_indent.clone(),
                             side: text_side(&pw.start_indent),
@@ -432,7 +465,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::StartIndent))
                     }),
-                    StyleAttribute::EndIndent => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::EndIndent => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.end_indent.clone(),
                             side: text_side(&pw.end_indent),
@@ -444,7 +477,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::EndIndent))
                     }),
-                    StyleAttribute::SpaceBefore => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::SpaceBefore => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.space_before.clone(),
                             side: text_side(&pw.space_before),
@@ -456,7 +489,7 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::SpaceBefore))
                     }),
-                    StyleAttribute::SpaceAfter => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::SpaceAfter => include_row(ui, &words, columns, attribute, on, |ui| {
                         let row = LengthRow {
                             label: pw.space_after.clone(),
                             side: text_side(&pw.space_after),
@@ -468,12 +501,45 @@ impl<'a> TextStyleOptions<'a> {
                         let (event, _) = lengths.row(ui, row);
                         paragraph_changes(number_change(event, ParagraphChange::SpaceAfter))
                     }),
-                    StyleAttribute::Hyphenate => include_row(ui, &words.include, attribute, on, |ui| {
+                    StyleAttribute::Hyphenate => include_row(ui, &words, columns, attribute, on, |ui| {
                         let out = Checkbox::new(Bind::given(mixed(paragraph.hyphenate))).label(pw.hyphenate.clone()).show(ui);
                         paragraph_changes(out.events.map(ParagraphChange::Hyphenate))
                     }),
-                };
-                edits.extend(found);
+                    StyleAttribute::Kerning => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let shown = c.kerning.map(kerning_shown);
+                        let event = lengths.kerning(ui, cw.kerning.clone(), text_side(&cw.kerning), shown, &kerning_presets, None);
+                        character(event.map(|value| CharacterChange::Kerning(kerning_of(value))))
+                    }),
+                    StyleAttribute::Case => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let side = text_side(&words.case);
+                        character(select_row(ui, &words.case, side, mixed(c.caps), &case_entries, Some(Sizing::FillWidth), CharacterChange::Caps))
+                    }),
+                    StyleAttribute::Position => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let (side, value) = (text_side(&words.position), mixed(c.position));
+                        character(select_row(ui, &words.position, side, value, &position_entries, Some(Sizing::FillWidth), CharacterChange::Position))
+                    }),
+                    StyleAttribute::UprightRoman => include_row(ui, &words, columns, attribute, on, |ui| {
+                        let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
+                        character(out.events.map(CharacterChange::UprightRoman))
+                    }),
+                }
+            };
+            let mut rows = rows.iter().copied().filter(|row| has_paragraph || !StyleAttribute::PARAGRAPH.contains(row)).peekable();
+            while let Some(attribute) = rows.next() {
+                if attribute == StyleAttribute::Case {
+                    Divider::horizontal().show(ui);
+                }
+                let beside = rows.next_if(|next| (attribute, *next) == (StyleAttribute::Kerning, StyleAttribute::Tracking));
+                match beside {
+                    Some(beside) => {
+                        Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+                            for attribute in [attribute, beside] {
+                                edits.extend(show_row(ui, attribute, &HALF_ROW));
+                            }
+                        });
+                    }
+                    None => edits.extend(show_row(ui, attribute, &ROW)),
+                }
             }
         };
         let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
@@ -499,7 +565,7 @@ fn text_side(label: &Label) -> SideLabel {
 }
 
 /// The name of the row of `attribute`, which the include check's accessible name carries.
-fn attribute_name(attribute: StyleAttribute, cw: &CharacterWords, pw: &ParagraphWords) -> Label {
+fn attribute_name(attribute: StyleAttribute, words: &TextStyleOptionsWords, cw: &CharacterWords, pw: &ParagraphWords) -> Label {
     match attribute {
         StyleAttribute::Font => cw.family.clone(),
         StyleAttribute::Size => cw.size.clone(),
@@ -518,23 +584,28 @@ fn attribute_name(attribute: StyleAttribute, cw: &CharacterWords, pw: &Paragraph
         StyleAttribute::SpaceBefore => pw.space_before.clone(),
         StyleAttribute::SpaceAfter => pw.space_after.clone(),
         StyleAttribute::Hyphenate => pw.hyphenate.clone(),
+        StyleAttribute::Kerning => cw.kerning.clone(),
+        StyleAttribute::Case => words.case.clone(),
+        StyleAttribute::Position => words.position.clone(),
+        StyleAttribute::UprightRoman => words.upright_roman.clone(),
     }
 }
 
-/// One row: the include check, named by the `include` template filled with the row's name, then the row's `field`. A
-/// row that is not included shows the inherited value and takes no input; its check still does.
+/// One row: the include check, named by the `include` template filled with the row's name, then the row's `field`, in
+/// `columns`. A row that is not included shows the inherited value and takes no input; its check still does.
 fn include_row(
     ui: &mut Ui,
-    include: &WordTemplate,
+    words: &TextStyleOptionsWords,
+    columns: &[ColumnWidth],
     attribute: StyleAttribute,
     on: bool,
     mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
     let env = Env::of(ui);
-    let name = attribute_name(attribute, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
-    let include = Label::from(include.fill(&[("attribute", name.as_str())]));
+    let name = attribute_name(attribute, words, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
+    let include = Label::from(words.include.fill(&[("attribute", name.as_str())]));
     let mut found = Vec::new();
-    Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+    Grid::new(columns).fill_width().show(ui, |ui, _| {
         let check = Field::new(include.clone()).side(hidden_side()).show(ui, |ui, _| Checkbox::new(Bind::given(Mixed::Same(on))).show(ui).events);
         found.extend(check.inner.unwrap_or_default().map(move |on| StyleOptionsChange::Include { attribute, on }));
         Stack::new().enabled(on).show(ui, |ui, _| found.extend(field(ui)));
