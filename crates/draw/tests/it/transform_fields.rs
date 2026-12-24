@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
+use craft_behavior::{Anchor9, CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::{Bind, Entry, Role};
@@ -27,6 +27,9 @@ struct Host {
 }
 
 struct Config {
+    /// The box before the transform.
+    start: Rect,
+    linked: bool,
     bar: bool,
     size_unit: SizeUnit,
     rulers: Option<CanvasRulers>,
@@ -43,6 +46,8 @@ struct Harness {
 
 fn plain() -> Config {
     Config {
+        start: START,
+        linked: true,
         bar: false,
         size_unit: SizeUnit::default(),
         rulers: None,
@@ -56,7 +61,7 @@ fn plain() -> Config {
 fn harness_of(row: TransformRow, config: Config) -> Harness {
     let host = Rc::new(RefCell::new(Host {
         row,
-        linked: true,
+        linked: config.linked,
         enabled: true,
         relative: config.relative,
         events: Vec::new(),
@@ -67,8 +72,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let Host { row, linked, enabled, relative, events, sources, submitted } = &mut *host;
-        let mut fields =
-            TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked)).size_unit(config.size_unit.clone()).enabled(*enabled);
+        let mut fields = TransformFields::new("Transform", Bind::bound(row), config.start, Bind::bound(linked))
+            .size_unit(config.size_unit.clone())
+            .enabled(*enabled);
         if config.bar {
             fields = fields.bar().groups(config.groups);
         }
@@ -134,6 +140,67 @@ fn hostile_typed_lengths_flip_clamp_or_collapse() {
     h.type_into("Width", "0");
     let row = h.row();
     assert!(row.state.quad.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{row:?}");
+}
+
+/// The length of a straight line typed in W (H for an upright one) scales it about the reference point, with the link
+/// on or off, also while the box is turned from its start box. A length typed for the side it lacks reports nothing.
+#[trial]
+fn a_length_typed_for_a_straight_line_scales_it_about_the_reference_point() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let upright = Rect::new(20.0, 40.0, 20.0, 240.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    for (start, typed, lacking, turn) in
+        [(level, "Width", "Height", 0.0), (upright, "Height", "Width", 0.0), (level, "Width", "Height", std::f64::consts::FRAC_PI_6)]
+    {
+        for (anchor, linked) in [
+            (Anchor9::TopLeft, true),
+            (Anchor9::Centre, true),
+            (Anchor9::BottomRight, true),
+            (Anchor9::TopLeft, false),
+            (Anchor9::BottomRight, false),
+        ] {
+            let state = BoxState::from_rect(start).turned_about_pivot(turn);
+            let state = BoxState::new(state.quad, state.point_at(anchor));
+            let config = Config { start, linked, size_unit: SizeUnit::length(px, px), ..plain() };
+            let mut h = harness_of(TransformRow::new(state, 0.0), config);
+            h.type_into(lacking, "50");
+            assert!(h.host.borrow().events.is_empty(), "{lacking} of {state:?} has nothing to scale: {:?}", h.host.borrow().events);
+            h.type_into(typed, "50");
+            let got = h.row().state;
+            let quarter = |q: Point| state.pivot + (q - state.pivot) * 0.25;
+            assert!(got.quad.iter().zip(&state.quad).all(|(g, q)| g.distance(quarter(*q)) < 1e-6), "{typed} {anchor:?} linked {linked}: {got:?}");
+            assert_eq!(got.pivot, state.pivot);
+            // The start box stays as it was, so the field reads the new length: typing it again changes nothing.
+            let events = h.host.borrow().events.len();
+            h.type_into(typed, "50");
+            assert_eq!((h.row().state, h.host.borrow().events.len()), (got, events), "{typed} reads the length typed");
+        }
+    }
+}
+
+/// A side with no length has nothing for the linked side to follow: a scrub of a level line's H, and a length typed for
+/// a side typed down to 0, leave the line as it is.
+#[trial]
+fn a_side_with_no_length_leaves_the_linked_side_alone() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let px = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let line = BoxState::from_rect(level);
+    let mut h = harness_of(TransformRow::new(line, 0.0), Config { start: level, size_unit: SizeUnit::length(px, px), ..plain() });
+    h.fixture.record_paint().settle();
+    let glyph = h.fixture.texts().iter().find(|painted| painted.text == "H").map(|painted| painted.rect.center()).expect("H's caption shows");
+    for by in [40.0, -40.0] {
+        h.fixture.drag_at(glyph, egui::vec2(by, 0.0));
+        assert_eq!(h.row().state, line, "H scrubbed by {by}");
+    }
+
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { linked: false, ..plain() });
+    h.type_into("Height", "0");
+    let flat = h.row().state;
+    assert!((flat.quad[0].distance(flat.quad[1]) - START.width()).abs() < 1e-9 && flat.quad[0] == flat.quad[3], "{flat:?}");
+    h.host.borrow_mut().linked = true;
+    let events = h.host.borrow().events.len();
+    h.type_into("Height", "50");
+    assert_eq!((h.row().state, h.host.borrow().events.len()), (flat, events));
 }
 
 /// A typed percentage in X and Y is read against the document's sides, in W against the box's.

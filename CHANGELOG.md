@@ -433,6 +433,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
 
+### craft-behavior, craft-draw: W and H scale the box of a straight line
+
+- A length typed in W of a box with no height, or in H of a box with no width, scales the box about its reference point,
+  and a flip mirrors it. It used to leave the box as it was, because `BoxState::scaled_about_pivot` returned a flat box
+  unchanged (storytold/vectorcraft#14536).
+- Against a start box with no height or no width, `BoxState::parts` reads the scale of the side it has and the angle. It
+  used to read 100 % and 0 degrees whatever the box was.
+- A W or H whose side has no length changes nothing, the linked side included. A turned box set to a width of 0
+  keeps its direction, and its H and angle read the side it has left. A typed value that leaves the row as it was
+  reports no edit.
+
 ### craft-behavior, craft-draw: a distorted transform box reads its longer sides
 
 - `BoxState::parts` reads W and the angle of a box that is no longer a parallelogram from the longer of its top and

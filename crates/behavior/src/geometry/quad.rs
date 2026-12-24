@@ -777,6 +777,16 @@ fn carry_pivot(quad0: [Point; 4], quad: [Point; 4], pivot0: Point) -> Point {
     if p.is_finite() { p } else { pivot0 }
 }
 
+/// The factor that takes a side reading `now` to `to`: 1 for a side that keeps its reading or reads no length.
+fn ratio(to: f64, now: f64) -> f64 {
+    if to == now || lacks_length(now) { 1.0 } else { to / now }
+}
+
+/// Whether `v`, a side of the box before the transform or a side's scale factor, is too small to scale.
+fn lacks_length(v: f64) -> bool {
+    v.abs() < 1e-9
+}
+
 /// `v`, kept off zero with its sign: a divisor for a W or H scale that may be negative.
 fn nonzero(v: f64) -> f64 {
     if v.abs() < 1e-9 { 1e-9f64.copysign(v) } else { v }
@@ -821,6 +831,10 @@ struct Frame {
 
 impl Frame {
     fn from_columns([c0, c1]: [Vec2; 2], skew_v: f64) -> Frame {
+        if lacks_length(c0.hypot()) {
+            // With no X edge to give the angle, the Y edge does, read without a lean.
+            return Frame { sx: 0.0, sy: c1.hypot(), angle: Vec2::new(c1.y, -c1.x).atan2(), skew_h: 0.0, skew_v };
+        }
         // X edge = sx · R(angle) · (1, tan v): its direction is the angle plus v.
         let angle = c0.atan2() - skew_v;
         let sx = c0.hypot() * skew_v.cos();
@@ -851,11 +865,7 @@ impl BoxState {
         if rect.is_zero_area() {
             return rect.origin();
         }
-        let unit = Homography::unit_to_quad(self.quad)
-            .and_then(|h| h.inverse())
-            .map(|inv| inv.apply(self.pivot))
-            .filter(|u| u.is_finite())
-            .unwrap_or_else(|| self.unit_by_least_squares());
+        let unit = self.frame_maps().map(|(_, inv)| inv.apply(self.pivot)).filter(|u| u.is_finite()).unwrap_or_else(|| self.unit_by_least_squares());
         Point::new(rect.x0 + unit.x * rect.width(), rect.y0 + unit.y * rect.height())
     }
 
@@ -918,7 +928,8 @@ impl BoxState {
     /// `skew_v` the V skew the host keeps (degrees). A mirrored box reads as a negative W or H,
     /// whichever keeps the angle nearer 0 (Flip Horizontal is W −100 % at 0°); flipped both ways
     /// is a half turn.
-    /// A distorted box reads the parallelogram of its longer sides.
+    /// A distorted box reads the parallelogram of its longer sides. A straight line, whose `rect` has
+    /// no width or no height, reads 1 for the side it lacks, and mirrored it reads as a half turn.
     pub fn parts(&self, rect: Rect, skew_v: f64) -> Parts {
         let f = self.frame(rect, skew_v.to_radians());
         let wrap = |a: f64| {
@@ -943,7 +954,7 @@ impl BoxState {
         let mut s = *self;
         let now = s.parts(rect, skew_v);
         if to.w != now.w || to.h != now.h {
-            s = s.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h));
+            s = s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
             // A distorted box scaled through its homography keeps its perspective, so its affine
             // reading moves with the corners. When only W and H were asked to change, that drift
             // is not an angle or skew edit and must not be undone.
@@ -952,9 +963,12 @@ impl BoxState {
                 return s;
             }
         }
-        let now = s.parts(rect, skew_v);
-        if to.angle != now.angle {
-            s = s.turned_about_pivot((to.angle - now.angle).to_radians());
+        // A straight line reads a flip as a half turn, and a box that loses its width reads its lean
+        // as an angle, so their turn is measured from the reading before the scale.
+        let flat = lacks_length(rect.width()) || lacks_length(rect.height()) || s.frame_maps().is_none();
+        let angle = if flat { now.angle } else { s.parts(rect, skew_v).angle };
+        if to.angle != angle {
+            s = s.turned_about_pivot((to.angle - angle).to_radians());
         }
         let now = s.parts(rect, skew_v);
         if to.skew_h != now.skew_h || to.skew_v != skew_v {
@@ -1040,14 +1054,9 @@ impl BoxState {
         if d.is_finite() && d.hypot() > 1e-9 { d.atan2().to_degrees() } else { 0.0 }
     }
 
-    /// The box's columns: where `rect`'s unit X and Y edges went. A box that is no longer a parallelogram reads the
-    /// longer of its top and bottom (the top when equal) and the longer of its left and right (the right when equal).
-    fn columns(&self, rect: Rect) -> Option<[Vec2; 2]> {
-        let (bottom, right) = self.sides_read();
-        self.columns_of(rect, bottom, right)
-    }
-
-    /// Whether the box is read from its bottom instead of its top, and from its right instead of its left.
+    /// Whether the box is read from its bottom instead of its top, and from its right instead of its left. A box that is
+    /// no longer a parallelogram reads the longer of its top and bottom (the top when equal) and the longer of its left
+    /// and right (the right when equal).
     fn sides_read(&self) -> (bool, bool) {
         if self.is_parallelogram() {
             return (false, false);
@@ -1060,32 +1069,76 @@ impl BoxState {
         (longer(q[2] - q[3], q[1] - q[0]), !longer(q[3] - q[0], q[2] - q[1]))
     }
 
-    /// The columns of the bottom or the top and of the right or the left.
+    /// Where `rect`'s unit X and Y edges went, read from the bottom or the top and from the right or the left.
     fn columns_of(&self, rect: Rect, bottom: bool, right: bool) -> Option<[Vec2; 2]> {
         let (w, h) = (rect.width(), rect.height());
-        if w.abs() < 1e-9 || h.abs() < 1e-9 {
+        if lacks_length(w) || lacks_length(h) {
             return None;
         }
-        let q = &self.quad;
-        let x = if bottom { q[2] - q[3] } else { q[1] - q[0] };
-        let y = if right { q[2] - q[1] } else { q[3] - q[0] };
+        let [x, y] = self.sides_of(bottom, right);
         let m = [x / w, y / h];
         m.iter().all(|c| c.is_finite()).then_some(m)
     }
 
+    /// The bottom or the top, left to right, and the right or the left, top to bottom.
+    fn sides_of(&self, bottom: bool, right: bool) -> [Vec2; 2] {
+        let q = &self.quad;
+        [if bottom { q[2] - q[3] } else { q[1] - q[0] }, if right { q[2] - q[1] } else { q[3] - q[0] }]
+    }
+
+    /// The box as [`parts`](Self::parts) reads it. Where `rect` has one side only, that side gives its factor and the
+    /// angle, and the side `rect` lacks reads 1. The skews do not lean such a line, so they take no part in its reading.
     fn frame(&self, rect: Rect, skew_v: f64) -> Frame {
+        let (bottom, right) = self.sides_read();
+        if let Some(m) = self.columns_of(rect, bottom, right) {
+            return Frame::from_columns(m, skew_v);
+        }
         let none = Frame { sx: 1.0, sy: 1.0, angle: 0.0, skew_h: 0.0, skew_v };
-        self.columns(rect).map_or(none, |m| Frame::from_columns(m, skew_v))
+        let [x, y] = self.sides_of(bottom, right);
+        // The left or right side a quarter turn back has the direction of the top.
+        let (across, down) = (x / rect.width(), Vec2::new(y.y, -y.x) / rect.height());
+        match (lacks_length(rect.width()), lacks_length(rect.height())) {
+            (false, true) if across.is_finite() => Frame { sx: across.hypot(), angle: across.atan2(), ..none },
+            (true, false) if down.is_finite() => Frame { sy: down.hypot(), angle: down.atan2(), ..none },
+            _ => none,
+        }
     }
 
     /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
     /// factor mirrors that axis; both negative is a half turn.
+    ///
+    /// A box flat along one axis (a straight line, turned or not) takes the factor of the side that has length along
+    /// the line, and that of its flat side across it: a line through the reference point stays on itself.
     pub fn scaled_about_pivot(&self, kx: f64, ky: f64) -> Self {
-        let Some(h) = Homography::unit_to_quad(self.quad) else { return *self };
-        let Some(inv) = h.inverse() else { return *self };
+        let Some((h, inv)) = self.frame_maps() else { return self.scaled_flat(kx, ky) };
         let p = inv.apply(self.pivot);
         let at = |u: f64, v: f64| h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
         BoxState { quad: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], pivot: self.pivot }
+    }
+
+    /// [`scaled_about_pivot`](Self::scaled_about_pivot) for a box with no inverse: along the longer of its sides, and
+    /// square to it for the other. A box that is one point has the page's axes.
+    fn scaled_flat(&self, kx: f64, ky: f64) -> Self {
+        let q = &self.quad;
+        let x = (q[1] - q[0]) + (q[2] - q[3]);
+        let y = (q[3] - q[0]) + (q[2] - q[1]);
+        let (side, k_along, k_across) = if y.hypot() > x.hypot() { (y, ky, kx) } else { (x, kx, ky) };
+        let length = side.hypot();
+        let along = if length > 0.0 { side / length } else { Vec2::new(1.0, 0.0) };
+        let scaled = |c: Point| {
+            let from_pivot = c - self.pivot;
+            let run = along * along.dot(from_pivot);
+            // The rounding of a point on the line is no distance across it: a flip across the line leaves it as it is.
+            let across = Some(from_pivot - run).filter(|v| v.hypot() > self.rounding()).unwrap_or(Vec2::ZERO);
+            c + run * (k_along - 1.0) + across * (k_across - 1.0)
+        };
+        BoxState { quad: self.quad.map(scaled), pivot: self.pivot }
+    }
+
+    /// The map from the unit square to the box and its inverse; `None` for a box that has collapsed.
+    fn frame_maps(&self) -> Option<(Homography, Homography)> {
+        let h = Homography::unit_to_quad(self.quad)?;
+        Some((h, h.inverse()?))
     }
 
     /// Turned by `radians` about the reference point.

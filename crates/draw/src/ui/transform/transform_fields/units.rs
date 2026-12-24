@@ -19,6 +19,8 @@ const ANGLE_DECIMALS: usize = 2;
 const PERCENT_DECIMALS: usize = 2;
 /// The side of the box, in document units, a typed percentage reads against when the box has none.
 const NO_SIDE: f64 = 1.0;
+/// A side of the start box shorter than this, in document units, or a scale factor below it, has no length to scale.
+const NO_LENGTH: f64 = 1e-9;
 
 /// The unit of the W and H fields.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,9 +188,13 @@ impl Conversion {
             TransformField::Y => return (state.moved(Vec2::new(0.0, value / self.rulers.y.units.per_doc - self.position(state, 1))), skew_v),
             TransformField::W | TransformField::H => {
                 let axis = usize::from(field == TransformField::H);
+                let (side, other) = if axis == 0 { (now.w, now.h) } else { (now.h, now.w) };
+                // A side with no length has nothing to scale, nor a ratio for the linked side to follow.
+                if self.side(axis) < NO_LENGTH || side.abs() < NO_LENGTH {
+                    return (*state, skew_v);
+                }
                 let factor = value / self.per_factor(axis);
                 if self.linked {
-                    let (side, other) = if axis == 0 { (now.w, now.h) } else { (now.h, now.w) };
                     let k = factor / nonzero(side);
                     let cap = (self.limit(axis) / nonzero(side.abs())).min(self.limit(1 - axis) / nonzero(other.abs()));
                     let capped = side * k.signum() * k.abs().min(cap);
@@ -208,7 +214,7 @@ impl Conversion {
             // signed axes must instead apply this one field relative to the displayed basis,
             // or a sign edit can acquire an unintended half turn during re-decomposition.
             let edited = match field {
-                TransformField::W | TransformField::H => state.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h)),
+                TransformField::W | TransformField::H => state.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h)),
                 TransformField::Angle => state.turned_about_pivot((to.angle - now.angle).to_radians()),
                 TransformField::SkewH | TransformField::SkewV => {
                     // Keep the canonical axes/angle unchanged and let the existing public
@@ -237,10 +243,11 @@ impl Conversion {
             TransformField::H => (desired.w, value / self.per_factor(1)),
             _ => (desired.w, desired.h),
         };
+        // A side the start box lacks reads 1 whatever the box does, so its sign tells nothing.
         let half_turn_scales = row.half_turn_scales
-            && if wanted_w != 0.0 && raw.w != 0.0 {
+            && if self.side(0) >= NO_LENGTH && wanted_w != 0.0 && raw.w != 0.0 {
                 wanted_w.is_sign_negative() != raw.w.is_sign_negative()
-            } else if wanted_h != 0.0 && raw.h != 0.0 {
+            } else if self.side(1) >= NO_LENGTH && wanted_h != 0.0 && raw.h != 0.0 {
                 wanted_h.is_sign_negative() != raw.h.is_sign_negative()
             } else {
                 false
@@ -289,6 +296,11 @@ pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> Siz
     let per_doc = unit.from_pixels(1.0, NO_SIDE, pixels_per_inch(ruler, points), points).unwrap_or(1.0);
     let axis = RulerText::new(RulerUnits::new(per_doc, craft_behavior::Ticks::decimal(unit == UnitKind::Pixels)), unit);
     SizeUnit::length(axis, axis)
+}
+
+/// The factor that takes a side reading `now` to `to`: 1 for a side that keeps its reading or reads no length.
+fn ratio(to: f64, now: f64) -> f64 {
+    if to == now || now.abs() < NO_LENGTH { 1.0 } else { to / now }
 }
 
 fn nonzero(v: f64) -> f64 {

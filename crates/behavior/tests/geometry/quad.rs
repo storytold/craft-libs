@@ -267,6 +267,162 @@ fn a_skew_typed_on_a_distorted_box_keeps_its_other_readings() {
     }
 }
 
+/// The box of a line from `a` to `b`: flat along its height, or along its width when `upright`.
+fn line_box(a: Point, b: Point, upright: bool, pivot: Point) -> BoxState {
+    BoxState::new(if upright { [a, a, b, b] } else { [a, b, b, a] }, pivot)
+}
+
+#[test]
+fn a_flat_box_scales_its_long_side_about_the_reference_point() {
+    // Level, upright, turned, and turned far from the origin, where rounding hides that the box is a parallelogram.
+    let lines = [
+        (p(10.0, 20.0), p(110.0, 20.0), false),
+        (p(10.0, 20.0), p(10.0, 120.0), true),
+        (p(10.0, 20.0), p(70.0, 100.0), false),
+        (p(10.0, 20.0), p(70.0, 100.0), true),
+        (p(300_010.1, -200_020.3), p(300_070.7, -199_940.9), false),
+    ];
+    for (a, b, upright) in lines {
+        for at in [0.0, 0.5, 1.0] {
+            let start = line_box(a, b, upright, a.lerp(b, at));
+            let about = |q: Point, k: f64| start.pivot + (q - start.pivot) * k;
+            for k in [0.5, 3.0, -1.0] {
+                // The flat side's own factor: left alone or linked.
+                for flat in [1.0, k] {
+                    let got = if upright { start.scaled_about_pivot(flat, k) } else { start.scaled_about_pivot(k, flat) };
+                    let want = line_box(about(a, k), about(b, k), upright, start.pivot);
+                    assert!(got.quad.iter().zip(&want.quad).all(|(g, w)| near(*g, *w)), "{start:?} by {k}, {flat}: {got:?}");
+                    assert_eq!(got.pivot, start.pivot);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flat_box_scales_towards_a_reference_point_off_its_line_as_a_thin_box_does() {
+    let pivot = p(100.0, 60.0);
+    let flat = line_box(p(0.0, 20.0), p(100.0, 20.0), false, pivot);
+    let thin = BoxState::new([p(0.0, 20.0), p(100.0, 20.0), p(100.0, 20.001), p(0.0, 20.001)], pivot);
+    for (kx, ky) in [(0.5, 0.5), (0.5, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let (got, want) = (flat.scaled_about_pivot(kx, ky), thin.scaled_about_pivot(kx, ky));
+        assert!(got.quad.iter().zip(&want.quad).all(|(g, w)| (*g - *w).hypot() < 0.002), "{kx}, {ky}: {got:?} {want:?}");
+        assert_eq!(got.pivot, pivot);
+    }
+}
+
+#[test]
+fn a_box_that_is_one_point_stays_at_the_reference_point() {
+    let point = line_box(p(10.0, 20.0), p(10.0, 20.0), false, p(10.0, 20.0));
+    assert_eq!(point.scaled_about_pivot(0.5, 5e8), point);
+}
+
+#[test]
+fn a_box_distorted_onto_one_line_scales_along_it() {
+    let folded = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(60.0, 0.0), p(20.0, 0.0)], p(0.0, 0.0));
+    let got = folded.scaled_about_pivot(0.5, 0.5);
+    assert!(got.quad.iter().zip(&folded.quad).all(|(g, q)| near(*g, q.lerp(folded.pivot, 0.5))), "{got:?}");
+}
+
+#[test]
+fn a_straight_line_reads_its_length_and_angle_against_its_start_box() {
+    for (rect, upright) in [(Rect::new(20.0, 40.0, 220.0, 40.0), false), (Rect::new(20.0, 40.0, 20.0, 240.0), true)] {
+        let start = BoxState::from_rect(rect);
+        let now = start.parts(rect, 0.0);
+        assert_eq!((now.w, now.h, now.angle), (1.0, 1.0, 0.0));
+        let mut to = now;
+        *(if upright { &mut to.h } else { &mut to.w }) = 0.25;
+        to.angle = 120.0;
+        let line = start.with_parts(rect, 0.0, to);
+        let got = line.parts(rect, 0.0);
+        assert!((got.w - to.w).abs() < 1e-9 && (got.h - to.h).abs() < 1e-9 && (got.angle - 120.0).abs() < 1e-9, "{got:?}");
+        assert_eq!(line.with_parts(rect, 0.0, got), line, "the reading set again changes nothing");
+    }
+}
+
+#[test]
+fn a_straight_line_is_mirrored_by_a_negative_length_and_not_leaned_by_a_skew() {
+    // Without a height, and with one of rounding noise, for which the box still has an inverse.
+    for height in [0.0, 1e-10] {
+        let rect = Rect::new(0.0, 0.0, 100.0, height);
+        let start = BoxState { pivot: p(0.0, 0.0), ..BoxState::from_rect(rect) };
+        let mut to = start.parts(rect, 0.0);
+        to.w = -0.5;
+        let mirrored = start.with_parts(rect, 0.0, to);
+        assert!(corners_are(&mirrored, 0.0, 0.0, -50.0, 0.0), "height {height}: {mirrored:?}");
+
+        let mut to = start.parts(rect, 0.0);
+        to.skew_v = 60.0;
+        assert_eq!(start.with_parts(rect, 0.0, to), start);
+        let read = start.parts(rect, 60.0);
+        assert_eq!((read.w, read.angle), (1.0, 0.0), "height {height}");
+    }
+}
+
+#[test]
+fn a_box_flattened_or_mirrored_while_turned_keeps_its_direction() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    // The reference point at the left middle, so the line runs from it.
+    let start = BoxState { pivot: p(0.0, 25.0), ..session() }.turned_about_pivot(30f64.to_radians());
+    let direction = |degrees: f64| Vec2::from_angle(degrees.to_radians());
+    let set = |s: &BoxState, edit: &dyn Fn(&mut craft_behavior::geometry::quad::Parts)| {
+        let mut to = s.parts(rect, 0.0);
+        edit(&mut to);
+        s.with_parts(rect, 0.0, to)
+    };
+    // Without a width the box has no top to read the angle from; its side still points where it did.
+    let upright = set(&start, &|to| to.w = 0.0);
+    assert!(near(upright.quad[3], upright.quad[0] + direction(120.0) * 50.0), "{upright:?}");
+
+    let line = set(&start, &|to| to.h = 0.0);
+    assert!(near(line.quad[1], line.pivot + direction(30.0) * 100.0), "{line:?}");
+    let mirrored = set(&line, &|to| (to.w, to.angle) = (-0.5, 40.0));
+    assert!(near(mirrored.quad[1], line.pivot - direction(40.0) * 50.0), "a flip and an angle set together: {mirrored:?}");
+}
+
+#[test]
+fn a_side_that_reads_no_length_takes_no_factor() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    // Flattened to no width with the reference point off the line, then turned: H still reads its whole length.
+    let line = line_box(p(50.0, 0.0), p(50.0, 50.0), true, p(20.0, 0.0)).turned_about_pivot(80f64.to_radians());
+    let now = line.parts(rect, 0.0);
+    assert!(now.w == 0.0 && (now.h - 1.0).abs() < 1e-9 && (now.angle - 80.0).abs() < 1e-9, "{now:?}");
+    let mut to = now;
+    to.w = 0.5;
+    assert_eq!(line.with_parts(rect, 0.0, to), line, "no width to scale up from 0");
+    let mut to = now;
+    to.h = 0.5;
+    let got = line.with_parts(rect, 0.0, to);
+    assert!(near(got.quad[3], got.quad[0] + (line.quad[3] - line.quad[0]) * 0.5), "{got:?}");
+    assert!(near(got.quad[0], line.quad[0]), "{got:?}");
+}
+
+#[test]
+fn a_flip_across_a_turned_line_leaves_it_exactly_as_it_is() {
+    let level = line_box(p(20.0, 40.0), p(220.0, 40.0), false, p(120.0, 40.0));
+    for degrees in [7.0f64, 33.0, 61.0, 88.0] {
+        let line = level.turned_about_pivot(degrees.to_radians());
+        assert_eq!(line.scaled_about_pivot(1.0, -1.0), line, "turned by {degrees}");
+    }
+}
+
+#[test]
+fn a_width_set_on_a_flattened_box_scales_or_mirrors_it() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let mut start = session();
+    start.pivot = p(0.0, 25.0);
+    let mut to = start.parts(rect, 0.0);
+    to.h = 0.0;
+    let flat = start.with_parts(rect, 0.0, to);
+    assert!(corners_are(&flat, 0.0, 25.0, 100.0, 25.0), "{flat:?}");
+    for (w, x1) in [(0.5, 50.0), (-0.5, -50.0)] {
+        let mut to = flat.parts(rect, 0.0);
+        to.w = w;
+        let got = flat.with_parts(rect, 0.0, to);
+        assert!(corners_are(&got, 0.0, 25.0, x1, 25.0), "W {w}: {got:?}");
+    }
+}
+
 #[test]
 fn a_scale_about_the_reference_point_keeps_it_still() {
     let mut start = session();

@@ -225,6 +225,7 @@ impl Outcome for TransformFieldsOutput {
 ///   [rulers'](Self::rulers) zero in their units and move the box with it; W and H scale it about the reference point, as a
 ///   percentage of the box before the transform or as a length ([`size_unit`](Self::size_unit)); the angle and the two
 ///   skews turn and lean it about the reference point. A flipped box reads as a negative W or H and keeps its sign.
+///   W or H of a side with no length, as a straight line has, changes nothing.
 ///   With [`relative`](Self::relative) on, X and Y are the reference point's offset instead of its position.
 ///   Limits: position ±300 000 document units, angle −180° to 180°, skew ±89°, scale as far as the box stays
 ///   within the position limit.
@@ -992,8 +993,8 @@ impl Cells<'_> {
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
 /// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
 /// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
-/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
-/// is no change.
+/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`),
+/// or that leaves the row as it was, is no change.
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
@@ -1027,7 +1028,8 @@ fn lift(
             if (value - current).abs() < tolerance {
                 return None;
             }
-            Some(EditEvent::set(Mixed::Same(*before), conversion.row(before, field, value), label, doc_key))
+            let after = conversion.row(before, field, value);
+            (after != *before).then(|| EditEvent::set(Mixed::Same(*before), after, label, doc_key))
         }
         _ => None,
     }
