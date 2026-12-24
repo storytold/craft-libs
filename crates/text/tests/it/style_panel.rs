@@ -165,6 +165,7 @@ fn redefine_unchanged_sets_where_text_without_overrides_offers_redefine() {
             fixture.idle(10);
             let redefined = |offered: bool| if offered { vec![TextStyleAction::Redefine(1)] } else { vec![] };
             let footer = fixture.by_label("Redefine style by current selection").expect("the footer's Redefine");
+            assert_eq!(fixture.tree().is_disabled_key(footer.node), !(button || overridden), "the footer button is greyed: {case}");
             fixture.click(&footer).idle(4);
             assert_eq!(std::mem::take(&mut state.borrow_mut().1), redefined(button || overridden), "the footer button: {case}");
             let queued = commands::fire(fixture.ctx(), TextStyleCommand::Redefine, FireSource::Menu);
