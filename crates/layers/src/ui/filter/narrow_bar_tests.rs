@@ -64,3 +64,20 @@ fn a_narrow_bar_keeps_the_switch_beside_every_types_control() {
         assert!(switch.top() >= select.bottom() - 0.5, "{by:?}: the switch {switch:?} is below the type select {select:?}");
     }
 }
+
+#[trial]
+fn a_narrow_bar_keeps_the_switch_beside_the_objects_search() {
+    let wide = bar(500.0, FilterBy::Objects);
+    let one_line = named(&wide, SWITCH).right() - select(&wide).left();
+    assert!((select(&wide).center().y - named(&wide, SWITCH).center().y).abs() < 2.0, "a wide bar is one line");
+    for width in [one_line - 1.0, one_line - 14.0, 192.0] {
+        let narrow = bar(width, FilterBy::Objects);
+        let (select, button, switch) = (select(&narrow), named(&narrow, "Filter"), named(&narrow, SWITCH));
+        assert!(
+            (button.center().y - switch.center().y).abs() < 2.0,
+            "at {width} the Filter button {button:?} and the switch {switch:?} share a line"
+        );
+        assert!(button.right() <= switch.left() + 0.5, "at {width} {button:?} and {switch:?} are apart");
+        assert!(switch.right() <= select.left() + width + 0.5, "at {width} the switch {switch:?} is inside");
+    }
+}

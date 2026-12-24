@@ -1014,7 +1014,8 @@ impl<'a> LayerFilterBar<'a> {
             let shown = if focus_name { next.by } else { current.by };
             // With a switch the controls stand in a cell as wide as Kind's buttons, so it keeps its place whatever the
             // type shows. Objects has its own layout: a search field that may fill the bar, and a button.
-            let slot = switch.is_some() && shown != FilterBy::Objects;
+            let switched_bar = switch.is_some();
+            let slot = switched_bar && shown != FilterBy::Objects;
             let mut controls = |ui: &mut Ui, cx: &mut BodyCx<'_>, next: &mut LayerFilter| match shown {
                 FilterBy::Kind => {
                     let kinds = [
@@ -1181,7 +1182,8 @@ impl<'a> LayerFilterBar<'a> {
                     }
                 }
             };
-            if slot {
+            // One unit in the wrapping bar, so the switch never stands alone on a line.
+            if slot || (switched_bar && !fill) {
                 Row::new().show(ui, |ui, _| rest(ui));
             } else {
                 rest(ui);
