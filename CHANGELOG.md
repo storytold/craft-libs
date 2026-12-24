@@ -68,13 +68,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
-### craft-text, craft-ui-contract: length fields over PostScript points show traditional points
-
-- `DocUnit::stored_points(points_per_inch)` and `LengthUnits::stored_points(points_per_inch)` fix the size of the stored
-  points, so a document that keeps PostScript points shows and takes traditional points when the scope's `PointSize` is
-  `Traditional`: a stored 24 pt reads 24.09 pt, a typed 24 stores 23.91 pt, and pixels and millimetres read the same at
-  either size. Without it the stored points follow the scope's `PointSize`, as before (storytold/photocraft#26009).
-
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
@@ -289,6 +282,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-text, craft-ui-contract: length fields over PostScript points show traditional points
+
+- `DocUnit::stored_points(points_per_inch)` and `LengthUnits::stored_points(points_per_inch)` fix the size of the stored
+  points, so a document that keeps PostScript points shows and takes traditional points when the scope's `PointSize` is
+  `Traditional`: a stored 24 pt reads 24.09 pt, a typed 24 stores 23.91 pt, and pixels and millimetres read the same at
+  either size. Without it the stored points follow the scope's `PointSize`, as before (storytold/photocraft#26009).
 
 ### craft-audio: check a WAV file from its header alone
 
