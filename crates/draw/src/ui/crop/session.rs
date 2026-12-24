@@ -359,7 +359,7 @@ impl CropSession {
     }
 
     /// The document the frame was made for.
-    pub(super) fn frame_document(&self) -> Option<CropDocKey> {
+    pub fn frame_document(&self) -> Option<CropDocKey> {
         self.frame_for.map(|(held, _)| held)
     }
 
