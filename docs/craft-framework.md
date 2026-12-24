@@ -1349,6 +1349,7 @@ Installed fonts: discovery on every platform, family and style lookup, shared lo
 | --- | --- | --- |
 | `catalog` | Every installed face, found by any of its names | exists |
 | `env`, `fontconfig`, `registry` | Font folders, fontconfig folders, registry-listed faces | exists |
+| `saved` | The saved font list, for an app that names a folder for it (`set_saved_list_dir`): later launches read only new and changed font files | exists |
 | `scan` | Face records from font files | exists |
 | `suitcase` | Classic suitcase font files | exists |
 | `system` | The platform's font service | exists |
@@ -1387,7 +1388,7 @@ The fontconfig calls craft-font-catalog needs to list the files of every install
 
 #### craft-font-os-windows
 
-The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the change time of a file for craft-font-catalog's saved font list, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-font-store
 
