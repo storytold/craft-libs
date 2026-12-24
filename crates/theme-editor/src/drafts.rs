@@ -27,7 +27,7 @@ mod backend;
 #[cfg(feature = "testing")]
 pub mod testing;
 use backend::{Adoption, Backend, SettingsBox};
-use craft_platform::autosave::{Autosave, AutosaveDoc};
+use craft_platform::autosave::{AdoptionWait, Autosave, AutosaveDoc};
 use craft_settings::SettingsFiles;
 use std::path::PathBuf;
 
@@ -171,7 +171,7 @@ impl Drafts {
     /// The drafts in the recovery folder `dir`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Drafts> {
-        Ok(Drafts::over(Backend::Recovery(Box::new(craft_platform::autosave::RecoveryStore::open(dir)?))))
+        Ok(Drafts::over(Backend::recovery(craft_platform::autosave::RecoveryStore::open(dir)?)))
     }
 
     /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
@@ -263,7 +263,7 @@ impl Drafts {
 
     /// [`Self::restore`], waiting at most `wait` in total for ownership contention to clear.
     fn restore_waiting(&mut self, files: &dyn Files, wait: Duration) -> Vec<ThemeSession> {
-        let deadline = Instant::now() + wait;
+        let wait = AdoptionWait::new(wait);
         let mut restored: Vec<ThemeSession> = Vec::new();
         let mut busy: BTreeSet<SessionKey> = BTreeSet::new();
         for left in self.store.leftovers(files) {
@@ -285,7 +285,7 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            match self.store.adopt(doc, &left, deadline) {
+            match self.store.adopt(doc, &left, &wait) {
                 Adoption::Adopted => {}
                 Adoption::Unavailable => continue,
                 Adoption::Busy => {

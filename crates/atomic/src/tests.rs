@@ -1085,6 +1085,7 @@ fn a_refused_rename_fails_without_the_copy_option() {
     let fs = Faulty { refuse_renames: true, ..Default::default() };
     let e = atomic_write_custom(&fs, NO_RETRY, &p, b"new").unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(locked_by_another(&e), "a refused rename is the transient-lock outcome: {e}");
     assert!(read_only_location(&e), "{e}");
     assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL);
     assert_eq!(names(&d.0), ["doc.craft"]);

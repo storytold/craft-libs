@@ -83,15 +83,24 @@ fn two_records_of_one_theme(dir: &Path) -> craft_theme::ThemeDef {
 fn restore_waits_out_ownership_contention_on_the_newest_record() {
     let dir = tempfile::tempdir().unwrap();
     let newest = two_records_of_one_theme(dir.path());
-    // Another instance's ownership transaction, held briefly across the start of restore.
+    // Another instance's ownership transaction, released only once restore
+    // has met it: a timed release could end before restore's first try and
+    // the trial would pass without the retry it is about.
     let lock =
         std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.path().join(".recovery-ownership.lock")).unwrap();
     lock.try_lock().unwrap();
+    let (probe, events) = Probe::new();
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(ProbeEvent::OwnershipBusy { .. }) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
         let _ = lock.unlock();
     });
-    let mut drafts = Drafts::open(dir.path()).unwrap();
+    let mut drafts = Drafts::open_probed(dir.path(), probe).unwrap();
     let restored = drafts.restore(&NoPickFiles::default());
     holder.join().unwrap();
     assert_eq!(restored.len(), 1, "the newest record is restored once the transaction ends");
@@ -114,10 +123,16 @@ fn restore_leaves_both_records_when_ownership_stays_busy() {
     let lock =
         std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.path().join(".recovery-ownership.lock")).unwrap();
     lock.try_lock().unwrap();
-    let mut drafts = Drafts::open(dir.path()).unwrap();
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::open_probed(dir.path(), probe).unwrap();
     // Baseline after opening: the store publishes its instance lock, which is not a record.
     let before = records(dir.path());
     let restored = drafts.restore_within(&NoPickFiles::default(), std::time::Duration::from_millis(200));
+    // The ownership lock is the folder's, so an attempt on the older record
+    // would also come back busy and leave no other trace: count the records
+    // restore tried. Only the newest may be tried while it stays busy.
+    let tried = std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, ProbeEvent::Adopting { .. })).count();
+    assert_eq!(tried, 1, "only the newest record is tried while ownership stays busy");
     assert!(restored.is_empty(), "neither the newest record nor the older one is restored while ownership is busy");
     assert!(drafts.take_note().is_some(), "the draft left for the next run is noted");
     assert_eq!(records(dir.path()), before, "neither record is removed");

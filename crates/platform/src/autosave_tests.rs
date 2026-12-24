@@ -896,6 +896,23 @@ fn reserved_extensions_do_not_collide_with_the_sidecar() {
         assert_eq!(std::fs::read(dir.join(format!("{key}.bin"))).unwrap(), b"document bytes");
     }
 }
+// `json` and `lock` are reserved in any case (`sanitize_extension`): a legacy payload
+// under a differently-cased `.JSON` name is not a copy to offer, because on a
+// case-insensitive folder recording ownership through `<key>.json` would replace
+// that very file. It stays untouched instead.
+#[test]
+fn a_differently_cased_reserved_extension_is_not_a_leftover() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.JSON"), b"payload, not a sidecar").unwrap();
+    std::fs::write(dir.join("held.LOCK"), b"payload, not a lock").unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    assert!(store.leftovers().is_empty(), "{:?}", store.leftovers());
+    assert_eq!(std::fs::read(dir.join("legacy.JSON")).unwrap(), b"payload, not a sidecar");
+    assert_eq!(std::fs::read(dir.join("held.LOCK")).unwrap(), b"payload, not a lock");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_write_refuses_a_symlinked_copy_without_touching_its_target() {

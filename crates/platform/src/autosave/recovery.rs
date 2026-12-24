@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
-use std::time::SystemTime;
+use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::migrate;
@@ -94,6 +94,46 @@ pub struct RecoveryEntry {
     pub saved: SystemTime,
     /// The copy's path.
     pub path: PathBuf,
+}
+
+/// How long a newest-first restore pass may wait, in total, for recovery ownership
+/// contention to clear: one shared budget for every copy the pass tries, so a stuck
+/// transaction delays the pass once, not once per copy. The deadline lives here, with
+/// the filesystem work it bounds, so a caller that must not read a clock itself (a
+/// mapped crate) passes only the [`Duration`] it is willing to wait. A copy reached
+/// after the budget runs out still gets one adoption try; see
+/// [`RecoveryStore::try_adopt_waiting`].
+pub struct AdoptionWait {
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline: Instant,
+}
+
+impl AdoptionWait {
+    /// A budget of `wait` from now, shared by every adoption it is passed to.
+    pub fn new(wait: Duration) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self { deadline: Instant::now() + wait }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // No recovery folder on the web, so nothing ever waits on this.
+            let _ = wait;
+            Self {}
+        }
+    }
+
+    /// Pauses before another adoption try, for at most the budget left; false when
+    /// none is left, so the caller reports the copy busy instead of retrying.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pause(&self) -> bool {
+        let Some(left) = self.deadline.checked_duration_since(Instant::now()) else { return false };
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(25)));
+        true
+    }
 }
 
 /// The recovery folder of one app run, after PhotoCraft's and PdfCraft's stores.
@@ -250,7 +290,7 @@ impl RecoveryStore {
                     .filter_map(|file| {
                         let name = file.file_name();
                         let (key, ext) = name.to_str()?.split_once('.')?;
-                        (key == entry.key && ext != "lock").then(|| (ext.to_owned(), file.path()))
+                        (key == entry.key && !is_lock_extension(ext)).then(|| (ext.to_owned(), file.path()))
                     })
                     .collect::<Vec<_>>()
             })
@@ -281,7 +321,7 @@ impl RecoveryStore {
         for e in read.flatten() {
             let Ok(name) = e.file_name().into_string() else { continue };
             let Some((stem, ext)) = name.split_once('.') else { continue };
-            if stem.is_empty() || ext == "lock" || sanitize_key(stem) != stem {
+            if stem.is_empty() || is_lock_extension(ext) || sanitize_key(stem) != stem {
                 continue;
             }
             keys.entry(stem.to_owned()).or_default().push((ext.to_owned(), e.path()));
@@ -293,8 +333,12 @@ impl RecoveryStore {
 
     /// The same selection and ownership rules serve discovery and single-key revalidation.
     fn leftover_for_key(&self, key: String, files: &[(String, PathBuf)]) -> Option<RecoveryEntry> {
-        let sidecar = files.iter().find(|(ext, _)| ext == "json").map(|(_, p)| p);
-        let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| ext != "json").collect();
+        // `json` is reserved in any case: a legacy payload under `.JSON` must
+        // not be offered as a copy, or recording ownership through the
+        // lowercase sidecar name would replace that very file on a
+        // case-insensitive folder. The exact sidecar name wins when both exist.
+        let sidecar = files.iter().find(|(ext, _)| ext == "json").or_else(|| files.iter().find(|(ext, _)| is_sidecar_extension(ext))).map(|(_, p)| p);
+        let copies: Vec<&(String, PathBuf)> = files.iter().filter(|(ext, _)| !is_sidecar_extension(ext)).collect();
         let parsed = sidecar.and_then(|p| read_sidecar(p));
         if let Some((side, _)) = &parsed
             && side.instance.as_deref().is_some_and(|i| i == self.instance || self.held_by_another(i, true))
@@ -388,6 +432,28 @@ impl RecoveryStore {
         self.adopt_with(id, entry, craft_atomic::atomic_write)
     }
 
+    /// [`Self::try_adopt`], waiting out temporary contention: a `WouldBlock` is
+    /// retried until it clears or the shared `wait` budget runs out, calling
+    /// `on_busy` for each busy try, and only then reported as `WouldBlock`, so a
+    /// newest-first caller defers this copy instead of restoring an older one in
+    /// its place. Every other result, success or failure, returns at once. The
+    /// budget belongs to the restore pass, not to this copy: pass the same
+    /// [`AdoptionWait`] for every copy, and a copy reached after it runs out still
+    /// gets its one try before `WouldBlock` is reported.
+    pub fn try_adopt_waiting(&self, id: u64, entry: &RecoveryEntry, wait: &AdoptionWait, mut on_busy: impl FnMut()) -> std::io::Result<()> {
+        loop {
+            match self.try_adopt(id, entry) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    on_busy();
+                    if !wait.pause() {
+                        return Err(error);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Tries to adopt `entry` for document `id`, like [`Self::try_adopt`], but drops the
     /// result: it does not confirm that the document owns the copy. When adoption fails,
     /// the document keeps autosaving under a key of this run and `entry` stays where it is.
@@ -427,22 +493,33 @@ impl RecoveryStore {
         let sidecar_path = self.dir.join(format!("{}.json", entry.key));
         reject_symlinked_sidecar(&sidecar_path)?;
         reject_linked_copy(&sidecar_path, &entry.path)?;
-        // A sidecar another process holds refuses the atomic rename as
-        // PermissionDenied, the writer transient-lock kind. Report the
-        // documented WouldBlock so a newest-first caller defers this copy
-        // instead of restoring an older one in its place.
+        // A sidecar another process holds refuses the atomic rename as a
+        // transient lock (on Windows a sharing violation, whose kind keeps
+        // no raw code). Report the documented WouldBlock so a newest-first
+        // caller defers this copy instead of restoring an older one in its
+        // place. A permanent refusal — a read-only sidecar, which the
+        // writer refuses before the rename — is not contention and keeps
+        // its kind, as does a read-only sidecar on Windows, where the
+        // rename itself is refused.
         match write_sidecar(&sidecar_path, &json) {
             Ok(()) => {}
             Err(e) if craft_atomic::written_but_not_flushed(&e) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e) if craft_atomic::locked_by_another(&e) && !std::fs::metadata(&sidecar_path).is_ok_and(|m| m.permissions().readonly()) => {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery sidecar is locked"));
             }
             Err(e) => return Err(e),
         }
         // Recording ownership is not an edit: keep the time the copy was saved, which
-        // is what leftover ordering trusts. Best effort; ownership is already recorded.
-        if let Ok(sidecar_file) = std::fs::OpenOptions::new().write(true).open(&sidecar_path) {
-            let _ = sidecar_file.set_modified(entry.saved);
+        // is what leftover ordering trusts. Best effort, retried once and logged
+        // when it still fails; ownership is already recorded either way.
+        let restore_saved = || std::fs::OpenOptions::new().write(true).open(&sidecar_path).and_then(|file| file.set_modified(entry.saved));
+        if let Err(first) = restore_saved()
+            && let Err(second) = restore_saved()
+        {
+            log::warn!(
+                "recovery: could not restore the saved time of {} after recording ownership ({first}; retry: {second}); it may look newer than it is",
+                sidecar_path.display()
+            );
         }
 
         self.adopted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry.key.clone());
@@ -463,8 +540,8 @@ impl RecoveryStore {
             let name = file.file_name();
             let Some((key, ext)) = name.to_str().and_then(|n| n.split_once('.')) else { return false };
             key == entry.key
-                && ext != "json"
-                && ext != "lock"
+                && !is_sidecar_extension(ext)
+                && !is_lock_extension(ext)
                 && (name == wanted.as_str() || entry.path.file_name() == Some(name.as_os_str()))
                 && file.file_type().is_ok_and(|kind| kind.is_file())
         });
@@ -539,6 +616,15 @@ fn reject_linked_copy(sidecar: &Path, copy: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(copy).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the recovery copy is a symbolic link"));
     }
+    // The same file under two names that differ only in case, on a
+    // case-insensitive folder: writing the sidecar would replace the copy.
+    // Canonical names agree only where the folder folds case (or the names
+    // already agree), so distinct files on a case-sensitive folder pass.
+    if let (Ok(sidecar_name), Ok(copy_name)) = (std::fs::canonicalize(sidecar), std::fs::canonicalize(copy))
+        && sidecar_name == copy_name
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the recovery sidecar is the copy itself"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -564,7 +650,20 @@ pub(super) fn read_sidecar(path: &Path) -> Option<(Sidecar, SystemTime)> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn sanitize_extension(ext: &str) -> String {
     let s: String = ext.chars().filter(char::is_ascii_alphanumeric).collect();
-    if s.is_empty() || s.eq_ignore_ascii_case("json") || s.eq_ignore_ascii_case("lock") { "bin".into() } else { s }
+    if s.is_empty() || is_sidecar_extension(&s) || is_lock_extension(&s) { "bin".into() } else { s }
+}
+
+/// Whether `ext` names a sidecar, in any case: `json` is reserved, so a
+/// differently-cased name is never a copy (see `leftover_for_key`).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_sidecar_extension(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("json")
+}
+
+/// Whether `ext` names a lock file, in any case, as `json` is reserved.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_lock_extension(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("lock")
 }
 
 /// Removes every file of `key` (copy, sidecar, whatever extension the copy had).
@@ -574,7 +673,7 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)?.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.split_once('.').is_some_and(|(stem, ext)| stem == key && ext != "lock")
+        if name.split_once('.').is_some_and(|(stem, ext)| stem == key && !is_lock_extension(ext))
             && let Err(err) = std::fs::remove_file(e.path())
             && err.kind() != std::io::ErrorKind::NotFound
         {
@@ -622,7 +721,7 @@ pub fn sanitize_key(key: &str) -> String {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod instance_marker_tests {
+mod native_tests {
     use super::*;
 
     #[test]
@@ -656,6 +755,79 @@ mod instance_marker_tests {
         let files = std::fs::read_dir(dir.path()).expect("directory").collect::<Result<Vec<_>, _>>().expect("files");
         assert_eq!(files.len(), 1);
         assert_eq!(std::fs::read(files[0].path()).expect("marker preserved"), b"existing");
+    }
+
+    #[test]
+    fn waiting_adoption_retries_until_contention_clears_and_stops_at_the_shared_deadline() {
+        let dir = craft_testkit::TempDir::new("recovery-adopt-waiting").expect("temp dir");
+        let initial = RecoveryStore::open(dir.path()).expect("store");
+        let meta = RecoveryMeta { name: "recovered.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        initial.write(1, &meta, b"original recovery").expect("write");
+        let key = initial.key(1);
+        drop(initial);
+        let store = std::sync::Arc::new(RecoveryStore::open(dir.path()).expect("adopter"));
+        let entry = store.leftovers().into_iter().find(|e| e.key == key).expect("leftover");
+        // Another instance's ownership transaction is running: adoption waits for
+        // it instead of reporting the copy unavailable, and succeeds once it ends.
+        let guard = store.ownership_lock().expect("ownership transaction");
+        let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+        let waiting = {
+            let store = std::sync::Arc::clone(&store);
+            let entry = entry.clone();
+            std::thread::spawn(move || {
+                let wait = AdoptionWait::new(Duration::from_secs(30));
+                store.try_adopt_waiting(7, &entry, &wait, move || {
+                    let _ = busy_tx.send(());
+                })
+            })
+        };
+        busy_rx.recv().expect("adoption met the busy transaction");
+        drop(guard);
+        waiting.join().expect("waiting thread").expect("adoption after contention clears");
+        assert_eq!(store.key(7), key);
+        // The same budget, already spent, gives a busy copy one try and then
+        // WouldBlock: it never waits again per copy.
+        let guard = store.ownership_lock().expect("ownership transaction");
+        let spent = AdoptionWait::new(Duration::ZERO);
+        let mut busy = 0;
+        let result = store.try_adopt_waiting(8, &entry, &spent, || busy += 1);
+        assert!(matches!(result, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock), "{result:?}");
+        assert_eq!(busy, 1, "one try, no retry, once the shared wait is spent");
+        drop(guard);
+    }
+
+    /// The native Windows contract the locked-marker publication relies on: a
+    /// marker is renamed into place while its handle is open and locked, another
+    /// store then sees that instance as alive (its copies are not offered and the
+    /// marker cannot be locked), and dropping the store removes the marker so
+    /// the copy is offered again, leaving no marker or pending file behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_instance_marker_is_published_contended_and_cleaned_up() {
+        let dir = craft_testkit::TempDir::new("recovery-instance-windows").expect("temp dir");
+        let store = RecoveryStore::open(dir.path()).expect("store publishes its locked marker");
+        let meta = RecoveryMeta { name: "recovered.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        store.write(1, &meta, b"original recovery").expect("write");
+        let key = store.key(1);
+        let marker = dir.path().join(&store.instance);
+        assert!(marker.is_file(), "the locked marker was renamed into place");
+        let probe = std::fs::OpenOptions::new().read(true).write(true).open(&marker).expect("published marker");
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "the published marker is held locked");
+        drop(probe);
+        let observer = RecoveryStore::open(dir.path()).expect("observer");
+        assert!(observer.leftovers().iter().all(|e| e.key != key), "a live instance's copy is not offered");
+        drop(observer);
+        drop(store);
+        assert!(!marker.exists(), "dropping the store removes its marker");
+        let next = RecoveryStore::open(dir.path()).expect("next store");
+        assert!(next.leftovers().iter().any(|e| e.key == key), "the copy is offered once its instance is gone");
+        drop(next);
+        let names: Vec<String> =
+            std::fs::read_dir(dir.path()).expect("directory").flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("instance-") && !name.ends_with(".craft_tmp")),
+            "no marker or pending file is left behind: {names:?}"
+        );
     }
 }
 
@@ -716,13 +888,66 @@ mod tests {
         drop(initial);
         let store = RecoveryStore::open(dir.path()).expect("adopter");
         let entry = store.leftovers().into_iter().find(|e| e.key == key).expect("leftover");
-        // A sidecar another process holds without delete sharing: the atomic writer
-        // reports the refused rename as PermissionDenied (its transient-lock kind).
-        let result =
-            store.adopt_with(7, &entry, |_, _| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected: sidecar is locked")));
+        // A sidecar another process holds without delete sharing: the atomic
+        // writer's rename is refused, which it reports as locked by another.
+        struct RenameRefused;
+        impl craft_atomic::AtomicFs for RenameRefused {
+            fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> std::io::Result<std::fs::File> {
+                craft_atomic::AtomicFs::create_new(&craft_atomic::RealFs, path, permissions)
+            }
+            fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::sync(&craft_atomic::RealFs, file)
+            }
+            fn rename(&self, _from: &Path, _to: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected: sidecar is locked"))
+            }
+            fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::hard_link(&craft_atomic::RealFs, from, to)
+            }
+            fn remove(&self, path: &Path) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::remove(&craft_atomic::RealFs, path)
+            }
+            fn sync_dir(&self, dir: &Path) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::sync_dir(&craft_atomic::RealFs, dir)
+            }
+            fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::set_permissions(&craft_atomic::RealFs, file, perms)
+            }
+            fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+                craft_atomic::AtomicFs::set_group(&craft_atomic::RealFs, file, gid)
+            }
+        }
+        let result = store.adopt_with(7, &entry, |path, bytes| {
+            let result = craft_atomic::atomic_write_custom(&RenameRefused, craft_atomic::RenameRetry::platform(), path, bytes);
+            let error = result.as_ref().expect_err("injected refused rename");
+            assert!(craft_atomic::locked_by_another(error), "{error}");
+            result
+        });
         assert!(matches!(result, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock), "{result:?}");
         assert_ne!(store.key(7), key, "a refused adoption does not claim the key");
         assert_eq!(std::fs::read(&entry.path).expect("payload"), b"original recovery");
+    }
+
+    #[test]
+    fn adoption_reports_a_read_only_sidecar_as_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = craft_testkit::TempDir::new("recovery-adopt-readonly").expect("temp dir");
+        let initial = RecoveryStore::open(dir.path()).expect("store");
+        let meta = RecoveryMeta { name: "recovered.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        initial.write(1, &meta, b"original recovery").expect("write");
+        let key = initial.key(1);
+        drop(initial);
+        let sidecar = dir.path().join(format!("{key}.json"));
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o400)).expect("read-only sidecar");
+        let store = RecoveryStore::open(dir.path()).expect("adopter");
+        let entry = store.leftovers().into_iter().find(|e| e.key == key).expect("leftover");
+        // A permanent refusal is not contention: the caller must not wait it out
+        // and skip older drafts, it falls back as for an unavailable copy.
+        let result = store.try_adopt(7, &entry);
+        assert!(matches!(result, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied), "{result:?}");
+        assert_ne!(store.key(7), key, "a refused adoption does not claim the key");
+        assert_eq!(std::fs::read(&entry.path).expect("payload"), b"original recovery");
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600)).expect("restore permissions");
     }
 
     #[test]
