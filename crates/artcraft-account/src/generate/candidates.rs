@@ -1,0 +1,129 @@
+//! Finding the picture of a request whose answer was lost.
+use super::{
+    Generator, Inner,
+    record::{Job, JobId, Record, Stage, token},
+    records::{Actor, only_a_person, unix},
+};
+use crate::{
+    clock::CancelToken,
+    error::{Error, ErrorKind},
+    http::picture_log_is_safe,
+    picture::for_one_line,
+};
+use jiff::{Timestamp, fmt::rfc2822::DateTimeParser};
+use serde_json::Value;
+use std::{collections::HashSet, fmt};
+
+const RECENT_JOBS: &str = "/v1/jobs/session";
+/// How long before and after the press a job can have started, in seconds.
+const BEFORE: i64 = 2 * 60;
+const AFTER: i64 = 10 * 60;
+const MAX_NAME: usize = 100;
+
+/// What can answer the question whether a picture was started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Candidates {
+    /// The jobs of this account from about the time of the press. An empty list proves nothing: ArtCraft
+    /// lists the last 36 hours only, and not every finished job.
+    pub found: Vec<Candidate>,
+    /// The credits before the request.
+    pub balance_was: u64,
+    /// The credits now, when they could be read.
+    pub balance_now: Option<u64>,
+}
+
+/// A job that may be the one that was asked for.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Candidate {
+    job: String,
+    pub model_name: Option<String>,
+    /// In Unix seconds, by ArtCraft's clock.
+    pub created_at: i64,
+}
+
+impl fmt::Debug for Candidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Candidate").field("model_name", &self.model_name).field("created_at", &self.created_at).finish_non_exhaustive()
+    }
+}
+
+fn no_question() -> Error {
+    Error::new(ErrorKind::InvalidRequest, "there is no open question about this picture")
+}
+
+impl Generator {
+    /// Looks for the jobs that an unsure request may have started. Nothing here chooses one.
+    ///
+    /// # Errors
+    /// [`ErrorKind::InvalidRequest`] when there is no question about this picture,
+    /// [`ErrorKind::OtherAccount`], and the errors of a request.
+    pub fn candidates(&self, id: &JobId, cancel: &CancelToken) -> Result<Candidates, Error> {
+        let id = id.clone();
+        self.run(cancel, move |inner, _| inner.candidates(&id))
+    }
+
+    /// The person said that this job is the picture. It is followed from then on. Uses no network.
+    ///
+    /// # Errors
+    /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`], when there is no question, while the
+    /// request is on its way, and when another picture already has this job.
+    pub fn adopt(&self, id: &JobId, candidate: &Candidate, actor: Actor) -> Result<Job, Error> {
+        only_a_person(actor)?;
+        let records = &self.inner.records;
+        if taken(&records.disk.records()?.kept.iter().map(|kept| &kept.record).collect::<Vec<_>>()).contains(candidate.job.as_str()) {
+            return Err(Error::new(ErrorKind::InvalidRequest, "another picture already has this job"));
+        }
+        let kept = records.answer(id, |record| {
+            (record.stage, record.job) = (Stage::Started, Some(candidate.job.clone()));
+            Ok(())
+        })?;
+        Ok(records.disk.job_when(&kept, false))
+    }
+}
+
+/// The jobs that a record has.
+fn taken<'a>(records: &[&'a Record]) -> HashSet<&'a str> {
+    records.iter().filter_map(|record| record.job.as_deref()).collect()
+}
+
+impl Inner {
+    fn candidates(&self, id: &JobId) -> Result<Candidates, Error> {
+        self.same_account()?;
+        let listed = self.records.disk.records()?;
+        let records: Vec<&Record> = listed.kept.iter().map(|kept| &kept.record).collect();
+        let record = records.iter().find(|record| record.id == *id && record.stage == Stage::Sending).ok_or_else(no_question)?;
+        picture_log_is_safe()?;
+        let core = &self.signed.core;
+        let reply = core.http.get_list(RECENT_JOBS, &self.signed.session).map_err(|fail| fail.error)?;
+        // How much ArtCraft's clock is ahead of this computer's.
+        let theirs = reply.date.as_deref().and_then(|date| DateTimeParser::new().parse_timestamp(date).ok());
+        let ahead = theirs.map_or(0, |theirs| theirs.as_second().saturating_sub(unix(core.clock.date())));
+        let pressed = record.pressed_at.saturating_add(ahead);
+        let window = pressed.saturating_sub(BEFORE)..=pressed.saturating_add(AFTER);
+        let taken = taken(&records);
+        let jobs = reply.body.get("jobs").and_then(Value::as_array).into_iter().flatten();
+        let found = jobs
+            .filter_map(|entry| Candidate::read(entry, record.settings.model.as_str()))
+            .filter(|candidate| window.contains(&candidate.created_at) && !taken.contains(candidate.job.as_str()))
+            .collect();
+        let balance_now = core.credits(&self.signed.session).ok().map(|credits| credits.total);
+        Ok(Candidates { found, balance_was: record.balance, balance_now })
+    }
+}
+
+impl Candidate {
+    /// `None` for a job of another model and for an entry that cannot be used.
+    fn read(entry: &Value, model: &str) -> Option<Self> {
+        let text = |path: &str| entry.pointer(path).and_then(Value::as_str).filter(|text| !text.is_empty());
+        if text("/request/maybe_model_type").is_some_and(|theirs| theirs != model) {
+            return None;
+        }
+        Some(Self {
+            job: token(entry.get("job_token"))?,
+            model_name: text("/request/maybe_model_title").map(|name| for_one_line(name, MAX_NAME)).filter(|name| !name.is_empty()),
+            created_at: text("/created_at")?.parse::<Timestamp>().ok()?.as_second(),
+        })
+    }
+}

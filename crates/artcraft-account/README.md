@@ -3,6 +3,7 @@
 The ArtCraft account for the Craft apps: signing in through the browser, checking the session, reading
 the credit balance, listing and downloading the person's own pictures, and signing out. The crate has no
 user interface and does not open a browser. The app does both. It builds for the desktop and not for the web.
+The feature `generate` adds making a picture from a description.
 
 ## Use
 
@@ -116,8 +117,54 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 - A download has up to 32 MiB and 100 megapixels, and a small picture has up to 2 MiB and 4 megapixels. Both are
   PNG, JPEG, GIF or WebP. The bytes were checked and not decoded.
 
+## Making a picture
+
+The module `generate`, behind the feature of the same name, sends a description to ArtCraft and saves the picture.
+Each picture costs credits.
+
+```rust,ignore
+use craft_artcraft_account::generate::{Actor, Folders, JobState, Permission, Records, Settings, Submitted};
+
+let records = Records::open(&Folders::in_suite(&store, "vectorcraft", pictures).ok_or("no suite folder")?, &person)?;
+let generator = account.generator(&session, &records);
+
+let model = &generator.models(&cancel)?[0];
+let settings = Settings { model: model.id.clone(), shape: model.default_shape, size: model.default_size };
+let quote = generator.quote(&settings, &cancel)?; // The button shows `quote.credits()`.
+
+// The person read what is sent, allowed it once and pressed the button.
+let approval = quote.approve(description, Some(Permission::Once), Actor::Person)?;
+match generator.submit(approval, &cancel)? {
+    Submitted::Started(job) => {
+        let done = generator.follow(&job.id, &cancel, &mut |job| show(job))?;
+        if let JobState::Ready { file } = done.state {
+            place(&file);
+        }
+    }
+    Submitted::Unsure(job) => ask_the_person(&job, &generator.candidates(&job.id, &cancel)?),
+    other => explain(&other),
+}
+```
+
+- `submit` asks again for the account, the price and the balance, writes the record of the picture to the disk, and
+  sends one request. `NotSent` means that no request went out.
+- An approval works once, for 60 seconds, and for the price, the account and the settings of its quote.
+- `Submitted::Unsure` means that the answer was lost or says nothing about the credits. No other picture can start
+  until the person says which job it is (`Generator::adopt`) or goes on without it (`Records::allow_new_try`).
+- Call `Generator::unfinished` when the app starts and after signing in, and `follow` each job it lists. A picture is
+  marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
+- One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
+  and the first is still saved.
+- `download_again` and `make_private` cost no credits.
+- `Folders::in_suite` keeps the records in `generated/<app>` in the suite folder. They hold the descriptions, and on
+  Unix only the person can read them. The pictures go into a folder for each account under the one the app names.
+- A made picture has up to 128 MiB and 100 megapixels.
+- `submit`, `models` and all other calls send nothing while the log records whole web addresses.
+
 ## Rules for an app
 
+- Give `Actor::Person` only for a press by the person, also one through a screen reader. Everything else is
+  `Actor::Automation`, which can approve nothing.
 - Offer signing in and out and the library to the person only. Scripts, recorded actions, plug-ins, the
   control channel and automation clients must not reach these calls.
 - Show `SignInEnded::still_open`, `SignInEnded::maybe_open`, `SaveFailed::still_open`,
@@ -128,7 +175,7 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 - Drop the log target `ureq_proto::util` in the app's logger. The HTTP client writes raw bytes there at trace
   level. The crate sends nothing while that target is recorded.
 - Keep the log target `ureq::util` below trace level. While it is on, the HTTP client writes whole web addresses
-  to the log, and the crate downloads no pictures.
+  to the log, and the crate downloads and makes no pictures.
 - Buying credits, plans and account settings are pages on the website. `WebPage` has their addresses.
 
 ## Where the sign-in is kept
