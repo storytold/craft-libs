@@ -37,7 +37,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Store::discard` of the current account now moves to another account at the same service. When there is none, nobody is
   signed in for `shared` until the same account signs in again or an application calls `sign_in` or `set_active`. It
   used to move to the first account on the list, whichever service that was for.
-- A sign-in refused because the account list cannot be read no longer replaces the token in the keychain.
+- A sign-in, a token refresh or a sign-out refused because the account list cannot be read or would be too large to write
+  no longer changes the keychain.
 - `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
   `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
   current account when that is at the service, and its most recently used account otherwise.

@@ -16,7 +16,7 @@ pub const FORMAT: u32 = 1;
 
 /// The largest accounts file that will be read. A suite account list is a few hundred bytes. A
 /// megabyte is already far past anything legitimate.
-const MAX_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_BYTES: u64 = 1 << 20;
 
 /// One account, as the suite remembers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,7 +443,14 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
 /// anything. An oversized `display` or `email` on one account is the realistic way to reach this,
 /// not the ordinary handful of accounts a suite ever holds.
 pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
-    let dir = path.parent().ok_or_else(|| Error::Io(format!("{} has no parent folder", path.display())))?;
+    write_encoded(path, &encode(path, accounts)?)
+}
+
+/// The bytes [`write`] puts in the file at `path`, or its refusal of a list past `MAX_BYTES`.
+///
+/// A caller that also changes the keychain calls this first and [`write_encoded`] after it. A list
+/// that is refused then leaves the keychain as it was.
+pub(crate) fn encode(path: &Path, accounts: &Accounts) -> Result<Vec<u8>, Error> {
     let json = serde_json::to_vec_pretty(accounts).map_err(|e| Error::Malformed(e.to_string()))?;
     if json.len() as u64 > MAX_BYTES {
         return Err(Error::Malformed(format!(
@@ -452,6 +459,12 @@ pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
             path.display()
         )));
     }
+    Ok(json)
+}
+
+/// The part of [`write`] that changes files: `json` is what [`encode`] returned.
+pub(crate) fn write_encoded(path: &Path, json: &[u8]) -> Result<(), Error> {
+    let dir = path.parent().ok_or_else(|| Error::Io(format!("{} has no parent folder", path.display())))?;
     std::fs::create_dir_all(dir).map_err(|e| Error::Io(format!("couldn't create {} ({e})", dir.display())))?;
 
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -471,18 +484,18 @@ pub fn write(path: &Path, accounts: &Accounts) -> Result<(), Error> {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
-        file.write_all(&json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
+        file.write_all(json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
         file.sync_all().map_err(|e| Error::Io(format!("couldn't flush {} ({e})", tmp.display())))?;
     }
     #[cfg(windows)]
-    let tmp = private_copy(path, dir, &tmp_name, &json)?;
+    let tmp = private_copy(path, dir, &tmp_name, json)?;
     #[cfg(not(any(unix, windows)))]
     {
         use std::fs::OpenOptions;
         use std::io::Write;
         let mut file =
             OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| Error::Io(format!("couldn't create {} ({e})", tmp.display())))?;
-        file.write_all(&json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
+        file.write_all(json).map_err(|e| Error::Io(format!("couldn't write {} ({e})", tmp.display())))?;
         file.sync_all().map_err(|e| Error::Io(format!("couldn't flush {} ({e})", tmp.display())))?;
     }
     std::fs::rename(&tmp, path).map_err(|e| Error::Io(format!("couldn't replace {} ({e})", path.display())))?;

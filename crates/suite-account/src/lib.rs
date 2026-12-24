@@ -60,28 +60,24 @@
 //! file through a temporary file and a rename, so a reader never sees a half-written file, only
 //! one write older than the latest.
 //!
-//! The lock does not wrap an unconditional keychain call. A keychain write or removal happens
-//! either entirely before the lock is taken or, for [`Store::discard`], [`Store::sign_in`]'s
-//! re-check and [`Store::update_token`]'s write, inside the same lock hold as the list change it
-//! belongs with. Each of those three is conditional on the list mutation it sits beside actually
-//! going ahead, never a call made regardless. A locked section is never held across a call into
-//! the keychain that another `Store` in this process could itself be waiting on; that would
-//! deadlock two `Store`s over one folder in a single process the same way two applications would
-//! be.
+//! [`Store::sign_in`], [`Store::update_token`] and [`Store::discard`] change the keychain inside the
+//! same lock hold as the list change it belongs with. The keychain is changed only after the list
+//! has been read under the lock and the new list has been found small enough to write, so a call
+//! refused for either reason leaves the earlier token in place. The keychain never takes this lock
+//! itself. A [`TokenStore`] that called back into a `Store` over the same folder would wait for the
+//! lock its own caller holds. [`Store::forget`] changes only the keychain and does not take the
+//! lock.
 //!
 //! Each operation's ordering is chosen so a crash, or another process winning a race, leaves a
 //! state the next reader detects and repairs rather than a silent mismatch (guarantee 1):
 //!
-//! * [`Store::sign_in`] writes the keychain token first, the list second. A crash in between
-//!   leaves one keychain entry nothing on the list points at yet. Harmless: the account's handle
-//!   is a digest of the deployment and the subject, so the next sign-in for the same account
-//!   overwrites that same entry rather than minting a new one. A concurrent [`Store::discard`]
-//!   for the same handle landing in that same window is not harmless the same way: it would
-//!   delete the entry this call just wrote and then, moments later, this call would still commit
-//!   a row claiming a session that no longer has a token behind it. The lock closure therefore
-//!   re-checks the keychain just before committing the row. It writes the token again when
-//!   something else has already changed it. The row this call reports `Ok` for then always has
-//!   its token in place the moment it lands.
+//! * [`Store::sign_in`] writes the keychain token first, the list second, under one lock hold. A
+//!   crash in between, or a list write the disk refuses, leaves the new token with no row for it
+//!   or with the account's earlier row. Harmless: the account's handle is a digest of the
+//!   deployment and the subject, so the next sign-in for the same account overwrites that same
+//!   entry rather than minting a new one. A concurrent [`Store::discard`] for the same handle runs
+//!   either before the lock is taken or after it is released, so the row this call reports `Ok`
+//!   for has its token in place the moment it lands.
 //! * [`Store::discard`] removes the keychain entry and writes the list's tombstone under the same
 //!   lock hold. A crash between them leaves a row on the list with no entry behind it; `shared()`
 //!   already reads that as nobody signed in, and the next sign-in for that account tidies the row
@@ -202,9 +198,9 @@ impl<S: TokenStore> Store<S> {
         }
     }
 
-    /// Arms this store's own test-only pause point in [`Store::update_token`], between its
-    /// first, unlocked check and the lock it takes for its second one. See [`race_hook`] for
-    /// why the hook lives on the store rather than behind one shared slot.
+    /// Arms this store's own test-only pause point, right before the lock is taken: in
+    /// [`Store::update_token`], after its first, unlocked check, and in a sign-in. See
+    /// [`race_hook`] for why the hook lives on the store rather than behind one shared slot.
     #[cfg(test)]
     pub(crate) fn arm_race_hook(&self) -> race_hook::Handle {
         self.race_hook.arm()
@@ -292,20 +288,17 @@ impl<S: TokenStore> Store<S> {
         }
     }
 
-    /// Records a sign-in: the token into the keychain, then the account onto the list, the latter
-    /// as one locked read-change-write (see the module docs, "Concurrent mutations and
+    /// Records a sign-in: the token into the keychain, then the account onto the list, both inside
+    /// one locked read-change-write (see the module docs, "Concurrent mutations and
     /// partial-failure recovery").
     ///
-    /// The token goes first. A failed list write then leaves the previous state intact and one
-    /// unreferenced keychain entry. The next sign-in for the same account overwrites that entry,
+    /// A list that cannot be read, or that would be too large to write, refuses the sign-in before
+    /// the keychain is touched. The token an earlier sign-in stored then stays as it was.
+    ///
+    /// The token goes first. A list write the disk refuses then leaves the previous list intact and
+    /// the new token in the keychain. The next sign-in for the same account overwrites that entry,
     /// because the handle is a digest of the deployment and the subject. Nothing fresh is minted
     /// each time. The other order would leave an account on the list with no token behind it.
-    ///
-    /// A [`Store::discard`] for this same handle can still land between that first write and the
-    /// lock below, taking the entry this call just placed with it. The lock closure re-checks the
-    /// keychain right before it commits the row. It writes the token again when something else
-    /// has already changed it. An `Ok` from this call then never reports a session with no token
-    /// behind it.
     ///
     /// The account becomes the one its service uses and also the one [`Store::shared`] answers
     /// with, whichever service that was before. [`Store::sign_in_for_service`] leaves an
@@ -336,12 +329,17 @@ impl<S: TokenStore> Store<S> {
     fn record_sign_in(&self, new: &NewAccount, token: &Secret, now: i64, put: fn(&mut Accounts, Account)) -> Result<Account, Error> {
         self.usable()?;
         let path = self.path().ok_or(Error::Isolated)?;
-        // A list that cannot be read refuses the sign-in before the keychain is touched. The entry
-        // an earlier sign-in left there then stays as it was.
-        let _ = accounts::read(&path)?;
         let service = accounts::normalise(&new.service);
         let id = accounts::handle(&service, &new.user);
-        self.tokens.put(&id, token).map_err(Error::Keychain)?;
+        // A read of an entry the keychain asks the person about shows its question here, with no
+        // lock held. Other applications then do not wait for the answer. The value is not used.
+        self.tokens.get(&id).map_err(Error::Keychain)?;
+
+        // Test only: holds here, right before the lock, so a test can change the list or run a
+        // competing call to completion after this one has started (see `race_hook`).
+        #[cfg(test)]
+        self.race_hook.pause();
+
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
             let existing = list.get(&id).cloned();
@@ -369,17 +367,12 @@ impl<S: TokenStore> Store<S> {
                 linked: new.linked,
                 generation,
             };
-            // A discard for this handle could have run entirely in the window between the
-            // unlocked write above and this lock: it would have removed that entry on its way to
-            // the tombstone this call just read past. Putting the token again here, still inside
-            // the lock, closes that window: the row committed just below is never left pointing
-            // at a keychain entry something else already took. Skipped when nothing changed it,
-            // so the common, non-racing sign-in never pays for a second keychain write.
-            if self.tokens.get(&id).map_err(Error::Keychain)?.as_ref() != Some(token) {
-                self.tokens.put(&id, token).map_err(Error::Keychain)?;
-            }
             put(&mut list, account);
-            accounts::write(&path, &list)?;
+            // Everything that can refuse the list has run before the keychain is touched. The token
+            // an earlier sign-in stored is then replaced only when the list is about to be written.
+            let json = accounts::encode(&path, &list)?;
+            self.tokens.put(&id, token).map_err(Error::Keychain)?;
+            accounts::write_encoded(&path, &json)?;
             list.get(&id).cloned().ok_or(Error::Unknown(id))
         })
     }
@@ -450,15 +443,17 @@ impl<S: TokenStore> Store<S> {
                     if list.current_for_service(&account.service).is_some_and(|in_use| in_use.id == id) {
                         updated.last_used = now;
                     }
+                    // Not `list.put`: a refresh is maintenance, never a reason to make this the
+                    // account a person selected. See [`accounts::Accounts::refresh_in_place`].
+                    list.refresh_in_place(id, updated);
+                    // A list too large to write is refused here, with the earlier token in place.
+                    let json = accounts::encode(&path, &list)?;
                     // The write and the commit are one atomic step from here on, with respect to
                     // every other mutator. sign_in and discard both take this same lock for
                     // their own keychain and list changes. Nothing can land between this put and
                     // this write.
                     self.tokens.put(id, token).map_err(Error::Keychain)?;
-                    // Not `list.put`: a refresh is maintenance, never a reason to make this the
-                    // account a person selected. See [`accounts::Accounts::refresh_in_place`].
-                    list.refresh_in_place(id, updated);
-                    accounts::write(&path, &list)?;
+                    accounts::write_encoded(&path, &json)?;
                     list.get(id).cloned().ok_or_else(|| Error::Unknown(id.to_owned()))
                 }
                 accounts::Located::Active(account) => {
@@ -527,14 +522,19 @@ impl<S: TokenStore> Store<S> {
     /// refresh racing this discard (see [`Store::update_token`]'s second check) must never be able
     /// to land its own keychain write back in between this call's keychain removal and its list
     /// write and so put the entry right back.
+    ///
+    /// A list that cannot be read or would be too large to write, and an account at the highest
+    /// generation, refuse the call before the keychain is touched. The entry is never removed
+    /// without the tombstone being ready to write. [`Store::forget`] still clears the entry then.
     pub fn discard(&self, id: &str) -> Result<(), Error> {
         let path = self.path().ok_or(Error::Isolated)?;
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
             if let Some(account) = list.get(id).cloned() {
-                self.tokens.remove(id).map_err(Error::Keychain)?;
                 list.remove_with_tombstone(id, account.generation)?;
-                accounts::write(&path, &list)?;
+                let json = accounts::encode(&path, &list)?;
+                self.tokens.remove(id).map_err(Error::Keychain)?;
+                accounts::write_encoded(&path, &json)?;
             }
             Ok(())
         })

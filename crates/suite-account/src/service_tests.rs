@@ -1,8 +1,7 @@
 //! Tests for one account in use per service: two services never change each other's account,
 //! whichever build wrote the file last.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -342,6 +341,44 @@ fn an_unreadable_list_is_reported_and_neither_it_nor_the_keychain_is_changed() {
     assert_eq!(suite.keychain.get(&storage.id).unwrap(), Some(token("storage-sam")), "a refused sign-in leaves the earlier token");
 }
 
+/// The list can become unreadable after a sign-in has started. The read under the lock then refuses
+/// it, still before the keychain is changed.
+#[test]
+fn a_list_that_becomes_unreadable_during_a_sign_in_leaves_the_earlier_token() {
+    let (suite, storage) = suite_with_storage();
+    let path = suite.store.path().unwrap();
+    let refused = sign_in_while(&suite.store, &person(STORAGE, "sam"), &token("newer"), || {
+        std::fs::write(&path, b"this is not JSON").unwrap();
+    });
+    assert!(matches!(refused, Err(Error::Malformed(_))), "{refused:?}");
+    assert_eq!(suite.keychain.get(&storage.id).unwrap(), Some(token("storage-sam")));
+}
+
+/// A list this build can read and cannot write again: it is stored without line breaks, which every
+/// write adds. A change that also touches the keychain is refused before it does.
+#[test]
+fn a_list_too_large_to_write_again_leaves_the_keychain_as_it_was() {
+    let (suite, storage) = suite_with_storage();
+    let path = suite.store.path().unwrap();
+    let mut list = suite.store.accounts().unwrap();
+    list.tombstones = (0..200).map(|n| Tombstone { id: format!("removed-{n}"), generation: 1 }).collect();
+    list.accounts.push(Account { id: "large".to_owned(), service: PICTURES.to_owned(), ..Account::default() });
+    let room = usize::try_from(accounts::MAX_BYTES).unwrap() - serde_json::to_vec(&list).unwrap().len();
+    list.accounts[1].display = "x".repeat(room);
+    let before = serde_json::to_vec(&list).unwrap();
+    std::fs::write(&path, &before).unwrap();
+    assert_eq!(suite.store.accounts().unwrap(), list, "the list can be read");
+
+    let again = person(STORAGE, "sam");
+    assert!(matches!(suite.store.sign_in_for_service(&again, &token("newer"), NOW + 10), Err(Error::Malformed(_))));
+    assert!(matches!(suite.store.sign_in(&again, &token("newer"), NOW + 10), Err(Error::Malformed(_))));
+    assert!(matches!(suite.store.update_token(&storage.id, storage.generation, &token("newer"), NOW + 10), Err(Error::Malformed(_))));
+    assert!(matches!(suite.store.discard(&storage.id), Err(Error::Malformed(_))));
+
+    assert_eq!(suite.keychain.get(&storage.id).unwrap(), Some(token("storage-sam")), "a refused change leaves the earlier token");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 #[test]
 fn a_locked_keychain_is_reported_for_the_services_own_account() {
     let (suite, _) = suite_with_storage();
@@ -389,43 +426,29 @@ fn switching_to_an_account_that_is_not_on_the_list_changes_nothing() {
 
 // ---- two applications at once -----------------------------------------------
 
-/// Runs one other sign-in to completion inside the first token write, which is after a sign-in has
-/// looked at the list for the first time and before it takes the accounts lock.
-struct SignInAfterPut {
-    inner: Memory,
-    dir: PathBuf,
-    other: NewAccount,
-    fired: AtomicBool,
-}
-
-impl TokenStore for SignInAfterPut {
-    fn available(&self) -> Result<(), String> {
-        self.inner.available()
-    }
-    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
-        self.inner.get(handle)
-    }
-    fn put(&self, handle: &str, secret: &Secret) -> Result<(), String> {
-        self.inner.put(handle, secret)?;
-        if !self.fired.swap(true, Ordering::SeqCst) {
-            let store = Store::at(Some(self.dir.clone()), self.inner.clone());
-            store.sign_in_for_service(&self.other, &token("other"), NOW).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-    fn remove(&self, handle: &str) -> Result<(), String> {
-        self.inner.remove(handle)
-    }
+/// Signs `new` in for its service on `store`, and runs `meanwhile` to completion after that sign-in
+/// has started and before it takes the accounts lock.
+fn sign_in_while(store: &Store<Memory>, new: &NewAccount, secret: &Secret, meanwhile: impl FnOnce()) -> Result<Account, Error> {
+    std::thread::scope(|scope| {
+        let gate = store.arm_race_hook();
+        let sign_in = scope.spawn(|| store.sign_in_for_service(new, secret, NOW + 10));
+        gate.arrived.recv().unwrap();
+        meanwhile();
+        gate.go.send(()).unwrap();
+        sign_in.join().unwrap()
+    })
 }
 
 #[test]
 fn two_applications_signing_in_to_two_services_at_once_keep_both_choices() {
     let dir = tempfile::tempdir().unwrap();
-    let racing = Store::at(
-        Some(dir.path().to_path_buf()),
-        SignInAfterPut { inner: Memory::new(), dir: dir.path().to_path_buf(), other: person(STORAGE, "sam"), fired: AtomicBool::new(false) },
-    );
-    let pat = racing.sign_in_for_service(&person(PICTURES, "pat"), &token("pictures-pat"), NOW).unwrap();
+    let keychain = Memory::new();
+    let racing = Store::at(Some(dir.path().to_path_buf()), keychain.clone());
+    let pat = sign_in_while(&racing, &person(PICTURES, "pat"), &token("pictures-pat"), || {
+        let other = Store::at(Some(dir.path().to_path_buf()), keychain.clone());
+        other.sign_in_for_service(&person(STORAGE, "sam"), &token("other"), NOW).unwrap();
+    })
+    .unwrap();
 
     let list: Accounts = racing.accounts().unwrap();
     assert_eq!(list.accounts.len(), 2);
