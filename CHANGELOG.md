@@ -238,6 +238,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
   does not blend with the desktop there, so the fade showed it as a black box.
 
+### craft-ui-contract, craft-ui-shell: a root window can lie over the desktop
+
+- On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
+  its bars and docks stay at the edges of the screen. The root's `AppShell` then paints no window background and no
+  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
+  smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
+  window. A modal of the root does not dim the desktop, and one in an embedded shell still dims that shell.
+  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms
+  or in a browser.
+- The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
+  clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
