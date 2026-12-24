@@ -230,7 +230,8 @@ fn a_refresh_checks_the_session_every_time() {
 #[test]
 fn a_session_that_one_of_two_checks_found_ended_is_checked_again() {
     // Which of the two finds the end: the one that began first, or the one that is answered first.
-    for earlier_finds_it in [false, true] {
+    // The clock can show the same time for both.
+    for (earlier_finds_it, apart) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
         let (arrived, second_check) = mpsc::channel();
         let (go, gate) = mpsc::channel();
         let (checks, gate) = (AtomicUsize::new(0), Mutex::new(gate));
@@ -250,14 +251,14 @@ fn a_session_that_one_of_two_checks_found_ended_is_checked_again() {
         let library = shelf.library.clone();
         let earlier = std::thread::spawn(move || library.first_page(&LibraryView::AllPictures, &CancelToken::new()));
         second_check.recv().unwrap();
-        shelf.clock.pause(Duration::from_secs(1), None);
+        shelf.clock.pause(Duration::from_secs(apart), None);
         let later = shelf.library.first_page(&LibraryView::AllPictures, &CancelToken::new());
         go.send(()).unwrap();
         let earlier = earlier.join().unwrap();
         assert_eq!((earlier.is_err(), later.is_err()), (earlier_finds_it, !earlier_finds_it));
 
         let ended = shelf.library.next_page(first.next.as_ref().unwrap(), &CancelToken::new()).unwrap_err();
-        assert_eq!((ended.kind, shelf.asked(CHECK).len()), (ErrorKind::Auth, 4));
+        assert_eq!((ended.kind, shelf.asked(CHECK).len()), (ErrorKind::Auth, 4), "{earlier_finds_it}, {apart} s apart");
     }
 }
 

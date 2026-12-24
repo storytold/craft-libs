@@ -219,9 +219,10 @@ impl Shared {
         };
         let mut known = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
         // Checks run side by side, and the answer to an earlier one can come last. An ended session
-        // does not come back, so its end counts from now on, whenever that check began.
+        // does not come back, so its end counts from now on, whenever that check began, and stands
+        // against a check of the same moment.
         let at = if found.is_some() { at } else { self.core.clock.now() };
-        if known.as_ref().is_none_or(|last| last.at <= at) {
+        if known.as_ref().is_none_or(|last| last.at < at || (last.at == at && last.account.is_some())) {
             *known = Some(Checked { account: found.clone(), at, date });
         }
         drop(known);

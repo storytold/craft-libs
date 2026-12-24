@@ -164,16 +164,16 @@ pub(crate) fn too_large() -> Error {
     Error::new(ErrorKind::TooLarge, "this picture is too large")
 }
 
-/// Reads up to `limit` bytes and stops as soon as there are more.
+/// Reads up to `limit` bytes and stops at the first one past it, without waiting for the rest of a
+/// piece.
 fn read_picture(mut from: impl Read, limit: u64, cancel: &CancelToken) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
+    let mut left = limit;
     loop {
         cancel.check()?;
-        let read = from.by_ref().take(PIECE).read_to_end(&mut bytes);
+        let read = from.by_ref().take(PIECE.min(left.saturating_add(1))).read_to_end(&mut bytes);
         let read = read.map_err(|_| Error::new(ErrorKind::Network, "the download of the picture was interrupted"))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-            return Err(too_large());
-        }
+        left = u64::try_from(read).ok().and_then(|read| left.checked_sub(read)).ok_or_else(too_large)?;
         if read == 0 {
             return Ok(bytes);
         }
@@ -319,6 +319,23 @@ mod tests {
         let read = |length| read_picture(std::io::repeat(7).take(length), limit, &CancelToken::new());
         assert_eq!(read(limit).unwrap().len() as u64, limit);
         assert_eq!(read(limit + 1).unwrap_err().kind, ErrorKind::TooLarge);
+    }
+
+    /// Fails every read, as a connection does that brings nothing more until the time is up.
+    struct Stalled;
+
+    impl Read for Stalled {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    #[test]
+    fn a_download_past_the_limit_is_too_large_also_when_it_stalls_there() {
+        let limit = PIECE + 10;
+        let read = |length| read_picture(std::io::repeat(7).take(length).chain(Stalled), limit, &CancelToken::new());
+        assert_eq!(read(limit + 1).unwrap_err().kind, ErrorKind::TooLarge);
+        assert_eq!(read(limit).unwrap_err().kind, ErrorKind::Network);
     }
 
     #[test]
