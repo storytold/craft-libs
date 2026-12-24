@@ -154,6 +154,9 @@ fn kerning_shares_the_line_of_tracking_below_size_and_the_other_rows_follow() {
     let (size, kerning, tracking) = (rect("Font size"), rect("Kerning"), rect("Tracking"));
     assert!(kerning.top() >= size.bottom() && kerning.right() <= tracking.left(), "{size} {kerning} {tracking}");
     assert!(kerning.y_range().contains(tracking.center().y), "one line: {kerning} {tracking}");
+    for (row, field) in [("Include Kerning", kerning), ("Include Tracking", tracking)] {
+        assert!(rect(row).right() <= field.left(), "the check stands clear of its field: {} {field}", rect(row));
+    }
     let below = ["Tracking", "Case", "Position", "Text color", "Standard vertical Roman alignment"].map(rect);
     assert!(below.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{below:?}");
 }
@@ -164,6 +167,7 @@ fn kerning_takes_a_name_or_a_whole_number_and_stops_at_its_ends() {
     for (typed, kerning) in [
         ("Optical", Kerning::Optical),
         ("-120", Kerning::Manual(-120.0)),
+        ("12.6", Kerning::Manual(13.0)),
         ("20000", Kerning::Manual(10000.0)),
         ("-2000", Kerning::Manual(-1000.0)),
         ("Metrics", Kerning::Metrics),
