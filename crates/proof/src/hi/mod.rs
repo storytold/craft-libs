@@ -42,8 +42,9 @@ pub fn has_dictionary() -> bool {
 /// Is `word` spelled correctly in Hindi? Numbers (ASCII or Devanagari digits), single letters,
 /// short words with digits and words in other scripts are accepted, and so is every word when no
 /// Hindi dictionary is installed. A nukta letter matches the dictionary however either spells it
-/// (`ज़`, U+095B, or `ज` and the nukta), and a word with a vowel letter typed in parts (`अ` +
-/// `ा` for `आ`) is also looked up as it should be typed.
+/// (`ज़`, U+095B, or `ज` and the nukta), and a loanword's nukta on `क ख ग ज फ` may be written or
+/// left out (`ज़मीन`, `जमीन`), whichever way the dictionary lists the word. A word with a vowel
+/// letter typed in parts (`अ` + `ा` for `आ`) is also looked up as it should be typed.
 pub fn is_correct(word: &str) -> bool {
     is_correct_with(&dictionary(), word)
 }
@@ -79,6 +80,20 @@ fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forbidden_nukta_encoding_overrides_the_other_listed_encoding() {
+        let composed = "\u{095B}रा";
+        let decomposed = "ज\u{093C}रा";
+        for (listed, forbidden) in [(composed, decomposed), (decomposed, composed)] {
+            let dic = format!("4\n{listed}\n{forbidden}/F\nजरा\nघर\n");
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &dic, &[]).unwrap();
+            assert!(!is_correct_with(&d, listed), "{listed:?}");
+            assert!(!is_correct_with(&d, forbidden), "{forbidden:?}");
+            assert!(!is_correct_with(&d, &format!("घर-{listed}")), "{listed:?}");
+            assert!(is_correct_with(&d, "जरा"));
+        }
+    }
 
     #[test]
     fn dictionary_lookup_accepts_hindi_file_names() {
@@ -156,6 +171,103 @@ mod tests {
         test_dict::install();
     }
 
+    /// A word listed with a joiner stays right when only its spelling without one is forbidden: the
+    /// joiner is no other form of a nukta letter.
+    #[test]
+    fn a_listed_joiner_spelling_is_not_forbidden_by_the_plain_one() {
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nक्\u{200D}षण\nक्षण/F\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "क्\u{200D}षण"));
+        assert!(!is_correct_with(&d, "क्षण"));
+    }
+
+    /// A loanword's nukta (`क़ ख़ ग़ ज़ फ़`) may be written or left out, whichever way the
+    /// dictionary lists the word, in text as well; `ड़` and `ढ़` keep theirs, and a forbidden
+    /// spelling stays wrong.
+    #[test]
+    fn loanword_nukta_is_optional() {
+        // जरा listed plain, मज़ा with ज and the nukta, बाग़ with the precomposed ग़ (U+095A),
+        // इज़्ज़त with two nuktas.
+        let dic = "5\nजरा\nमज\u{093C}ा\nबा\u{095A}\nइज\u{093C}्ज\u{093C}त\nपढ\u{093C}ना\n";
+        let d = AffixDict::from_hunspell("SET UTF-8\n", dic, &[]).unwrap();
+        for w in ["ज\u{093C}रा", "\u{095B}रा", "मजा", "म\u{095B}ा", "बाग", "बाग\u{093C}", "इज्जत", "इज\u{093C}्जत", "ज\u{093C}रा-मजा"]
+        {
+            assert!(is_correct_with(&d, w), "{w:?}");
+        }
+        for w in ["पढना", "ज\u{093C}राा", "बागग"] {
+            assert!(!is_correct_with(&d, w), "{w:?}");
+        }
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "4\nजरा\nज\u{093C}रा/F\nमज\u{093C}ा\nमजा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}रा"));
+        assert!(!is_correct_with(&d, "मजा"));
+        // Forbidden with the precomposed ज़ (U+095B) is forbidden typed as ज and the nukta too.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nजरा\n\u{095B}रा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}रा"));
+        // Also typed with a joiner, and in a mix of the two forms.
+        assert!(!is_correct_with(&d, "ज\u{200D}\u{093C}रा"));
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nइज्जत\nइ\u{095B}्ज\u{093C}त/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "इज\u{093C}्ज\u{093C}त"));
+        // The plain spelling is not accepted through one form of ज़रा when the other is forbidden,
+        // also when a conversion (y to र) applies.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nICONV 1\nICONV y र\n";
+        let d = AffixDict::from_hunspell(aff, "2\n\u{095B}रा\nज\u{093C}रा/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "जरा"));
+        assert!(!is_correct_with(&d, "जyा"));
+        // A dictionary that lists a word in a mix of the two forms knows it without the nukta.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nइ\u{095B}्ज\u{093C}त\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "इज्जत"));
+        // The other forms are those of the word as the dictionary reads it, without its IGNORE
+        // characters: here the forbidden क़ख़ग़ is still forbidden typed with an x after क.
+        let d =
+            AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nक\u{093C}\u{0959}ग\u{093C}\n\u{0958}ख\u{093C}ग\u{093C}/F\n", &[])
+                .unwrap();
+        assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}"));
+        // An IGNORE character that ICONV converts first is no ignored character: ज, x, nukta, रा
+        // reads as जग़रा, not as ज़रा.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ग\n", "1\nजरा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "जx\u{093C}रा"));
+        // A conversion elsewhere in the word (y to र) does not hide a forbidden form.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nIGNORE x\nICONV 1\nICONV y र\n";
+        let d = AffixDict::from_hunspell(aff, "2\nक\u{093C}\u{0959}ग\u{093C}र\n\u{0958}ख\u{093C}ग\u{093C}र/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "कx\u{093C}ख\u{093C}ग\u{093C}y"));
+        // A conversion that matches another spelling of the word as typed applies to it: ज and the
+        // nukta is the precomposed ज़, which reads as र here, so the word is ररा, listed or forbidden.
+        let aff = "SET UTF-8\nFORBIDDENWORD F\nICONV 1\nICONV \u{095B} र\n";
+        for (dic, want) in [("1\nररा\n", true), ("2\nजरा\nररा/F\n", false)] {
+            let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
+            assert_eq!(is_correct_with(&d, "ज\u{093C}रा"), want, "{dic:?}");
+        }
+        // A loan letter with two nuktas is a slip, not the spelling with or without one.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}रा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}\u{093C}रा"));
+        // Also when the dictionary reads the two next to each other only without its IGNORE x.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\n", "1\nज\u{093C}रा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ज\u{093C}x\u{093C}रा"));
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nजरा\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "\u{095B}\u{093C}रा"));
+        // ज़ and `n` ड़, listed without the first nukta: accepted, unless that mix of forms is
+        // forbidden. Above the cap not every mix is looked up, so no loanword spelling is tried.
+        for (n, forbidden, want) in [(3, false, true), (3, true, false), (4, true, false)] {
+            let rest = "\u{0921}\u{093C}".repeat(n);
+            let other = if forbidden { format!("\u{095B}{rest}/F") } else { "घर".to_string() };
+            let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("2\nज{rest}\n{other}\n"), &[]).unwrap();
+            assert_eq!(is_correct_with(&d, &format!("ज\u{093C}{rest}")), want, "{n} {forbidden}");
+        }
+        // Nor one that would take the word above the cap: ज and four ड़ do not match ज़ and four ड़.
+        let rest = "\u{0921}\u{093C}".repeat(4);
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", &format!("2\nज\u{093C}{rest}\n\u{095B}{rest}/F\n"), &[]).unwrap();
+        assert!(!is_correct_with(&d, &format!("ज{rest}")));
+        // A word with more nukta letters than are mixed in every way is still found all one way
+        // or all the other.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}ज\u{093C}\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "\u{095B}\u{095B}\u{095B}\u{095B}\u{095B}"));
+        crate::hold_dictionary_tests();
+        install_dictionary("SET UTF-8\n", dic).unwrap();
+        let text = "ज\u{093C}रा मजा बाग।";
+        let issues = crate::check_text(text, &[(0..text.len(), crate::ProofLang::Hi)]);
+        assert!(issues.is_empty(), "{issues:?}");
+        test_dict::install();
+    }
+
     /// A vowel letter typed in parts (`अ` + `ा` for `आ`) gets one grammar issue with the word
     /// typed right, and no spelling mark unless the word is wrong once fixed, also with a nukta
     /// letter spelled the other way from the dictionary.
@@ -196,6 +308,10 @@ mod tests {
         for (typed, right) in [("अाज-घर", "आज-घर"), ("अाज-ज\u{093C}मीन", "आज-ज\u{093C}मीन")] {
             assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
         }
+        assert!(!is_correct_with(&d, "अाज-ज\u{093C}मीन"));
+        // Also when the whole word is forbidden with the precomposed ज़ and its part listed as जमीन.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "3\nआज\nजमीन\nआज-\u{095B}मीन/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "आज-ज\u{093C}मीन"));
         assert!(!is_correct_with(&d, "अाज-ज\u{093C}मीन"));
         // A hyphenated word with no vowel letter typed in parts gets the plain check: with digits
         // checked, a part with one is not taken for a single letter.

@@ -68,8 +68,9 @@ impl Outcome for PopoverOutput {
 /// - Focus moves into the popover on open, to [`initial_focus`](Popover::initial_focus) or the first stop.
 /// - Popups opened from the body (selects, menus, other popovers) belong to the popover: a press in one is not
 ///   outside, and a close closes them.
-/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
-///   [`remember`](Popover::remember).
+/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one, or as wide as the panel it
+///   opens in ([`fill_panel`](Popover::fill_panel)); a [resizable](Popover::resizable) popover saves the size the user
+///   leaves it at under [`remember`](Popover::remember).
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Popover<'a> {
@@ -127,6 +128,14 @@ impl<'a> Popover<'a> {
     #[must_use]
     pub fn max_width(self, role: crate::contract::LeastWidth) -> Self {
         self.overlay(|overlay| overlay.most_width(role))
+    }
+
+    /// Makes a popover opened in a panel as wide as the panel, `space.pad.regular` in from each side, whatever its
+    /// content and [`max_width`](Popover::max_width) ask for: a filter list that holds rows of chips. It does nothing
+    /// outside a panel or on a [resizable](Popover::resizable) popover.
+    #[must_use]
+    pub fn fill_panel(self) -> Self {
+        self.overlay(|overlay| overlay.fill_panel(true))
     }
 
     /// Whether edge grips resize the popover. The size the user leaves it at is saved under

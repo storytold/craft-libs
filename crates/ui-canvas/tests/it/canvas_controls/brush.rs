@@ -308,6 +308,35 @@ pub(crate) mod small_tip_rules {
         small_tip(&paint(BrushCursor::new(&soft), &normal(), &view(2.0), false, None));
     }
 
+    /// photocraft#25432: a soft round tip shows inside the arms up to and at 3 points across (its diameter under Normal
+    /// Brush Tip, its full reach under Full Size), at any zoom; a hard one at 3 points keeps its outline.
+    #[trial]
+    fn a_soft_round_tip_at_the_limit_shows_inside_the_arms_and_a_hard_one_keeps_its_outline() {
+        let full_size = BrushCursorOptions::new(PaintingCursor::FullSizeBrushTip);
+        // The rings of a soft tip: Normal inside the diameter, Full Size half as wide again.
+        let soft = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::round(diameter * 0.34, diameter * 0.75));
+        for (options, diameter, zoom, small) in [
+            (normal(), 3.0, 1.0, true),
+            (normal(), 1.5, 2.0, true),
+            (normal(), 9.0, 1.0 / 3.0, true),
+            (normal(), 3.2, 1.0, false),
+            (normal(), 3.0, 2.0, false),
+            (full_size, 2.0, 1.0, true),
+            (full_size, 6.0, 1.0 / 3.0, true),
+            (full_size, 3.0, 1.0, false),
+            (full_size, 2.0, 2.0, false),
+        ] {
+            let cursor = paint(BrushCursor::new(&soft(diameter)), &options, &view(zoom), false, None);
+            let as_expected = if small { matches!(cursor, PaintedCursor::SmallTip { .. }) } else { matches!(cursor, PaintedCursor::Circle { .. }) };
+            assert!(as_expected, "{:?}, {diameter} at {zoom}: small {small}, got {cursor:?}", options.painting);
+        }
+        let hard = BrushTip::new(3.0, BrushTipOutline::round(1.47, 1.5));
+        for options in [normal(), full_size] {
+            let cursor = paint(BrushCursor::new(&hard), &options, &view(1.0), false, None);
+            assert!(matches!(cursor, PaintedCursor::Circle { .. }), "{:?}, hard: {cursor:?}", options.painting);
+        }
+    }
+
     #[trial]
     fn a_small_shaped_tip_shows_inside_the_arms_and_a_large_one_keeps_its_outline() {
         let square = TipRings::new(vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]]);

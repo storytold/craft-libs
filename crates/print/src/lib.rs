@@ -48,7 +48,10 @@ pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
-pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
+pub use windows_paper::{
+    WindowsPaper, WindowsPaperCatalog, WindowsPaperSize, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog,
+    windows_paper_sizes,
+};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms

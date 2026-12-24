@@ -395,7 +395,9 @@ impl CellGrid<'_> {
                 Some(cell) if open => self.paint_editor(&draw, cx, &editing, geometry.mirror_rect(geometry.cell_rect(cell))),
                 _ => {
                     let lead = selection.active().map_or(Rect::NOTHING, |cell| geometry.mirror_rect(geometry.cell_rect(*cell)));
-                    cx.editor_state(EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0)));
+                    let state = EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0));
+                    // Composing text opens a cell, so a composition that runs with none open has ended here.
+                    cx.editor_state(state.marked(false));
                 }
             }
         }
@@ -528,8 +530,7 @@ impl CellGrid<'_> {
         let lines = [EditorLine::new(&text, line, line.top() + layout.first_baseline, &runs)];
         let mut state = EditorState::new(Rect::from_min_size(top, Vec2::new(0.0, line.height())), &lines, at);
         state.selection = editing.draft.selection();
-        state.composing = editing.draft.composing();
-        cx.editor_state(state);
+        cx.editor_state(state.marked(editing.draft.composing()));
     }
 
     /// Shows the filter buttons, the error tag and the outline band over the sheet.

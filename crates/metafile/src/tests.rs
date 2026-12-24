@@ -4,6 +4,7 @@ use crate::canvas::Canvas;
 use crate::dib::Rgba;
 use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 
+mod clips;
 mod limits;
 mod model;
 mod played;
@@ -281,7 +282,7 @@ fn canvas_stops_at_the_byte_budget() {
 #[test]
 fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     let img = || Rgba { w: 4, h: 4, px: vec![0u8; 64] };
-    let diamond = || Some(vec![(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)]);
+    let diamond = || Some([(2.0, 0.0), (4.0, 2.0), (2.0, 4.0), (0.0, 2.0)].into());
     let mut cv = Canvas::new();
     cv.set_clip(diamond());
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
@@ -296,7 +297,7 @@ fn a_bitmap_the_byte_budget_refuses_is_counted_once() {
     // A clip that leaves none of the bitmap refuses nothing.
     let mut cv = Canvas::new();
     cv.hold(MAX_BYTES - 1);
-    cv.set_clip(Some(vec![(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)]));
+    cv.set_clip(Some([(100.0, 100.0), (110.0, 100.0), (110.0, 110.0)].into()));
     cv.bitmap([0.0, 0.0, 4.0, 4.0], img());
     assert!(!cv.full() && cv.dropped_images == 0);
     // A bitmap drawn with a raster operation is counted the same way.

@@ -70,7 +70,7 @@ pub fn inset_from_lights(lights: Lights) -> Option<MacInset> {
         && size <= 2.0 * centre_from_top
         && centre_from_top <= MAX_CENTRE_FROM_TOP
         && right <= MAX_RIGHT;
-    sane.then(|| MacInset { leading: right + (centre_from_top - size / 2.0), centre_from_top, lights_right: false })
+    sane.then_some(MacInset { leading: right + (centre_from_top - size / 2.0), centre_from_top, lights_right: false })
 }
 
 /// The inset for macOS `major` (26 for Tahoe) before a window exists to measure.

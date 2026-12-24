@@ -11,6 +11,9 @@ use super::{
 };
 use craft_ui::primitives::RectSide;
 
+use crate::Source;
+use crate::panel::lines;
+
 /// What a family card asks the panel for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -24,6 +27,10 @@ pub enum CardEvent {
     Remove,
     /// Try the failed job again.
     Retry,
+    /// Stop the displayed download by job ID.
+    Cancel(u64),
+    /// Set the installed family on the host's document.
+    Apply,
 }
 
 /// What a card shows at its reading end.
@@ -70,6 +77,10 @@ pub struct CardData {
     pub curated: bool,
     /// What is at the reading end.
     pub state: CardState,
+    /// Whether Apply is offered, including while the card shows progress.
+    pub apply: bool,
+    /// The displayed job's ID if it can be canceled.
+    pub cancel: Option<u64>,
     /// The face the sample is drawn in.
     pub(crate) face: Option<HeldFace>,
 }
@@ -89,15 +100,19 @@ enum End {
     Remove,
     RunningText,
     RunningBar,
+    Cancel,
+    Apply,
 }
 
 impl End {
-    fn event(self) -> Option<CardEvent> {
+    fn event(self, cancel: Option<u64>) -> Option<CardEvent> {
         match self {
             End::Install | End::InstallMenu => Some(CardEvent::Install(None)),
             End::Preview => Some(CardEvent::Preview),
             End::Remove => Some(CardEvent::Remove),
             End::Retry => Some(CardEvent::Retry),
+            End::Cancel => cancel.map(CardEvent::Cancel),
+            End::Apply => Some(CardEvent::Apply),
             _ => None,
         }
     }
@@ -105,19 +120,19 @@ impl End {
 
 /// What the control of a piece reports.
 trait EndOutput {
-    /// What the pressed control of `end` asks for.
-    fn event(&self, end: End) -> Option<CardEvent>;
+    /// Reports the action if the control was pressed.
+    fn event(&self, action: Option<CardEvent>) -> Option<CardEvent>;
 }
 
 impl EndOutput for Response {
-    fn event(&self, end: End) -> Option<CardEvent> {
-        clicked(self).then(|| end.event()).flatten()
+    fn event(&self, action: Option<CardEvent>) -> Option<CardEvent> {
+        action.filter(|_| clicked(self))
     }
 }
 
 impl EndOutput for SplitOutput<bool> {
-    fn event(&self, end: End) -> Option<CardEvent> {
-        self.chosen.map(|share| CardEvent::Install(Some(share))).or_else(|| self.activated.then(|| end.event()).flatten())
+    fn event(&self, action: Option<CardEvent>) -> Option<CardEvent> {
+        self.chosen.map(|share| CardEvent::Install(Some(share))).or(action.filter(|_| self.activated))
     }
 }
 
@@ -193,6 +208,14 @@ macro_rules! with_end {
                 .label(Label::from($card.running_text(&$words)));
                 $body
             }
+            End::Cancel => {
+                let $c = Button::new($words.cancel.clone()).description($words.cancel_family.fill(&[("family", $card.data.name.as_str())]));
+                $body
+            }
+            End::Apply => {
+                let $c = Button::new($words.apply.clone()).description($words.apply_family.fill(&[("family", $card.data.name.as_str())]));
+                $body
+            }
         }
     };
 }
@@ -230,8 +253,27 @@ struct Placed {
 struct Plan {
     name: Vec2,
     end: Vec<(End, Vec2)>,
+    /// How many of `end` sit on each line under the header; empty while all of them fit beside the name.
+    under: Vec<usize>,
     header: f32,
     sample: Vec2,
+}
+
+impl Plan {
+    /// The pieces of each line under the header.
+    fn lines(&self) -> Vec<&[(End, Vec2)]> {
+        lines::split(&self.end, &self.under)
+    }
+
+    /// The height of the header and the lines under it, each `gap` below the one before.
+    fn top(&self, gap: f32) -> f32 {
+        self.header + self.lines().iter().map(|line| gap + line_height(line)).sum::<f32>()
+    }
+}
+
+/// The height of the tallest piece of `line`.
+fn line_height(line: &[(End, Vec2)]) -> f32 {
+    line.iter().map(|(_, size)| size.y).fold(0.0, f32::max)
 }
 
 /// What a family card returns.
@@ -258,7 +300,8 @@ impl ItemOutput<CardEvent> for CardOut {
 }
 
 /// One family: its name and meta line, its state at the reading end and a sample in the face below. The controls at the
-/// end and the sample are child components of the card, so a press on a control never selects the card.
+/// end and the sample are child components of the card, so a press on a control never selects the card. In a card too
+/// narrow for the whole name and the controls on one line, the controls go on lines of their own under the name.
 #[derive(craft_ui::contract::Component)]
 pub struct FamilyCard {
     #[common]
@@ -320,7 +363,12 @@ impl FamilyCard {
             ends.push(End::NotCurated);
         }
         match &self.data.state {
-            CardState::Running(..) => ends.extend([End::RunningText, End::RunningBar]),
+            CardState::Running(..) => {
+                ends.extend([End::RunningText, End::RunningBar]);
+                if self.data.cancel.is_some() {
+                    ends.push(End::Cancel);
+                }
+            }
             CardState::Failed(_, _, retry) => {
                 ends.push(End::Failed);
                 if *retry {
@@ -341,6 +389,9 @@ impl FamilyCard {
                 ends.push(if *destinations { End::InstallMenu } else { End::Install });
             }
         }
+        if self.data.apply {
+            ends.push(End::Apply);
+        }
         ends
     }
 
@@ -358,11 +409,14 @@ impl FamilyCard {
             .into_iter()
             .map(|end| (end, with_end!(self, words, end, |child| cx.child(("end", end as u8), &mut { child }, Proposal::Ideal))))
             .collect();
-        let header = end.iter().map(|(_, size)| size.y).fold(name.y.max(style.line), f32::max);
         let inner = (width - 2.0 * style.pad).max(0.0);
+        // Half a point of slack: a card shown at its own ideal width keeps the one line it was measured with.
+        let beside = name.x + end.iter().map(|(_, size)| style.gap + size.x).sum::<f32>() <= inner + 0.5;
+        let under = if beside { Vec::new() } else { lines::wrapped(end.iter().map(|(_, size)| size.x), inner, style.gap) };
+        let header = name.y.max(style.line).max(if beside { line_height(&end) } else { 0.0 });
         let mut sample = self.sample(&words);
         let sample = cx.child("sample", &mut sample, Proposal::Width(inner));
-        Plan { name, end, header, sample }
+        Plan { name, end, under, header, sample }
     }
 }
 
@@ -389,15 +443,15 @@ impl Component for FamilyCard {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let width = match cx.room {
-            Some(room) => room,
+        let width = match lines::given_width(cx.proposal, cx.room) {
+            Some(width) => width,
             None => {
                 let ideal = self.plan(cx, 0.0);
                 2.0 * style.pad + ideal.name.x + ideal.end.iter().map(|(_, size)| size.x + style.gap).sum::<f32>()
             }
         };
         let plan = self.plan(cx, width);
-        Vec2::new(width, style.pad + plan.header + style.gap + plan.sample.y + style.pad)
+        Vec2::new(width, style.pad + plan.top(style.gap) + style.gap + plan.sample.y + style.pad)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -408,20 +462,34 @@ impl Component for FamilyCard {
             Pos2::new(rect.left() + style.pad, rect.top() + style.pad),
             Vec2::new((rect.width() - 2.0 * style.pad).max(0.0), plan.header),
         );
-        let centred = |slot: Rect, size: Vec2| Rect::from_center_size(Pos2::new(slot.center().x, header.center().y), size);
+        let centred = |slot: Rect, size: Vec2| Rect::from_center_size(slot.center(), size);
         let mut flow = Flow::new(header, rtl);
         let mut end = Vec::new();
-        for (piece, size) in plan.end.iter().rev() {
-            let (slot, rest) = flow.take_end(size.x);
-            end.push((*piece, centred(slot, *size)));
-            flow = rest.take_end(style.gap).1;
+        if plan.under.is_empty() {
+            for (piece, size) in plan.end.iter().rev() {
+                let (slot, rest) = flow.take_end(size.x);
+                end.push((*piece, centred(slot, *size)));
+                flow = rest.take_end(style.gap).1;
+            }
+            end.reverse();
         }
-        end.reverse();
+        let mut top = header.bottom();
+        for line in plan.lines() {
+            let height = line_height(line);
+            let room = Rect::from_min_size(Pos2::new(header.left(), top + style.gap), Vec2::new(header.width(), height));
+            top = room.bottom();
+            let mut flow = Flow::new(room, rtl);
+            for (piece, size) in line {
+                let (slot, rest) = flow.take_start(size.x);
+                end.push((*piece, centred(slot, Vec2::new(size.x.min(slot.width()), size.y))));
+                flow = rest.take_start(style.gap).1;
+            }
+        }
         let name_width = plan.name.x.min(flow.rect().width());
         let (name_slot, rest) = flow.take_start(name_width);
         let meta_slot = rest.take_start(style.gap).1.rect();
         let meta = (meta_slot.width() > 0.0).then_some(meta_slot);
-        let sample_top = header.bottom() + style.gap;
+        let sample_top = top + style.gap;
         let sample = Rect::from_min_size(Pos2::new(header.left(), sample_top), Vec2::new(header.width(), plan.sample.y));
         self.placed = Some(Placed {
             name: Rect::from_center_size(Pos2::new(name_slot.center().x, header.center().y), Vec2::new(name_width, plan.name.y)),
@@ -444,8 +512,9 @@ impl Component for FamilyCard {
             draw.edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
         }
         for (piece, rect) in &placed.end {
-            let event = with_end!(self, words, *piece, |child| ui.child(("end", *piece as u8), *rect, child).event(*piece));
-            if event.is_some() {
+            let action = piece.event(self.data.cancel);
+            let event = with_end!(self, words, *piece, |child| ui.child(("end", *piece as u8), *rect, child).event(action));
+            if event.is_some() && (event != Some(CardEvent::Apply) || self.event != Some(CardEvent::Remove)) {
                 self.event = event;
             }
         }
@@ -477,6 +546,16 @@ pub struct FamilyCards {
     items: CollectionProps,
 }
 
+/// The family of a card.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CardKey {
+    /// The family at this position in the index.
+    Index(usize),
+    /// The installed family of this name, in lowercase, and source.
+    Installed(String, Source),
+}
+
 impl FamilyCards {
     /// A list named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
@@ -492,7 +571,7 @@ impl FamilyCards {
 impl Component for FamilyCards {
     const ROLE: Role = Role::LIST;
     type Style = FamilyCardsStyle;
-    type Output = CollectionResponse<usize, CardEvent>;
+    type Output = CollectionResponse<CardKey, CardEvent>;
 
     fn style(_: &StyleCx<'_>, _: FamilyCardsStyleKey) -> FamilyCardsStyle {
         FamilyCardsStyle::default()
@@ -504,9 +583,9 @@ impl Component for FamilyCards {
 }
 
 impl Collection for FamilyCards {
-    type Key = usize;
+    type Key = CardKey;
     type ItemLayout = SpanLayout;
-    type Selection = Selection<usize>;
+    type Selection = Selection<CardKey>;
     type Item<'r> = FamilyCard;
     type ItemEvent = CardEvent;
 
@@ -514,43 +593,55 @@ impl Collection for FamilyCards {
         &self.items
     }
 
-    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
+    fn item_layout(&self, source: &dyn ItemSource<CardKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::sized(source, width, cx.control().height)
     }
 }
 
-/// The cards of a list in display order: each key is a position in the index or in the installed families.
+/// The cards of a list in display order.
 pub struct CardKeys<'a> {
-    keys: &'a [usize],
+    /// Positions in the index or in the installed families.
+    at: &'a [usize],
+    key: Box<dyn Fn(usize) -> CardKey + 'a>,
     name: Box<dyn Fn(usize) -> Option<&'a str> + 'a>,
 }
 
 impl<'a> CardKeys<'a> {
-    /// The cards of `keys`; `name` gives a key's family name for type-ahead.
-    pub fn new(keys: &'a [usize], name: impl Fn(usize) -> Option<&'a str> + 'a) -> Self {
-        CardKeys { keys, name: Box::new(name) }
+    /// The cards of the families at `at`; `key` gives the key of one, and `name` its name for type-ahead.
+    pub fn new(at: &'a [usize], key: impl Fn(usize) -> CardKey + 'a, name: impl Fn(usize) -> Option<&'a str> + 'a) -> Self {
+        CardKeys { at, key: Box::new(key), name: Box::new(name) }
     }
 }
 
-impl DisplayOrder<usize> for CardKeys<'_> {
+impl DisplayOrder<CardKey> for CardKeys<'_> {
     fn len(&self) -> usize {
-        self.keys.len()
+        self.at.len()
     }
 
-    fn key(&self, at: usize) -> usize {
-        self.keys[at]
+    fn key(&self, at: usize) -> CardKey {
+        (self.key)(self.at[at])
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        (self.name)(self.keys[at]).map(Cow::Borrowed)
+        (self.name)(self.at[at]).map(Cow::Borrowed)
     }
 }
 
-impl ItemSource<usize> for CardKeys<'_> {}
+impl ItemSource<CardKey> for CardKeys<'_> {}
 
 impl CardData {
     /// A card for a key the index no longer holds.
     pub(super) fn empty() -> CardData {
-        CardData { name: String::new(), meta: String::new(), sample: String::new(), points: 0.0, curated: true, state: CardState::System, face: None }
+        CardData {
+            name: String::new(),
+            meta: String::new(),
+            sample: String::new(),
+            points: 0.0,
+            curated: true,
+            state: CardState::System,
+            apply: false,
+            cancel: None,
+            face: None,
+        }
     }
 }
