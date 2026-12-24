@@ -101,6 +101,9 @@ impl<M> PaintValues<M> {
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct Smoothing {
+    /// Smoothing is on. While it is off the Smoothing field is greyed: it shows the amount and takes no input. The
+    /// options keep following the amount alone.
+    pub enabled: bool,
     /// The amount, 0 to 1.
     pub amount: f64,
     /// Pulled string mode.
@@ -114,9 +117,9 @@ pub struct Smoothing {
 }
 
 impl Default for Smoothing {
-    /// No smoothing, every option off.
+    /// Smoothing on at no amount, every option off.
     fn default() -> Self {
-        Smoothing { amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
+        Smoothing { enabled: true, amount: 0.0, pulled_string: false, catch_up: false, catch_up_on_end: false, adjust_for_zoom: false }
     }
 }
 
@@ -491,7 +494,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 // own brush, as on the Brush's bar, and carry the Mixer Brush bar's tooltips; the Angle reads typed text
                 // as the Brush's does (a fraction keeps its whole part, text that is no number keeps the angle).
                 pass.tipped_toggle(ui, "sparkles", &words.build_up, &words.build_up_tip, pass.values.build_up, |v, x| v.build_up = x);
-                let smoothing = Percents::any(true).tip(&words.smoothing_tip);
+                let smoothing = Percents::any(pass.values.smoothing.enabled).tip(&words.smoothing_tip);
                 pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
                 pass.smoothing_options(ui, cx, &words, Some(&words.smoothing_options_tip));
                 pass.angle(ui, &words, AngleEntry::Checked, true);
@@ -526,7 +529,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            let smoothing = Percents::any(pass.values.smoothing.enabled);
+            pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
             // mode it is greyed out with an empty field.
