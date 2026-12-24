@@ -1,7 +1,7 @@
 //! `Picture`: an image from pixels the caller makes, a content painter or an SVG asset, at the icon side or a
 //! thumbnail step.
 
-use super::{EmptyFace, display_sense};
+use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
@@ -10,7 +10,7 @@ use crate::primitives::{
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
@@ -56,6 +56,8 @@ pub struct PictureStyle {
     metrics: Metrics,
     /// The picture's height.
     height: f32,
+    /// The edge of an empty face.
+    empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.
@@ -275,7 +277,7 @@ impl Component for Picture<'_> {
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
             PictureSize::Band => thumbs.band,
         };
-        PictureStyle { metrics: Metrics::new(), height }
+        PictureStyle { metrics: Metrics::new(), height, empty_edge: empty_edge(cx) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -363,7 +365,7 @@ impl Picture<'_> {
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
         match self.empty_face {
             EmptyFace::None => self.paint_source(ui, cx, rect),
-            face => face.paint(&ui.draw(), rect, Some(cx.env.surface())),
+            face => face.paint(&ui.draw(), rect, Some(cx.env.surface()), cx.style.empty_edge),
         }
         if let Some(over) = &self.over {
             over(&ui.content_painter(cx), rect);

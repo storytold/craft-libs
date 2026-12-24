@@ -24,6 +24,7 @@ pub use app_icon::{AppIcon, AppIconSize, AppIconStyle};
 pub use badge::{Badge, BadgeShape, BadgeStyle};
 pub use divider::{Divider, DividerStyle};
 pub use empty_face::EmptyFace;
+pub(crate) use empty_face::empty_edge;
 pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};

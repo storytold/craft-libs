@@ -226,8 +226,8 @@ pub(crate) enum Opening {
 /// from, else of the rect its place hangs it from; 0 for an anchor that is not a rect. A layer that fills its bounds
 /// asks for their width from any anchor.
 pub(crate) fn anchor_floor(overlay: &Overlay) -> f32 {
-    if overlay.fills_bounds {
-        return overlay.least_width(0.0);
+    if let Some(width) = overlay.fill_width {
+        return width;
     }
     let width = match &overlay.opener {
         Some(opener) => match &opener.anchor {

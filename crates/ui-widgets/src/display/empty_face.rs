@@ -1,7 +1,8 @@
 //! `EmptyFace`: what the picture area of a `Tile` or a `Picture` shows while there is no picture for it.
 
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
-use crate::style::SurfaceKind;
+use crate::style::{StyleColor, StyleCx, SurfaceKind};
+use craft_theme::Contrast;
 use egui::{CornerRadius, Rect};
 
 /// What a tile's picture area or a picture shows while there is no picture for it. Neither face moves or shows a
@@ -19,14 +20,20 @@ pub enum EmptyFace {
     Waiting,
 }
 
+/// The edge of something that is not there yet: a well's quiet edge, and in high contrast `line.mark`, which holds the
+/// non-text minimum on panels, cards and wells.
+pub(crate) fn empty_edge(cx: &StyleCx<'_>) -> StyleColor {
+    let line = &cx.tokens.color.line;
+    cx.color(if cx.contrast() == Contrast::High { line.mark } else { line.control_edge })
+}
+
 impl EmptyFace {
-    /// Paints the face in `rect`: its edge, and the well of [`EmptyFace::Waiting`] where `surface` gives the surface it
-    /// stands on. [`EmptyFace::None`] paints nothing.
-    pub(crate) fn paint(self, draw: &Draw<'_>, rect: Rect, surface: Option<SurfaceKind>) {
+    /// Paints the face in `rect`: its edge in `edge` ([`empty_edge`]), and the well of [`EmptyFace::Waiting`] where
+    /// `surface` gives the surface it stands on. [`EmptyFace::None`] paints nothing.
+    pub(crate) fn paint(self, draw: &Draw<'_>, rect: Rect, surface: Option<SurfaceKind>, edge: StyleColor) {
         if !rect.is_positive() {
             return;
         }
-        let edge = draw.role(|colors| colors.line.control_edge);
         match self {
             EmptyFace::None => {}
             EmptyFace::Unmade => {
@@ -38,7 +45,7 @@ impl EmptyFace {
             EmptyFace::Waiting => {
                 let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
                 if let Some(surface) = surface {
-                    let on_sunken = surface == SurfaceKind::Sunken;
+                    let on_sunken = matches!(surface, SurfaceKind::Sunken | SurfaceKind::Well);
                     draw.fill(&shape, draw.role(|colors| if on_sunken { colors.surface.raised } else { colors.surface.sunken }));
                 }
                 draw.stroke(&shape, StrokeWidth::Thin, edge);

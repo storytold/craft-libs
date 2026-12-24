@@ -173,7 +173,7 @@ fn within_bounds(overlay: &Overlay, bounds: Rect) -> Rect {
 /// its bounds is as wide as the part of them it stays inside, where a panel reaches past the window.
 pub(super) fn shown_least_width(overlay: &Overlay, anchor: Rect, bounds: Rect) -> f32 {
     let width = overlay.least_width(anchor.width());
-    if overlay.fills_bounds { width.min(within_bounds(overlay, bounds).width()) } else { width }
+    if overlay.fill_width.is_some() { width.min(within_bounds(overlay, bounds).width()) } else { width }
 }
 
 /// The rect a layer of `overlay` is placed and measured inside, the one rule the host and the body's measuring run
@@ -378,7 +378,9 @@ pub(super) fn placement(
 #[cfg(feature = "suite")]
 pub(crate) mod fill_panel_tests {
     use super::{Overlay, Rect, shown_least_width};
+    use crate::runtime::env::EnclosingPanel;
     use crate::testing::trial;
+    use egui::emath::TSTransform;
     use egui::pos2;
 
     /// A layer that fills its panel shows as wide as the part of the panel inside the window, less the padding on the
@@ -387,15 +389,15 @@ pub(crate) mod fill_panel_tests {
     fn a_filling_layer_is_no_wider_than_the_part_of_its_panel_in_the_window() {
         let (window, pad) = (Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0)), 10.0);
         let anchor = Rect::from_min_max(pos2(20.0, 20.0), pos2(60.0, 40.0));
-        let panel = |left: f32, right: f32| Rect::from_min_max(pos2(left, 0.0), pos2(right, 500.0));
-        let width = |panel: Rect| {
-            let filling = Overlay::popover().fill_panel(true).filling(panel, pad);
+        let panel = |left: f32, right: f32| EnclosingPanel::placed(Rect::from_min_max(pos2(left, 0.0), pos2(right, 500.0)), TSTransform::IDENTITY);
+        let width = |panel: EnclosingPanel| {
+            let filling = Overlay::popover().fill_panel(true).filling(&panel, pad);
             filling.map(|filling| shown_least_width(&filling, anchor, window))
         };
         assert_eq!(width(panel(0.0, 400.0)), Some(380.0), "a panel in the window is filled");
         assert_eq!(width(panel(-200.0, 200.0)), Some(190.0), "past the left edge");
         assert_eq!(width(panel(700.0, 1100.0)), Some(90.0), "past the right edge");
         assert_eq!(width(panel(0.0, 2.0 * pad)), None, "padding alone leaves no column");
-        assert!(Overlay::popover().filling(panel(0.0, 400.0), pad).is_none(), "a layer without the option keeps its own width");
+        assert!(Overlay::popover().filling(&panel(0.0, 400.0), pad).is_none(), "a layer without the option keeps its own width");
     }
 }

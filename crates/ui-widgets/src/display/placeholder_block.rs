@@ -1,10 +1,12 @@
 //! `PlaceholderBlock`: a quiet block in the place of a text line, a control or a picture that is still loading.
 
+use super::empty_edge;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Role};
 use crate::list::ThumbSize;
-use crate::primitives::{PaintShape, TextRun};
+use crate::primitives::{PaintShape, StrokeWidth, TextRun};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_behavior::{Axis, Flow, Metrics, Proposal, Sense};
+use craft_theme::Contrast;
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -32,6 +34,11 @@ pub struct PlaceholderBlockStyle {
     #[style(metrics)]
     metrics: Metrics,
     fill: StyleColor,
+    /// The edge a block has where its fill does not show it.
+    edge: StyleColor,
+    /// Whether a block has its edge on every surface, not only on one of its fill's own color, and keeps it whole where
+    /// the block fades.
+    edged: bool,
     /// The height a control's or a thumbnail's block takes in the flow, and the token height of a text line. A line's
     /// block takes the height the text itself lays out at.
     height: f32,
@@ -43,9 +50,10 @@ pub struct PlaceholderBlockStyle {
 }
 
 /// A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing
-/// moves when it arrives. Blocks in a `Stack` make a placeholder card. It stands still, with or without reduced
-/// motion. It is decoration unless labelled: a labelled one is a busy progress indicator, so a list of blocks labels
-/// one of them, or none beside a `Spinner` that says the same.
+/// moves when it arrives. It has an edge in high contrast and on a surface of its own color.
+/// Blocks in a `Stack` make a placeholder card. It stands still, with or without reduced motion. It is decoration
+/// unless labelled: a labelled one is a busy progress indicator, so a list of blocks labels one of them, or none beside
+/// a `Spinner` that says the same.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct PlaceholderBlock {
     #[common]
@@ -68,7 +76,8 @@ impl PlaceholderBlock {
     }
 
     /// Fades the block as item `at`, counted from 0, of a column of `of` placeholders: the first shows whole and each
-    /// is fainter than the one before it. An item past the last shows nothing.
+    /// is fainter than the one before it. In high contrast only the fill fades, and each block keeps its whole edge. An
+    /// item past the last shows nothing.
     #[must_use]
     pub fn nth(mut self, at: usize, of: usize) -> Self {
         self.opacity = if of == 0 { 1.0 } else { of.saturating_sub(at) as f32 / of as f32 };
@@ -107,6 +116,8 @@ impl Component for PlaceholderBlock {
         PlaceholderBlockStyle {
             metrics: Metrics::new(),
             fill: cx.color(cx.tokens.color.surface.control),
+            edge: empty_edge(cx),
+            edged: cx.contrast() == Contrast::High,
             height,
             bar,
             unbounded: thumbs.card,
@@ -153,10 +164,22 @@ impl Component for PlaceholderBlock {
         let share = self.width.filter(|share| share.is_finite()).map_or(1.0, |share| share.clamp(0.0, 1.0));
         let area = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_start(cx.content_rect.width() * share).0;
         let block = Rect::from_center_size(area.center(), Vec2::new(area.width(), cx.style.bar.min(area.height())));
-        if !block.is_positive() {
+        if !block.is_positive() || self.opacity <= 0.0 {
             return;
         }
-        ui.draw().faded(self.opacity, |draw| draw.fill(&PaintShape::Rect(block, cx.style.corners), cx.style.fill));
+        let ground = cx.env.surface().fill_token();
+        let shape = PaintShape::Rect(block, cx.style.corners);
+        let draw = ui.draw();
+        draw.faded(self.opacity, |draw| {
+            draw.fill(&shape, cx.style.fill);
+            if !cx.style.edged && ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
+                draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
+            }
+        });
+        // Outside the fade: a faded edge would fall below the non-text contrast minimum.
+        if cx.style.edged {
+            draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

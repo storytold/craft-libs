@@ -1,16 +1,20 @@
 //! A popover that fills its panel (`Popover::fill_panel`): as wide as the panel its opener is in, less the panel's
 //! padding, whatever its content is wide. Outside a panel it sizes itself as any popover does.
 
+use craft_behavior::overlay::{Align, Side};
+use craft_behavior::{CanvasTransform, keyed};
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, LeastWidth, Pad, Show as _, ShowContainer as _};
+use craft_ui::contract::overlay::{Anchor, Place};
+use craft_ui::contract::{Bind, LeastWidth, Pad, PaintUi, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::graph::{Node, NodeGraph, NodeId, NodeKind};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Env;
 use craft_ui::style::SurfaceKind;
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Vec2, pos2, vec2};
+use egui::{Rect, Ui, Vec2, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -29,9 +33,14 @@ struct Scene {
     line: &'static str,
     most: bool,
     resizable: bool,
+    /// The scale and the offset of a transformed container between the panel and the opener.
+    through: Option<(f32, Vec2)>,
+    /// The popover is placed beside the panel instead of at its opener.
+    beside: bool,
 }
 
-const FILTERS: Scene = Scene { fills: true, surface: SurfaceKind::Panel, at: (100.0, 320.0), line: SHORT, most: false, resizable: false };
+const FILTERS: Scene =
+    Scene { fills: true, surface: SurfaceKind::Panel, at: (100.0, 320.0), line: SHORT, most: false, resizable: false, through: None, beside: false };
 
 /// What a scene shows: the container's rect, the opener's, the popover's and its line's, and the panel padding.
 #[derive(Clone, Copy, Debug)]
@@ -49,19 +58,27 @@ fn fixture(scene: &Rc<Cell<Scene>>) -> (Fixture, Rc<Cell<Shown>>) {
     let (seen, scene) = (Rc::new(Cell::new(empty)), Rc::clone(scene));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
-        let Scene { fills, surface, at: (left, width), line, most, resizable } = scene.get();
+        let Scene { fills, surface, at: (left, width), line, most, resizable, through, beside } = scene.get();
         let area = Rect::from_min_size(pos2(left, 20.0), vec2(width, 300.0));
         let mut shown = Shown { panel: area, pad: Env::of(ui).tokens.space.pad.regular, ..empty };
-        Stack::new().fill().surface(surface).pad(Pad::Regular).show_at(ui, area, |ui, _| {
+        let mut filters = |ui: &mut Ui| {
             let opener = Button::new("Filters").show(ui);
             shown.opener = opener.rect;
             let popover = Popover::new("Filters", Bind::given(true)).opened_by(&opener).resizable(resizable);
             let popover = if most { popover.max_width(LeastWidth::Popover) } else { popover };
             let popover = if fills { popover.fill_panel() } else { popover };
+            let place = Place::anchored(Anchor::Panel, Side::End, Align::Start);
+            let popover = if beside { popover.overlay(|overlay| overlay.place(place).opener_anchor(Anchor::Panel)) } else { popover };
             let output = popover.show(ui, |ui, _| {
                 shown.line = Button::new(line).show(ui).rect;
             });
             shown.popover = output.output.response.rect;
+        };
+        Stack::new().fill().surface(surface).pad(Pad::Regular).show_at(ui, area, |ui, _| match through {
+            Some((scale, offset)) => {
+                Stack::new().transform(CanvasTransform::new(scale, offset)).show(ui, |ui, _| filters(ui));
+            }
+            None => filters(ui),
         });
         if !ui.is_sizing_pass() {
             out.set(shown);
@@ -130,6 +147,66 @@ fn a_filling_popover_follows_its_panel_and_stays_in_the_window() {
             assert!(rect.left() >= -SNAP && rect.right() <= 900.0 + SNAP, "{rect:?} stays in the window: {cut:?}");
             assert!(rect.left() >= cut.panel.left() && rect.right() <= cut.panel.right(), "{rect:?} stays in the panel: {cut:?}");
         }
+    }
+}
+
+/// A moved or zoomed container between the panel and the opener changes neither the column the popover fills nor the
+/// panel a popover is placed beside.
+#[trial]
+fn a_popover_finds_its_panel_through_a_transformed_container() {
+    let still = show(Scene { fills: false, beside: true, ..FILTERS });
+    assert!(still.popover.left() >= still.panel.right(), "it stands beside the panel: {still:?}");
+    for through in [(1.0, vec2(40.0, 12.0)), (2.0, Vec2::ZERO), (0.5, vec2(30.0, 0.0))] {
+        let shown = show(Scene { through: Some(through), line: LONG, ..FILTERS });
+        assert!(fills(&shown), "{through:?}: {shown:?}");
+        assert!(shown.popover.expand(SNAP).contains_rect(shown.line), "{through:?}: the long line stays inside: {shown:?}");
+        let beside = show(Scene { through: Some(through), fills: false, beside: true, ..FILTERS });
+        assert_eq!(beside.popover, still.popover, "{through:?}: beside the panel");
+    }
+}
+
+/// The popover of a node's controls fills the panel round the graph, whatever the graph's zoom and pan are.
+#[trial]
+fn a_popover_in_a_zoomed_graph_fills_the_panel_round_it() {
+    struct Filters {
+        popover: Cell<Rect>,
+    }
+
+    impl NodeKind for Filters {
+        fn title(&self) -> &str {
+            "Filters"
+        }
+
+        fn controls(&self, ui: &mut PaintUi<'_>, rect: Rect) -> Option<()> {
+            let side = Rect::from_min_size(rect.min, vec2(60.0, 20.0));
+            let opener = ui.child("open", side, Button::new("Filters"));
+            let popover = Popover::new("Filters", Bind::given(true)).opened_by(&opener).fill_panel();
+            let output = ui.container("filters", side, popover, |ui, _| Button::new(SHORT).show(ui).rect);
+            self.popover.set(output.output.response.rect);
+            None
+        }
+    }
+
+    let empty = Shown { panel: Rect::NOTHING, opener: Rect::NOTHING, popover: Rect::NOTHING, line: Rect::NOTHING, pad: 0.0 };
+    for (zoom, pan) in [(1.0, Vec2::ZERO), (1.0, vec2(40.0, 10.0)), (0.5, vec2(20.0, 0.0)), (1.5, vec2(-10.0, 5.0))] {
+        let seen = Rc::new(Cell::new(empty));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let panel = Rect::from_min_size(pos2(100.0, 20.0), vec2(320.0, 300.0));
+            let pad = Env::of(ui).tokens.space.pad.regular;
+            let kind = Filters { popover: Cell::new(Rect::NOTHING) };
+            Stack::new().fill().surface(SurfaceKind::Panel).pad(Pad::Regular).show_at(ui, panel, |ui, _| {
+                let ids = [NodeId::new(0)];
+                let (kinds, rects): ([&dyn NodeKind; 1], _) = ([&kind], [Rect::from_min_size(pos2(20.0, 20.0), vec2(100.0, 60.0))]);
+                let graph = NodeGraph::new(&rects, &kinds, &[]).label("Graph").zoom(CanvasTransform::new(zoom, pan));
+                let _ = graph.show_items(ui, &keyed(&ids, |id: &NodeId| *id), &mut |id, _| Node::new(*id, kinds[id.0 as usize]));
+            });
+            if !ui.is_sizing_pass() {
+                out.set(Shown { panel, popover: kind.popover.get(), pad, ..empty });
+            }
+        });
+        fixture.room(Vec2::new(900.0, 600.0)).settle();
+        assert!(fills(&seen.get()), "zoom {zoom}, pan {pan:?}: {:?}", seen.get());
     }
 }
 
