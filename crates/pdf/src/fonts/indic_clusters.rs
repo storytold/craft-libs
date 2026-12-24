@@ -42,9 +42,8 @@ impl<'a> BfRange<'a> {
     /// Whether a range of three units or more can map codes to Indic clusters: it starts with an
     /// Indic character, then a nukta or virama of an Indic block.
     fn is_long_cluster(&self) -> bool {
-        self.units.len() >= 3 && is_indic_unit(self.units.first()) && is_indic_unit(self.units.get(1)) && {
-            self.units.get(1).is_some_and(|&u| matches!(u & 0x7F, 0x3C | 0x4D))
-        }
+        let second = self.units.get(1).and_then(|&u| char::from_u32(u32::from(u)));
+        self.units.len() >= 3 && is_indic_unit(self.units.first()) && second.is_some_and(|c| is_nukta(c) || is_virama(c))
     }
 }
 
@@ -82,7 +81,7 @@ impl IndicClusters {
     /// code is kept.
     ///
     /// In a range only the last unit moves on. With two units, only the codes whose second unit is
-    /// a nukta or virama can be a cluster, at most two a range; with more, the second must be one,
+    /// a nukta or virama can be a cluster; with more, the second must be one,
     /// and the up to 128 codes whose last unit is in the first character's block are read.
     pub fn new<'a>(
         explicit: impl IntoIterator<Item = (u32, &'a str)>,
@@ -93,8 +92,8 @@ impl IndicClusters {
         let pairs = ranges.clone().filter(|r| r.units.len() == 2 && is_indic_unit(r.units.first())).flat_map(|r| {
             let first = r.units.first().copied().unwrap_or_default();
             let last = r.units.get(1).copied().unwrap_or_default();
-            // The nukta and virama of the first character's block.
-            [0x3C, 0x4D].into_iter().filter_map(move |offset| r.entry(((first & !0x7F) | offset).checked_sub(last)?))
+            // Where the first character's block has its nuktas and virama.
+            [0x3C, 0x4D, 0x7D, 0x7E, 0x7F].into_iter().filter_map(move |offset| r.entry(((first & !0x7F) | offset).checked_sub(last)?))
         });
         let mut longer = ranges.filter(BfRange::is_long_cluster).flat_map(|r| {
             // The last unit can start below the first character's block and reach it later.
@@ -163,7 +162,6 @@ fn find_in_ranges<'a>(text: &str, ranges: impl IntoIterator<Item = BfRange<'a>>,
 /// (each optionally followed by ZWJ or ZWNJ), optionally ending in a virama: क्ष, त्र, श्र, क्
 /// (half form), र् (reph), ड़ (with a nukta). Vowel signs are left out: a producer that maps a
 /// glyph to a whole syllable (कि) gives that text to one of its glyphs, not to what it draws.
-/// Every Indic block puts its nukta at offset 0x3C and its virama at 0x4D.
 fn is_cluster(text: &str) -> bool {
     let mut chars = text.chars().peekable();
     let Some(first) = chars.peek().copied() else { return false };
@@ -179,20 +177,41 @@ fn is_cluster(text: &str) -> bool {
             Some(c) if consonant(c) => count += 1,
             _ => return false,
         }
-        if chars.next_if(|&c| offset(c) == Some(0x3C)).is_some() {
+        if chars.next_if(|&c| offset(c).is_some() && is_nukta(c)).is_some() {
             count += 1;
         }
-        if chars.next_if(|&c| offset(c) == Some(0x4D)).is_none() {
+        if chars.next_if(|&c| offset(c).is_some() && is_virama(c)).is_none() {
             return chars.next().is_none() && count >= 2;
         }
         count += 1;
-        if chars.next_if(|&c| matches!(c, '\u{200C}' | '\u{200D}')).is_some() {
+        if chars.next_if(|&c| is_joiner(c)).is_some() {
             count += 1;
         }
         if chars.peek().is_none() {
             return count >= 2;
         }
     }
+}
+
+/// Whether `c` is a nukta: every Indic block has one at offset 0x3C, and Gujarati three more.
+fn is_nukta(c: char) -> bool {
+    (IndicClusters::may_start(c) && u32::from(c) & 0x7F == 0x3C) || matches!(c, '\u{0AFD}'..='\u{0AFF}')
+}
+
+/// Whether `c` is a virama, at offset 0x4D of every Indic block.
+fn is_virama(c: char) -> bool {
+    IndicClusters::may_start(c) && u32::from(c) & 0x7F == 0x4D
+}
+
+/// ZWNJ or ZWJ.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// Whether `c` is a RA that a virama turns into a reph: Devanagari, Bengali, Assamese, Gujarati,
+/// Oriya and Kannada.
+fn has_reph(c: char) -> bool {
+    matches!(c, '\u{0930}' | '\u{09B0}' | '\u{09F0}' | '\u{0AB0}' | '\u{0B30}' | '\u{0CB0}')
 }
 
 /// Whether `c` is an Indic consonant: every block has its own at offsets 0x15–0x39, and most have
@@ -212,25 +231,28 @@ fn is_consonant(c: char) -> bool {
 }
 
 /// Whether a cluster glyph ([`is_cluster`]) draws `cluster` where `next` follows it. A reph
-/// (Devanagari or Gujarati RA + virama) is drawn after its syllable, so its glyph belongs only
+/// (RA + virama, see [`has_reph`]) is drawn after its syllable, so its glyph belongs only
 /// where `reph` allows it. That holds for a longer cluster that starts with one (र्क) too: a producer
 /// can give that text to the plain क it draws beside the reph. A half form (a cluster ending in a virama) belongs only before a
 /// consonant other than RA, or an explicit ZWJ: at the end of a word (पश्चात्) the halant shows,
 /// and before RA (क्र) the font draws RA below. Neither belongs before a ZWJ or ZWNJ that makes
-/// an eyelash RA or an explicit halant form.
+/// an eyelash RA or an explicit halant form; a glyph whose own text has the joiner is that form.
 fn cluster_fits(cluster: &str, next: Option<char>, reph: bool) -> bool {
     let offset = |c: char| u32::from(c) & 0x7F;
     let same_block = |c: char, of: char| u32::from(c) & !0x7F == u32::from(of) & !0x7F;
     let mut chars = cluster.chars();
     let (Some(first), Some(last)) = (chars.next(), cluster.chars().last()) else { return false };
-    let reph_start = matches!(first, '\u{0930}' | '\u{0AB0}') && chars.next().is_some_and(|c| same_block(c, first) && offset(c) == 0x4D);
-    if reph_start && !reph {
-        return false;
+    let reph_start = has_reph(first) && chars.next().is_some_and(is_virama);
+    let third = chars.next();
+    if reph_start && !third.is_some_and(is_joiner) {
+        if !reph {
+            return false;
+        }
+        if third.is_none() {
+            return !next.is_some_and(is_joiner);
+        }
     }
-    if reph_start && chars.next().is_none() {
-        return !next.is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}'));
-    }
-    if !(same_block(last, first) && offset(last) == 0x4D) {
+    if !is_virama(last) {
         return true;
     }
     next.is_some_and(|c| {
@@ -295,6 +317,41 @@ mod tests {
         assert_eq!(clusters.find("र्क्ष", true, [], |_, _| true).map(|f| f.0), Some(7));
         assert_eq!(clusters.find("र्ग", true, [], |_, _| true).map(|f| f.0), Some(8));
         assert_eq!(clusters.find("र्ग", false, [], |_, _| true), None);
+    }
+
+    /// The glyph of an eyelash RA, whose text has the joiner, is no reph.
+    #[test]
+    fn an_eyelash_ra_glyph_needs_no_reph() {
+        let clusters = IndicClusters::new([(7, "र्\u{200D}"), (8, "र्")], std::iter::empty(), |_, _| true);
+        for reph in [false, true] {
+            assert_eq!(clusters.find("र्\u{200D}य", reph, [], |_, _| true), Some((7, "र्\u{200D}".len())));
+        }
+        assert_eq!(clusters.find("र्य", false, [], |_, _| true), None);
+    }
+
+    /// The reph glyph of every script that has one needs the caller's leave.
+    #[test]
+    fn each_scripts_reph_only_where_allowed() {
+        for (reph, ka) in
+            [("\u{09B0}\u{09CD}", '\u{0995}'), ("\u{09F0}\u{09CD}", '\u{0995}'), ("\u{0B30}\u{0B4D}", '\u{0B15}'), ("\u{0CB0}\u{0CCD}", '\u{0C95}')]
+        {
+            let clusters = IndicClusters::new([(7, reph)], std::iter::empty(), |_, _| true);
+            assert_eq!(clusters.find(&format!("{reph}{ka}"), false, [], |_, _| true), None, "{reph}");
+            assert_eq!(clusters.find(reph, true, [], |_, _| true), Some((7, reph.len())), "{reph}");
+        }
+    }
+
+    /// Gujarati's extra nuktas join clusters, from an entry and from ranges of two and three units.
+    #[test]
+    fn gujaratis_other_nuktas_join_clusters() {
+        let (jha, conjunct) = ("\u{0A9D}\u{0AFF}", "\u{0A9D}\u{0AFF}\u{0ACD}");
+        let (pair, long) = (units("\u{0A9D}\u{0AFD}"), units(conjunct));
+        let explicit = IndicClusters::new([(7, jha)], std::iter::empty(), |_, _| true);
+        assert_eq!(explicit.find(jha, false, [], |_, _| true), Some((7, jha.len())));
+        let ranges = [BfRange::new(1, 3, &pair), BfRange::new(9, 9, &long)];
+        let from_ranges = IndicClusters::new([], ranges.iter().copied(), |_, _| true);
+        assert_eq!(from_ranges.find(jha, false, ranges, |_, _| true), Some((3, jha.len())));
+        assert_eq!(from_ranges.find(&format!("{conjunct}\u{0A95}"), false, ranges, |_, _| true), Some((9, conjunct.len())));
     }
 
     /// Consonants outside the places every block shares join clusters too, and a vowel there does not.
