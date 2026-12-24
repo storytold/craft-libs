@@ -94,7 +94,9 @@ fn one_highlight_moves_the_keyboard_row_with_the_selection() {
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
         let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
-        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut())).one_highlight(true).show(ui);
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+            .one_highlight(true)
+            .show(ui);
     });
     fixture.idle(10);
     let plain = fixture.by_label("Plain").expect("the Plain row is shown");

@@ -182,6 +182,13 @@ impl Outcome for TextStylesPanelOutput {
     }
 }
 
+/// The list's keyboard row with [`TextStylesPanel::one_highlight`], and the lead of the selection it last followed.
+#[derive(Clone, Debug, Default)]
+struct KeyRow {
+    row: Option<u64>,
+    followed: Option<u64>,
+}
+
 /// What the panel knows of the last pass: the rules the footer, the panel menu and the keys share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Facts {
@@ -237,13 +244,6 @@ impl Facts {
 /// The row whose menu the last context request opened.
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
-
-/// The list's keyboard row with [`TextStylesPanel::one_highlight`], and the lead of the selection it last followed.
-#[derive(Clone, Debug, Default)]
-struct KeyRow {
-    row: Option<u64>,
-    followed: Option<u64>,
-}
 
 /// The footer's buttons: the start group from the start edge, the rest from the end edge.
 const FOOTER: [TextStyleCommand; 6] = [
