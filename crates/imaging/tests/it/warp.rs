@@ -687,6 +687,58 @@ fn the_listed_grids_keep_their_sizes_and_other_meshes_read_custom() {
     assert_eq!(WarpGridChoice::of(&uneven()), WarpGridChoice::Custom, "an uneven split stays Custom");
 }
 
+/// The open style list over `styles`: each row's name, whether a separator stands above it, and whether an icon stands
+/// before its name. The select reads a style that no row has: the chosen row's check mark would stand before its name
+/// like an icon and hide a missing one.
+fn style_list(styles: Vec<WarpStyleEntry>, on_type: bool) -> Vec<(String, bool, bool)> {
+    let mut fixture = Fixture::new(move |ui| {
+        let fields = WarpFields::new(&styles, WarpFieldValues::new("unlisted"));
+        let _ = if on_type { fields.on_type() } else { fields }.show(ui);
+    });
+    fixture.settle();
+    let warp = fixture.by_label("Warp").expect("the style select");
+    fixture.click(&warp);
+    fixture.settle();
+    let rows: Vec<(String, egui::Rect)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .iter()
+        .map(|row| (fixture.tree().name_of(row.node).unwrap_or_default().to_owned(), row.rect))
+        .collect();
+    let (texts, shapes) = (fixture.texts(), fixture.shape_bounds());
+    let mut above = None;
+    rows.into_iter()
+        .map(|(name, row)| {
+            let label = texts.iter().find(|run| run.text == name && row.contains_rect(run.rect)).expect("the row shows its name").rect;
+            // No style is chosen (the fixture's style is in no row), so no check mark stands before a name: a shape there is an icon.
+            let icon = shapes
+                .iter()
+                .any(|shape| row.contains_rect(*shape) && shape.right() <= label.left() && label.left() - shape.right() < label.height());
+            let ruled = above.replace(row.bottom()).is_some_and(|bottom| row.top() - bottom > 1.0);
+            (name, ruled, icon)
+        })
+        .collect()
+}
+
+/// The style list shows each style's icon and a separator before each group. A group whose first style is not offered
+/// over type starts at its next one, and no separator opens the list (storytold/photocraft#29007).
+#[trial]
+fn the_style_list_shows_its_icons_and_groups() {
+    let icon = craft_ui::primitives::IconSpec::disc;
+    let styles = vec![
+        WarpStyleEntry::new("none", "None").over_type(false),
+        WarpStyleEntry::new("custom", "Custom").starts_group(true),
+        WarpStyleEntry::new("arc", "Arc").preset(true).icon(icon()),
+        WarpStyleEntry::new("cylinder", "Cylinder").starts_group(true).over_type(false).icon(icon()),
+        WarpStyleEntry::new("flag", "Flag").preset(true).icon(icon()),
+    ];
+    let row = |name: &str, ruled: bool, icon: bool| (name.to_owned(), ruled, icon);
+    assert_eq!(
+        style_list(styles.clone(), false),
+        [row("None", false, false), row("Custom", true, false), row("Arc", false, true), row("Cylinder", true, true), row("Flag", false, true)]
+    );
+    assert_eq!(style_list(styles, true), [row("Custom", false, false), row("Arc", false, true), row("Flag", true, true)]);
+}
+
 /// Over a type layer the Warp group shows no Split tools, greys Grid, and lists a style marked
 /// greyed over type (Custom) disabled, with the styles not offered over type (None) left out
 /// (PhotoCraft #12499).
