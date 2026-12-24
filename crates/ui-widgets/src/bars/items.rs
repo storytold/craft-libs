@@ -2,18 +2,20 @@
 
 use super::words::BarWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
+use crate::contract::overlay::{Dismiss, Outside};
 use crate::contract::{
-    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role,
-    Show as _, ShowContainer as _, WordSetCx as _,
+    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _,
+    Remember as _, Role, Show as _, ShowContainer as _, WordSetCx as _,
 };
-use crate::display::Divider;
+use crate::display::{Divider, Shade, Text};
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Axis, CancelRule, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
 use craft_theme::{Flags, Variant};
 use egui::{Rect, Response, Vec2, pos2};
 
@@ -142,6 +144,31 @@ impl BarItem {
         self.painted = Some(text.into());
         self
     }
+}
+
+/// A headed group of icons in the panel "More" opens ([`BarItems::panel`]).
+#[derive(Clone, Debug, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PanelGroup {
+    /// The heading, which also names the group's icons as one group.
+    pub heading: Label,
+    /// The group's items, in order.
+    pub items: Vec<BarItem>,
+}
+
+impl PanelGroup {
+    /// A group of `items` under `heading`.
+    pub fn new(heading: impl Into<Label>, items: Vec<BarItem>) -> Self {
+        PanelGroup { heading: heading.into(), items }
+    }
+}
+
+/// The layer of a "More" panel. The user works in it rather than picks from it: a command run from it and Escape leave
+/// it open, and its opener, a press outside or the keyboard focus leaving it closes it. A pointer that opens it leaves
+/// the focus where it is; opened from the keyboard, it takes the focus.
+fn panel_layer() -> Overlay {
+    let focus = FocusPolicy::POPUP.trap(false).initial(Initial::FirstUnlessPointed).cancel(CancelRule::Ignore);
+    Overlay::popover().focus(focus).dismiss(Dismiss::new().outside(Outside::Absorb).focus_left(true))
 }
 
 /// The style of a bar item strip: the gap between items, the space around the rule of a section change and the
@@ -328,13 +355,23 @@ pub struct BarItems {
     /// What the "More" menu lists.
     #[prop]
     more: MoreMenu,
+    panel: Vec<PanelGroup>,
     laid: Option<Laid>,
 }
 
 impl BarItems {
     /// A strip of `items`, in the order given, running along the horizontal axis.
     pub fn new(items: Vec<BarItem>) -> Self {
-        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, laid: None }
+        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), laid: None }
+    }
+
+    /// Makes "More" open a compact panel of `groups`, each a heading over a row of icons, in place of the menu. "More"
+    /// then always shows. An item the strip has no room for that is in no group follows them in a row of its own. The
+    /// panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving closes it.
+    #[must_use]
+    pub fn panel(mut self, groups: Vec<PanelGroup>) -> Self {
+        self.panel = groups;
+        self
     }
 
     /// The items whose command the registry knows.
@@ -380,7 +417,7 @@ impl BarItems {
 
     /// Whether "More" shows whatever the room.
     fn more_always(&self, present: &[Present]) -> bool {
-        self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
+        !self.panel.is_empty() || self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
     }
 
     /// The groups the strip shows, by index, fitted into `available`.
@@ -480,7 +517,7 @@ impl Component for BarItems {
             MoreMenu::Every => (0..present.len()).collect(),
             MoreMenu::Overflow => (0..present.len()).filter(|index| !on_strip.contains(index)).collect(),
         };
-        let more = (!overflow.is_empty()).then(|| {
+        let more = (!overflow.is_empty() || !self.panel.is_empty()).then(|| {
             let from = if shown.is_empty() { at } else { at + gap };
             slot(rect, axis, rtl, from, more_length)
         });
@@ -537,11 +574,30 @@ impl Component for BarItems {
         }
     }
 
-    /// The "More" menu: one command row per item it lists, a rule between sections.
+    /// The "More" menu: one command row per item it lists, a rule between sections. With panel groups, the panel.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let Some(laid) = self.laid.as_ref().filter(|laid| laid.more.is_some()) else { return };
         let popup = cx.popup("menu");
         let (present, overflow) = (&laid.present, &laid.overflow);
+        if !self.panel.is_empty() {
+            let grouped = |command: &CommandRef| self.panel.iter().any(|group| group.items.iter().any(|item| item.command == *command));
+            let rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(|item| !grouped(&item.command)).cloned().collect();
+            let glyphs = cx.style.glyphs;
+            ui.show(popup, panel_layer(), |ui, _| {
+                for (at, group) in self.panel.iter().enumerate() {
+                    if at > 0 {
+                        Divider::horizontal().show(ui);
+                    }
+                    Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
+                    BarItems::new(group.items.clone()).label(group.heading.clone()).glyphs(glyphs).show(ui);
+                }
+                if !rest.is_empty() {
+                    Divider::horizontal().show(ui);
+                    BarItems::new(rest.clone()).glyphs(glyphs).show(ui);
+                }
+            });
+            return;
+        }
         let name = cx.label();
         ui.show(popup, crate::menu::layer(false), |ui, _| {
             Menu::inline(name.clone()).show(ui, |ui, _| {
