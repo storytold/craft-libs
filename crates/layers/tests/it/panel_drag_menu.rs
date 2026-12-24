@@ -782,6 +782,42 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
     }
 }
 
+/// The keys `rename_plain_enter` holds are the app's again in the frame after the one that ends the rename.
+#[trial]
+fn a_plain_enter_rename_gives_the_chords_back_with_the_key_that_ends_it() {
+    for end in [egui::Key::Enter, egui::Key::Escape] {
+        for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
+            let mut tree = FakeLayers::default();
+            let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
+            let tree = Tracked::new(tree);
+            let presses = Rc::new(RefCell::new(0));
+            let seen = Rc::clone(&presses);
+            let mut request = Some(LayerRowKey::Layer(layer));
+            let mut fixture = Fixture::new(move |ui| {
+                *seen.borrow_mut() += usize::from(ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                let mut panel = LayersPanel::new(&tree).rename_plain_enter(true);
+                if let Some(row) = request.clone() {
+                    panel = panel.start_rename(row);
+                }
+                if panel.show(ui).requests_taken {
+                    request = None;
+                }
+            });
+            fixture.room(PANEL);
+            fixture.settle();
+            fixture.type_text("New");
+            fixture.settle();
+            let press = |key: egui::Key, modifiers: Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            fixture.frame(vec![press(egui::Key::Enter, mods)]);
+            assert_eq!(*presses.borrow(), 0, "{mods:?} is held while the field is open");
+            fixture.frame(vec![press(end, Modifiers::NONE)]);
+            presses.replace(0);
+            fixture.frame(vec![press(egui::Key::Enter, mods)]);
+            assert_ne!(*presses.borrow(), 0, "{mods:?} reaches the app right after {end:?}");
+        }
+    }
+}
+
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
 /// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
 #[trial]

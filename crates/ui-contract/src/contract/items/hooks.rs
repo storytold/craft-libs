@@ -924,6 +924,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
         }
+        if self.renaming.key.is_some() && !self.ended_rename && comp.items().rename_plain_enter {
+            // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
+            // hold lasts through the next frame's input, so a rename that ended in this pass takes none.
+            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD, craft_keymap::Mods::CTRL] {
+                keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
+            }
+        }
         self.continue_tab_rename(comp, (&ctx, id), &layout);
         if self.ended_rename {
             self.renaming = Renaming::default();
@@ -1559,12 +1566,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
-        if comp.items().rename_plain_enter {
-            // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name.
-            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD, craft_keymap::Mods::CTRL] {
-                keys::capture(ctx, row_ui.scope_id(), Chord::new(mods, craft_keymap::Key::Enter));
-            }
-        }
         let mut draft = std::mem::take(&mut self.renaming.draft);
         let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
