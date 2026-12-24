@@ -253,11 +253,17 @@ pub fn write_dng_view(raw: &DngImage<'_>, opts: &DngWriteOptions) -> Result<Vec<
 /// [`write_dng_view`] with the photo's Exif data: `exif` is an Exif block (a TIFF stream, with or without the
 /// `Exif\0\0` prefix), such as `craft_metadata::write_exif` makes.
 ///
-/// Its Exif and GPS IFDs are copied, and from its IFD0 the description, date, artist and copyright. Left out are the
-/// tags about the pixels of the file the block came from, and the maker note, whose offsets would no longer be right.
-/// The other tags of its IFD0 are the writer's own (camera, orientation, software) and come from `raw` and `opts`.
+/// The Exif tags of its Exif and GPS IFDs are copied, and from its IFD0 the description, date, artist and copyright. Left
+/// out are the tags about the pixels of the file the block came from, and the maker note, whose offsets would no longer
+/// be right. The other tags of its IFD0 are the writer's own (camera, orientation, software) and come from `raw` and
+/// `opts`. A block whose Exif or GPS IFD can't be read is an error, so none is lost unnoticed.
 pub fn write_dng_with_exif(raw: &DngImage<'_>, opts: &DngWriteOptions, exif: &[u8]) -> Result<Vec<u8>> {
     let exif = Tiff::parse(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif))?;
+    for (tag, child) in [(t::EXIF_IFD, exif.exif()), (t::GPS_IFD, exif.gps())] {
+        if child.is_none() && exif.ifds.first().is_some_and(|ifd0| ifd0.contains(tag)) {
+            return Err(RawError::Corrupt(format!("the IFD that tag {tag} of the Exif block points to can't be read")));
+        }
+    }
     write_image(raw, opts, None, Some(&exif))
 }
 
@@ -565,7 +571,11 @@ fn write_identity_tags(ifd: &mut IfdBuilder, raw: &DngImage<'_>, opts: &DngWrite
 fn write_exif_tags(ifd: &mut IfdBuilder, exif: &Tiff) {
     /// Exif's CFAPattern, which like the pixel dimensions is about the file the block was in.
     const EXIF_CFA_PATTERN: u16 = 41730;
-    const LEFT_OUT: [u16; 5] = [t::PIXEL_X_DIMENSION, t::PIXEL_Y_DIMENSION, EXIF_CFA_PATTERN, t::MAKER_NOTE, t::INTEROP_IFD];
+    const LEFT_OUT: [u16; 7] = [t::PIXEL_X_DIMENSION, t::PIXEL_Y_DIMENSION, EXIF_CFA_PATTERN, t::MAKER_NOTE, t::INTEROP_IFD, t::EXIF_IFD, t::GPS_IFD];
+    /// The Exif standard's own tags, from ExposureTime to Gamma and up to GPSHPositioningError. Any other could pass for
+    /// one of the DNG's (an image's size or layout), or point into the old file.
+    const EXIF_TAGS: std::ops::RangeInclusive<u16> = t::EXPOSURE_TIME..=42240;
+    const GPS_TAGS: std::ops::RangeInclusive<u16> = 0..=31;
     if let Some(ifd0) = exif.ifds.first() {
         for tag in [t::IMAGE_DESCRIPTION, t::DATE_TIME, t::ARTIST, t::COPYRIGHT] {
             if let Some(value) = ifd0.value(tag) {
@@ -573,16 +583,16 @@ fn write_exif_tags(ifd: &mut IfdBuilder, exif: &Tiff) {
             }
         }
     }
-    let copy = |from: &Ifd| {
+    let copy = |from: &Ifd, tags: std::ops::RangeInclusive<u16>| {
         let mut to = IfdBuilder::new();
-        for e in from.entries.iter().filter(|e| !LEFT_OUT.contains(&e.tag)) {
+        for e in from.entries.iter().filter(|e| tags.contains(&e.tag) && !LEFT_OUT.contains(&e.tag)) {
             to.set(e.tag, e.value.clone());
         }
         to
     };
-    for (tag, from) in [(t::EXIF_IFD, exif.exif()), (t::GPS_IFD, exif.gps())] {
+    for (tag, from, tags) in [(t::EXIF_IFD, exif.exif(), EXIF_TAGS), (t::GPS_IFD, exif.gps(), GPS_TAGS)] {
         if let Some(from) = from.filter(|from| !from.entries.is_empty()) {
-            ifd.set_child(tag, copy(from));
+            ifd.set_child(tag, copy(from, tags));
         }
     }
 }
@@ -733,6 +743,9 @@ mod tests {
             exif.set(tag, value);
         }
         exif.set(t::MAKER_NOTE, Value::Undefined(vec![1; 40])).set(t::PIXEL_X_DIMENSION, Value::Long(vec![9000]));
+        // tags that would make it an image of its own, and one that points into the block
+        exif.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA])).set(t::SUB_IFDS, Value::Long(vec![8]));
+        exif.set(t::IMAGE_WIDTH, Value::Long(vec![9000])).set(t::IMAGE_LENGTH, Value::Long(vec![9000]));
         let mut ifd0 = IfdBuilder::new();
         ifd0.set(t::ARTIST, ascii("A. Person")).set(t::MODEL, ascii("Another")).set(t::ORIENTATION, Value::Short(vec![6]));
         ifd0.set_child(t::EXIF_IFD, exif);
@@ -747,14 +760,19 @@ mod tests {
             for (tag, value) in &shot {
                 assert_eq!(exif.value(*tag), Some(value));
             }
-            assert!(!exif.contains(t::MAKER_NOTE) && !exif.contains(t::PIXEL_X_DIMENSION));
+            assert!(!exif.contains(t::MAKER_NOTE) && !exif.contains(t::PIXEL_X_DIMENSION) && !exif.contains(t::SUB_IFDS));
             assert_eq!(ifd0.string(t::ARTIST).as_deref(), Some("A. Person"));
             assert_eq!((ifd0.string(t::MODEL).as_deref(), ifd0.u16(t::ORIENTATION)), (Some("Camera"), Some(1)));
             assert_eq!(tiff.gps().unwrap().string(t::GPS_LATITUDE_REF).as_deref(), Some("N"));
             // the picture is the same as without the block
             assert_eq!(crate::decode(&dng).unwrap().data, raw.data);
         }
-        assert!(write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), b"not a TIFF").is_err());
+        // (the last one's GPS IFD is past its end)
+        let cut = IfdBuilder::new().with(t::GPS_IFD, Value::Long(vec![60_000]));
+        let cut = TiffWriter::new(ByteOrder::Little, false).write(&[cut]).unwrap();
+        for block in [b"not a TIFF".as_slice(), &cut] {
+            assert!(write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), block).is_err());
+        }
     }
 
     #[test]
