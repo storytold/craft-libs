@@ -55,9 +55,9 @@ impl DocumentTabHeight {
     }
 }
 
-/// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
-/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
-/// are in the body type, and the other looks are unaffected.
+/// The face of a document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
+/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. The other
+/// looks are unaffected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]

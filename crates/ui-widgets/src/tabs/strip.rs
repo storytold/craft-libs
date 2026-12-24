@@ -734,7 +734,7 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The kind of strip: its fit rule and overflow menu, and the kind its tabs take.
     #[style_key]
     kind: TabKind,
-    /// The strip's taller form with the body type.
+    /// The strip's taller form; a document tab's title keeps its type.
     #[prop(flag)]
     large: bool,
     /// The look of a panel strip's tabs ([`TabKind::Panel`]).

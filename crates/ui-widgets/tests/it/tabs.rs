@@ -1403,6 +1403,27 @@ fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
     assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
 }
 
+/// Large Tabs makes a document tab taller and nothing else: in every look its title and the tab keep their widths.
+#[trial]
+fn large_document_tabs_only_grow_taller() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster draft one";
+    for look in [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Semibold, DocumentTabLook::Underline] {
+        let [standard, large] = [false, true].map(|large| {
+            let mut fixture = Fixture::new(move |ui| {
+                let tabs = [DocumentTab::new(0, TITLE), DocumentTab::new(1, "Second sheet")];
+                let _ = DocumentTabs::new("Documents", &tabs).selected(0).large(large).show(ui);
+            });
+            fixture.root_value(look).room(egui::vec2(800.0, 100.0)).settle();
+            let title = fixture.texts().iter().find(|run| run.text == TITLE).expect("the title is painted whole").rect.size();
+            (title, fixture.by_label(TITLE).expect("document tab").rect.size())
+        });
+        assert_eq!(large.0, standard.0, "{look:?}: a large tab's title keeps its size");
+        assert_eq!(large.1.x, standard.1.x, "{look:?}: a large tab keeps its width");
+        assert!(large.1.y > standard.1.y, "{look:?}: a large tab is taller: {standard:?} -> {large:?}");
+    }
+}
+
 #[trial]
 fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode() {
     use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
@@ -1480,11 +1501,11 @@ fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
     assert!(underline <= rect.bottom() + 0.5, "underline {underline} fits within tab {rect:?}");
 }
 
-/// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
-/// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
-/// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
-/// Switching the value on a mounted strip refits its tabs both ways. Large semibold tabs and tabs in another look keep
-/// their widths. The stand-in condensed face is Abel, as above.
+/// Under `TabTitleWidth::Regular` a semibold document tab's title, standard-size or large, draws in the label's semibold
+/// face even where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and
+/// their tabs as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed
+/// face. Switching the value on a mounted strip refits its tabs both ways. Tabs in another look keep their widths. The
+/// stand-in condensed face is Abel, as above.
 #[trial]
 fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     use craft_ui::fonts::{EmbeddedFace, I18nScripts, SystemFonts, UiFonts};
@@ -1521,25 +1542,28 @@ fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     // The width of the modified tab's `*`, painted as its own run; NaN where it is not painted.
     let mark = |fixture: &Fixture| fixture.texts().iter().find(|run| run.text.trim() == "*").map_or(f32::NAN, |run| run.rect.width());
     let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
-    let plain_fixture = mount(DocumentTabLook::Semibold, false, &[]);
-    let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
-    let mut fixture = mount(DocumentTabLook::Semibold, false, &[TAB]);
-    let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Regular).settle();
-    let (regular, regular_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Condensed).settle();
-    let back = read(&fixture);
-    assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
-    assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
-    for at in 0..2 {
-        let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
-        assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
-        assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
-        assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
-        assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
-        assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+    for large in [false, true] {
+        let plain_fixture = mount(DocumentTabLook::Semibold, large, &[]);
+        let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
+        let mut fixture = mount(DocumentTabLook::Semibold, large, &[TAB]);
+        let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Regular).settle();
+        let (regular, regular_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Condensed).settle();
+        let back = read(&fixture);
+        assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
+        assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
+        for at in 0..2 {
+            let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
+            assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
+            assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
+            assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
+            assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
+            assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+        }
     }
-    for (look, large) in [(DocumentTabLook::Whole, false), (DocumentTabLook::Semibold, true)] {
+    for large in [false, true] {
+        let look = DocumentTabLook::Whole;
         let mut fixture = mount(look, large, &[TAB]);
         let before = read(&fixture);
         fixture.root_value(TabTitleWidth::Regular).settle();
