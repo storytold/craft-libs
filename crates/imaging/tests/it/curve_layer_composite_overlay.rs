@@ -50,6 +50,9 @@ fn a_properties_channel_view_draws_the_changed_composite_curve_behind_its_own() 
     let bent = painted(AdjustContext::properties(true), 1, [96.0, 140.0]);
     assert_eq!(bent.len(), 2, "the composite curve and the red one, no other channel's");
     assert_ne!(bent[0].0, bent[1].0, "the composite line is not in the channel's ink");
+    let [r, g, b, _] = bent[0].0.to_array();
+    // Theme grays carry a slight tint, so the three components are close rather than equal.
+    assert!(r.max(g).max(b) - r.min(g).min(b) <= 12, "the composite line is a neutral gray: {:?}", bent[0].0);
 
     let moved = painted(AdjustContext::properties(true), 1, [160.0, 100.0]);
     assert_eq!(moved.len(), 2);
