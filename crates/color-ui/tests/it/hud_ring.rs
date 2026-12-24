@@ -9,6 +9,7 @@ use craft_color_ui::AreaMode;
 use craft_color_ui::ui::{ColorHud, HudGeometry};
 use craft_theme::{ColorModel, HsbModel, Srgba};
 use craft_ui::contract::Bind;
+use craft_ui::contract::overlay::PopupRegion;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Pos2, Rect, Vec2, pos2, vec2};
@@ -28,16 +29,19 @@ struct Rig {
 
 impl Rig {
     fn new(edge_crossing: bool) -> Self {
-        Self::sized(edge_crossing, SQUARE, DIAMETER)
+        Self::sized(edge_crossing, SQUARE, DIAMETER, None)
     }
 
-    fn sized(edge_crossing: bool, square: Vec2, diameter: f32) -> Self {
+    fn sized(edge_crossing: bool, square: Vec2, diameter: f32, region: Option<Rect>) -> Self {
         let (color, frozen) = (Rc::new(Cell::new(START)), Rc::new(Cell::new(false)));
         let (c, f) = (color.clone(), frozen.clone());
         let mut fixture = Fixture::new(move |ui| {
             let out = with_env(
                 ui,
-                |set| set.read_only = Some(f.get()),
+                |set| {
+                    set.read_only = Some(f.get());
+                    set.values.set(PopupRegion::new(region));
+                },
                 |ui| {
                     let hud = ColorHud::new("Color HUD", AT, Bind::given(c.get()));
                     let hud = hud.start(START).geometry(HudGeometry::ring(square, diameter, BAND)).unframed();
@@ -151,22 +155,26 @@ fn the_hole_and_the_outside_of_the_ring_pick_no_hue() {
     assert!(close(hue, 90.0) && close(saturation, 50.0) && close(brightness, 50.0), "back in the square: {hue} {saturation}/{brightness}");
 }
 
-/// A ring larger than the window is cut off at the window's edges: it keeps its place under the pointer, and no scroll
+/// A ring larger than the window, or than the region the host keeps popovers in, is cut off at the edges: it keeps its place under the pointer, and no scroll
 /// bar stands beside it.
 #[trial]
 fn a_ring_larger_than_the_window_stays_under_the_pointer_and_does_not_scroll() {
-    let mut rig = Rig::sized(true, Vec2::splat(200.0), 560.0);
-    let (area, ring) = (rig.area(), rig.ring());
-    assert!(ring.top() < 0.0 && ring.bottom() > 400.0, "the ring is taller than the window: {ring:?}");
-    let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
-    assert!(spot.distance(AT) <= 2.0, "the start colour's spot {spot:?} is under {AT:?}");
-    let bar = rig
-        .fixture
-        .frame_shapes()
-        .into_iter()
-        .map(|shape| shape.visual_bounding_rect())
-        .find(|bounds| bounds.is_positive() && bounds.left() > ring.right());
-    assert_eq!(bar, None, "nothing is painted beside the ring");
+    for region in
+        [None, Some(Rect::from_min_max(pos2(0.0, 50.3), pos2(600.0, 350.7))), Some(Rect::from_min_max(pos2(200.0, 150.0), pos2(420.0, 230.0)))]
+    {
+        let mut rig = Rig::sized(true, Vec2::splat(200.0), 560.0, region);
+        let (area, ring) = (rig.area(), rig.ring());
+        assert!(ring.top() < 0.0 && ring.bottom() > 400.0, "the ring is taller than the window: {ring:?}");
+        let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
+        assert!(spot.distance(AT) <= 2.0, "the start colour's spot {spot:?} is under {AT:?}");
+        let bar = rig
+            .fixture
+            .frame_shapes()
+            .into_iter()
+            .map(|shape| shape.visual_bounding_rect())
+            .find(|bounds| bounds.is_positive() && bounds.left() > ring.right());
+        assert_eq!(bar, None, "{region:?}: nothing is painted beside the ring");
+    }
 }
 
 /// A read-only HUD follows no move, and picks at the pointer once it takes edits again, without a move of its own.

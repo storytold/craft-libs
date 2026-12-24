@@ -9,7 +9,7 @@ use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as PlaneRect};
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
 use craft_theme::{ModelValues, Srgba};
-use craft_ui::contract::overlay::layer_room;
+use craft_ui::contract::overlay::{PopupRegion, layer_room};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
     Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
@@ -146,9 +146,15 @@ fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
     }
 }
 
+/// Where the popovers opened in `ui` are kept: the window, or the region its host keeps them in.
+fn popup_room(ui: &Ui) -> Rect {
+    let room = layer_room(ui.ctx());
+    Env::of(ui).get::<PopupRegion>().0.map_or(room, |region| region.intersect(room))
+}
+
 /// The part of the content that lies in `room`, relative to the content's top left, which stands at `min`; the whole
 /// content when none of it does. An unframed HUD opens on this part alone, so the layer has no reason to move it into
-/// the window: the window's edge cuts the HUD off, and the start colour's point stays where the host's press is.
+/// the room: the room's edge cuts the HUD off, and the start colour's point stays where the host's press is.
 fn part_in(room: Rect, min: Pos2, size: Vec2) -> Rect {
     let content = Rect::from_min_size(min, size);
     let part = content.intersect(room);
@@ -240,7 +246,7 @@ impl<'a> ColorHud<'a> {
         let geometry = Geometry::chosen(host, tokens);
         let pad = if unframed { 0.0 } else { pad_of(tokens, POPOVER_PAD) };
         let origin = origin(geometry, pad, at, start);
-        let part = unframed.then(|| part_in(layer_room(ui.ctx()), origin, geometry.size()));
+        let part = unframed.then(|| part_in(popup_room(ui), origin, geometry.size()));
         let origin = origin + part.map_or(Vec2::ZERO, |part| part.min.to_vec2());
         let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First);
         // The popover without a surface keeps its layer, focus, close rules, role and name, and pads nothing.
