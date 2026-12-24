@@ -43,6 +43,19 @@ fn a_name_that_is_not_a_name_is_not_written() {
     assert_eq!(hollow.to_xml_pretty(" "), "<r>\n <a/>\n <b/>\n</r>\n");
 }
 
+/// Removing a character XML cannot carry can join the two halves of an end marker.
+#[test]
+fn a_dropped_character_cannot_make_an_end_marker() {
+    let root = El::new("r")
+        .with_node(Node::Pi { target: "ACE".into(), data: "?\u{1}><Br/>".into() })
+        .with_node(Node::Comment("a-\u{1}-b".into()))
+        .with_node(Node::Comment("ends-\u{1}".into()))
+        .with_node(Node::CData("a]\u{1}]><Br/>".into()));
+    let xml = root.to_xml();
+    assert_eq!(xml, "<r><![CDATA[a]]]]><![CDATA[><Br/>]]></r>");
+    assert_eq!(full().parse(xml.as_bytes()).unwrap().text(), "a]]><Br/>");
+}
+
 #[test]
 fn compact_round_trip_keeps_what_the_tree_holds() {
     let docs = [

@@ -19,6 +19,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-xml: a character XML cannot carry no longer turns an instruction, comment or CDATA section into markup
+
+- The writer removes such characters before it looks for `?>`, `--` or `]]>`. Removing one afterwards could join the two
+  halves of an end marker, so that part of the data was read back as elements and text. Now the instruction or comment is
+  left out and the CDATA section is split, as for the same data without the character.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
