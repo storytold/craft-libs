@@ -510,6 +510,8 @@ struct Cached {
     faces: Vec<Face>,
     /// The file couldn't be opened, so it has no faces here and the next scan tries again.
     unopened: bool,
+    /// The file whose faces this scan took from the saved font list, which its path may not lead to any more.
+    recalled: Option<saved::Identity>,
 }
 
 #[derive(Default)]
@@ -575,7 +577,7 @@ impl ScanState {
             read.insert(ReadAs { identity, settled: identity.settled_by(scan) });
             let record = self.list.saved.as_mut().filter(|_| walk.is_scanned(file)).and_then(|saved| saved.take(path));
             if let Some(record) = record.filter(|record| record.identity == identity) {
-                read_from_list(&mut self.files, walk, file, &meta, record.faces);
+                read_from_list(&mut self.files, walk, file, &meta, record);
                 reads.insert(path.clone(), ReadAs { identity, settled: true });
                 recalled = true;
             }
@@ -601,14 +603,15 @@ impl ScanState {
     }
 }
 
-/// Remembers `faces`, which the saved list has for `file`, as a scan that read the file now would.
-fn read_from_list(files: &mut HashMap<PathBuf, Cached>, walk: &Walk, file: &WalkedFile, meta: &std::fs::Metadata, mut faces: Vec<Face>) {
+/// Remembers the faces of `record`, which the saved list has for `file`, as a scan that read the file now would.
+fn read_from_list(files: &mut HashMap<PathBuf, Cached>, walk: &Walk, file: &WalkedFile, meta: &std::fs::Metadata, record: saved::Record) {
+    let saved::Record { identity, mut faces } = record;
     let stamp = FileStamp::of(meta);
     for face in &mut faces {
         face.info.indexed_stamp = IndexedStamp::Verified(stamp.hash());
         face.info.found_in = FoundIn(walk.confinement.clone().filter(|_| file.confined));
     }
-    files.insert(file.path.clone(), Cached { len: stamp.len, modified: stamp.modified, faces, unopened: false });
+    files.insert(file.path.clone(), Cached { len: stamp.len, modified: stamp.modified, faces, unopened: false, recalled: Some(identity) });
 }
 
 /// What a change check compares with.
@@ -1088,11 +1091,14 @@ impl Catalog {
     ///
     /// The list has the paths and names of the installed fonts, and paths can hold the user's name. Give a folder of
     /// the app's own data on this computer (the app's data folder in a portable copy). On Unix only the user can read
-    /// the file; on Windows it has the folder's permissions. A missing `dir` is made. Apps with their own font folders
+    /// the file, except on a drive that keeps no permissions; on Windows it has the folder's permissions. A missing `dir` is made. Apps with their own font folders
     /// each need their own `dir`; several copies of one app can share it. The list is written after a scan that found a
     /// change, on the thread that scanned, once lookups no longer wait for the scan.
     pub fn set_saved_list_dir(&self, dir: Option<PathBuf>) {
-        self.write_config().list_dir = dir.filter(|_| !cfg!(target_arch = "wasm32"));
+        let dir = dir.filter(|_| !cfg!(target_arch = "wasm32")).inspect(|_| {
+            saved::build();
+        });
+        self.write_config().list_dir = dir;
     }
 
     fn write_config(&self) -> std::sync::RwLockWriteGuard<'_, Config> {
@@ -1952,7 +1958,7 @@ impl Catalog {
             let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
-            files.insert(path, Cached { len, modified: mtime, faces, unopened });
+            files.insert(path, Cached { len, modified: mtime, faces, unopened, recalled: None });
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
@@ -2317,6 +2323,7 @@ impl Walk {
             !c.unopened
                 && c.len == stamp.len
                 && c.modified == stamp.modified
+                && c.recalled.is_none_or(|file| file.is_still(&meta))
                 && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
                 // A confined file is opened again too: its path can lead elsewhere since the walk.
                 && (confinement.is_none() || open_font(path, confinement).is_ok())

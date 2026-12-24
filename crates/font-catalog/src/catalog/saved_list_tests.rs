@@ -210,15 +210,18 @@ fn an_abandoned_unfinished_list_is_removed() {
     let root = temp("list-abandoned");
     let _remove = RemoveOnDrop(root.clone());
     write(&root.join("home/.local/share/fonts/Own.ttf"), font(&spec("Own", "Regular", 400)));
-    let [old, new, other] = [saved::LIST_FILE, saved::LIST_FILE, "settings.json"].map(|file| list_dir(&root).join(craft_atomic::temp_name(file)));
+    let copy = format!("{}.backup", saved::LIST_FILE);
+    let names = [saved::LIST_FILE, saved::LIST_FILE, "settings.json", &copy];
+    let [old, new, other, copy] = names.map(|file| list_dir(&root).join(craft_atomic::temp_name(file)));
     let days_ago = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
-    for (file, time) in [(&old, days_ago), (&new, SystemTime::now()), (&other, days_ago)] {
+    for (file, time) in [(&old, days_ago), (&new, SystemTime::now()), (&other, days_ago), (&copy, days_ago)] {
         write(file, b"half");
         std::fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
     }
     launch(plain(&root), &root);
     assert!(list_file(&root).is_file());
-    assert_eq!((old.exists(), new.exists(), other.exists()), (false, true, true));
+    assert_eq!((old.exists(), new.exists()), (false, true));
+    assert_eq!((other.exists(), copy.exists()), (true, true));
 }
 
 /// The metadata of the opened resource fork has another size than the file's.
@@ -260,15 +263,23 @@ fn a_font_read_from_another_file_than_the_scan_found_is_not_saved() {
         }
     };
 
-    saved::AFTER_RECALL.set(Some(Box::new(lead_to(two))));
-    assert_eq!(&*launch(plain(&root), &root).families(), ["Two"]);
-    assert!(saved::AFTER_RECALL.take().is_none(), "the scan ran the swap");
-    lead_to(one)();
+    let swapped_launch = || {
+        saved::AFTER_RECALL.set(Some(Box::new(lead_to(two.clone()))));
+        let families = launch(plain(&root), &root).families();
+        assert!(saved::AFTER_RECALL.take().is_none(), "the scan ran the swap");
+        lead_to(one.clone())();
+        families
+    };
+    assert_eq!(&*swapped_launch(), ["Two"]);
     files_read(&root);
     assert_eq!(&*launch(plain(&root), &root).families(), ["One"]);
     assert_eq!(files_read(&root), ["Font.ttf"]);
     launch(plain(&root), &root);
     assert!(files_read(&root).is_empty());
+
+    // Also when the list has the file the scan found.
+    assert_eq!(&*swapped_launch(), ["Two"]);
+    assert_eq!(&*launch(plain(&root), &root).families(), ["One"]);
 }
 
 /// The folder can be one no list can be written to: the fonts are there all the same.

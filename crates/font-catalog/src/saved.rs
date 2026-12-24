@@ -55,9 +55,9 @@ const PROGRAM_START: u64 = 64 << 10;
 
 /// The build of the program: [`SCAN_CODE`] with the size, modification time and [start](PROGRAM_START) of the program's
 /// file. The crates that parse the tables have versions the app picks, which this crate can't see, so another build of
-/// the app reads every file again. Looked at once, before an update can replace the file of a running program. `None`
-/// when that file can't be read: no list is used or made then.
-fn build() -> Option<u64> {
+/// the app reads every file again. Looked at once, when the app names the list's folder: an update can replace the file
+/// of a running program later. `None` when that file can't be read: no list is used or made then.
+pub(crate) fn build() -> Option<u64> {
     static BUILD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| build_of(&std::env::current_exe().ok()?))
 }
@@ -137,18 +137,32 @@ pub(crate) struct Identity {
 impl Identity {
     /// The identity of the file at `path`, whose metadata is `meta`.
     pub(crate) fn of(path: &Path, meta: &Metadata) -> Self {
+        let told = Self::told_by(meta);
+        #[cfg(windows)]
+        let told = Self { changed: change_time(path), ..told };
         #[cfg(not(windows))]
         let _ = path;
+        told
+    }
+
+    /// The identity as metadata alone tells it: without the change time on Windows.
+    fn told_by(meta: &Metadata) -> Self {
         #[cfg(unix)]
         let (changed, id) = {
             use std::os::unix::fs::MetadataExt as _;
             (Some(i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())), meta.ino())
         };
         #[cfg(windows)]
-        let (changed, id) = (change_time(path), std::os::windows::fs::MetadataExt::creation_time(meta));
+        let (changed, id) = (None, std::os::windows::fs::MetadataExt::creation_time(meta));
         #[cfg(not(any(unix, windows)))]
         let (changed, id) = (None, 0);
         Self { len: meta.len(), modified: meta.modified().ok().map(nanos), changed, id }
+    }
+
+    /// Whether `meta` is still that of this file in this state, as far as metadata alone tells.
+    pub(crate) fn is_still(&self, meta: &Metadata) -> bool {
+        let now = Self::told_by(meta);
+        now == Self { changed: now.changed.and(self.changed), ..*self }
     }
 
     /// The identity of the suitcase font at `path`, whose opened resource fork has the metadata `fork`: that has the
@@ -270,6 +284,17 @@ fn is_open_to_others(meta: &Metadata) -> bool {
     }
 }
 
+/// Lets only the user read and write `file`, where a file has a mode ([`is_open_to_others`]).
+fn make_private(file: &std::fs::File) -> io::Result<()> {
+    #[cfg(unix)]
+    return file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Ok(())
+    }
+}
+
 /// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
@@ -285,9 +310,8 @@ pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     }
     // A copy or a restored backup can be readable by others. The list is still good where this fails, as on a drive
     // that keeps no permissions.
-    #[cfg(unix)]
     if is_open_to_others(&meta) {
-        let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        let _ = make_private(&file);
     }
     let mut bytes = Vec::new();
     // The file can grow after its size was looked at.
@@ -301,8 +325,9 @@ fn remove_abandoned(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let after_list = name.to_str().and_then(|name| name.strip_prefix('.')?.strip_prefix(LIST_FILE)?.strip_prefix('.'));
-        if !after_list.is_some_and(|rest| rest.ends_with(".craft_tmp")) {
+        let number = name.to_str().and_then(|name| name.strip_prefix('.')?.strip_prefix(LIST_FILE)?.strip_prefix('.')?.strip_suffix(".craft_tmp"));
+        // Another file's name can start with the list's.
+        if !number.is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit() || b == b'-')) {
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
@@ -323,8 +348,11 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
     folder.create(dir)?;
     remove_abandoned(dir);
-    // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place.
-    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file() || is_open_to_others(&meta)) {
+    // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place. A
+    // list that can be made private stays there until the new one replaces it.
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && (!meta.is_file() || is_open_to_others(&meta) && std::fs::File::open(&path).and_then(|list| make_private(&list)).is_err())
+    {
         std::fs::remove_file(&path)?;
     }
     craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write(&path, bytes)
