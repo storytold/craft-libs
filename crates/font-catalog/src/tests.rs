@@ -565,6 +565,100 @@ fn a_rescan_with_no_changes_keeps_the_generation() {
     assert!(cat.generation() > generation, "a new font file publishes a new generation");
 }
 
+/// A scan of many files reads them on several threads: each face still belongs to the file it was read from, with files
+/// that aren't fonts between them, and a rescan reads only what changed.
+#[test]
+fn a_scan_of_many_files_gives_each_file_its_own_faces() {
+    let root = temp("many");
+    let dir = root.join("home/.local/share/fonts");
+    let file = |i: usize| dir.join(format!("F{i:03}.ttf"));
+    for i in 0..300 {
+        match i % 10 {
+            3 => write(&file(i), b"not a font"),
+            7 => write(&dir.join(format!("F{i:03}.txt")), font(&spec("Text", "Regular", 400))),
+            _ => write(&file(i), font(&spec(format!("Family {i:03}").leak(), "Regular", 400))),
+        }
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let faces = cat.scanned_faces();
+    assert_eq!(faces.len(), 240);
+    for face in &faces {
+        let number = face.family.strip_prefix("Family ").unwrap();
+        assert_eq!(face.path.as_deref(), Some(dir.join(format!("F{number}.ttf")).as_path()));
+    }
+
+    write(&file(5), font(&spec("Changed", "Regular", 400)));
+    std::fs::remove_file(file(6)).unwrap();
+    cat.rescan();
+    let families: HashSet<String> = cat.scanned_faces().into_iter().map(|f| f.family).collect();
+    assert_eq!(families.len(), 239);
+    assert!(families.contains("Changed") && !families.contains("Family 005") && !families.contains("Family 006"));
+}
+
+/// A scan with fewer file handles left than it has threads still reads every font. It runs in a process of its own,
+/// whose handles it can use up.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scan_that_runs_out_of_file_handles_still_reads_every_font() {
+    const CHILD: &str = "CRAFT_FONT_CATALOG_FEW_HANDLES";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "tests::a_scan_that_runs_out_of_file_handles_still_reads_every_font";
+        let child = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 128 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let root = temp("few-handles");
+    let _remove = RemoveOnDrop(root.clone());
+    for i in 0..600 {
+        write(&root.join(format!("home/.local/share/fonts/F{i:03}.ttf")), font(&spec(format!("Family {i:03}").leak(), "Regular", 400)));
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let mut held: Vec<_> = std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+    held.truncate(held.len() - 3);
+    cat.rescan();
+    drop(held);
+    assert_eq!(cat.scanned_faces().len(), 600);
+}
+
+/// A font that can't be opened is tried again by every rescan, though its size and modification time stay the same, and
+/// changes nothing until it opens.
+#[cfg(unix)]
+#[test]
+fn a_font_that_could_not_be_opened_is_read_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unopened");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/F.ttf");
+    write(&file, font(&spec("Family", "Regular", 400)));
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if std::fs::File::open(&file).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    assert!(cat.scanned_faces().is_empty());
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a second failure changes nothing");
+
+    mode(0o644);
+    cat.rescan();
+    assert_eq!(cat.scanned_faces().len(), 1);
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "read once");
+}
+
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
 fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
@@ -2554,4 +2648,39 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     }
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
+}
+
+#[test]
+fn readers_never_hold_more_than_the_budget_together() {
+    use crate::catalog::ReadBudget;
+    use std::sync::atomic::AtomicU64;
+    let budget = ReadBudget::with_limit(100);
+    let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for bytes in [60, 60, 40, 30, 100, 500, 0, 10] {
+            let (budget, now, most) = (&budget, &now, &most);
+            scope.spawn(move || {
+                let grant = budget.take(bytes);
+                let held = now.fetch_add(grant.bytes, Ordering::SeqCst) + grant.bytes;
+                most.fetch_max(held, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+                now.fetch_sub(grant.bytes, Ordering::SeqCst);
+            });
+        }
+    });
+    assert!(most.load(Ordering::SeqCst) <= 100);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_read_larger_than_the_budget_goes_ahead_alone() {
+    use crate::catalog::ReadBudget;
+    let budget = ReadBudget::with_limit(100);
+    let big = budget.take(1000);
+    assert_eq!(big.bytes, 100);
+    drop(big);
+    let small = budget.take(10);
+    assert_eq!(*budget.held.lock().unwrap(), 10);
+    drop(small);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
 }

@@ -3,7 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_behavior::{GESTURE_GAP, MotionMode, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
@@ -3415,29 +3416,66 @@ fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles()
     }
 }
 
+/// A catalog whose first scan stops until the trial lets it finish. Its waits end with the scan, also when it fails.
+struct HeldScan {
+    catalog: Arc<Catalog>,
+    /// Gets `true` when the scan has started and `false` when it failed.
+    started: Receiver<bool>,
+    release: Sender<()>,
+    /// Disconnected when the scan's thread ends.
+    ended: Receiver<()>,
+}
+
+std::thread_local! {
+    /// The sending side of [`HeldScan::ended`], which a scan's thread drops when it ends.
+    static SCAN_THREAD: Cell<Option<Sender<()>>> = const { Cell::new(None) };
+}
+
+impl HeldScan {
+    fn new() -> HeldScan {
+        let (entered, started) = channel();
+        let failed = entered.clone();
+        let (release, released) = channel();
+        let released = Mutex::new(released);
+        let (running, ended) = channel();
+        let running = Mutex::new(Some(running));
+        let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+            SCAN_THREAD.set(running.lock().unwrap_or_else(PoisonError::into_inner).take());
+            let _ = entered.send(true);
+            // An error means that the trial has let the scan finish, or has failed.
+            let _ = released.lock().unwrap_or_else(PoisonError::into_inner).recv();
+            Vec::new()
+        }));
+        catalog.notify_scan_failure(move || _ = failed.send(false));
+        HeldScan { catalog: Arc::new(catalog), started, release, ended }
+    }
+
+    /// Waits until the scan that a picker started is held, and fails when no picker started one.
+    fn wait_started(&self) {
+        // The thread of a running scan holds the catalog, and only a catalog without a scan starts one here.
+        let holders = Arc::strong_count(&self.catalog);
+        self.catalog.scan_in_background();
+        assert_eq!(Arc::strong_count(&self.catalog), holders, "the picker started the scan");
+        assert_eq!(self.started.recv(), Ok(true), "the scan started");
+    }
+
+    /// Lets the scan finish, and waits for the end of its thread, which has called everything that waited for the scan.
+    fn finish(self) {
+        drop(self.release);
+        assert!(self.ended.recv().is_err(), "nothing is sent");
+    }
+}
+
 #[trial]
 fn unloaded_picker_does_not_schedule_polling_repaints() {
-    let (entered, scan_entered) = std::sync::mpsc::channel();
-    let (release, scan_released) = std::sync::mpsc::channel::<()>();
-    let scan_released = std::sync::Mutex::new(scan_released);
-    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
-        let _ = entered.send(());
-        let _ = scan_released.lock().unwrap().recv();
-        Vec::new()
-    })));
+    let scan = HeldScan::new();
+    let catalog = Arc::clone(&scan.catalog);
     let (mut fx, _seen) = rig(Arc::clone(&catalog), vec![]);
     fx.frame(vec![]);
-    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    scan.wait_started();
     fx.frame(vec![]);
     assert!(fx.repaint_delay().is_none(), "waiting font picker must rely on notify_when_ready instead of polling request_repaint_after");
-    let _ = release.send(());
-    drop(release);
-    for _ in 0..50 {
-        if catalog.is_ready() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    scan.finish();
     assert!(catalog.is_ready());
 }
 
@@ -3458,14 +3496,8 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
         let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
     }
 
-    let (entered, scan_entered) = std::sync::mpsc::channel();
-    let (release, scan_released) = std::sync::mpsc::channel::<()>();
-    let scan_released = std::sync::Mutex::new(scan_released);
-    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
-        let _ = entered.send(());
-        let _ = scan_released.lock().unwrap().recv();
-        Vec::new()
-    })));
+    let scan = HeldScan::new();
+    let catalog = Arc::clone(&scan.catalog);
     catalog.add_bytes(INTER_REGULAR.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
     let catalog_id = catalog.id();
     let ready_cat = Arc::clone(&catalog);
@@ -3477,19 +3509,13 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
     });
     fx.in_room(Room::Window);
     fx.settle();
-    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    scan.wait_started();
     fx.frame(vec![]);
     assert!(present(&fx, &loading), "memoized picker shows Loading while catalog scans");
     assert!(fx.repaint_delay().is_none(), "memoized picker schedules no polling repaints");
 
-    let _ = release.send(());
-    drop(release);
-    for _ in 0..100 {
-        if ready_cat.is_ready() && fx.repaint_requested() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // The picker asked for its wakeup in the frames above, so the catalog has made it once the scan has finished.
+    scan.finish();
     assert!(ready_cat.is_ready());
     assert!(fx.repaint_requested(), "ready wakeup requests a repaint to wake an idle app");
     fx.settle();

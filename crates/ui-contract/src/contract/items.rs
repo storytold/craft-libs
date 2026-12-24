@@ -179,11 +179,33 @@ struct Renaming<K> {
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
+    /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
+    /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
+    /// keys typed in the open field would otherwise count as a start from the keyboard. `Some(true)` does not turn the
+    /// ring on: a press in the field hides it, as a press anywhere does, and it stays hidden at the end.
+    ring: Option<bool>,
 }
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), original: None, gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming {
+            key: None,
+            draft: String::new(),
+            original: None,
+            gesture: GestureId::default(),
+            focused: false,
+            held: false,
+            proposed: false,
+            ring: None,
+        }
+    }
+}
+
+impl<K> Renaming<K> {
+    /// Closes the rename field. `ring` stays until the end of the pass, or until a rename asked for in it begins.
+    fn close(&mut self) {
+        *self = Renaming { ring: self.ring, ..Renaming::default() };
     }
 }
 

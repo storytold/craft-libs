@@ -369,18 +369,18 @@ mod imp {
             let file = dir.join("file");
             for (start, font) in [(b"OTTO rest".as_slice(), true), (b"ttcf rest", true), (b"OFL text", false), (b"OT", false)] {
                 std::fs::write(&file, start).unwrap();
-                assert_eq!(has_font_header(&file, None), font, "{start:?}");
+                assert_eq!(has_font_header(&file, None).ok(), Some(font), "{start:?}");
             }
             // A file outside the confined folders is not read.
             std::fs::write(&file, b"OTTO rest").unwrap();
             let elsewhere = crate::confined::Confinement::new(&[dir.join("elsewhere")]);
-            assert!(!has_font_header(&file, Some(&elsewhere)));
+            assert!(has_font_header(&file, Some(&elsewhere)).is_err_and(|error| crate::confined::is_refused(&error)));
             std::fs::remove_file(&file).unwrap();
-            assert!(!has_font_header(&file, None));
+            assert!(has_font_header(&file, None).is_err());
             // Opening a pipe the usual way would wait for a writer.
             let pipe = dir.join("pipe");
             assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-            assert!(!has_font_header(&pipe, None));
+            assert!(!matches!(has_font_header(&pipe, None), Ok(true)));
             let _ = std::fs::remove_dir_all(&dir);
         }
 
