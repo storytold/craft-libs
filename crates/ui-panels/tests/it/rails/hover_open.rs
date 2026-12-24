@@ -5,8 +5,9 @@ use craft_ui::contract::{Props as _, Role, Tracked};
 use craft_ui::rails::{FlyoutButton, LastUsed, ToolRail, ToolSlot};
 use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
-use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
-use std::cell::RefCell;
+use craft_ui_test_kit::windows::Windows as NestedWindows;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportBuilder, ViewportId};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Longer than a flyout the pointer has left stays open.
@@ -17,21 +18,24 @@ const ASIDE: Pos2 = Pos2::new(480.0, 580.0);
 struct Rig {
     fixture: Fixture,
     selected: Rc<RefCell<Vec<u8>>>,
+    /// Whether the rail opens its flyouts under the pointer.
+    on: Rc<Cell<bool>>,
 }
 
 /// A rail of a two-tool slot (Undo, Redo) and a one-tool slot (Cut) over the Edit Toolbar button.
 fn rig(on: bool) -> Rig {
     let selected = Rc::<RefCell<Vec<u8>>>::default();
-    let seen = Rc::clone(&selected);
+    let on = Rc::new(Cell::new(on));
+    let (seen, hover) = (Rc::clone(&selected), Rc::clone(&on));
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
     let last = Tracked::new(LastUsed::default());
     let mut fixture = Fixture::new(move |ui| {
         let rail = ToolRail::new("Tools", &slots, &UNDO, &last).edit_toolbar("Edit Toolbar…");
-        let rail = if on { rail.hover_flyouts() } else { rail };
+        let rail = if hover.get() { rail.hover_flyouts() } else { rail };
         seen.borrow_mut().extend(rail.show_column(ui, |_, _| {}).select);
     });
     fixture.room(Vec2::new(500.0, 600.0)).settle();
-    Rig { fixture, selected }
+    Rig { fixture, selected, on }
 }
 
 impl Rig {
@@ -246,4 +250,57 @@ fn a_flyout_opened_in_one_window_replaces_the_one_held_open_in_another() {
     windows.send(1, vec![gone()]);
     windows.send(0, vec![moved(single)]);
     assert_eq!(windows.open()[0], [false, true], "back in the first window another opener opens its own");
+}
+
+/// The second window here is drawn from inside the first one's pass, before that pass comes to its own button.
+#[trial]
+fn a_window_drawn_before_its_parents_open_flyout_still_replaces_it() {
+    let windows = NestedWindows::new();
+    let child = ViewportId::from_hash_of("nested tool window");
+    let seen = Cell::new([(Pos2::ZERO, false); 2]);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, Vec::new(), |ui| {
+            let button = |ui: &mut egui::Ui, at: usize| {
+                let out = FlyoutButton::new(&tools(&[UNDO, REDO]), &UNDO).hover_opens(true).id_salt(("nested", at)).show(ui);
+                let mut now = seen.get();
+                now[at] = (out.response.rect.center(), out.opened);
+                seen.set(now);
+            };
+            ui.ctx().show_viewport_immediate(child, ViewportBuilder::default(), |ui, _| button(ui, 1));
+            button(ui, 0);
+        });
+    };
+    let quiet = || (0..3).for_each(|_| frame(Vec::new()));
+    let open = || seen.get().map(|(_, open)| open);
+    quiet();
+    let [parent, nested] = seen.get().map(|(at, _)| at);
+    frame(vec![moved(parent)]);
+    frame(vec![secondary(parent, true)]);
+    frame(vec![secondary(parent, false)]);
+    frame(vec![gone()]);
+    quiet();
+    assert_eq!(open(), [true, false], "a right click holds the parent's flyout open");
+    windows.send(child, vec![moved(nested)]);
+    quiet();
+    assert_eq!(open(), [false, true], "the pointer over the nested window's button opens its flyout in place of that one");
+}
+
+#[trial]
+fn a_flyout_held_open_while_the_option_was_off_ignores_the_pointer_leaving_once_it_is_on() {
+    let mut rig = rig(true);
+    let slot = rig.button(0).center();
+    rig.to(slot);
+    rig.on.set(false);
+    rig.wait(0.0);
+    let redo = rig.row("Redo");
+    rig.to(redo).click(redo);
+    assert!(rig.rows().is_empty(), "picking a row closes the flyout the pointer had opened");
+    rig.to(slot);
+    rig.fixture.frame(vec![press(slot)]);
+    rig.wait(HELD);
+    rig.fixture.frame(vec![release(slot)]).idle(2);
+    assert_eq!(rig.rows().len(), 2, "a hold opens it");
+    rig.on.set(true);
+    rig.wait(0.0);
+    assert_eq!(rig.to(ASIDE).wait(1.0).rows().len(), 2, "the pointer did not open this one, so it stays");
 }
