@@ -164,6 +164,35 @@ mod tests {
     }
 
     #[test]
+    fn run_typefaces_keep_their_font_matching_attributes() {
+        let xml = concat!(
+            r#"<a:rPr xmlns:a="A"><a:latin typeface="One" panose="020B0604020202020204"/><a:ea typeface="Two" pitchFamily="34"/>"#,
+            r#"<a:cs typeface="Three" charset="0"/><a:sym typeface="Four" pitchFamily="2" charset="2"/></a:rPr>"#,
+        );
+        let el = parse(xml.as_bytes()).unwrap();
+        let mut part = Part::new();
+        let mut run = crate::read::rpr(&mut part, &el);
+        let write = |run: &crate::text::RunProps| {
+            let mut w = craft_xml::Writer::new();
+            crate::write::rpr(&mut w, &mut Part::new(), "a:rPr", run);
+            w.finish()
+        };
+        let out = write(&run);
+        assert!(out.contains(r#"<a:latin typeface="One" panose="020B0604020202020204"/>"#), "{out}");
+        assert!(out.contains(r#"<a:ea typeface="Two" pitchFamily="34"/>"#), "{out}");
+        assert!(out.contains(r#"<a:cs typeface="Three" charset="0"/>"#), "{out}");
+        assert!(out.contains(r#"<a:sym typeface="Four" pitchFamily="2" charset="2"/>"#), "{out}");
+        // A run that takes a typeface from its style takes the attributes with it.
+        let mut child = crate::text::RunProps::default();
+        child.inherit(&run);
+        assert_eq!(write(&child), out);
+        // Another typeface does not keep them.
+        run.font_sym = Some("Five".into());
+        let out = write(&run);
+        assert!(out.contains(r#"<a:sym typeface="Five"/>"#), "{out}");
+    }
+
+    #[test]
     fn hyperlinks_resolve_to_urls_and_slides() {
         let mut part = Part::new();
         let url = parse(br#"<a:hlinkClick xmlns:a="A" xmlns:r="R" r:id="rId2"/>"#).unwrap();

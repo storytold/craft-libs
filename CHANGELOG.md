@@ -19,6 +19,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-drawingml: a run's typefaces keep `panose`, `pitchFamily` and `charset`
+
+- Reading a run and writing it back used to keep only the typeface name of `a:latin`, `a:ea`, `a:cs` and `a:sym`.
+  `RunProps` has four new fields, `font_attrs`, `font_ea_attrs`, `font_cs_attrs` and `font_sym_attrs`, so code that
+  copies run properties field by field needs to copy them too.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
