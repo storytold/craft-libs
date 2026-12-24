@@ -590,6 +590,24 @@ fn full_screen_sent_from_a_palette_keeps_the_roots_own_window() {
     assert_eq!((standard.normal.size, standard.normal.pos), ([900.0, 700.0], [120.0, 80.0]));
 }
 
+/// Only a native root on macOS goes over the desktop. A browser on a Mac reports the same OS, and has no OS window.
+#[trial]
+fn only_a_native_mac_root_goes_over_the_desktop() {
+    let native = |os: Os| ShellInfo::default().os(os).runtime(Runtime::Native).caps(Caps::native(os));
+    let web = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    let shells = [("mac", native(Os::Mac), true), ("web", web, false), ("windows", native(Os::Windows), false), ("linux", native(Os::Linux), false)];
+    for (name, shell, goes) in shells {
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        for over in [true, false] {
+            host.set_root_over_desktop(over);
+            let seen = Cell::new(false);
+            windows.frame(vec![], vec![], |_| seen.set(host.over_desktop()));
+            assert_eq!(seen.get(), over && goes, "{name}, asked for {over}");
+        }
+    }
+}
+
 /// Over the desktop the root is see-through: a point over another window is that window's even while the root has the
 /// focus, and a modal in the root dims nothing.
 #[trial]

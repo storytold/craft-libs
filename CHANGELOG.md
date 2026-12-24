@@ -48,7 +48,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
   smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
   window.
-  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms.
+  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms
+  or in a browser.
 - The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
   clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.
 

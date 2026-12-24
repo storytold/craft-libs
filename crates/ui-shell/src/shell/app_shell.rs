@@ -529,7 +529,8 @@ pub enum PageKind {
     Window,
     /// Keeps the title slot above the page and skips the page band.
     BelowTitle,
-    /// Holds the window in full screen while the page shows.
+    /// Holds the window in full screen while the page shows. A presentation that replaces another without a pass
+    /// between them continues its hold, so one the OS or the app took out of full screen stays out of it.
     Presentation,
 }
 

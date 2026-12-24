@@ -3,7 +3,7 @@
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
 use super::placement::{StandardRestart, placement_of, window_known};
-use super::shell::{base_shell, os_of, shell_of, window_info};
+use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
@@ -14,7 +14,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, Os, ShellInfo, WindowKind, WindowState};
+use craft_host::target::{Caps, Os, Runtime, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -311,15 +311,20 @@ impl WindowHost {
     /// its smallest size, and a full-screen mode reaches it once this is off; and the placement store keeps the
     /// placement the root had as a window. Once this is off, the store records the root again when the OS reports it
     /// somewhere else than in the pass that turned this off, or in full screen. A root that had no placement as a window
-    /// yet is recorded as soon as the OS reports it somewhere else than over the desktop.
+    /// yet is recorded as soon as the OS reports it somewhere else than over the desktop. A new place reported in the pass
+    /// that turns this off can be either: it is kept out while the root has a placement as a window, also from the size a
+    /// restart from full screen gets, and recorded when it has none.
     ///
     /// The app takes the window out of full screen and waits until the OS reports that it left, then turns this on. It
     /// makes the OS window transparent and immovable, clears its frames to a transparent color
     /// (`eframe::App::clear_color`), places it over the screen and lets clicks through where nothing shows. It turns
     /// this off before the first frame at the window's own place, and then sends a smallest size it was refused. Other
-    /// platforms, and a root without a window of its own, ignore this.
+    /// platforms, a browser on a Mac, and a root without a window of its own ignore this.
     pub fn set_root_over_desktop(&self, over: bool) {
-        let over = over && os_of(&self.ctx) == Os::Mac && !crate::runtime::egui::root::windowless(&self.ctx);
+        let shell = base_shell(&self.ctx);
+        // A browser on a Mac has the same `Os`, and no OS window to place.
+        let has_window = shell.runtime == Runtime::Native && !crate::runtime::egui::root::windowless(&self.ctx);
+        let over = over && shell.os == Os::Mac && has_window;
         if !over && window_known(&self.ctx) {
             // The end hook has not seen this pass's report yet, which can be a new place over the desktop. It must not
             // replace the placement the root had as a window.
