@@ -161,12 +161,15 @@ struct ClassicEnd {
 /// Classic bounds are logical (a prepended stub excluded) while the record offset is
 /// physical, so comparing the two is not enough after a stub.
 ///
-/// The window is read once and every candidate in it is checked from those bytes; only a
-/// declared record outside the window costs its own read. Agreeing candidates' directories
-/// are read as one union (at most the directory size plus the window), however many decoys
-/// agree, so acceptance does not depend on candidate order and no candidate costs a seek.
-/// The walks themselves run in memory over that union, each bounded by the records in the
-/// directory, over at most the signatures the window holds.
+/// A readable classic directory is authoritative and no candidate is adopted over it, as
+/// in `zip::parse`. Otherwise the window is read once and every candidate in it is checked
+/// from those bytes; only a declared record outside the window costs its own read.
+/// Agreeing candidates' directories are read as one union (at most the directory size plus
+/// the window), however many decoys agree, so acceptance does not depend on candidate
+/// order and no candidate costs a seek. The walks run in memory over that union with each
+/// distinct record position stepped from once, however many candidates imply overlapping
+/// directories. If the union read fails where a candidate's own directory would not, each
+/// agreeing directory is retried alone.
 fn unsaturated_zip64_record(
     file: &mut (impl Read + Seek),
     locator_at: u64,
@@ -240,8 +243,27 @@ fn unsaturated_zip64_record(
     if classic.total == 0 {
         return agreeing.first().copied();
     }
+    if agreeing.is_empty() {
+        return None;
+    }
     let size = u64::from(classic.size);
     if size > max_directory_bytes {
+        return None;
+    }
+    let total = u64::from(classic.total);
+    let mut walker = zip::DirectoryWalker::new(usize::try_from(locator_at + 20).unwrap_or(usize::MAX));
+    // A readable classic directory wins over every candidate, as in `zip::parse`; a
+    // classic directory that cannot be read does not block a genuine record.
+    if let Some(start) = (locator_at + 20).checked_sub(size)
+        && let Ok(bytes) = read_at(file, start, size)
+        && walker.walks_with_trailing(
+            &bytes,
+            usize::try_from(start).unwrap_or(usize::MAX),
+            usize::try_from(start).unwrap_or(usize::MAX),
+            usize::try_from(locator_at + 20).unwrap_or(usize::MAX),
+            total,
+        )
+    {
         return None;
     }
     // The union of the agreeing window candidates' directories, read once when first needed.
@@ -256,18 +278,46 @@ fn unsaturated_zip64_record(
                 read_at(file, union_start, union_end - union_start).ok().map(|bytes| (union_start, bytes))
             });
             union.as_ref().is_some_and(|(union_start, bytes)| {
-                zip::directory_walks_to_end(
+                walker.walks_to_end(
                     bytes,
-                    usize::try_from(start - union_start).unwrap_or(usize::MAX),
-                    usize::try_from(record_at - union_start).unwrap_or(usize::MAX),
-                    u64::from(classic.total),
+                    usize::try_from(*union_start).unwrap_or(usize::MAX),
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(record_at).unwrap_or(usize::MAX),
+                    total,
                 )
             })
         } else {
-            read_at(file, start, size).is_ok_and(|directory| zip::directory_walks_to_end(&directory, 0, directory.len(), u64::from(classic.total)))
+            read_at(file, start, size).is_ok_and(|directory| {
+                walker.walks_to_end(
+                    &directory,
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(record_at).unwrap_or(usize::MAX),
+                    total,
+                )
+            })
         };
         if walks {
             return Some(record_at);
+        }
+    }
+    // The union widened into a range the source cannot read; a candidate's own directory
+    // may still be readable, so retry each agreeing directory alone before refusing all.
+    if matches!(union, Some(None)) {
+        for record_at in agreeing.iter().copied().filter(|&at| in_window(at)) {
+            let Some(start) = record_at.checked_sub(size) else { continue };
+            let walks = read_at(file, start, size).is_ok_and(|directory| {
+                walker.walks_to_end(
+                    &directory,
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(start).unwrap_or(usize::MAX),
+                    usize::try_from(record_at).unwrap_or(usize::MAX),
+                    total,
+                )
+            });
+            if walks {
+                return Some(record_at);
+            }
         }
     }
     None
@@ -814,6 +864,106 @@ mod tests {
         zip64[record + 4..record + 12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(zip::parse(&zip64, 10).is_err());
         assert!(read(&zip64, "a.bin").is_err());
+    }
+
+    /// A readable classic directory wins over an agreeing ZIP64 pair inside its last entry's
+    /// comment, even when the directory the fake record implies also walks exactly to it:
+    /// after a stub the logical classic bounds end before the fake record, so only checking
+    /// the classic directory first keeps the comment from displacing it.
+    #[test]
+    fn a_readable_classic_directory_wins_over_an_agreeing_zip64_pair_in_its_comment() {
+        let data = b"classic data";
+        let archive = crate::lenient::testkit::zip_stored(&[("classic.bin", data)]);
+        let end = archive.len() - 22;
+        let offset = Reader::new(&archive).u32_le(end + 16).unwrap() as usize;
+        let classic_header = archive[offset..offset + 46].to_vec();
+        // Classic directory: one entry, name 11, comment 76 (fake record + locator), size 133.
+        // Fake directory: one entry of the same size starting 76 bytes earlier, its name
+        // holding the classic header and name, walking exactly to the fake record.
+        let size = 133u64;
+        let mut fake_header = classic_header.clone();
+        fake_header[28..30].copy_from_slice(&87u16.to_le_bytes());
+        let mut classic = classic_header;
+        classic[32..34].copy_from_slice(&76u16.to_le_bytes());
+        let mut out = archive[..offset].to_vec();
+        out.extend_from_slice(&fake_header);
+        out.extend_from_slice(&[b'f'; 30]);
+        out.extend_from_slice(&classic);
+        out.extend_from_slice(b"classic.bin");
+        let stub = 100usize;
+        let fake_at = out.len() as u64 + stub as u64;
+        out.extend_from_slice(&fake_record(44, 1, size, offset as u64 + 76));
+        out.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+        out.extend_from_slice(&fake_at.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let mut eocd = archive[end..].to_vec();
+        eocd[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+        eocd[16..20].copy_from_slice(&((offset + 76) as u32).to_le_bytes());
+        out.extend_from_slice(&eocd);
+        let mut stubbed = vec![0u8; stub];
+        stubbed.extend_from_slice(&out);
+        let parsed = zip::parse(&stubbed, 10).unwrap();
+        assert!(!parsed.zip64, "classic directory is readable, so it wins");
+        assert_eq!(parsed.prefix_bytes, stub as u64);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].name, "classic.bin");
+        assert_eq!(zip::read_entry(&stubbed, &parsed.entries[0], 1 << 20).unwrap(), data);
+        assert_eq!(read(&stubbed, "classic.bin").unwrap().as_deref(), Some(&data[..]));
+    }
+
+    /// A source that fails reads covering a range only the widened union read touches must
+    /// not refuse the genuine record: its own directory, read alone, is readable.
+    #[test]
+    fn a_failing_union_read_retries_the_genuine_directory_alone() {
+        struct Failing {
+            inner: Cursor<Vec<u8>>,
+            pos: u64,
+            fail: (u64, u64),
+        }
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos < self.fail.1 && self.pos + buf.len() as u64 > self.fail.0 {
+                    return Err(std::io::Error::other("failing range"));
+                }
+                let n = self.inner.read(buf)?;
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+        impl Seek for Failing {
+            fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
+                self.pos = self.inner.seek(at)?;
+                Ok(self.pos)
+            }
+        }
+        let names: Vec<String> = (0..2000).map(|i| format!("f{i:04}")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let mut archive = crate::lenient::testkit::zip_stored(&files);
+        // A 60000-byte comment on the last entry, holding an agreeing fake record; the
+        // genuine ZIP64 record follows the directory. A stub makes the logical classic
+        // bounds end before the fake, so it agrees and widens the union read far left.
+        let end = archive.len() - 22;
+        let last = archive.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        archive[last + 32..last + 34].copy_from_slice(&60000u16.to_le_bytes());
+        let size = Reader::new(&archive).u32_le(end + 12).unwrap() as u64 + 60000;
+        let offset = Reader::new(&archive).u32_le(end + 16).unwrap() as u64;
+        archive[end + 12..end + 16].copy_from_slice(&(size as u32).to_le_bytes());
+        archive.splice(end..end, vec![0u8; 60000]);
+        let zip64 = as_zip64(&archive, &[]);
+        let record_at = (zip64.len() - 22 - 20 - 56) as u64;
+        let locator_at = record_at + 56;
+        let comment_at = record_at - 60000;
+        let fake_at = comment_at + 100;
+        let mut zip64 = zip64;
+        let fake = fake_record(locator_at - fake_at - 12, 2000, size, offset);
+        zip64[fake_at as usize..fake_at as usize + 56].copy_from_slice(&fake);
+        let stub = 70000u64;
+        let mut stubbed = vec![0u8; stub as usize];
+        stubbed.extend_from_slice(&zip64);
+        // Only the union read covers the fake's implied directory start.
+        let union_start = stub + fake_at - size;
+        let mut failing = Failing { inner: Cursor::new(stubbed), pos: 0, fail: (union_start, union_start + 1) };
+        assert_eq!(read_named_entry(&mut failing, "f0000", 1 << 20).unwrap().as_deref(), Some(&b"x"[..]));
     }
 
     /// ZIP64 end records are read with any classic fields saturated or none (`zip -fz` saturates
