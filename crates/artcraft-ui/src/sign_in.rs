@@ -1,0 +1,489 @@
+//! The Sign In to ArtCraft dialog: the code to compare with the browser page, the time left, and what went wrong.
+
+use std::fmt;
+use std::time::Duration;
+
+use craft_theme::variant::Tone;
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::display::{Shade, Text};
+use craft_ui::layout_components::Row;
+use craft_ui::notices::Notice;
+use craft_ui::runtime::access::{Politeness, announce};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{FocusRequest, Initial};
+use craft_ui::runtime::frame::{clock, request_repaint, request_repaint_after};
+use craft_ui::runtime::words::CommonWords;
+use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
+use craft_ui::text::DetailText;
+use egui::{Context, Ui};
+
+use crate::account::Installation;
+use crate::words::ArtCraftWords;
+use crate::{by_person, takes_press};
+
+/// How many letters a code has.
+const CODE_LETTERS: usize = 8;
+
+/// The seconds left when the time is announced.
+const LAST_MINUTE: f64 = 60.0;
+
+/// How many passes after a change of the waiting request the code takes a focus that nothing holds: the focus leaves a
+/// button that is gone in a pass or two.
+const REFOCUS_PASSES: u8 = 3;
+
+/// The code the browser page shows for this sign-in: 8 letters. Its `Debug` output hides the letters.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserCode(String);
+
+/// The text is not a code: a code is 8 letters from A to Z, with hyphens and spaces ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidCode;
+
+impl fmt::Display for InvalidCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the sign-in code is not 8 letters")
+    }
+}
+
+impl std::error::Error for InvalidCode {}
+
+impl UserCode {
+    /// The code `text` spells, in either case and with or without its hyphen.
+    pub fn new(text: &str) -> Result<UserCode, InvalidCode> {
+        let letters: String = text.chars().filter(|c| !matches!(c, '-' | ' ')).map(|c| c.to_ascii_uppercase()).collect();
+        let valid = letters.len() == CODE_LETTERS && letters.chars().all(|c| c.is_ascii_uppercase());
+        valid.then_some(UserCode(letters)).ok_or(InvalidCode)
+    }
+
+    /// The code in two groups, as the page shows it: "BCDF-GHJK".
+    fn grouped(&self) -> String {
+        let (first, last) = self.0.split_at(CODE_LETTERS / 2);
+        format!("{first}-{last}")
+    }
+
+    /// The code letter by letter, for a screen reader: "B, C, D, F, G, H, J, K".
+    fn spelled(&self) -> String {
+        self.0.chars().map(String::from).collect::<Vec<_>>().join(", ")
+    }
+}
+
+impl fmt::Debug for UserCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UserCode(hidden)")
+    }
+}
+
+/// What stands in the way while the app waits for the approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaitTrouble {
+    /// The browser did not open: the dialog offers Copy Link and Try Again.
+    BrowserDidNotOpen,
+    /// The connection was lost and the app is trying again.
+    Interrupted,
+}
+
+/// A sign-in request that waits for the person's approval in the browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Approval {
+    /// The code the page shows.
+    pub code: UserCode,
+    /// How long the request still lasts. The dialog counts down by itself from the pass that first shows it: for a
+    /// request that arrived while the window was not drawn, give the stage again with the time left then.
+    pub left: Duration,
+    /// What stands in the way.
+    pub trouble: Option<WaitTrouble>,
+}
+
+impl Approval {
+    /// A request with `code` that lasts `left` longer.
+    pub const fn new(code: UserCode, left: Duration) -> Self {
+        Approval { code, left, trouble: None }
+    }
+
+    /// Sets what stands in the way.
+    #[must_use]
+    pub const fn trouble(mut self, trouble: Option<WaitTrouble>) -> Self {
+        self.trouble = trouble;
+        self
+    }
+}
+
+/// Why a sign-in stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SignInProblem {
+    /// The person declined it in the browser.
+    Declined,
+    /// The request ran out.
+    Expired,
+    /// ArtCraft could not be reached.
+    Unreachable,
+    /// ArtCraft answered with an error.
+    NotResponding,
+    /// Too many attempts came from this network.
+    TooManyAttempts,
+    /// The computer has no secure place for the sign-in: the dialog also offers Get Help.
+    NoSecureStorage,
+    /// The approval arrived as the person canceled, and its session could not be ended.
+    NotEndedAfterCancel,
+    /// The sign-in could not be saved.
+    NotSaved,
+    /// ArtCraft sent an address the app does not open.
+    UnknownAddress,
+    /// Another account replaced this one, and ArtCraft could not be told that the old one signed out.
+    OldAccountNotEnded,
+}
+
+/// Where a sign-in stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignInStage {
+    /// The app is asking for a code and opening the browser.
+    Opening,
+    /// The person approves in the browser.
+    Waiting(Approval),
+    /// The sign-in stopped.
+    Stopped(SignInProblem),
+}
+
+/// What the person asked for in a [`SignInDialog`]; the dialog stays open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SignInRequest {
+    /// Open the approval page again.
+    OpenPageAgain,
+    /// Copy the approval link to the clipboard.
+    CopyLink,
+    /// Do again what stopped: start a new sign-in, or for [`SignInProblem::NotEndedAfterCancel`] and
+    /// [`SignInProblem::OldAccountNotEnded`] end the session that is left.
+    TryAgain,
+    /// Open ArtCraft's help page.
+    Help,
+}
+
+/// Sign In to ArtCraft, opened in the app's [`DialogHost`](craft_ui::dialog::DialogHost).
+///
+/// - While waiting it shows the code the browser page must show, and counts down the time left. The code has the focus
+///   and a name that spells it. The time is announced once at one minute, and the dialog stops by itself with
+///   [`SignInProblem::Expired`] when it runs out.
+/// - The app moves the dialog along with [`set_stage`](Self::set_stage) and takes the person's requests with
+///   [`take_request`](Self::take_request) after the host runs. When the approval arrives, the app closes the dialog and
+///   opens an [`IdentityDialog`](crate::IdentityDialog).
+/// - Cancel, Close and Escape finish with [`DialogResult::Cancel`]; the dialog has no other result.
+/// - A request an automation client's injected press makes is dropped, and automation cannot confirm the dialog.
+#[derive(craft_ui::contract::Pattern)]
+#[pattern(dialog)]
+pub struct SignInDialog {
+    app: String,
+    stage: SignInStage,
+    replaces: Option<Installation>,
+    page_name: Option<String>,
+    /// When the request runs out, on the frame clock; set in the first pass that shows it.
+    ends: Option<f64>,
+    /// The seconds left in the last pass that showed this request.
+    last_left: Option<f64>,
+    said_minute: bool,
+    /// The stage's message has been announced.
+    said_stage: bool,
+    /// The person asked to try again and the app has not moved the dialog since.
+    trying: bool,
+    /// When the person last asked to try again, on the frame clock.
+    tried_at: Option<f64>,
+    /// The request has a new code, which takes the focus.
+    new_code: bool,
+    /// The passes left in which the code takes a focus that nothing holds: the pressed button may be gone.
+    refocus: u8,
+    request: Option<SignInRequest>,
+    open: bool,
+}
+
+impl SignInDialog {
+    /// The dialog in the app named `app`, opening the browser.
+    pub fn new(app: impl Into<String>) -> Self {
+        SignInDialog {
+            app: app.into(),
+            stage: SignInStage::Opening,
+            replaces: None,
+            page_name: None,
+            ends: None,
+            last_left: None,
+            said_minute: false,
+            said_stage: false,
+            trying: false,
+            tried_at: None,
+            new_code: false,
+            refocus: 0,
+            request: None,
+            open: true,
+        }
+    }
+
+    /// The new account takes the place of the one signed in: the dialog says which apps of `installation` use it.
+    #[must_use]
+    pub const fn replaces(mut self, installation: Installation) -> Self {
+        self.replaces = Some(installation);
+        self
+    }
+
+    /// The name the browser page gives the app, when it is not the app's own: the dialog says so under the code.
+    #[must_use]
+    pub fn page_name(mut self, name: impl Into<String>) -> Self {
+        self.page_name = Some(name.into());
+        self
+    }
+
+    /// Opens the dialog at `stage`.
+    #[must_use]
+    pub fn stage(mut self, stage: SignInStage) -> Self {
+        self.set_stage(stage);
+        self
+    }
+
+    /// Moves the dialog to `stage`. The same request given again takes its new time left.
+    pub fn set_stage(&mut self, stage: SignInStage) {
+        let (same_request, same_time, news) = match (&self.stage, &stage) {
+            (SignInStage::Waiting(old), SignInStage::Waiting(new)) => {
+                let same = old.code == new.code;
+                self.new_code |= !same;
+                (same, same && old.left == new.left, !same || old.trouble != new.trouble)
+            }
+            (old, new) => (false, false, old != new),
+        };
+        if !same_request {
+            self.said_minute = false;
+            self.last_left = None;
+        }
+        if news {
+            self.refocus = REFOCUS_PASSES;
+        }
+        // What the person tried again is news even when it ends the same way.
+        if news || std::mem::take(&mut self.trying) {
+            self.said_stage = false;
+        }
+        // The time `current` gave runs on, also while the window was not drawn.
+        if !same_time {
+            self.ends = None;
+        }
+        self.stage = stage;
+    }
+
+    /// Where the sign-in stands: a waiting request with the time it still had in the last pass, and
+    /// [`SignInProblem::Expired`] once the dialog has counted down to the end.
+    pub const fn current(&self) -> &SignInStage {
+        &self.stage
+    }
+
+    /// Takes what the person asked for, once.
+    pub fn take_request(&mut self) -> Option<SignInRequest> {
+        self.request.take()
+    }
+
+    /// Counts down a waiting request: the whole seconds left, and what the running pass announces. Stops the dialog
+    /// when no time is left.
+    fn count_down(&mut self, ctx: &Context, words: &ArtCraftWords) -> Option<Duration> {
+        let SignInStage::Waiting(approval) = &mut self.stage else { return None };
+        let now = clock(ctx);
+        let ends = *self.ends.get_or_insert(now + approval.left.as_secs_f64());
+        let left = ends - now;
+        if left <= 0.0 {
+            self.set_stage(SignInStage::Stopped(SignInProblem::Expired));
+            return None;
+        }
+        // An app that changes only the trouble gives back what `current` told it.
+        approval.left = Duration::try_from_secs_f64(left).unwrap_or(approval.left);
+        // Only the pass that crosses the minute says so: a request first shown with less left does not have a minute.
+        let crossed = self.last_left.replace(left).is_some_and(|last| last > LAST_MINUTE) && left <= LAST_MINUTE;
+        if crossed && !std::mem::replace(&mut self.said_minute, true) {
+            announce(ctx, words.one_minute.as_str(), Politeness::Polite);
+        }
+        let whole = left.ceil();
+        request_repaint_after(ctx, left - (whole - 1.0));
+        Some(Duration::from_secs(whole as u64))
+    }
+
+    /// The focus the code asks for in the running pass.
+    fn code_focus(&mut self, ctx: &Context) -> Option<FocusRequest> {
+        let waiting = matches!(self.stage, SignInStage::Waiting(_));
+        if std::mem::take(&mut self.new_code) && waiting {
+            return Some(FocusRequest::Take);
+        }
+        self.refocus = self.refocus.checked_sub(1)?;
+        request_repaint(ctx);
+        waiting.then_some(FocusRequest::WhenNone)
+    }
+
+    /// The message of a stage that needs one.
+    fn message(&self, words: &ArtCraftWords) -> Option<String> {
+        let app = [("app", self.app.as_str())];
+        let problem = match &self.stage {
+            SignInStage::Opening => return None,
+            SignInStage::Waiting(approval) => {
+                return approval.trouble.map(|trouble| match trouble {
+                    WaitTrouble::BrowserDidNotOpen => words.browser_closed.as_str().to_owned(),
+                    WaitTrouble::Interrupted => words.interrupted.as_str().to_owned(),
+                });
+            }
+            SignInStage::Stopped(problem) => *problem,
+        };
+        Some(match problem {
+            SignInProblem::Declined => words.declined.as_str().to_owned(),
+            SignInProblem::Expired => words.expired.as_str().to_owned(),
+            SignInProblem::Unreachable => words.unreachable.fill(&app),
+            SignInProblem::NotResponding => words.not_responding.as_str().to_owned(),
+            SignInProblem::TooManyAttempts => words.too_many.as_str().to_owned(),
+            SignInProblem::NoSecureStorage => words.no_storage.fill(&app),
+            SignInProblem::NotEndedAfterCancel => words.not_ended.as_str().to_owned(),
+            SignInProblem::NotSaved => words.not_saved.as_str().to_owned(),
+            SignInProblem::UnknownAddress => words.unknown_address.fill(&app),
+            SignInProblem::OldAccountNotEnded => words.old_not_ended.as_str().to_owned(),
+        })
+    }
+
+    /// The requests the stage offers beside Cancel or Close, with their words, the main one first.
+    fn offers(&self, words: &ArtCraftWords) -> Vec<(SignInRequest, Label)> {
+        let try_again = (SignInRequest::TryAgain, words.try_again.clone());
+        match &self.stage {
+            SignInStage::Opening => Vec::new(),
+            SignInStage::Waiting(approval) => match approval.trouble {
+                None => vec![(SignInRequest::OpenPageAgain, words.open_again.clone())],
+                Some(WaitTrouble::BrowserDidNotOpen) => vec![(SignInRequest::CopyLink, words.copy_link.clone()), try_again],
+                Some(WaitTrouble::Interrupted) => Vec::new(),
+            },
+            SignInStage::Stopped(SignInProblem::NoSecureStorage) => vec![try_again, (SignInRequest::Help, words.help.clone())],
+            SignInStage::Stopped(_) => vec![try_again],
+        }
+    }
+
+    /// Which apps use the new account.
+    fn replaced(&self, words: &ArtCraftWords) -> Option<String> {
+        Some(match self.replaces? {
+            Installation::ThisCopy => words.new_for_copy.fill(&[("app", &self.app)]),
+            Installation::PortableFolder => words.new_for_folder.as_str().to_owned(),
+            Installation::Shared | Installation::Web => words.new_for_all.as_str().to_owned(),
+        })
+    }
+}
+
+impl StackDialog for SignInDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("artcraft-sign-in")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let ctx = ui.ctx().clone();
+        let env = Env::of(ui);
+        let words = env.words::<ArtCraftWords>();
+        let common = env.words::<CommonWords>();
+        let left = self.count_down(&ctx, &words);
+        let message = self.message(&words);
+        if let Some(message) = message.as_ref().filter(|_| !self.said_stage) {
+            announce(&ctx, message.clone(), Politeness::Polite);
+        }
+        self.said_stage = true;
+
+        let offers = self.offers(&words);
+        let stopped = matches!(self.stage, SignInStage::Stopped(_));
+        let mut buttons: Vec<FooterButton> = offers
+            .iter()
+            .map(|(request, label)| {
+                // Try Again of a stopped sign-in is the dialog's main button.
+                let role = if stopped && *request == SignInRequest::TryAgain { DialogRole::Accept } else { DialogRole::Other };
+                let button = FooterButton::new(label.clone(), role).stays_open(true).key(key(*request));
+                if matches!(request, SignInRequest::OpenPageAgain | SignInRequest::Help) {
+                    button.tooltip(words.opens_browser.clone())
+                } else {
+                    button
+                }
+            })
+            .collect();
+        let leave = if stopped { common.close.clone() } else { common.cancel.clone() };
+        // While opening, Cancel stands where Try Again stood, and a `Cancel` button always closes: `takes_press`
+        // answers for it.
+        let opening = self.stage == SignInStage::Opening;
+        let role = if opening { DialogRole::Other } else { DialogRole::Cancel };
+        buttons.push(FooterButton::new(leave, role).stays_open(opening).key("cancel"));
+
+        // Each stage opens as a dialog of its own, so its first control takes the focus and the control that opened
+        // the first one gets it back.
+        let stage = match &self.stage {
+            SignInStage::Opening => "opening",
+            SignInStage::Waiting(_) => "waiting",
+            SignInStage::Stopped(_) => "stopped",
+        };
+        let replaced = self.replaced(&words).filter(|_| !stopped);
+        let page_name = self.page_name.as_ref().map(|page| words.page_name.fill(&[("page", page)]));
+        let code_focus = self.code_focus(&ctx);
+        let current = &self.stage;
+        let shown = Dialog::prompt(words.sign_in_title.clone())
+            .id_salt(stage)
+            .automation_key("artcraftSignIn")
+            .buttons(buttons)
+            .initial_focus(Initial::Default)
+            .opened(Bind::bound(&mut self.open))
+            .show(ui, |ui, _| {
+                if let Some(replaced) = &replaced {
+                    Text::new(replaced.clone()).show(ui);
+                }
+                match current {
+                    SignInStage::Opening => {
+                        Text::new(words.opening.clone()).show(ui);
+                    }
+                    SignInStage::Waiting(approval) => {
+                        Text::new(words.approve.clone()).show(ui);
+                        let mut code = DetailText::new(approval.code.grouped(), words.approve.clone())
+                            .spoken(approval.code.spelled())
+                            .role(TypeRole::Display)
+                            .default_stop();
+                        if let Some(request) = code_focus {
+                            code = code.request_focus(request);
+                        }
+                        code.show(ui);
+                        if let Some(page_name) = &page_name {
+                            Text::new(page_name.clone()).shade(Shade::Muted).show(ui);
+                        }
+                        Row::new().wrap(true).show(ui, |ui, _| {
+                            if approval.trouble.is_none() {
+                                Text::new(words.waiting.clone()).show(ui);
+                            }
+                            if let Some(left) = left {
+                                Text::new(words.time_left.fill(&[("time", &env.format().clock(left))])).show(ui);
+                            }
+                        });
+                    }
+                    SignInStage::Stopped(_) => {}
+                }
+                if let Some(message) = &message {
+                    Notice::new(Tone::Warn, message.clone()).show(ui);
+                }
+            })
+            .output;
+        let leaves = shown.picked == Some(offers.len()) && takes_press(&ctx, self.tried_at);
+        if shown.closed.is_some() || leaves {
+            return Some(DialogResult::Cancel);
+        }
+        if let Some((request, _)) = shown.picked.and_then(|at| offers.get(at)).filter(|_| by_person(&ctx)) {
+            self.request = Some(*request);
+            self.trying = *request == SignInRequest::TryAgain;
+            if self.trying {
+                self.tried_at = Some(clock(&ctx));
+            }
+        }
+        None
+    }
+}
+
+/// The part of a request's button in the dialog's automation key.
+const fn key(request: SignInRequest) -> &'static str {
+    match request {
+        SignInRequest::OpenPageAgain => "openAgain",
+        SignInRequest::CopyLink => "copyLink",
+        SignInRequest::TryAgain => "tryAgain",
+        SignInRequest::Help => "help",
+    }
+}

@@ -641,9 +641,10 @@ impl FooterButton {
 
     /// Initial focus lands on this button instead of the default one, and Enter activates no button of its footer,
     /// this one included, while its dialog is the top modal: a click, a letter or Space on the focused button answers.
-    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer.
+    /// For a question whose proceeding answer destroys (Revert), which no Enter may answer. In a
+    /// [`Dialog`](crate::dialog::Dialog), set `initial_focus(Initial::Default)` with it.
     #[must_use]
-    pub(crate) const fn focus_without_enter(mut self) -> Self {
+    pub const fn focus_without_enter(mut self) -> Self {
         self.focus_without_enter = true;
         self
     }

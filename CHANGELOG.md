@@ -4,6 +4,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-artcraft-ui: the ArtCraft account screens
+
+- New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
+  browser page, counts down the time left and says what went wrong. `IdentityDialog` asks "Is this you?" before a
+  sign-in is saved. `AccountPage` and `AccountRow` show the account, its credits and a link to buy more on the website.
+  `SignOutDialog` signs out, or removes the sign-in from the computer when ArtCraft cannot be reached, and says when
+  the computer did not remove it.
+- The notices for a balance that is not known, a sign-in that ended, a locked password storage and a sign-in from
+  another Craft app show one at a time under the account and are announced once.
+- The screens take plain data and report the button pressed. A press that an automation client injected is not
+  reported.
+
+### craft-ui-widgets: `DetailText::spoken` and `DetailText::wraps`
+
+- `DetailText::spoken` sets the accessible name in place of the text, for a text a screen reader would misread, such as
+  a code spelled letter by letter.
+- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis.
+
+### craft-ui-panels: `FooterButton::focus_without_enter` is public
+
+- An app's own dialog can give a footer button the first focus while Enter answers nothing.
+
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the

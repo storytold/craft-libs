@@ -22,6 +22,8 @@ pub use craft_ai_core as ai_core;
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
 pub use craft_anicraft_format as anicraft_format;
+#[cfg(feature = "artcraft-ui")]
+pub use craft_artcraft_ui as artcraft_ui;
 #[cfg(feature = "asr")]
 pub use craft_asr as asr;
 #[cfg(feature = "assuan")]
