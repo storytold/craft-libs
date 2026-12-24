@@ -411,18 +411,21 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     };
     let body = measured_body(&model, w, h, bits);
     let active_w = stored_active_w;
-    // the white level is measured from the whole image (or known for a measured body); the probe (no samples in its
-    // result) takes the nominal one
+    let crop = match body {
+        Some(&MeasuredBody { crop: (x, y, cw, ch), .. }) if x + cw <= active_w && y + ch <= h => Rect::new(x, y, cw, ch),
+        _ => default_crop(mn.as_ref(), active_w, h),
+    };
+    // the white level is measured inside the crop (or known for a measured body): the lines around the picture can hold
+    // high constant levels. The probe (no samples in its result) takes the nominal one
     let (white, white_source) = match (body.and_then(|b| b.white), mode) {
         // fixed, so the header probe and the full decode agree
         _ if cygm => (coolpix::CYGM_WHITE, crate::LevelSource::Fallback),
         (Some(white), _) => (white, crate::LevelSource::Fallback),
-        (None, Mode::Full) => lowest_colour_white(samples, w, &cfa, bits).unwrap_or_else(|| white_from_data_sourced(samples, bits)),
+        (None, Mode::Full) => lowest_colour_white(samples, w, crop, &cfa, bits).unwrap_or_else(|| {
+            let inside = samples.chunks_exact(w.max(1)).skip(crop.y).take(crop.height).filter_map(|row| row.get(crop.x..crop.x + crop.width));
+            white_from_data_sourced(&inside.flatten().copied().collect::<Vec<u16>>(), bits)
+        }),
         (None, Mode::Header) => (((1u32 << bits.clamp(1, 16)) - 1) as f32, crate::LevelSource::Fallback),
-    };
-    let crop = match body {
-        Some(&MeasuredBody { crop: (x, y, cw, ch), .. }) if x + cw <= active_w && y + ch <= h => Rect::new(x, y, cw, ch),
-        _ => default_crop(mn.as_ref(), active_w, h),
     };
     let pixel_aspect = pixel_aspect_of(raw);
     let img = RawImage {
@@ -462,7 +465,10 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
 }
 
 /// The white level of a NEF that states none: the lowest saturation plateau of the CFA colours that have one, or
-/// `None` when none has.
+/// `None` when none has. Only the samples inside `area` (the crop) count, because the columns right of the picture can
+/// hold high levels whatever was photographed: two at full scale on the NIKON D800 and D800E, and six with a repeating
+/// pattern of levels, up to about 4080 of 4095, on the D600 and D610. They passed for a saturation plateau, or hid the
+/// picture's own.
 ///
 /// The colours of one file can saturate at different levels. On a NIKON D850 (461 uncompressed 14-bit NEFs from
 /// one body) red and blue run on to 16383 while green often stops near 16165, flat on most of the sensor but spread
@@ -470,7 +476,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
 /// the red and blue one (16320), above most clipped greens: highlight reconstruction takes those for unclipped and
 /// a blown wall turns pink in a stripe down the middle of the frame. Taking each colour's plateau and the lowest of
 /// them gives about 16100 there, so every saturated photosite reaches white, as the measured NIKON D4 white does.
-fn lowest_colour_white(samples: &[u16], w: usize, cfa: &Cfa, bits: u32) -> Option<(f32, crate::LevelSource)> {
+fn lowest_colour_white(samples: &[u16], w: usize, area: Rect, cfa: &Cfa, bits: u32) -> Option<(f32, crate::LevelSource)> {
     use rayon::prelude::*;
     let levels = 1usize << bits.clamp(1, 16);
     if w == 0 || samples.len() < w || cfa.pattern.iter().any(|&c| c > 2) {
@@ -479,10 +485,12 @@ fn lowest_colour_white(samples: &[u16], w: usize, cfa: &Cfa, bits: u32) -> Optio
     let (hist, counts) = samples
         .par_chunks_exact(w)
         .enumerate()
+        .skip(area.y)
+        .take(area.height)
         .fold(
             || (vec![0usize; 3 * levels], [0usize; 3]),
             |(mut hist, mut counts), (y, row)| {
-                for (x, &v) in row.iter().enumerate() {
+                for (x, &v) in row.iter().enumerate().skip(area.x).take(area.width) {
                     let c = cfa.color_at(x, y) as usize;
                     counts[c] += 1;
                     // samples above the nominal range are padding, not saturation (as in `white_from_data_sourced`)
@@ -1228,6 +1236,34 @@ mod tests {
         // green clipping with red and blue: the shared plateau, all of the headroom
         let shared = file(16383);
         assert!(shared.white[0] > white && shared.white[0] >= 16300.0, "{:?}", shared.white);
+    }
+
+    /// storytold/lightcraft#6369: columns outside the picture that hold high levels in every row, as on the
+    /// D600, D610 and D800, neither make a white level in a dark picture nor hide where a blown one saturates.
+    #[test]
+    fn levels_outside_the_crop_do_not_set_the_white_level() {
+        let (w, h, crop_w) = (72usize, 64usize, 64usize);
+        // the picture's green reaches `green` in its top half
+        let white = |green: u16, border: u16| {
+            let level = |x: usize, y: usize| match (x, y) {
+                (x, _) if x >= crop_w => border,
+                (_, 0..32) if (x + y) % 2 == 1 => green,
+                _ => 300 + ((x + y) % 64) as u16,
+            };
+            let strip = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| level(x, y).to_be_bytes()).collect();
+            let mut note = IfdBuilder::new();
+            note.set(CROP_AREA, Value::Long(vec![0, 0, crop_w as u32, h as u32]));
+            let file = nef_with_note(1, 12, vec![strip], w as u32, h as u32, h as u32, Some(note));
+            let raw = decode(&file, Mode::Full, &Limits::default()).unwrap();
+            assert_eq!(raw.crop.width, crop_w);
+            raw.white[0]
+        };
+        for border in [3230, 4080] {
+            for green in [900, 3994] {
+                assert_eq!(white(green, border), white(green, 300), "green {green}, border {border}");
+            }
+        }
+        assert!(white(3994, 4080) <= 3994.0);
     }
 
     /// storytold/lightcraft#976: the D7000 and D5100 record no CropArea, and their 36 masked columns at ~600 were developed as a
