@@ -28,7 +28,6 @@ const WELL: PartKey = PartKey::new("well");
 const DEFAULT: PartKey = PartKey::new("default");
 /// The Swap Colours button.
 const SWAP: PartKey = PartKey::new("swap");
-
 /// The largest side of a well that grows with its room. Half of it, with the outline, the frame and the widest gap a
 /// theme may set (32 points) round the well, stays under the 255 points a [`CornerRadius`] holds, so a round well and
 /// the lines round it are circles at every size.
@@ -131,6 +130,8 @@ pub struct SwatchPairStyle {
     gap: f32,
     /// The side of a button: the icon slot of a control.
     buttons: f32,
+    /// Whether the buttons stand under the wells, as on a tool rail, instead of over them.
+    buttons_below: bool,
     /// The outline just outside a well.
     edge: StyleColor,
     /// The outline's width: `stroke.thin`.
@@ -141,9 +142,11 @@ pub struct SwatchPairStyle {
     mark: StyleColor,
     /// A swatch's look, for the lines that stand out from a ring well's colour.
     swatch: SwatchStyle,
-    /// The No Color well's fill: the paint chip's.
+    /// The No Color well's fill: white, as the paint chip's.
     none_fill: StyleColor,
-    /// The No Color well's diagonal: the paint chip's.
+    /// A pattern or picture well's fill until its texture is ready: the field's.
+    placeholder_fill: StyleColor,
+    /// The No Color well's diagonal: red, as the paint chip's.
     none_mark: StyleColor,
 }
 
@@ -246,6 +249,8 @@ impl<P> Outcome for SwatchPairOutput<P> {
 ///   arrow keys then move the focus between the wells without changing it.
 /// - The optional buttons ([`swap_button`](SwatchPair::swap_button), [`default_button`](SwatchPair::default_button))
 ///   are icons in a row over the wells, the default one at the start and the swap one at the end, as Photoshop's.
+/// - [`rail(true)`](SwatchPair::rail) draws the pair as a tool rail's: wells large enough for the rail, with the buttons
+///   under them.
 /// - A pair in a room narrower than its wells draws smaller wells and buttons that fit it. With
 ///   [`fill_width(true)`](SwatchPair::fill_width), as under a two-column tool rail, the wells also grow to take a wider
 ///   room, and the buttons keep their size at its two ends.
@@ -278,6 +283,10 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     /// in front.
     #[prop]
     frame_active: bool,
+    /// Whether the pair is a tool rail's: larger wells that fill the rail, with the buttons under them.
+    #[prop]
+    #[style_key]
+    rail: bool,
     /// Whether the wells grow, in proportion, to take the width of a room wider than their full size, which makes the
     /// pair taller too; the buttons and the widths of the outlines, the gap and the frame stay. Off, the pair is never
     /// wider than its full size. Where the layout offers no definite width the pair keeps its full size, and a well
@@ -324,6 +333,7 @@ impl<'a> SwatchPair<'a, ()> {
             popover: true,
             click_activates: true,
             frame_active: false,
+            rail: false,
             fill_width: false,
             sampled: None,
             picker: None,
@@ -356,6 +366,7 @@ impl<'a> SwatchPair<'a, ()> {
             popover: self.popover,
             click_activates: self.click_activates,
             frame_active: self.frame_active,
+            rail: self.rail,
             fill_width: self.fill_width,
             sampled: self.sampled,
             picker: self.picker,
@@ -386,16 +397,21 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     }
 
     /// The buttons' rects in logical coordinates from the pair's start edge: default colours at the start, swap at the
-    /// end.
+    /// end, over the wells or under them.
     fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
+        let width = self.width_at(style, size);
         let buttons = self.button_side(style, size);
         let side = Vec2::splat(buttons);
-        [Rect::from_min_size(pos2(0.0, 0.0), side), Rect::from_min_size(pos2(self.width_at(style, size) - buttons, 0.0), side)]
+        let (well, step) = self.fitted(style, size);
+        let top = if style.buttons_below { well + step + 2.0 * self.edge(style) } else { 0.0 };
+        [Rect::from_min_size(pos2(0.0, top), side), Rect::from_min_size(pos2(width - buttons, top), side)]
     }
 
-    /// The side of a button in `size`: it shrinks with the wells and does not grow with them.
+    /// The side of a button in `size`: it shrinks with the wells and does not grow with them. Two buttons share the
+    /// pair's width: a theme whose control icon is wider than half the pair shrinks them so their hit targets do not
+    /// overlap. The wells' offset and the pair's height use this side too, so no strip is left under or over the buttons.
     fn button_side(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
-        style.buttons * self.scale(style, size).min(1.0)
+        (style.buttons * self.scale(style, size).min(1.0)).min(self.width_at(style, size) / 2.0)
     }
 
     /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
@@ -455,7 +471,7 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     fn well_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
         // The buttons' squares hold their glyphs with room round them, so the wells follow without a gap.
         let edge = self.edge(style);
-        let top = if self.has_buttons() { self.button_side(style, size) } else { 0.0 } + edge;
+        let top = if self.has_buttons() && !style.buttons_below { self.button_side(style, size) } else { 0.0 } + edge;
         let (well, step) = self.fitted(style, size);
         let square = Vec2::splat(well);
         let primary = Rect::from_min_size(pos2(edge, top), square);
@@ -487,26 +503,39 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     type Style = SwatchPairStyle;
     type Output = SwatchPairOutput<P>;
 
-    fn style(cx: &StyleCx<'_>, _: SwatchPairStyleKey<P>) -> SwatchPairStyle {
+    fn style(cx: &StyleCx<'_>, key: SwatchPairStyleKey<P>) -> SwatchPairStyle {
         let colors = &cx.tokens.color;
-        let well = well_side(cx.tokens);
+        let (well, step, buttons_below) = if key.rail {
+            // The two-column tool rail's width: a rail button and the control padding at its first column, a rail
+            // button and the tight gap at its second. The pair fills it with a 2:1 well and offset inside the outline,
+            // so a theme that resizes the rail resizes the pair.
+            let button = cx.tokens.size.rail.button - cx.tokens.space.gap.tight;
+            let rail = 2.0 * button + 2.0 * cx.tokens.space.pad.control + cx.tokens.space.gap.tight;
+            let usable = (rail - 2.0 * cx.tokens.stroke.thin).max(0.0);
+            (usable * 2.0 / 3.0, usable / 3.0, true)
+        } else {
+            (well_side(cx.tokens), cx.tokens.size.icon.sm, false)
+        };
         let round = cx.tokens.shape.wells == WellShape::Round;
-        let radius = well_radius(cx.tokens, round, SwatchMetrics::of(cx).radius);
+        // The pair's own well, which a rail pair makes larger than `well_side`.
+        let radius = if round { UiTokens::corner(well / 2.0) } else { SwatchMetrics::of(cx).radius };
         SwatchPairStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             well,
-            step: cx.tokens.size.icon.sm,
+            step,
             radius,
             round,
             gap: cx.tokens.space.gap.tight,
             buttons: cx.control().icon,
+            buttons_below,
             edge: cx.color(colors.line.control_edge),
             outline: cx.tokens.stroke.thin,
             frame: cx.color(colors.text.muted),
             mark: cx.color(colors.text.normal),
-            none_fill: cx.color(colors.surface.sunken),
-            none_mark: cx.color(colors.status.bad.solid),
+            none_fill: StyleColor(Color32::WHITE), // design: allow(No Color is the conventional white swatch in every theme)
+            placeholder_fill: cx.color(colors.surface.sunken),
+            none_mark: StyleColor(Color32::from_rgb(0xe0, 0x20, 0x20)),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
         }
     }
@@ -730,6 +759,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                     Some(paint) => {
                         let look = WellLook {
                             none_fill: style.none_fill,
+                            placeholder_fill: style.placeholder_fill,
                             none_mark: style.none_mark,
                             edge: style.edge,
                             height: at.height(),
