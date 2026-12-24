@@ -274,6 +274,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-draw: the Shape bar's Weight keeps a typed unit
+
+- `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
+  length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
+  (storytold/photocraft#28400). The value stays in pixels. Without it the Weight shows pixels as before.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
@@ -318,12 +324,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
-
-### craft-draw: the Shape bar's Weight keeps a typed unit
-
-- `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
-  length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
-  (storytold/photocraft#28400). The value stays in pixels. Without it the Weight shows pixels as before.
 
 ### craft-draw: Pulled String Mode disables the catch-up options
 
