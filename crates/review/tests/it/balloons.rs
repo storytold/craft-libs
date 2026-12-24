@@ -201,7 +201,7 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
     use PageDisplay::{Columns, Single, TwoUp};
     // At 313 % the area is wider than the window: the page has left it once its card is whole in view. The last views have
     // no gaps: pages are a whole number of points wide, here rounded up, and the scroll range ends with the area. In the
-    // very last, the page is also set on whole pixels, here 0.4 points closer to that end.
+    // very last, the view and the page are also set on whole pixels, here together 0.6 points closer to that end.
     let views = [
         (Columns, 1, Fit::None, 2.0, true, false),
         (Single, 1, Fit::None, 2.0, true, false),
@@ -211,7 +211,7 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
         (Columns, 2, Fit::None, 1.5, true, false),
         (Columns, 1, Fit::None, 0.85, false, false),
         (Columns, 2, Fit::None, 1.5, false, false),
-        (Columns, 1, Fit::None, 1.7375, false, true),
+        (Columns, 1, Fit::None, 1.6, false, true),
     ];
     for (display, min_columns, fit, zoom, page_gaps, whole_pixels) in views {
         let mut start = PageViewState::default();
@@ -242,7 +242,7 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             let pages = out.pages.iter().fold(Rect::NOTHING, |all, page| all.union(page.rect));
             *shown.borrow_mut() = [room, pages, pages.expand(gap + 0.01), cards.first().map_or(Rect::NOTHING, |card| card.1)];
         });
-        fixture.room(vec2(900.0, 600.0));
+        fixture.pixels_per_point(1.25).room(vec2(901.0, 600.0));
         for direction in [Direction::Ltr, Direction::Rtl] {
             let case = format!("{display:?} {min_columns} {fit:?} {zoom} {direction:?}");
             let revision = |fixture: &Fixture| fixture.by_label("Bo").unwrap_or_else(|| panic!("{case}: the deletion's card shows")).rect;
