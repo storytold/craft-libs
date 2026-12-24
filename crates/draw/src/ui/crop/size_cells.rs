@@ -19,6 +19,9 @@ const CM_PER_INCH: f64 = 2.54;
 /// The px/in the crop bar's length range converts at while the Resolution field is empty.
 const EMPTY_RESOLUTION: f64 = 72.0;
 
+/// The most decimals the ends of the crop bar's length range are written with.
+const MOST_END_DECIMALS: usize = 12;
+
 /// The units of the W and H menus, in the menu's order; Columns follows when the document has a column size.
 const MENU_UNITS: [UnitKind; 6] =
     [UnitKind::Pixels, UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points, UnitKind::Picas];
@@ -93,12 +96,14 @@ impl SizeLimits {
         let lengths = Lengths { pixels_per_inch, points_per_inch, columns: None };
         let at = |pixels: f64| lengths.in_unit(pixels, unit);
         if self.length_by_resolution_field {
-            // Each end reaches out to the number the alert writes for it, so a length the alert names is taken; none
-            // goes past `FIELD_MAX`, the longest length the target reads.
-            let scale = 10f64.powi(*unit.decimals().end() as i32);
-            let written = |end: f64| Some((end * scale).round() / scale).filter(|v| *v > 0.0).unwrap_or(end);
             return match (at(self.length.0), at(self.length.1)) {
-                (Some(low), Some(high)) => low.min(written(low))..=high.max(written(high)).min(FIELD_MAX),
+                (Some(low), Some(high)) => {
+                    // Each end reaches out to the number the alert writes for it, so a length the alert names is
+                    // taken; none goes past `FIELD_MAX`, the longest length the target reads.
+                    let scale = 10f64.powi(*end_decimals(unit, low).end() as i32);
+                    let written = |end: f64| Some((end * scale).round() / scale).filter(|v| *v > 0.0).unwrap_or(end);
+                    low.min(written(low))..=high.max(written(high)).min(FIELD_MAX)
+                }
                 // Columns hold no length of their own.
                 _ => LENGTH_MIN..=FIELD_MAX,
             };
@@ -123,6 +128,15 @@ impl SizeLimits {
     pub(super) fn front_limits(&self, unit: ResolutionUnit) -> Option<(f64, f64)> {
         self.in_pixels.then(|| self.resolution_bounds(unit))
     }
+}
+
+/// The decimals the ends of a length range in `unit` that starts at `low` are written with: the unit's, or as many
+/// more as it takes for `low` not to be written as 0 (1 px is under 0.0005 in above 2000 px/in).
+fn end_decimals(unit: UnitKind, low: f64) -> RangeInclusive<usize> {
+    let (least, most) = unit.decimals().into_inner();
+    // Over half a step, past the float error of one exactly half a step long, so it rounds up.
+    let shows = |decimals: &usize| low * 10f64.powi(*decimals as i32) > 0.5 + 1e-9;
+    least..=(most..=MOST_END_DECIMALS).find(shows).unwrap_or(MOST_END_DECIMALS)
 }
 
 /// The numbers a length converts through: the resolution, the point size and the column size, when there is one.
@@ -317,13 +331,14 @@ impl LengthCell<'_> {
             if limits.length_by_resolution_field && field.live_out_of_range.as_ref().is_some_and(|live| live.typed < *live.range.start()) {
                 typed = None;
             }
-            if let Some(invalid) = field.invalid_entry {
+            if let Some(mut invalid) = field.invalid_entry {
                 strict_entry = true;
                 if limits.length_by_resolution_field && invalid.typed < *invalid.range.start() {
                     // The number in front of the other mark is under the range (`0,5`): the field would hold it to the
                     // least length, so it is judged below like a too short entry.
                     short = Some(invalid);
                 } else {
+                    invalid.decimals = end_decimals(unit, *invalid.range.start());
                     *invalid_entry = Some(invalid);
                 }
             }
@@ -347,7 +362,7 @@ impl LengthCell<'_> {
             let mut word = |kept: f64, unit: UnitKind| {
                 (refused.kept, refused.range, refused.unit_kind) = (kept, range_in(unit), Some(unit));
                 // A pixel field asks for whole numbers; the unit worded here may not.
-                (refused.decimals, refused.whole) = (unit.decimals(), *unit.decimals().end() == 0);
+                (refused.decimals, refused.whole) = (end_decimals(unit, *refused.range.start()), *unit.decimals().end() == 0);
             };
             // The conversion's rounding is no fault of the entry.
             held = Some(if entered > high * (1.0 + 1e-9) {

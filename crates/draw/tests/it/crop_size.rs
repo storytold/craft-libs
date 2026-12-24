@@ -411,3 +411,32 @@ fn a_length_refused_in_a_columns_field_reports_one_unit() {
     // Two columns of 180 points 12 points apart, at 72 px/in.
     assert!((alert.typed - 0.5).abs() < 1e-6 && (alert.kept - 372.0).abs() < 1e-6, "{alert:?}");
 }
+
+/// At a high resolution 1 px is less than the unit's usual decimals show. Every alert of W and H writes the least
+/// length with enough decimals not to be 0, and the field takes the length as written.
+#[trial]
+fn every_alert_writes_a_least_length_the_field_accepts() {
+    use UnitKind::{Centimetres, Inches, Millimetres, Picas, Points};
+    let cases = [("2000", Inches), ("2500", Inches), ("600", Centimetres), ("6000", Millimetres), ("1500", Points), ("1500", Picas)];
+    for (resolution, unit) in cases {
+        let start = Some((1.0, unit));
+        let start_fields = || fields(start, start, resolution, ResolutionUnit::PixelsPerInch);
+        // A too short entry, a too long one and one with the other decimal mark.
+        for text in ["0", "999999999", "5,5"] {
+            let what = format!("{text:?} in {unit:?} at {resolution}");
+            let (mut fixture, _, alerts) = alerting_bar(start_fields());
+            let [w, ..] = size_fields(&fixture);
+            type_into(&mut fixture, &w, text);
+            let alert = alerts.borrow().iter().flatten().next().cloned().expect(&what);
+            let least = format!("{:.*}", *alert.decimals.end(), alert.range.start());
+            let value: f64 = least.parse().expect(&what);
+            assert!(value > 0.0, "{what}: the least length is written as {least}");
+
+            let (mut fixture, settings, alerts) = alerting_bar(start_fields());
+            let [w, ..] = size_fields(&fixture);
+            type_into(&mut fixture, &w, &least);
+            assert_eq!(settings.borrow().size.width, Some(CropLength::new(value, unit)), "{what}: {least} is kept");
+            assert_eq!(*alerts.borrow(), [None, None], "{what}: {least} raises no alert");
+        }
+    }
+}
