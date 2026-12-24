@@ -168,6 +168,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
+### craft-ui-patterns: which New Document presets take the app's resolutions
+
+- Of the standard presets, only Photo and Print take `NewDocumentDialog::print_resolution`, and only Film & Video takes
+  `screen_resolution`. The default size on the Photo tab and the Art & Illustration, Web and Mobile presets keep their
+  own resolution and size. Before, every preset took one of the two.
+- `DocumentPreset::listed_resolution` marks a preset that keeps its own resolution. An app's own presets follow the
+  app's resolutions as before unless they are marked.
+
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
 - `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen

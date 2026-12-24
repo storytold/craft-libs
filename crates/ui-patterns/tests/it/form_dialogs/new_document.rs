@@ -1038,23 +1038,44 @@ fn photo_print_and_art_list_the_blank_document_presets() {
 }
 
 #[trial]
-fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
+fn a_pixel_grid_shows_its_pixels_and_a_print_card_its_inches() {
     use craft_ui::runtime::env::UnitKind;
     let grid = standard_preset("art", "1000 pixel grid");
     assert!(grid.is_print() && !grid.in_inches());
-    for (print, screen) in [(300.0, 72.0), (200.0, 96.0)] {
-        let options = grid.options(print, screen);
-        assert_eq!(
-            (options.size.width, options.size.height, options.pixels_per_inch, options.unit),
-            (1000, 1000, print, UnitKind::Pixels),
-            "{print} ppi"
-        );
+    // An app's own pixel-sized card keeps its pixels at the print resolution.
+    let own = craft_ui::patterns::form_dialogs::DocumentPreset::new("own", "Own", 1000, 1000, 300.0).pixel_sized();
+    for preset in [&grid, &own] {
+        let options = preset.options(200.0, 96.0);
+        assert_eq!((options.size.width, options.size.height, options.unit), (1000, 1000, UnitKind::Pixels), "{}", preset.name);
     }
-    // A print preset keeps its inches at the print resolution; a screen preset its pixels at the screen resolution.
-    let postcard = standard_preset("art", "Postcard").options(200.0, 96.0);
-    assert_eq!((postcard.size.width, postcard.size.height, postcard.pixels_per_inch, postcard.unit), (800, 1200, 200.0, UnitKind::Inches));
-    let video = standard_preset("art", "720p").options(200.0, 96.0);
-    assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
+    assert_eq!(own.options(200.0, 96.0).pixels_per_inch, 200.0);
+    assert_eq!(standard_preset("art", "Postcard").options(200.0, 96.0).unit, UnitKind::Inches);
+}
+
+/// Photo and Print cards take the print resolution and keep their inches, Film & Video cards take the screen resolution
+/// and keep their pixels, and every other standard card keeps its own resolution and size.
+#[trial]
+fn only_photo_print_and_film_cards_take_the_apps_resolutions() {
+    let (print, screen) = (250.0, 96.0);
+    for category in craft_ui::patterns::form_dialogs::PresetCategory::standard() {
+        for preset in &category.presets {
+            let options = preset.options(print, screen);
+            let listed = (preset.width, preset.height, preset.pixels_per_inch);
+            let made = (options.size.width, options.size.height, options.pixels_per_inch);
+            let name = format!("{}: {}", category.id, preset.name);
+            match category.id.as_ref() {
+                "photo" | "print" if preset.id != "default" => {
+                    assert_eq!(made.2, print, "{name}");
+                    let near = |pixels: u32, listed: u32| (f64::from(pixels) / print - f64::from(listed) / 300.0).abs() < 1.0 / print;
+                    assert!(near(made.0, listed.0) && near(made.1, listed.1), "{name} keeps its inches: {made:?}");
+                }
+                "film" => assert_eq!(made, (listed.0, listed.1, screen), "{name}"),
+                _ => assert_eq!(made, listed, "{name}"),
+            }
+        }
+    }
+    let letter = standard_preset("print", "Letter").options(print, screen);
+    assert_eq!((letter.size.width, letter.size.height), (2125, 2750), "8.5 x 11 in at 250 ppi");
 }
 
 /// An ISO preset shows its paper exactly in millimetres, though its pixels are rounded: A3 reads 297 x 420 mm, not
