@@ -216,6 +216,18 @@ pub enum Picked {
 }
 
 impl Picked {
+    /// Folder implied by this successful path answer for session-wide picker history.
+    pub fn chosen_folder(&self, kind: PickKind) -> Option<PathBuf> {
+        let path = match self {
+            Picked::Paths(paths) if kind == PickKind::OpenMany => paths.last(),
+            Picked::Paths(paths) => paths.first(),
+            Picked::Saved { path, .. } => Some(path),
+            _ => None,
+        }?;
+        let folder = if kind == PickKind::Folder { Some(path.as_path()) } else { path.parent() }?;
+        (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
+    }
+
     /// The first chosen path; on wasm the first file's name. `None` when cancelled or unavailable.
     pub fn first_path(&self) -> Option<PathBuf> {
         match self {
@@ -372,6 +384,11 @@ pub trait Files: Send + Sync {
     }
     /// The folder the last answered pick of `purpose` chose.
     fn last_folder(&self, purpose: &str) -> Option<PathBuf>;
+    /// The folder chosen by the most recent successful path-based pick in this session.
+    /// Implementations without native path answers may keep the default None.
+    fn last_chosen_folder(&self) -> Option<PathBuf> {
+        None
+    }
     /// Queues a save of `bytes` as ticket `request`'s answer, taken with
     /// [`take_answer`](Files::take_answer): the desktop service asks for the path, then writes
     /// atomically; the browser service opens the save picker or makes one download. Counted in
@@ -519,6 +536,7 @@ struct ScriptState {
     hosted: bool,
     /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
     handles: HashMap<PickId, Vec<FileHandle>>,
+    last_chosen_folder: Option<PathBuf>,
 }
 
 impl ScriptState {
@@ -529,6 +547,9 @@ impl ScriptState {
         {
             self.files.insert(path.clone(), bytes);
             self.written.push(path.clone());
+        }
+        if let Some(folder) = picked.chosen_folder(request.kind) {
+            self.last_chosen_folder = Some(folder);
         }
         let picked = match picked {
             Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
@@ -754,6 +775,10 @@ impl Files for ScriptedFiles {
         None
     }
 
+    fn last_chosen_folder(&self) -> Option<PathBuf> {
+        self.state().last_chosen_folder.clone()
+    }
+
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         self.ask(request, Some(bytes))
     }
@@ -777,5 +802,37 @@ fn with_path(e: std::io::Error, path: &Path) -> FileError {
         FileError::NotFound(_) => FileError::NotFound(path.to_owned()),
         FileError::PermissionDenied(_) => FileError::PermissionDenied(path.to_owned()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod session_history_tests {
+    use super::*;
+
+    #[test]
+    fn scripted_history_uses_last_open_many_path_and_folder_then_ignores_cancel() {
+        let files = ScriptedFiles::answering([
+            Picked::Paths(vec![PathBuf::from("/first/a.png"), PathBuf::from("/last/b.png")]),
+            Picked::Paths(vec![PathBuf::from("/chosen-folder")]),
+            Picked::Cancelled,
+            Picked::Failed("unreadable".into()),
+            Picked::Paths(Vec::new()),
+        ]);
+        let open_many = files.pick(PickRequest::new(PickKind::OpenMany, "images"));
+        let _ = files.take_answer(open_many);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/last")));
+
+        let folder = files.pick(PickRequest::new(PickKind::Folder, "folder"));
+        let _ = files.take_answer(folder);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+
+        let cancelled = files.pick(PickRequest::new(PickKind::Open, "cancel"));
+        let _ = files.take_answer(cancelled);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+        for purpose in ["failed", "empty"] {
+            let pick = files.pick(PickRequest::new(PickKind::Open, purpose));
+            let _ = files.take_answer(pick);
+            assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+        }
     }
 }
