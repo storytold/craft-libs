@@ -4,14 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-ui-panels, craft-ui-patterns: a dock can mark drops with lines
+### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
-- `DockConfig::drop_marks` picks how a dock marks where a dragged panel would land. `DropMarks::Regions`, the default,
-  marks the area the panel takes, as before. `DropMarks::Lines` marks a line along the edge it docks at, as long as the
-  column or row it makes, a frame around the group and a tint over its tab strip for a tab join, and nothing for a
-  float. `DockDropTarget::marks` is the same choice for a target an app builds itself.
-- `DropMark::Slot` is an area of which only a line is painted, or nothing. `DropMark::Tabs` is a group a payload joins:
-  its frame, its tab strip and the place of the tab.
+- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
+  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
+  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
+- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
+  to stay there however often Up was pressed. A side too thin to show still takes no such step.
+- Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
+  wheel turn back to the value it began from applies too.
+- A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
+- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
+  It also opens after the app moved it or an undo made it flat again.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
+  set whole after it.
 
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
@@ -27,6 +33,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Its body is offered the room past that rect.
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
+
+### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
+
+- `WindowHost::frame`, `WindowHost::lights_room` and `WindowInfo::insets` give the place of the macOS window buttons in
+  the interface's points at its current zoom. The zoom does not scale the buttons, so below a zoom of 1 the first
+  control or document tab of a title bar lay under them, and above it the bar left too much room. An app that divided
+  the inset of `WindowHost::frame` by the zoom itself no longer does.
+- `MacInset::at_zoom` converts an inset.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
@@ -49,6 +63,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
+### craft-cdr: contours and brush strokes read as groups
+
+- The objects of a linked group, such as the steps of a contour or the strokes of a brush, read as an `Object::Group`,
+  placed by the linked group's matrix. They were left out with the unsupported-objects warning.
+- A linked group that holds no objects, such as a blend, whose steps the file does not store, is still left out with
+  that warning. `LeftOut::linked_groups` counts only these.
 
 ### craft-print: a page that fails to print on Windows is named in the error
 
@@ -358,6 +379,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
   edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
 
+### craft-ui-contract: a drag between windows drops in the window under the pointer
+
+- On Windows and Linux, a drag released over a window whose display has another scale than the source window's lands
+  under the pointer. The drop used to land at another place in that window, or nowhere. The drop mark and the end the
+  source reads are placed the same way.
+- A drag whose window closes while the button is held ends without a drop. Its session used to stay, and no other drag
+  could start.
+- New: `WindowHost::viewports_under(viewport, at)` lists the shown windows under a point of a window, the topmost first,
+  at each window's own scale. `WindowHost::viewports_at` still takes a desktop point in one shared scale.
+- Of overlapping windows that never had the focus, `WindowHost::viewport_at` and `viewports_at` list first the one that
+  is smallest on the desktop, whatever the scales of their displays.
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a palette or another window that stays on top
+  before the ordinary windows, and one kept at the bottom after them. On Windows, a window that came to the front is
+  listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
+  front of the document windows that had the focus before it. On X11 the same holds for a document window that belongs to
+  the main window, which is listed before it. A window that passes the pointer to the windows behind it
+  (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
+  passthrough and the owner of its `ViewportBuilder`, or with the level, the visibility and the passthrough an egui
+  command gave it since. `WindowAction::Raise` leaves such a window at its level.
+- A window that `WindowAction::Raise` brought to the front is listed before the other windows at its level, the focused
+  one included, until a window takes the focus or the focused one is pressed, moved or resized.
+- New: `WindowHost::covered_at(viewport, at)` tells whether a point of a window lies behind another window of the app, or
+  the window is minimized or hidden. After `drag::front_window_only(ctx)` the running drag drops only in the frontmost
+  window under the pointer, and selects no tab in a window behind it. A window-wide target follows the same rule; the one
+  in the source's window still takes a drop outside every window of the app. Where the platform tells no window position
+  (Wayland), targets take drops as they do without it.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -423,6 +471,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### New Document: print and screen presets show their resolution in pixels per inch or per centimetre
+
+- `NewDocumentDialog::print_resolution_unit` and `screen_resolution_unit` set the unit the preset cards read
+  ("4 × 6 in @ 250 ppcm") and the Resolution field takes with a card. The default is pixels per inch, and the
+  resolutions themselves stay in pixels per inch.
+- A recent document or saved preset reads its resolution in the unit it was made in.
+- For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
+  nothing by default.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
@@ -846,6 +903,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
   `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
   keep opening below by default.
+
+### craft-draw: the Shape bar's Radius and Weight show three decimals
+
+- `ShapeBar` shows a Rectangle's Radius and a Line's Weight in pixels with up to three decimals: 2.3456 shows 2.346
+  (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
+  in another unit and the Shape panel's cells keep the decimals they had.
 
 ### craft-gcode
 
@@ -2073,6 +2136,15 @@ Breaking (migrate as shown):
 - `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
   that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
   handles, and the slice and artboard drags use them. Targets without the limit pull as before.
+
+### craft-ui-contract, craft-ui-panels, craft-ui-patterns: a dock can mark drops with lines
+
+- `DockConfig::drop_marks` picks how a dock marks where a dragged panel would land. `DropMarks::Regions`, the default,
+  marks the area the panel takes, as before. `DropMarks::Lines` marks a line along the edge it docks at, as long as the
+  column or row it makes, a frame around the group and a tint over its tab strip for a tab join, and nothing for a
+  float. `DockDropTarget::marks` is the same choice for a target an app builds itself.
+- `DropMark::Slot` is an area of which only a line is painted, or nothing. `DropMark::Tabs` is a group a payload joins:
+  its frame, its tab strip and the place of the tab.
 
 ## v0.1.0 — 2026-10-12
 

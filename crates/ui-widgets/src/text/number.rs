@@ -684,6 +684,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
+    /// A key, a step button or an assistive step ran this pass ([`NumberOutput::stepped`]).
+    step_ran: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -837,6 +839,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
+            step_ran: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1592,6 +1595,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// until the text commits. Whether it set a value.
     fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool, as_is: bool) -> bool {
         self.stepped = true;
+        self.step_ran = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
@@ -2331,6 +2335,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.wheel_move(cx, &rule, fine_shows, refused);
         if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
             self.stepped = true;
+            self.step_ran = false;
             if cx.in_wheel_run() {
                 cx.commit();
             }
@@ -2474,6 +2479,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
             edit,
+            stepped: self.step_ran,
             preset: self.picked,
             preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
