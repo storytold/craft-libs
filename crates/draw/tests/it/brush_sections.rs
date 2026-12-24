@@ -4,7 +4,7 @@
 use craft_draw::ui::brush_settings::{BrushSection, BrushSectionEvent, BrushSectionList};
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -92,4 +92,51 @@ fn the_lead_steps_over_unavailable_sections() {
     events.borrow_mut().clear();
     f.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(events.borrow().as_slice(), [BrushSectionEvent::Select(TRANSFER)], "Down from Texture skips the greyed panes");
+}
+
+fn secondary_click(f: &mut Fixture, at: Pos2) {
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    f.frame(vec![Event::PointerMoved(at)]);
+    f.frame(vec![button(true)]);
+    f.frame(vec![button(false)]);
+    f.settle();
+}
+
+#[trial]
+fn a_secondary_click_on_a_pane_label_opens_the_pane_and_turns_it_on() {
+    let Host { greyed, events, fixture: mut f } = host();
+    greyed.set(false);
+    f.settle();
+    let label = |f: &Fixture, name: &str| f.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.center();
+
+    let texture = label(&f, "Texture");
+    secondary_click(&mut f, texture);
+    let on = BrushSectionEvent::Enable { key: TEXTURE, on: true };
+    assert_eq!(events.borrow().iter().filter(|event| **event == on).count(), 1, "turned on once: {:?}", events.borrow());
+    assert!(events.borrow().contains(&BrushSectionEvent::Select(TEXTURE)), "{:?}", events.borrow());
+
+    // The page of a section that is off is already open.
+    events.borrow_mut().clear();
+    secondary_click(&mut f, texture);
+    assert!(events.borrow().contains(&on), "{:?}", events.borrow());
+
+    events.borrow_mut().clear();
+    let dual = label(&f, "Dual Brush");
+    secondary_click(&mut f, dual);
+    assert!(events.borrow().contains(&BrushSectionEvent::Select(DUAL)), "{:?}", events.borrow());
+    assert!(!events.borrow().iter().any(|event| matches!(event, BrushSectionEvent::Enable { .. })), "a section that is on stays on");
+}
+
+#[trial]
+fn a_secondary_click_on_a_box_a_lock_a_switch_or_a_greyed_row_reports_nothing() {
+    let Host { greyed, events, fixture: mut f } = host();
+    for (off, names) in [(true, &["Dual Brush"][..]), (false, &["Enable Texture", "Lock: Texture", "Noise"][..])] {
+        greyed.set(off);
+        f.settle();
+        for name in names {
+            let at = f.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.center();
+            secondary_click(&mut f, at);
+            assert!(events.borrow().is_empty(), "a secondary click on {name} reported {:?}", events.borrow());
+        }
+    }
 }

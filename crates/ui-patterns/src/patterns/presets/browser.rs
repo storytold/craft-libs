@@ -395,6 +395,7 @@ impl<'a, K> BrowserBand<'a, K> {
 /// - **Row menu.** Rename, Move to, Delete, the host's `row_items` and its `row_body` (`row_menu`) act on the row the
 ///   menu was asked for, which the browser keeps until the menu closes, else on the selection's lead (none with
 ///   `row_menu_needs_row`).
+/// - **Secondary click.** It selects the preset for the row menu and is no pick, unless `secondary_picks` is on.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -504,6 +505,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// menu then acts on the selection's lead.
     #[prop]
     row_menu_needs_row: bool,
+    /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does. Off by
+    /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key never picks.
+    #[prop]
+    secondary_picks: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`),
     /// before any `row_body`. Items, separators and headings show only when one of the rows is an item; with
     /// `PresetRowMenu::Host`, a target with none (and no `row_body`) opens no menu.
@@ -635,6 +640,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             label_double_click_rename: false,
             row_body: None,
             row_menu_needs_row: false,
+            secondary_picks: false,
             row_items: None,
             caption_place: None,
             current: Vec::new(),
@@ -929,7 +935,11 @@ enum Seen<K> {
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
-    Menu(K),
+    /// A row's menu was asked for: `clicked` by a secondary click, else by a key or the row's button.
+    Menu {
+        key: K,
+        clicked: bool,
+    },
     Reorder(EditEvent<ReorderMove<K>>),
     Rename(EditEvent<Rename<K>>),
     Delete(Vec<K>),
@@ -953,7 +963,7 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Picked { key, .. } => out.push(Seen::Select(key)),
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
-            CollectionEvent::ContextMenu(request) => out.push(Seen::Menu(request.key)),
+            CollectionEvent::ContextMenu(request) => out.push(Seen::Menu { clicked: request.pointer.is_some(), key: request.key }),
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),
             CollectionEvent::Rename(edit) => out.push(Seen::Rename(edit)),
             CollectionEvent::Delete(keys) => out.push(Seen::Delete(keys)),
@@ -1053,6 +1063,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             label_double_click_rename,
             row_body,
             row_menu_needs_row,
+            secondary_picks,
             row_items,
             after,
             caption_place,
@@ -1232,6 +1243,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 delete_keys,
                 label_double_click_rename,
                 row_menu_needs_row,
+                secondary_picks,
                 drags,
                 group_heads,
                 caption_place,
@@ -1414,6 +1426,7 @@ struct ListProps<'p, 'a, K: 'static> {
     delete_keys: bool,
     label_double_click_rename: bool,
     row_menu_needs_row: bool,
+    secondary_picks: bool,
     drags: bool,
     group_heads: GroupHeads,
     #[memo_props(hash = "a fieldless enum")]
@@ -1505,6 +1518,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
     let row_menu_needs_row = props.row_menu_needs_row;
+    let secondary_picks = props.secondary_picks;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     if names {
@@ -1940,8 +1954,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         events.push(PresetEvent::Open(OpenChange { key, open: change.open, all: change.all }));
                     }
                 }
-                Seen::Menu(key) => {
+                Seen::Menu { key, clicked } => {
                     if let Some(key) = key.app::<K>() {
+                        let preset = row_of(&key).is_some_and(|at| !rows[at].is_group());
+                        if secondary_picks && clicked && preset && !mods.shift && !mods.cmd {
+                            events.push(PresetEvent::Select { key: key.clone(), mods });
+                        }
                         menu_target = Some(key);
                     }
                 }

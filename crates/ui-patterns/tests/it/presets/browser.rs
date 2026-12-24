@@ -1506,3 +1506,45 @@ fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu
         assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
     }
 }
+
+/// With `secondary_picks`, a secondary click picks the preset once, whether or not it is the selected one, in both
+/// views, and the context-menu key picks nothing. Without it a secondary click is no pick.
+#[trial]
+fn a_secondary_click_picks_only_with_secondary_picks() {
+    use craft_ui::patterns::presets::PresetRowMenu;
+    const BETA: u32 = 77;
+    for (picks, view) in [(true, PresetView::Grid), (true, PresetView::List), (false, PresetView::Grid), (false, PresetView::List)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(BETA, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .selection(Bind::given(Selection::single(ALPHA)))
+                    .row_menu(PresetRowMenu::Off)
+                    .secondary_picks(picks)
+                    .show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let picked = |events: &RefCell<Vec<PresetEvent<u32>>>| -> Vec<u32> {
+            events.borrow_mut().drain(..).filter_map(|event| if let PresetEvent::Select { key, .. } = event { Some(key) } else { None }).collect()
+        };
+        for (key, name) in [(BETA, "Beta"), (ALPHA, "Alpha")] {
+            let at = fixture.by_label(name).expect("the preset").rect.center();
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+            let expected = if picks { vec![key] } else { Vec::new() };
+            assert_eq!(picked(&events), expected, "{name}, {view:?}, secondary_picks({picks})");
+        }
+        fixture.key(Key::F10, Modifiers::SHIFT);
+        fixture.idle(2);
+        assert_eq!(picked(&events), [], "the context-menu key, {view:?}");
+    }
+}
