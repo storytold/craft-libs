@@ -2311,6 +2311,9 @@ pub(crate) mod hit_trials {
                 let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
                 assert_eq!(hit(210.0, 100.0), Some(BoxPart::Edge(0)));
                 assert_eq!(hit(110.0, 101.0), Some(BoxPart::Corner(0)));
+                // Off both axes too: the zones are discs cut off at the box, not squeezed into it.
+                assert!(matches!(hit(210.0, 103.0), Some(BoxPart::Edge(0 | 2))));
+                assert_eq!(hit(110.0, 101.5), Some(BoxPart::Corner(0)));
             });
             seen.set(true);
         });
@@ -2733,56 +2736,45 @@ fn control_edge_handle(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32,
     HitShape::circle(a.lerp(b, 0.5), radius)
 }
 
-/// The zone of side `side`'s middle handle inside the box: a half disc of radius `reach`, from `line` outside the side.
-/// It goes no further in than the opposite side and no further along than the side's ends.
+/// The zone of side `side`'s middle handle inside the box: a half disc of radius `reach`, from `line` outside the side,
+/// cut off at the side's ends and at the opposite side.
 fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -> Option<HitShape> {
     let out = outward(quad, side)?;
     let (a, b) = (quad[side], quad[(side + 1) % 4]);
-    let sweep = std::f32::consts::PI;
-    let reach = arc_radius(reach, sweep);
-    let along = (b - a).normalized() * (reach.min((b - a).length() / 2.0) + BAND_LINE);
-    let inward = -out * (reach.min(control_interior(quad, side, out)) + BAND_LINE);
-    let middle = a.lerp(b, 0.5);
-    let mut points = vec![middle + along + out * line];
-    points.extend(arc(middle, along, inward, sweep));
-    points.push(middle - along + out * line);
-    Some(HitShape::Polygon(points))
+    let (half, depth) = ((b - a).length() / 2.0 + BAND_LINE, control_interior(quad, side, out) + BAND_LINE);
+    let (mut points, radius) = arc(reach, std::f32::consts::PI);
+    points.extend([Pos2::new(-radius, -line), Pos2::new(radius, -line)]);
+    let room = Rect::from_min_max(Pos2::new(-half, -line), Pos2::new(half, depth));
+    Some(placed(&clipped_to(&points, room), a.lerp(b, 0.5), (b - a).normalized(), -out))
 }
 
-/// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides.
-/// It goes at most half way along either side; `None` where one of them has no length.
+/// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides, cut
+/// off half way along either side; `None` where one of them has no length.
 fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32) -> Option<HitShape> {
     let at = quad[corner];
     let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
     if next.length().min(prev.length()) < 1e-3 {
         return None;
     }
-    let sweep = std::f32::consts::FRAC_PI_2;
-    let reach = arc_radius(reach, sweep);
-    // Each side limits the reach along itself only, so a flat box keeps it along its long sides.
-    let along = |side: Vec2| side.normalized() * (reach.min(side.length() / 2.0) + BAND_LINE);
-    let (out_next, out_prev) = (next.normalized() * line, prev.normalized() * line);
-    let (next, prev) = (along(next), along(prev));
-    let mut points = vec![at - out_next - out_prev, at + next - out_prev];
-    points.extend(arc(at, next, prev, sweep));
-    points.push(at + prev - out_next);
-    Some(HitShape::Polygon(points))
+    let (mut points, radius) = arc(reach, std::f32::consts::FRAC_PI_2);
+    points.extend([Pos2::new(-line, radius), Pos2::new(-line, -line), Pos2::new(radius, -line)]);
+    let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
+    let room = Rect::from_min_max(Pos2::new(-line, -line), half);
+    Some(placed(&clipped_to(&points, room), at, next.normalized(), prev.normalized()))
 }
 
-/// How many straight pieces an [`arc`] has.
-const ARC_STEPS: u16 = 16;
-
-/// The radius an [`arc`] over `sweep` needs for its straight pieces to lie no closer than `reach`.
-fn arc_radius(reach: f32, sweep: f32) -> f32 {
-    reach / (sweep / f32::from(2 * ARC_STEPS)).cos()
+/// Points round the origin from the x axis through `sweep` radians, and their radius: enough over `reach` for the
+/// straight pieces between them to lie no closer than that.
+fn arc(reach: f32, sweep: f32) -> (Vec<Pos2>, f32) {
+    const STEPS: u16 = 16;
+    let radius = reach / (sweep / f32::from(2 * STEPS)).cos() + BAND_LINE;
+    let points = (0..=STEPS).map(|step| (Vec2::angled(sweep * f32::from(step) / f32::from(STEPS)) * radius).to_pos2());
+    (points.collect(), radius)
 }
 
-/// Points along the arc round `centre` from `centre + from` through `sweep` radians towards `towards`.
-fn arc(centre: Pos2, from: Vec2, towards: Vec2, sweep: f32) -> impl Iterator<Item = Pos2> {
-    (0..=ARC_STEPS).map(move |step| {
-        let (sin, cos) = (sweep * f32::from(step) / f32::from(ARC_STEPS)).sin_cos();
-        centre + from * cos + towards * sin
-    })
+/// `points` with their x along `x` and their y along `y` from `origin`.
+fn placed(points: &[Pos2], origin: Pos2, x: Vec2, y: Vec2) -> HitShape {
+    HitShape::Polygon(points.iter().map(|point| origin + x * point.x + y * point.y).collect())
 }
 
 /// Rotation faces the nearest side, or the bisector when the nearest point is a corner.
