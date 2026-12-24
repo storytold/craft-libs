@@ -484,12 +484,8 @@ impl PresetCategory<DocumentPreset> {
     }
 
     /// The cards Recent shows after the recent documents when the app gives none: "Default {app} Size" and HDTV 1080p.
-    /// The default size keeps its own resolution, as the Photo tab's does (see [`DocumentPreset::listed_resolution`]).
     pub fn default_recent() -> Vec<DocumentPreset> {
-        vec![
-            DocumentPreset::new(DEFAULT_ID, "Default Size", 2100, 1500, 300.0).listed_resolution(),
-            DocumentPreset::new("hdtv-1080p", "HDTV 1080p", 1920, 1080, 72.0),
-        ]
+        vec![DocumentPreset::new(DEFAULT_ID, "Default Size", 2100, 1500, 300.0), DocumentPreset::new("hdtv-1080p", "HDTV 1080p", 1920, 1080, 72.0)]
     }
 }
 
