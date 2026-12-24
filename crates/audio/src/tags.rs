@@ -32,7 +32,7 @@ pub const MAX_TEXT_TOTAL_BYTES: usize = 8 << 20;
 /// Most ID3v2 tags read one after another at the start of a file.
 const MAX_ID3_TAGS: usize = 16;
 /// Most frames looked at in one ID3v2 tag (sub-frames of a `CHAP` count separately).
-const MAX_FRAMES: usize = 100_000;
+pub(crate) const MAX_FRAMES: usize = 100_000;
 /// Most FLAC metadata blocks looked at.
 const MAX_FLAC_BLOCKS: usize = 4_096;
 /// Most Vorbis comment fields looked at.
@@ -136,7 +136,7 @@ impl Reader {
 // ---------------------------------------------------------------------------------------------
 // ID3v2
 
-fn syncsafe(b: &[u8]) -> Option<usize> {
+pub(crate) fn syncsafe(b: &[u8]) -> Option<usize> {
     let s = b.get(..4)?;
     if s.iter().any(|&c| c & 0x80 != 0) {
         return None;
@@ -153,7 +153,7 @@ fn be_u32(b: &[u8]) -> Option<u32> {
 }
 
 /// Undoes ID3 unsynchronisation: `FF 00` becomes `FF`.
-fn unsync(b: &[u8]) -> Vec<u8> {
+pub(crate) fn unsync(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut prev_ff = false;
     for &c in b {
@@ -185,13 +185,7 @@ fn id3(b: &[u8], r: &mut Reader) -> Option<usize> {
     let end = size.saturating_add(10).min(b.len());
     let raw = b.get(10..end)?;
     let body: Cow<'_, [u8]> = if major <= 3 && flags & 0x80 != 0 { Cow::Owned(unsync(raw)) } else { Cow::Borrowed(raw) };
-    let mut frames_at = 0usize;
-    if flags & 0x40 != 0 && major >= 3 {
-        frames_at = match major {
-            3 => be(&body, 4)?.checked_add(4)?,
-            _ => syncsafe(&body)?,
-        };
-    }
+    let frames_at = frames_offset(&body, major, flags)?;
     let all_unsync = major == 4 && flags & 0x80 != 0;
     let frames = body.get(frames_at..).unwrap_or_default();
     let mut frames = Frames::new(frames, major, all_unsync);
@@ -226,7 +220,6 @@ impl<'a> Iterator for Frames<'a> {
     type Item = ([u8; 4], Cow<'a, [u8]>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (id_len, header) = if self.major == 2 { (3, 6) } else { (4, 10) };
         loop {
             if self.seen >= MAX_FRAMES {
                 // Padding or the end is not a cut; another frame id is.
@@ -234,54 +227,88 @@ impl<'a> Iterator for Frames<'a> {
                 return None;
             }
             self.seen += 1;
-            let h = self.b.get(self.at..self.at.checked_add(header)?)?;
-            let id_bytes = h.get(..id_len)?;
             // Padding, or garbage: no more frames.
-            if !id_bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
-                return None;
-            }
-            let size = match self.major {
-                2 => be(h.get(3..)?, 3)?,
-                3 => be(h.get(4..)?, 4)?,
-                _ => syncsafe(h.get(4..)?)?,
-            };
-            let start = self.at.checked_add(header)?;
-            let end = start.checked_add(size)?;
-            let data = self.b.get(start..end)?;
-            self.at = end;
-            let mut id = [0u8; 4];
-            for (d, s) in id.iter_mut().zip(id_bytes) {
-                *d = *s;
-            }
-            let format = if self.major == 2 { 0 } else { *h.get(9)? };
-            let mut data: Cow<'a, [u8]> = Cow::Borrowed(data);
-            match self.major {
-                3 => {
-                    if format & 0xC0 != 0 {
-                        continue;
-                    }
-                    if format & 0x20 != 0 {
-                        data = skip(data, 1);
-                    }
-                }
-                4 => {
-                    if format & 0x0C != 0 {
-                        continue;
-                    }
-                    if format & 0x40 != 0 {
-                        data = skip(data, 1);
-                    }
-                    if format & 0x01 != 0 {
-                        data = skip(data, 4);
-                    }
-                    if format & 0x02 != 0 || self.all_unsync {
-                        data = Cow::Owned(unsync(&data));
-                    }
-                }
-                _ => {}
-            }
+            let raw = frame_at(self.b, self.at, self.major)?;
+            self.at = raw.end;
+            let Some(data) = frame_data(raw.flags, raw.data, self.major, self.all_unsync) else { continue };
+            let id = raw.id;
             return Some((id, data));
         }
+    }
+}
+
+/// One frame as it lies in a tag, its flags not applied yet.
+pub(crate) struct RawFrame<'a> {
+    pub(crate) id: [u8; 4],
+    /// Status and format flags; zero in v2.2, which has none.
+    pub(crate) flags: [u8; 2],
+    pub(crate) data: &'a [u8],
+    /// Where the next frame starts.
+    pub(crate) end: usize,
+}
+
+/// The frame at `at` in a tag body; `None` for padding, garbage and frames that overrun the body.
+pub(crate) fn frame_at(b: &[u8], at: usize, major: u8) -> Option<RawFrame<'_>> {
+    let (id_len, header) = if major == 2 { (3, 6) } else { (4, 10) };
+    let start = at.checked_add(header)?;
+    let h = b.get(at..start)?;
+    let id_bytes = h.get(..id_len)?;
+    if !id_bytes.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        return None;
+    }
+    let size = match major {
+        2 => be(h.get(3..)?, 3)?,
+        3 => be(h.get(4..)?, 4)?,
+        _ => syncsafe(h.get(4..)?)?,
+    };
+    let end = start.checked_add(size)?;
+    let data = b.get(start..end)?;
+    let mut id = [0u8; 4];
+    for (d, s) in id.iter_mut().zip(id_bytes) {
+        *d = *s;
+    }
+    let flags = if major == 2 { [0, 0] } else { [*h.get(8)?, *h.get(9)?] };
+    Some(RawFrame { id, flags, data, end })
+}
+
+/// A frame's data with its format flags undone; `None` when it is compressed or encrypted.
+pub(crate) fn frame_data(flags: [u8; 2], data: &[u8], major: u8, all_unsync: bool) -> Option<Cow<'_, [u8]>> {
+    let format = flags[1];
+    let mut data = Cow::Borrowed(data);
+    match major {
+        3 => {
+            if format & 0xC0 != 0 {
+                return None;
+            }
+            if format & 0x20 != 0 {
+                data = skip(data, 1);
+            }
+        }
+        4 => {
+            if format & 0x0C != 0 {
+                return None;
+            }
+            if format & 0x40 != 0 {
+                data = skip(data, 1);
+            }
+            if format & 0x01 != 0 {
+                data = skip(data, 4);
+            }
+            if format & 0x02 != 0 || all_unsync {
+                data = Cow::Owned(unsync(&data));
+            }
+        }
+        _ => {}
+    }
+    Some(data)
+}
+
+/// Where the frames start in a tag body: after the extended header, if the tag has one.
+pub(crate) fn frames_offset(body: &[u8], major: u8, tag_flags: u8) -> Option<usize> {
+    match major {
+        3 if tag_flags & 0x40 != 0 => be(body, 4)?.checked_add(4),
+        4 if tag_flags & 0x40 != 0 => syncsafe(body),
+        _ => Some(0),
     }
 }
 
@@ -381,7 +408,7 @@ fn chap(d: &[u8], major: u8, out: &mut Tags) {
 }
 
 /// Splits a terminated string off the front of `b` in encoding `enc`: (string, the rest).
-fn split(enc: u8, b: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split(enc: u8, b: &[u8]) -> (&[u8], &[u8]) {
     let wide = enc == 1 || enc == 2;
     let found = if wide { b.as_chunks::<2>().0.iter().position(|c| *c == [0, 0]).map(|i| i * 2) } else { b.iter().position(|&c| c == 0) };
     match found {
@@ -395,7 +422,7 @@ fn latin1(b: &[u8]) -> String {
 }
 
 /// Text in ID3 encoding `enc`, trailing NULs dropped.
-fn decode(enc: u8, b: &[u8]) -> String {
+pub(crate) fn decode(enc: u8, b: &[u8]) -> String {
     let text = match enc {
         0 => latin1(b),
         1 | 2 => {
