@@ -10,6 +10,8 @@ use craft_timeline::ui::{
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::{Adjust, ScrollStyle};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 
@@ -132,6 +134,11 @@ const SHOWN_WIDTH: f32 = 600.0;
 /// An overview of two tracks of one clip each over the first half of [`OVERVIEW_SPAN`], its window `shown` seconds
 /// from `start`, and the view it edits.
 fn overview_rig(start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
+    overview_rig_in(|_| (), start, shown)
+}
+
+/// [`overview_rig`] in a scope that `scope` sets.
+fn overview_rig_in(scope: fn(&mut Overrides), start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
     let palette = LabelPalette::default().0;
     let clip = |track: usize| OverviewClip::new(TimeRange::new(seconds(0.0), seconds(OVERVIEW_SPAN / 2.0)), palette[track]);
     let tracks = vec![vec![clip(0)], vec![clip(1).muted(true)]];
@@ -140,7 +147,9 @@ fn overview_rig(start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
     let mut fixture = Fixture::new(move |ui| {
         let runs = overview_runs(&tracks, seconds(OVERVIEW_SPAN), ui.available_width());
         let mut view = bound.borrow_mut();
-        TimelineOverview::new("Overview", &runs, Bind::bound(&mut *view), seconds(OVERVIEW_SPAN / 2.0)).shown_width(SHOWN_WIDTH).show(ui);
+        with_env(ui, scope, |ui| {
+            TimelineOverview::new("Overview", &runs, Bind::bound(&mut *view), seconds(OVERVIEW_SPAN / 2.0)).shown_width(SHOWN_WIDTH).show(ui);
+        });
     });
     fixture.room(ROOM);
     fixture.settle();
@@ -159,6 +168,30 @@ fn an_exterior_overview_press_pages_by_one_window() {
         assert_eq!(current.start, seconds(expected_start));
         assert_eq!(current.points_per_second, zoom);
     }
+}
+
+/// A press inside a window box longer than the theme's shortest, which an app's scroll bars set, takes the box and does
+/// not page; a drag then moves the view.
+#[trial]
+fn a_press_in_a_long_overview_window_drags_it() {
+    static LONG: Adjust<ScrollStyle> = Adjust::new("test.overview.long-window", |style, _| style.floating.min_thumb = 120.0);
+    let (mut fixture, view) = overview_rig_in(
+        |scope| {
+            scope.adjust(&LONG);
+        },
+        5.0,
+        0.5,
+    );
+    let overview = overview_rect(&fixture);
+    let before = *view.borrow();
+    // The box is 120 points long and starts at about an eighth of the travel, so this lies near its end.
+    let at = pos2(overview.left() + (overview.width() - 120.0) * 0.127 + 90.0, overview.center().y);
+    fixture.drag_hold_at(at, vec2(0.0, 0.0));
+    assert_eq!(*view.borrow(), before, "the press pages");
+    fixture.release_at(at);
+    fixture.drag_at(at, vec2(40.0, 0.0));
+    let after = *view.borrow();
+    assert!(after.start > before.start && after.points_per_second == before.points_per_second, "the drag scrolls: {before:?} to {after:?}");
 }
 
 /// A press inside the window that does not move leaves the view alone; a drag moves the start forward by no more

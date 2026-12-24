@@ -96,6 +96,20 @@ fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
     assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
 }
 
+/// The end of the shortest thumb with grips zooms, also past the length a thumb without grips would have.
+#[trial]
+fn the_last_grip_of_the_shortest_zoom_thumb_zooms() {
+    let mut rig = rig(Setup::new(600.0, 400.0));
+    rig.fixture.root_value(craft_timeline::ui::TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).settle();
+    let (bar, before) = (rig.bar(), rig.shown());
+    // The view stands at the start, and a thumb with grips is at least two and a half times as long as it is thick.
+    let grip = pos2(bar.left() + 2.25 * bar.height(), bar.center().y);
+    rig.fixture.drag_hold_at(grip, vec2(60.0, 0.0));
+    let after = rig.shown();
+    assert!(after.points_per_second < before.points_per_second, "the drag zooms out: {before:?} to {after:?}");
+    rig.fixture.release_at(grip);
+}
+
 /// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node
 /// inside the track, narrower than it while only part of the sequence shows.
 #[trial]

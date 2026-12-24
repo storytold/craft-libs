@@ -229,6 +229,7 @@ pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, siz
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's
 /// panels, and the largest of each of their [`DockHeights`] with the strip added.
 pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> Vec<GroupSize> {
+    let strip = sizes.open_strip();
     column
         .groups
         .iter()
@@ -240,11 +241,13 @@ pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec,
                 .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
                 .reduce(|a, b| DockHeights::new(a.default.max(b.default)).compact(a.compact.max(b.compact)).fill(a.fill.max(b.fill)))
                 .map(|heights| {
-                    DockHeights::new(heights.default + sizes.strip)
-                        .compact(heights.compact.min(heights.default) + sizes.strip)
-                        .fill(if heights.fill > 0.0 { heights.fill + sizes.strip } else { 0.0 })
+                    DockHeights::new(heights.default + strip).compact(heights.compact.min(heights.default) + strip).fill(if heights.fill > 0.0 {
+                        heights.fill + strip
+                    } else {
+                        0.0
+                    })
                 });
-            let mut size = GroupSize::new(sizes.strip + body);
+            let mut size = GroupSize::new(strip + body);
             size.minimized = group.minimized;
             size.saved = group.height;
             size.content = content;

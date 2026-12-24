@@ -622,9 +622,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .map(|panel| (self.spec)(panel))
             .filter(|spec| spec.flyout_height == FlyoutHeight::Docked)
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
-            .map(|heights| heights.default + sizes.strip)
-            .fold(sizes.strip + sizes.least, f32::max);
-        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+            .map(|heights| heights.default + sizes.open_strip())
+            .fold(sizes.open_strip() + sizes.least, f32::max);
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.open_strip() + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -955,7 +955,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if !bounds.is_positive() {
             return;
         }
-        let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
+        let least = Vec2::new(sizes.least_pane, sizes.open_strip() + sizes.least).min(bounds.size());
         let expanded = sizes.expanded_width(self.column, self.spec);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();

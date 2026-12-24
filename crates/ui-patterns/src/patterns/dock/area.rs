@@ -9,7 +9,7 @@ use crate::contract::{
     Outcome, Overlay, Pad, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, SizeLimits, Sizing, Tracked, WindowKeys, WordSetCx as _,
 };
 use crate::docking::SplitFramesCx as _;
-use crate::docking::stack::{StackSection, StackSections, section_heights};
+use crate::docking::stack::{StackSection, StackSections};
 use crate::docking::tree::FrameRules;
 use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, native, open_requests};
 use crate::docking::{
@@ -2124,7 +2124,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         StackSection::new(entry.open).height(entry.height).limits(limits.min.y, limits.max.map_or(f32::INFINITY, |max| max.y))
                     })
                     .collect();
-                let heights = section_heights(&sections, rect.height(), scene.sizes.strip);
+                let heights = scene.sizes.section_heights(&sections, rect.height());
                 let shown = StackSections::new(sections).show_at(ui, rect, |ui, inner| {
                     let mut top = rect.top();
                     for (entry, height) in entries.iter().zip(&heights) {

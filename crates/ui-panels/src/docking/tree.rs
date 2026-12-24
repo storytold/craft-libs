@@ -373,8 +373,8 @@ impl<P> Sizer<'_, '_, P> {
                 }
                 max = max.max(min);
                 if !self.stripless(panels) {
-                    min.y = (min.y + sizes.strip).min(bound);
-                    max.y = (max.y + sizes.strip).min(bound);
+                    min.y = (min.y + sizes.open_strip()).min(bound);
+                    max.y = (max.y + sizes.open_strip()).min(bound);
                 }
                 Bounds { min, max }
             }
@@ -387,7 +387,7 @@ impl<P> Sizer<'_, '_, P> {
                 for entry in entries {
                     let panel = self.panel(&entry.panel);
                     min.x = min.x.max(panel.min.x).max(sizes.least_pane);
-                    min.y += if entry.open { panel.min.y.max(sizes.least_pane) } else { 0.0 } + sizes.strip;
+                    min.y += if entry.open { panel.min.y.max(sizes.least_pane) + sizes.open_strip() } else { sizes.strip };
                     max.x = max.x.max(panel.max.x);
                 }
                 min = min.min(Vec2::splat(bound));

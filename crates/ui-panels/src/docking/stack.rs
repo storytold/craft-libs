@@ -93,6 +93,21 @@ pub fn section_heights(sections: &[StackSection], total: f32, header: f32) -> Ve
     sections.iter().zip(bodies).map(|(section, body)| header + if section.open { body } else { 0.0 }).collect()
 }
 
+impl DockSizes {
+    /// The heights of an accordion's sections in `total` points ([`section_heights`]), with the room under the strip of
+    /// each open one ([`strip_gap`](Self::strip_gap)) beside its body's height and limits.
+    pub fn section_heights(&self, sections: &[StackSection], total: f32) -> Vec<f32> {
+        let gap = self.strip_gap;
+        let spaced = |section: &StackSection| StackSection {
+            height: section.height.map(|height| height + gap),
+            min: section.min + gap,
+            max: section.max + gap,
+            ..*section
+        };
+        section_heights(&sections.iter().map(spaced).collect::<Vec<_>>(), total, self.strip)
+    }
+}
+
 /// The style of the stack dividers: the docking sizes of their reach, keys and sections.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -163,9 +178,9 @@ impl StackSections {
 
     /// The dividers of the sections laid out in `rect`.
     fn plan(&self, rect: Rect, sizes: &DockSizes) -> Plan {
-        let heights = section_heights(&self.sections, rect.height(), sizes.strip);
+        let heights = sizes.section_heights(&self.sections, rect.height());
         let open: Vec<usize> = (0..self.sections.len()).filter(|at| self.sections[*at].open).collect();
-        let row: Vec<Segment> = open.iter().map(|at| Segment::unbounded(heights[*at], sizes.strip + self.sections[*at].min)).collect();
+        let row: Vec<Segment> = open.iter().map(|at| Segment::unbounded(heights[*at], sizes.open_strip() + self.sections[*at].min)).collect();
         let dividers = open
             .windows(2)
             .enumerate()
@@ -215,14 +230,14 @@ impl Component for StackSections {
         let Plan { open, row, dividers } = self.plan(cx.rect, &sizes);
         for (key, index, divider) in &dividers {
             if let Some(coord) = divider::pointer(cx, DIVIDER, *key, divider).and_then(Drag::coord) {
-                self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
+                self.move_divider(&open, &row, *index, coord - divider.at, sizes.open_strip());
             }
         }
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
-            self.move_divider(&open, &row, *index, coord - divider.at, sizes.strip);
+            self.move_divider(&open, &row, *index, coord - divider.at, sizes.open_strip());
         }
     }
 

@@ -102,6 +102,46 @@ fn a_card_columns_bar_and_card_share_the_cards_top_corners() {
     }
 }
 
+/// The body of a docked group keeps the height its panel asks for when an app sets a room under the headers of
+/// containers: the group grows by it.
+#[trial]
+fn a_docked_body_keeps_its_height_under_a_header_gap() {
+    use crate::contract::{ContainerStyle, ShowContainer as _};
+    use crate::docking::{DockGroup, DockHeights, PanelKey, PanelTitle, Titles};
+    const GAP: &crate::style::Adjust<ContainerStyle> = &crate::style::Adjust::new("test.dock.header-gap", |style, _| style.header_gap = Some(23.0));
+    let body = |scope: fn(&mut crate::runtime::env::Overrides)| {
+        let seen = Rc::new(RefCell::new(0.0));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::hosted(move |ui| {
+            let spec = |_: &u8| PanelSpec::new("Panel").heights(DockHeights::new(100.0));
+            let column = Column::new(vec![Group::new(vec![0_u8], 0), Group::new(vec![1], 0)]);
+            crate::runtime::env::with_env(ui, scope, |ui| {
+                let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, ROOM.y));
+                let _ =
+                    DockColumn::new("Panels", global("dock column header gap", 0), &column, &spec).show_groups_at(ui, rect, |group, rect, ui, _| {
+                        let Some(panel) = group.active_panel().copied() else { return };
+                        let key = PanelKey::of(&panel);
+                        DockGroup::new(panel, Titles::from_content(vec![PanelTitle::new(key, "Panel")]), key).show_at(ui, rect, |ui, _| {
+                            if panel == 0 {
+                                *out.borrow_mut() = ui.max_rect().height();
+                            }
+                        });
+                    });
+            });
+            None
+        });
+        fixture.room(ROOM).settle();
+        seen.take()
+    };
+    let (plain, spaced) = (
+        body(|_| ()),
+        body(|scope| {
+            scope.adjust(GAP);
+        }),
+    );
+    assert!(plain.is_normal() && (spaced - plain).abs() <= SLACK, "the body is {spaced} high under the gap, from {plain}");
+}
+
 /// A saved height remains a floor while scrolling, even when another group's compact height competes for room.
 #[trial]
 fn scrolling_columns_preserve_saved_height_floors() {

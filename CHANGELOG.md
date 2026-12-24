@@ -194,6 +194,47 @@ All crates share the workspace version. See [the versioning policy](docs/version
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
+### craft-ui: an app sets the remaining looks of shared components, and puts its own icons in place of shared marks
+
+An app sets these with an `Adjust` of the named style, for the whole app or an area. All are unset or at today's value by
+default, and without them everything is drawn as before.
+
+- **Texts.** `TextLook` has `strike`, `align`, `font` and `line_spacing`, which every shared component draws and measures
+  with. Text the user edits is not struck, and graph annotations take no line spacing. `TextOptions` and `TextRun` have
+  `font` and `line_spacing` too: a family with no face falls back to the role's face, and a spacing that is not finite or
+  not above zero sets none. In all of them but graph annotations a line is no higher than the role's line height at the
+  text's size, times the spacing, so a component keeps the same room for every family.
+- **Marks.** `OwnIcons` lists an app's own icons in place of shared ones: any catalog icon by its name, and the marks
+  components draw themselves by the names in `style::marks` (disclosure, submenu, dropdown and scroll arrows, check,
+  dash, radio, dots, reset marks, the colour marker). `Looks::own_icons` applies a list to the app,
+  `Overrides::own_icons` to an area.
+- **Frames.** `ListStyle`, `TableStyle`, `TileGridStyle`, `TabStripStyle`, `UndoListStyle` and `SwatchTableStyle` have a
+  `surface`: a frame or a fill round the whole component. `ClipLook` has public fields and is one style for every clip
+  lane, row and transition: a line round each clip, the width of the selected outline, where the name stands and what a
+  lock stripes.
+- **Handles.** `HandleLook::shape` sets the outline of the handles of a transform box and its rotate knob, a path, a
+  warp, a blur pin and every other component whose style has a `HandleLook`. The pen tool, the ports of a graph node and
+  the cross at the start of a text on a path keep theirs. `CurveGraphStyle::point_shape` sets that of curve points.
+  `HandleShape::outline` and `HandleLook::outline` give the shape to a component that paints its own.
+- **Rules and bands.** `ContainerStyle` holds how a container draws and spaces its regions: the colour and width of the
+  rules, whether each is drawn where the container asks for one, a band behind the header with its corners and inset, and
+  the room around the header's rule, the footer and the end region. `ContainerStyle::is_of` tells which containers it is
+  for (`SectionStyle`, `DialogStyle`). `TabStripStyle::rule` draws a rule under the tabs, `DockGroupStyle::rule` one
+  between a dock group's tabs and its body, and `RibbonRowStyle::rule` those of a ribbon's group row.
+- **Scroll bars.** `ScrollStyle` is the look of every scroll bar and of the marks at scrolled edges, of scroll areas,
+  lists, tables, grids, canvases and timelines: a bar's colours, width, thumb width and shortest thumb (a bar with no
+  colour at rest shows only under the pointer), the grips of a thumb whose ends zoom, and the fade and line at an edge
+  past which content is hidden. Content leaves the room of the bar as the app sets it.
+- **Spacing and sizes.** `FloatingGroupStyle::surface` is the surface of a floating dock group, `StartScreenStyle` the
+  padding of the start screen's page and rail, `SwatchTableStyle::gap` and `row_gap` the space between the cells of a
+  table of colours, which a `SwatchRoom` follows. `ColorSamplerMarksStyle` has a dot and a gap before the ticks,
+  `OutlineStyle::rect_line` places the hover line of a rectangle, `HistogramStyle::quarter_rule` and the grid of
+  `CurveGraphStyle::look` set the quarter rules, and `ListRowStyle::sizes` holds how a row draws its stripe.
+- The app values `ScrollBarRest`, `ScrollBarSize`, `ZoomEnds`, `ScrollFades`, `SectionRhythm`, `FloatingGroupLook` and
+  `GreetingInset` choose what these styles start from; an `Adjust` runs on top and wins.
+- `PartsCx::scroll_with` declares a scroll bar whose thumb is as long as its look paints it. A timeline's zoom bar under
+  `ZoomEnds::Grips` uses it: a press takes the thumb where it is painted, also when it is at its shortest.
+
 ### craft-develop: Shadows and Highlights take about half the time
 
 - `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
