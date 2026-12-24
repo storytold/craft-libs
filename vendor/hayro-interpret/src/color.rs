@@ -1949,11 +1949,51 @@ impl ToRgb for ICCProfile {
         if self.is_srgb() {
             output.copy_from_slice(input);
         } else {
-            self.transform_u8().transform(input, output).ok()?;
+            self.transform_in_pieces(input, output)?;
         }
 
         Some(())
     }
+}
+
+/// Craft patch (ICC threads): pixels in one piece of a large 8-bit conversion. A power of two,
+/// so every piece but the last ends on a whole vector of the transform.
+#[cfg(not(target_arch = "wasm32"))]
+const ICC_PIECE_PIXELS: usize = 1 << 16;
+
+impl ICCProfile {
+    /// Craft patch (ICC threads): the 8-bit transform of `input` into sRGB. A conversion of two
+    /// pieces or more, such as a page-sized image's, runs on the thread pool, where there is one
+    /// (not on wasm).
+    fn transform_in_pieces(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
+        let transform = self.transform_u8();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            let components = self.0.number_components;
+            let pixels = output.len() / 3;
+            // Buffers that don't hold the same pixels are left to the transform to refuse.
+            if pixels >= 2 * ICC_PIECE_PIXELS
+                && output.len().is_multiple_of(3)
+                && pixels.checked_mul(components) == Some(input.len())
+                && has_thread_pool()
+            {
+                return input
+                    .par_chunks(ICC_PIECE_PIXELS * components)
+                    .zip(output.par_chunks_mut(ICC_PIECE_PIXELS * 3))
+                    .try_for_each(|(input, output)| transform.transform(input, output).ok());
+            }
+        }
+        transform.transform(input, output).ok()
+    }
+}
+
+/// Craft patch (ICC threads): whether rayon has a pool to run on. Its global pool panics on first use
+/// if it couldn't start its threads, and stays that way, so it is asked once.
+#[cfg(not(target_arch = "wasm32"))]
+fn has_thread_pool() -> bool {
+    static GLOBAL: OnceLock<bool> = OnceLock::new();
+    rayon::current_thread_index().is_some() || *GLOBAL.get_or_init(|| std::panic::catch_unwind(rayon::current_num_threads).is_ok())
 }
 
 #[inline(always)]
@@ -3964,5 +4004,71 @@ endstream",
             render(&device).1,
             "the alternate differs from DeviceRGB"
         );
+    }
+}
+
+#[cfg(test)]
+mod icc_piece_tests {
+    use super::*;
+
+    /// A conversion large enough to run in pieces gives the bytes of one transform call, from
+    /// one, three and four components.
+    #[test]
+    fn a_large_icc_conversion_matches_one_transform_call() {
+        let from = |source: ColorProfile, components| {
+            ICCProfile::new_from_src_profile(source, false, false, None, components, 0)
+                .expect("profile")
+        };
+        let profiles = [
+            from(ColorProfile::new_gray_with_gamma(1.8), 1),
+            from(ColorProfile::new_display_p3(), 3),
+            ICCProfile::new(CMYK_PROFILE, 4, None).expect("profile"),
+        ];
+        // Three whole pieces and a short last one.
+        let pixels = 3 * (1_usize << 16) + 77;
+        let samples: Vec<u8> = (0..pixels as u32)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        for profile in profiles {
+            let components = profile.0.number_components;
+            let input = &samples[..pixels * components];
+            let mut whole = vec![0; pixels * 3];
+            profile
+                .transform_u8()
+                .transform(input, &mut whole)
+                .expect("one call");
+            let mut pieces = vec![0; whole.len()];
+            profile.convert_u8(input, &mut pieces).expect("converts");
+            assert_eq!(pieces, whole, "{components} components");
+        }
+    }
+
+    /// Without a thread pool a large conversion stays on the calling thread. rayon's global pool
+    /// can't be unmade, so a child process of this test runs without one.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_large_icc_conversion_runs_without_a_thread_pool() {
+        const CHILD: &str = "CRAFT_TEST_NO_THREAD_POOL";
+        if std::env::var_os(CHILD).is_none() {
+            let (_, module) = module_path!().split_once("::").expect("in a module");
+            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args([&format!("{module}::a_large_icc_conversion_runs_without_a_thread_pool"), "--exact"])
+                .env(CHILD, "1")
+                .output()
+                .expect("child process");
+            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
+            return;
+        }
+        let pool = rayon::ThreadPoolBuilder::new().spawn_handler(|_| Err(std::io::Error::other("no threads"))).build_global();
+        assert!(pool.is_err(), "the pool started");
+        let profile = ICCProfile::new(CMYK_PROFILE, 4, None).expect("profile");
+        let pixels = 2 * (1_usize << 16) + 77;
+        let input: Vec<u8> = (0..4 * pixels as u32).map(|i| (i % 251) as u8).collect();
+        let mut whole = vec![0; pixels * 3];
+        profile.transform_u8().transform(&input, &mut whole).expect("one call");
+        let mut here = vec![0; whole.len()];
+        profile.convert_u8(&input, &mut here).expect("converts");
+        assert_eq!(here, whole);
     }
 }

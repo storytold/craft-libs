@@ -82,6 +82,10 @@ version = "0.13.1"
 features = ["macros"]
 default-features = false
 
+# Craft patch (ICC threads): large conversions run on the thread pool; wasm has no threads.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.rayon]
+version = "1"
+
 [dependencies.rustc-hash]
 version = "2"
 

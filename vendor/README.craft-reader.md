@@ -151,6 +151,12 @@ white (`color::PCS_WHITE`); the moxcms conversion takes them on through #2770's 
 `crates/pdf/tests/plates.rs` adapts #2770's plate tests to the raster path, with its
 synthetic ICC profiles in `crates/pdf/tests/support/synthetic_icc.rs`.
 
+A craft-libs patch, labeled `Craft patch (ICC threads)` in code comments, runs an 8-bit ICC
+conversion of 131072 pixels or more (two pieces of 65536), such as a page-sized CMYK image's,
+in pieces on rayon's pool; the bytes are those of one transform call. hayro-interpret depends
+on `rayon` except on wasm, where the conversion stays on the calling thread, as it does if
+rayon's pool could not start. Tests: `icc_piece_tests` in `color.rs`.
+
 The shared snapshot adds immutable per-document ordinary decode limits, threaded through
 initial xrefs, object streams, fallback and repair. Existing constructors retain their
 previous default. Known-size image budgets and streaming content budgets remain distinct.
