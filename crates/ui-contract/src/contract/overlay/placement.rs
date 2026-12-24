@@ -432,7 +432,7 @@ pub(crate) mod fill_panel_tests {
         let anchor = Rect::from_min_max(pos2(20.0, 20.0), pos2(60.0, 40.0));
         let panel = |left: f32, right: f32| {
             let rect = Rect::from_min_max(pos2(left, 0.0), pos2(right, 500.0));
-            EnclosingPanel::placed((egui::LayerId::background(), rect), TSTransform::IDENTITY)
+            EnclosingPanel::placed((crate::runtime::egui::LayerId::background(), rect), TSTransform::IDENTITY)
         };
         let width = |panel: EnclosingPanel| {
             let filling = Overlay::popover().fill_panel(true).filling(&panel, pad);

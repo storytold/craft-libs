@@ -247,9 +247,9 @@ pub(crate) enum Opening {
 }
 
 /// The least width the layer `id` of `overlay` asks of its content: its `min_width` rule applied to the width on screen
-/// of the anchor of the opener that opened it, which the host places it from, else of the rect its place hangs it from;
-/// 0 for an anchor that is not a rect, such as the pointer a context request opened it at. A layer that fills its bounds
-/// asks for their width from any anchor. `exiting`: the layer fades out.
+/// of the anchor of the opener that opened it, which the host places it from, else of the rect its place hangs it from.
+/// An anchor that is not a rect, such as the pointer a context request opened it at, has no width: only a rule in points
+/// asks for any there. A layer that fills its bounds asks for their width from any anchor. `exiting`: the layer fades out.
 pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> f32 {
     if let Some(width) = overlay.fill_width {
         return width;
@@ -260,13 +260,13 @@ pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bo
             let width = match (&opener.anchor, &opening) {
                 (Some(Anchor::Rect(rect)), _) | (None, Opening::At(rect)) => rect.width(),
                 (Some(Anchor::Response), _) | (None, Opening::Plain) => opener.rect.width(),
-                (Some(_), _) | (None, Opening::Pointer | Opening::PointerAt(_)) => return 0.0,
+                (Some(_), _) | (None, Opening::Pointer | Opening::PointerAt(_)) => 0.0,
             };
             areas::layer_to_screen(ctx, opener.layer).scaling * width
         }
         None => match &overlay.place {
             Place::Anchored { anchor: Anchor::Rect(rect), .. } => rect.width(),
-            _ => return 0.0,
+            _ => 0.0,
         },
     };
     overlay.least_width(width)

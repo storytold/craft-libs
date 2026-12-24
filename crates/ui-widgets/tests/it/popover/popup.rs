@@ -1,6 +1,7 @@
 //! Popups: the dismissal rules, and the wheel and keys of an open popup list.
 
 use crate::overlay::kit::{Leaf, Opened, Opener, Seen};
+use craft_behavior::overlay::MinWidth;
 use craft_behavior::{CanvasTransform, DisplayOrder, EditEvent, ItemSource};
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::opened_from;
@@ -260,6 +261,25 @@ fn a_layer_reopened_by_another_opener_while_it_fades_hangs_from_it_at_once() {
     let first = runs.borrow().iter().find(|(open, _)| *open).expect("the click opens it").1;
     assert!((first.left() - LIST.left()).abs() <= 1.0, "it hangs from the list button in the pass it opens: {first:?}");
     assert!(first.width() >= LIST.width() - 1.0, "at least as wide as the button in the pass it opens: {first:?}");
+}
+
+/// The rows of a list layer opened at the pointer are as wide as the least width in points the layer is given.
+#[trial]
+fn a_list_layer_opened_at_the_pointer_keeps_its_least_width_in_points() {
+    const TARGET: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(260.0, 130.0) };
+    const LEAST: f32 = 320.0;
+    let mut fixture = Fixture::new(|ui| {
+        let target = Button::new("Target").show_at(ui, TARGET).response;
+        let overlay = Overlay::popover().min_width(MinWidth::Points(LEAST)).opened_by(&target, Trigger::Context);
+        Slab::new(ContainerProps::new().mount(Mount::Layer(overlay))).show(ui, |ui, _| {
+            List::<usize>::options("Choices").show_items(ui, &Found(Rc::new(Cell::new(3))), &mut |at, _| ListRow::new(row(*at)).option());
+        });
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let at = TARGET.center();
+    fixture.frame(vec![moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+    let choices = fixture.by_label("Choices").expect("the right-click opens the layer").rect;
+    assert!((choices.width() - LEAST).abs() <= 1.0, "the list is {LEAST} wide: {choices:?}");
 }
 
 /// The first `0` of the trial rows: a search result.
