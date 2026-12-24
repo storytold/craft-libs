@@ -102,7 +102,9 @@ pub struct Face {
     /// The `sfnts` array the data was read from, which the file can change afterwards.
     array: PArr,
     programs: FontPrograms,
-    /// The glyphs drawn from a font that needs its programs, so that another size of it runs and reads nothing again.
+    /// The glyphs drawn from this data, so that another size of the font, or a CIDFont
+    /// whose strings still hold this data, draws nothing again. Keyed by the data, not
+    /// the font: rewritten `sfnts` strings produce a new face with its own glyphs.
     glyphs: RefCell<HashMap<GlyphId, Rc<Glyph>>>,
 }
 
@@ -256,7 +258,7 @@ pub fn glyph(ip: &mut Interp, face: &Face, gid: u32) -> Option<Rc<Glyph>> {
     let _ = outlines.draw(gid, &mut pen);
     let glyph = ip.made(Glyph { cost: pen.path.len() * 4 + 16, path: pen.path, width: (adv, 0.0) });
     // A file can ask for any number of glyphs that the font lacks, so an empty one takes memory too.
-    if face.programs.are_needed() && ip.alloc(KEPT_GLYPH_BYTES).is_ok() {
+    if ip.alloc(KEPT_GLYPH_BYTES).is_ok() {
         face.glyphs.borrow_mut().insert(gid, glyph.clone());
     }
     Some(glyph)

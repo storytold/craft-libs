@@ -384,8 +384,14 @@ fn outline(ip: &mut Interp, font: &PDict, code: u8) -> Option<std::rc::Rc<crate:
     Some(glyph)
 }
 
-/// A CID's glyph in a CIDFont (cached by font and CID).
+/// A CID's glyph in a CIDFont. A CIDFontType 2 font's `sfnts` strings can be written
+/// after a glyph was drawn, so it is never cached here by font and CID: `cid_glyph`
+/// re-reads the data through `type42::face` (charging the comparison), and the glyph
+/// itself is cached on the face that data produced. Other CIDFonts keep the cache.
 fn cid_outline(ip: &mut Interp, font: &PDict, cid: u32) -> Option<std::rc::Rc<crate::read::type1::Glyph>> {
+    if crate::read::composite::cff_of(ip, font).is_none() && font.get_name(b"CIDFontType").and_then(|o| o.num()) == Some(2.0) {
+        return crate::read::composite::cid_glyph(ip, font, cid);
+    }
     let fid = match font.get_name(b"FID") {
         Some(Obj::FontId(f)) => f,
         _ => 0,
@@ -825,6 +831,32 @@ mod tests {
             assert!(std::rc::Rc::ptr_eq(&glyph, &first));
             assert_eq!(memory, kept, "at most the FID was kept, CIDFont: {cid}");
         }
+    }
+
+    /// A CIDFont's sfnts strings can be written after a glyph was drawn (incremental
+    /// download); the next draw of that CID reads the new data, not the cached glyph.
+    #[test]
+    fn a_cid_glyph_is_redrawn_after_its_font_data_is_written() {
+        use craft_font_instructions::test_support::{INSTRUCTED_FAMILY, MOVED_GLYPH, stroke_font};
+        let mut ip = Interp::new(vec![], (0.0, 0.0), Default::default());
+        // Ordinary and INSTRUCTED_FAMILY are both 8 chars, so the rewrite is in place,
+        // like a file writing into the same string.
+        let string = PStr::new(stroke_font("Ordinary"));
+        let font = PDict::new(3);
+        font.put_name(b"CIDFontType", Obj::Int(2));
+        font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(string.clone(), false)]), false));
+        add_fid(&mut ip, &font);
+        let starts = |g: &crate::read::type1::Glyph| {
+            g.path
+                .iter()
+                .filter_map(|seg| if let crate::read::gstate::Seg::Move(x, _) = seg { Some((x * 1000.0).round()) } else { None })
+                .collect::<Vec<_>>()
+        };
+        let first = cid_outline(&mut ip, &font, MOVED_GLYPH).expect("glyph");
+        assert_eq!(starts(&first), [0.0, 0.0]);
+        string.buf.borrow_mut().copy_from_slice(&stroke_font(INSTRUCTED_FAMILY));
+        let second = cid_outline(&mut ip, &font, MOVED_GLYPH).expect("glyph");
+        assert_eq!(starts(&second), [0.0, 300.0], "rewritten sfnts must be re-read");
     }
 
     #[test]
