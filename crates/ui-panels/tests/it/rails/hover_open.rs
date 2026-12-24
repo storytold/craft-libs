@@ -1,11 +1,11 @@
 //! Flyouts that open under the pointer (photocraft#28430): what opens, replaces, keeps and closes one.
 
 use super::{CUT, HELD, REDO, UNDO, tools};
-use craft_ui::contract::{Role, Tracked};
-use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+use craft_ui::contract::{Props as _, Role, Tracked};
+use craft_ui::rails::{FlyoutButton, LastUsed, ToolRail, ToolSlot};
 use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use craft_ui::testing::{Fixture, Frames, trial};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -194,4 +194,56 @@ fn without_the_option_the_pointer_opens_nothing() {
         let slot = rig.button(at).center();
         assert!(rig.to(slot).wait(1.0).rows().is_empty());
     }
+}
+
+/// Two windows, each with a two-tool button over a one-tool one: where the buttons are and which flyouts are open.
+struct Windows {
+    frames: Frames,
+    seen: [[(Pos2, bool); 2]; 2],
+}
+
+impl Windows {
+    fn frame(&mut self, window: usize, events: Vec<Event>) {
+        let viewport = [ViewportId::ROOT, ViewportId::from_hash_of("second tool window")][window];
+        let seen = &mut self.seen[window];
+        self.frames.frame_in_viewport(viewport, events, |ui| {
+            for (at, ids) in [&[UNDO, REDO][..], &[CUT]].into_iter().enumerate() {
+                let out = FlyoutButton::new(&tools(ids), &ids[0]).hover_opens(true).id_salt((window, at)).show(ui);
+                seen[at] = (out.response.rect.center(), out.opened);
+            }
+        });
+    }
+
+    /// Sends `events` to `window` and shows both windows until what they start has ended.
+    fn send(&mut self, window: usize, events: Vec<Event>) {
+        self.frame(window, events);
+        for _ in 0..3 {
+            self.frame(0, Vec::new());
+            self.frame(1, Vec::new());
+        }
+    }
+
+    fn open(&self) -> [[bool; 2]; 2] {
+        self.seen.map(|window| window.map(|(_, open)| open))
+    }
+}
+
+#[trial]
+fn a_flyout_opened_in_one_window_replaces_the_one_held_open_in_another() {
+    let mut windows = Windows { frames: Frames::new(), seen: Default::default() };
+    windows.send(0, Vec::new());
+    let [group, single] = windows.seen[0].map(|(at, _)| at);
+    windows.send(0, vec![moved(group)]);
+    windows.send(0, vec![secondary(group, true)]);
+    windows.send(0, vec![secondary(group, false)]);
+    windows.send(0, vec![gone()]);
+    windows.frames.advance(LEFT);
+    windows.send(0, Vec::new());
+    assert_eq!(windows.open(), [[true, false], [false, false]], "a right click's flyout ignores the pointer leaving the window");
+    let other = windows.seen[1][1].0;
+    windows.send(1, vec![moved(other)]);
+    assert_eq!(windows.open(), [[false, false], [false, true]], "the pointer in the second window opens its flyout in place of that one");
+    windows.send(1, vec![gone()]);
+    windows.send(0, vec![moved(single)]);
+    assert_eq!(windows.open()[0], [false, true], "back in the first window another opener opens its own");
 }

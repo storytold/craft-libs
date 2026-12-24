@@ -509,6 +509,17 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
     push_close(ctx, id, why, Wait::Owner);
 }
 
+/// Queues a close of the layer `id` that the latest pass of another viewport showed, and wakes that viewport to take it;
+/// nothing when that pass did not show the layer.
+pub(crate) fn request_close_in(ctx: &Context, viewport: ViewportId, id: Id, why: CloseReason) {
+    let shown =
+        PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| pass.value().current.iter().any(|entry| entry.id == id && !entry.exiting));
+    if shown == Some(true) {
+        push_close(ctx, id, why, Wait::Owner);
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+}
+
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
 /// (`Dismiss::commands`): its menus, dropdowns and lists, not a dock panel's flyout. The
 /// runtime's command dispatcher calls it when a key runs a command; an app whose own dispatcher runs a shortcut from the
