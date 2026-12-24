@@ -1,0 +1,1 @@
+`craft-dwg` carries the records of AutoCAD's Architecture, MEP and Civil products (`AEC…`, `AAEC…` and `ABST_…` classes) as it does any other application's: as proxies with their data, or named among what a DWG left out. A DXF that held one could not be saved as DWG at all. A DWG's objects of these classes were lost without a word, and its walls kept their picture at most.
