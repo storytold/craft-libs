@@ -506,7 +506,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     row_menu_needs_row: bool,
     /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does. Off by
-    /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key never picks.
+    /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key and a click on a row's
+    /// mark never pick.
     #[prop]
     secondary_picks: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`),
@@ -935,7 +936,8 @@ enum Seen<K> {
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
-    /// A row's menu was asked for: `clicked` by a secondary click, else by a key or the row's button.
+    /// A row's menu was asked for: `clicked` by a secondary click on the row itself, else on its mark, by a key or by
+    /// the row's button.
     Menu {
         key: K,
         clicked: bool,
@@ -963,7 +965,10 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Picked { key, .. } => out.push(Seen::Select(key)),
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
-            CollectionEvent::ContextMenu(request) => out.push(Seen::Menu { clicked: request.pointer.is_some(), key: request.key }),
+            CollectionEvent::ContextMenu(request) => {
+                let clicked = request.pointer.is_some() && request.column != Some(MARK);
+                out.push(Seen::Menu { key: request.key, clicked });
+            }
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),
             CollectionEvent::Rename(edit) => out.push(Seen::Rename(edit)),
             CollectionEvent::Delete(keys) => out.push(Seen::Delete(keys)),
@@ -1957,7 +1962,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 Seen::Menu { key, clicked } => {
                     if let Some(key) = key.app::<K>() {
                         let preset = row_of(&key).is_some_and(|at| !rows[at].is_group());
-                        if secondary_picks && clicked && preset && !mods.shift && !mods.cmd {
+                        if secondary_picks && select != SelectMode::None && clicked && preset && !mods.shift && !mods.cmd {
                             events.push(PresetEvent::Select { key: key.clone(), mods });
                         }
                         menu_target = Some(key);

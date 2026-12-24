@@ -438,37 +438,34 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                         let Some(section) = rows.available(&slot) else { continue };
                         let key = section.key.clone();
                         match section.kind {
-                            BrushSectionKind::Pane => Self::open_pane(&mut events, section),
+                            BrushSectionKind::Pane => {
+                                let select = BrushSectionEvent::Select(key.clone());
+                                if !events.contains(&select) {
+                                    events.push(select);
+                                }
+                                if section.is_off() {
+                                    events.push(BrushSectionEvent::Enable { key, on: true });
+                                }
+                            }
                             BrushSectionKind::Switch => {
                                 events.push(BrushSectionEvent::Switch { key, on: section.enabled != Some(true) });
                             }
                         }
                     }
                 },
-                // A secondary click on a pane row's label acts as a click on it. On its box or lock, on a switch row and
-                // from the context-menu key it does nothing.
+                // A secondary click on a pane row's label acts as a click on it: the press selected the row, which opens
+                // its page, and the release turns a section that is off on. On its box or lock, on a switch row and from
+                // the context-menu key it does nothing.
                 CollectionEvent::ContextMenu(request)
                     if request.pointer.is_some() && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
                 {
-                    if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane) {
-                        Self::open_pane(&mut events, section);
+                    if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane && section.is_off()) {
+                        events.push(BrushSectionEvent::Enable { key: section.key.clone(), on: true });
                     }
                 }
                 _ => {}
             }
         }
         events
-    }
-
-    /// Reports a click on the label of the pane row `section`: its page opens, and a section that is off turns on.
-    fn open_pane(events: &mut Vec<BrushSectionEvent<K>>, section: &BrushSection<K>) {
-        let key = section.key.clone();
-        let select = BrushSectionEvent::Select(key.clone());
-        if !events.contains(&select) {
-            events.push(select);
-        }
-        if section.is_off() {
-            events.push(BrushSectionEvent::Enable { key, on: true });
-        }
     }
 }

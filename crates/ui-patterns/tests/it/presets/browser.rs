@@ -1548,3 +1548,38 @@ fn a_secondary_click_picks_only_with_secondary_picks() {
         assert!(picked(&events).is_empty(), "the context-menu key, {view:?}");
     }
 }
+
+/// With `secondary_picks`, a secondary click on a row's mark picks nothing, and neither does one on a row of a browser
+/// that selects nothing.
+#[trial]
+fn a_secondary_click_on_a_mark_or_without_selection_picks_nothing() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::{PresetMark, PresetRowMenu};
+    for (select, on_mark) in [(SelectMode::Single, true), (SelectMode::Single, false), (SelectMode::None, false)] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k")]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .select(select)
+                .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+                .row_menu(PresetRowMenu::Off)
+                .secondary_picks(true)
+                .show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let tree = fixture.tree();
+        let mark = tree.bounds_of(tree.find_key("k.mark")[0]).expect("the mark has bounds").center();
+        let at = if on_mark { mark } else { fixture.by_label("Alpha").expect("the preset").rect.center() };
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let picked = events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. }));
+        assert_eq!(picked, select == SelectMode::Single && !on_mark, "{select:?}, on the mark: {on_mark}");
+    }
+}

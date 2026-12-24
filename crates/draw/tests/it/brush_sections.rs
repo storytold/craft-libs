@@ -42,6 +42,12 @@ fn host() -> Host {
     let mut fixture = Fixture::new(move |ui| {
         let list = sections(shown_greyed.get());
         let out = BrushSectionList::new("Sections", &list, Bind::bound(&mut shown)).show(ui);
+        // The host opens the page it is told of, as an app does.
+        for event in &out.events {
+            if let BrushSectionEvent::Select(key) = event {
+                shown = *key;
+            }
+        }
         seen.borrow_mut().extend(out.events);
     });
     fixture.room(Vec2::new(320.0, 360.0)).settle();
@@ -112,19 +118,17 @@ fn a_secondary_click_on_a_pane_label_opens_the_pane_and_turns_it_on() {
     let texture = label(&f, "Texture");
     secondary_click(&mut f, texture);
     let on = BrushSectionEvent::Enable { key: TEXTURE, on: true };
-    assert_eq!(events.borrow().iter().filter(|event| **event == on).count(), 1, "turned on once: {:?}", events.borrow());
-    assert!(events.borrow().contains(&BrushSectionEvent::Select(TEXTURE)), "{:?}", events.borrow());
+    assert_eq!(events.borrow().as_slice(), [BrushSectionEvent::Select(TEXTURE), on.clone()]);
 
     // The page of a section that is off is already open.
     events.borrow_mut().clear();
     secondary_click(&mut f, texture);
-    assert!(events.borrow().contains(&on), "{:?}", events.borrow());
+    assert_eq!(events.borrow().as_slice(), [on]);
 
     events.borrow_mut().clear();
     let dual = label(&f, "Dual Brush");
     secondary_click(&mut f, dual);
-    assert!(events.borrow().contains(&BrushSectionEvent::Select(DUAL)), "{:?}", events.borrow());
-    assert!(!events.borrow().iter().any(|event| matches!(event, BrushSectionEvent::Enable { .. })), "a section that is on stays on");
+    assert_eq!(events.borrow().as_slice(), [BrushSectionEvent::Select(DUAL)], "a section that is on stays on");
 }
 
 #[trial]
