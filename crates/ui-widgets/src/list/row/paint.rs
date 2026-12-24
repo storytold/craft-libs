@@ -535,7 +535,9 @@ impl ListRow<'_> {
                 room = split_field_text(room, rtl, width, sizes.gap).1;
             }
             let layout = ui.draw().layout(&run, room.width());
+            // A letter from a taller fallback face can make a line of the look's own type taller than the role's.
             let line = look.line_height(cx.env.type_sizes());
+            let line = if look.font.is_some() || look.line_spacing.is_some() { line.max(layout.size().y) } else { line };
             let top = if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - line / 2.0 };
             let x = ui.draw().text_x(room, &run, &layout);
             if self.cell_selects(*at) {

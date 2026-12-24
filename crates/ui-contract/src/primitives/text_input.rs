@@ -1,6 +1,7 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::{ColorRanges, TextLayout, Wrap};
+use crate::fonts::FontRef;
+use crate::primitives::{ColorRanges, HAlign, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::{Ink, LetterCase, Stateful, StyleColor, TextLook, TextWeight};
 use craft_behavior::{PartKey, TextPos};
@@ -110,6 +111,18 @@ pub struct TextOptions {
     /// How the placeholder's letters are set; `None` shows them as written. The text itself always shows as written: its
     /// letters are the value.
     pub placeholder_case: Option<LetterCase>,
+    /// The family the text is set in, in place of the role's face and of `mono`'s, for text whose face is the user's to
+    /// choose (a document editor's display font). The size stays what `size`, `mono` and `role` give. A family
+    /// that neither the font definitions bind to a face nor a document face stands for falls back to the role's face,
+    /// until it has one. A line is no higher than the line height of the role that gives the size, at the text's size.
+    /// The placeholder takes the family too. `None` takes the role's face. A component that sizes the part by its text measures it with
+    /// [`TextRun::font`](crate::primitives::TextRun::font).
+    pub font: Option<FontRef>,
+    /// The height of a line as a multiple of the font's own row height, in whole points, with each line's text centred
+    /// in it (a document editor's line spacing). A row taller than the role's line height at the text's size counts as
+    /// that high. `None`, and a value that is not finite or not above zero, is one row. A component that sizes the part by its text measures it with
+    /// [`TextRun::line_spacing`](crate::primitives::TextRun::line_spacing).
+    pub line_spacing: Option<f32>,
     /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
     pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
@@ -315,6 +328,8 @@ impl Default for TextOptions {
             scale: 1.0,
             color: None,
             placeholder_case: None,
+            font: None,
+            line_spacing: None,
             top: false,
             ink: None,
             tab: TabKey::default(),
@@ -387,6 +402,14 @@ impl TextOptions {
         }
         self.weight = look.weight;
         self.scale = look.factor();
+        if let Some(align) = look.align {
+            self.centred = align == HAlign::Center;
+            self.end_aligned = align == HAlign::End;
+        }
+        if let Some(font) = &look.font {
+            self.font = Some(font.clone());
+        }
+        self.line_spacing = look.line_spacing.or(self.line_spacing);
         if self.color.as_deref() != Some(&look.color) {
             self.color = Some(Box::new(look.color.clone()));
         }

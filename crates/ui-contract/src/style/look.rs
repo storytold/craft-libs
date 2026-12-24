@@ -497,12 +497,25 @@ pub struct TextLook {
     pub weight: Option<TextWeight>,
     /// A factor on the role's size. One that is not above zero, or not finite, counts as 1.
     pub scale: f32,
+    /// A line through the letters. A text the user edits has none.
+    pub strike: bool,
+    /// Where the text sits in the room it has; `None` leaves the component's own place. It shows where a text has room
+    /// to spare (a list row's label, a menu item, a title, a field's value): a text measured to its own width has none,
+    /// and a component that places a text by what it is (a number column) keeps that place.
+    pub align: Option<HAlign>,
+    /// The family the text is set in, in place of the role's face; `None` takes the role's. A line of it is no higher
+    /// than [`line_height`](Self::line_height), so a component keeps the same room for every family: letters taller than
+    /// that reach out of the line above and below alike. A family with no face falls back to the role's.
+    pub font: Option<crate::fonts::FontRef>,
+    /// The height of a line as a multiple of the font's own row height, which counts as no taller than the role's line
+    /// height at the look's scale; `None`, and a value that is not finite or not above zero, is one row.
+    pub line_spacing: Option<f32>,
 }
 
 impl TextLook {
     /// A text look.
     pub fn new(role: TypeRole, color: Stateful<StyleColor>) -> Self {
-        TextLook { role, color, ground: None, case: None, weight: None, scale: 1.0 }
+        TextLook { role, color, ground: None, case: None, weight: None, scale: 1.0, strike: false, align: None, font: None, line_spacing: None }
     }
 
     /// This look in `role`: its colour, case, weight and factor on the size stay.
@@ -528,11 +541,21 @@ impl TextLook {
         }
     }
 
-    /// This look for a text that a component shows among a host's own, set in `host`: the host's case and weight where
-    /// this look names none, and its size on top of this look's. The role and the colour stay this look's.
+    /// This look for a text that a component shows among a host's own, set in `host`: the host's case, weight, alignment,
+    /// family and line spacing where this look names none, its strike, and its size on top of this look's. The role and the
+    /// colour stay this look's.
     #[must_use]
     pub fn set_in(&self, host: &TextLook) -> Self {
-        TextLook { case: self.case.or(host.case), weight: self.weight.or(host.weight), scale: self.factor() * host.factor(), ..self.clone() }
+        TextLook {
+            case: self.case.or(host.case),
+            weight: self.weight.or(host.weight),
+            scale: self.factor() * host.factor(),
+            strike: self.strike || host.strike,
+            align: self.align.or(host.align),
+            font: self.font.clone().or_else(|| host.font.clone()),
+            line_spacing: self.line_spacing.or(host.line_spacing),
+            ..self.clone()
+        }
     }
 
     /// The factor the text's size takes: [`scale`](Self::scale), or 1 for one no text can be set at.
@@ -541,10 +564,13 @@ impl TextLook {
         usable_factor(self.scale)
     }
 
-    /// The height of a line of the text: the role's line height at the look's size.
+    /// The height to keep for a line of the text: the role's line height at the look's size and line spacing. A line in a
+    /// family or at a line spacing of the look's own is no higher, but by what a letter from a taller fallback face adds,
+    /// or a monospace part at the monospace size, which takes that size's line.
     #[inline]
     pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32 {
-        sizes.get(self.role).line_height * self.factor()
+        let spacing = self.line_spacing.and_then(crate::runtime::egui::text_layout::usable_spacing).unwrap_or(1.0);
+        sizes.get(self.role).line_height * self.factor() * spacing
     }
 
     /// The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the
@@ -562,7 +588,7 @@ impl TextLook {
     /// What the size of a laid-out text depends on, as the key of a size a component keeps: all of the look but its
     /// colours.
     pub fn layout_key(&self) -> impl std::hash::Hash + Eq + 'static {
-        (self.role, self.case, self.weight, self.factor().to_bits())
+        (self.role, self.case, self.weight, self.factor().to_bits(), self.font.clone(), self.line_spacing.map(f32::to_bits))
     }
 
     /// How the letters are set: the look's own case, or the role's.

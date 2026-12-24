@@ -1146,7 +1146,7 @@ impl Component for MenuItem<'_> {
             let layout = draw.layout(&run, placed.label.width());
             let size = layout.size();
             label_width = size.x;
-            let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
+            let x = draw.text_x(placed.label, &run, &layout);
             let y = placed.label.center().y - size.y / 2.0;
             draw.galley(pos2(x, y), &layout);
         }
@@ -1164,10 +1164,9 @@ impl Component for MenuItem<'_> {
         }
         // The detail under the label starts where the label starts, under the label line.
         if !detail_after && let Some(run) = &detail_run {
-            let layout = draw.layout(&run.clone().elide(), placed.label.width());
-            let size = layout.size();
-            let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
-            draw.galley(pos2(x, line.max.y), &layout);
+            let run = run.clone().elide();
+            let layout = draw.layout(&run, placed.label.width());
+            draw.galley(pos2(draw.text_x(placed.label, &run, &layout), line.max.y), &layout);
         }
         // Samples start at one edge of the shared column, after its gap, so a level's samples line up; a sample-only
         // row's sample takes the label's room and the column.

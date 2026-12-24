@@ -3,11 +3,14 @@
 //! reads it as it is written.
 
 use craft_ui::contract::Component;
+use craft_ui::fonts::FontRef;
+use craft_ui::primitives::HAlign;
 use craft_ui::runtime::env::Overrides;
 use craft_ui::style::{Adjust, LetterCase, TextLook};
 use craft_ui::testing::{Fixture, Story, trial};
 use craft_ui_gallery::viewer::display_name;
-use egui::{Key, Modifiers, Rect, Vec2};
+use egui::{FontData, FontFamily, Key, Modifiers, Rect, Shape, Vec2};
+use std::sync::Arc;
 
 type StyleOf<C> = <C as Component>::Style;
 
@@ -21,10 +24,48 @@ fn loud(look: &mut TextLook) {
     look.scale *= LARGER;
 }
 
+/// How much taller the lines of a typeset text are.
+const SPACING: f32 = 1.5;
+
+/// A family whose rows are taller than the line of every role: the monospace face with [`TALLER`] of its units more above
+/// and below its letters.
+const TALL: &str = "tall trial";
+const TALLER: i16 = 600;
+
+/// A strike, a family of the app's choice and taller lines.
+fn typeset(look: &mut TextLook) {
+    look.strike = true;
+    look.font = Some(FontRef::named(TALL));
+    look.line_spacing = Some(SPACING);
+}
+
+/// `fixture` with the family [`TALL`] in its fonts.
+fn with_tall_family(mut fixture: Fixture) -> Fixture {
+    fixture.settle();
+    let mut definitions = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+    let mut faces = definitions.families.get(&FontFamily::Monospace).cloned().expect("a monospace family");
+    let mut face = definitions.font_data.get(&faces[0]).expect("its face").bytes().to_vec();
+    // The table directory gives the place of `hhea`, whose ascender and descender stand 4 and 6 bytes into it.
+    let record = face.windows(4).position(|tag| tag == b"hhea").expect("the table of the row's metrics");
+    let table = u32::from_be_bytes(face[record + 8..record + 12].try_into().expect("four bytes")) as usize;
+    for (at, by) in [(table + 4, TALLER), (table + 6, -TALLER)] {
+        let metric = i16::from_be_bytes([face[at], face[at + 1]]) + by;
+        face[at..at + 2].copy_from_slice(&metric.to_be_bytes());
+    }
+    definitions.font_data.insert(TALL.to_owned(), Arc::new(FontData::from_owned(face)));
+    faces[0] = TALL.to_owned();
+    definitions.families.insert(FontFamily::Name(TALL.into()), faces);
+    craft_ui::fonts::load(fixture.ctx(), definitions);
+    fixture.frame(Vec::new());
+    fixture
+}
+
 /// A component, the scope that makes its texts loud, and the story that shows them.
 struct Row {
     name: &'static str,
     scope: fn(&mut Overrides),
+    /// The scope that strikes its texts and sets them in a tall family on taller lines.
+    typeset: fn(&mut Overrides),
     /// The story, when it is not the component's first.
     story: Option<&'static str>,
     /// The texts are the user's: they grow and keep their letters.
@@ -36,6 +77,8 @@ struct Row {
     /// The host or the data places the texts (a button in a table's band, a note on a graph), not the component's
     /// layout: a larger text can pass its place's edge or meet the next one.
     fixed: bool,
+    /// The texts are runs of document text, which take no line spacing.
+    unspaced: bool,
     /// A word typed into the component's field before the check.
     typed: Option<&'static str>,
 }
@@ -55,6 +98,9 @@ impl Row {
     }
     fn fixed(self) -> Self {
         Row { fixed: true, ..self }
+    }
+    fn unspaced(self) -> Self {
+        Row { unspaced: true, ..self }
     }
     fn typed(self, word: &'static str) -> Self {
         Row { typed: Some(word), ..self }
@@ -82,11 +128,18 @@ macro_rules! row {
                 });
                 scope.adjust(&LOUD);
             },
+            typeset: |scope| {
+                static TYPESET: Adjust<StyleOf<$component>> = Adjust::new(concat!("test.typeset.", $name), |style, _| {
+                    $(typeset(&mut style.$($look).+);)+
+                });
+                scope.adjust(&TYPESET);
+            },
             story: None,
             values: false,
             other: &[],
             thins: false,
             fixed: false,
+            unspaced: false,
             typed: None,
         }
     };
@@ -127,7 +180,7 @@ fn rows() -> Vec<Row> {
         row!("Slider", craft_ui::value_drag::Slider<'static>: [mark_text]),
         row!("RangeSlider", craft_ui::value_drag::RangeSlider<'static>: [mark_text]).story("range_slider_labelled_marks"),
         // The nodes have their own style.
-        row!("NodeGraph", craft_ui::graph::NodeGraph<'static>: [title, text, footer]).other(&["Step"]).fixed(),
+        row!("NodeGraph", craft_ui::graph::NodeGraph<'static>: [title, text, footer]).other(&["Step"]).fixed().unspaced(),
         // The panel's body is the story's own text.
         row!("TitleRow", craft_ui::sections::TitleRow<'static>: [text, subtitle]).other(&["drag the header to move the panel"]),
         row!("Rulers", craft_ui::canvas::Rulers<'static>: [label]).thins(),
@@ -253,4 +306,75 @@ fn a_cut_text_is_named_as_it_is_written() {
         let shouted = |name: &&String| name.chars().any(char::is_alphabetic) && **name == name.to_uppercase() && !written.contains(name);
         heard.iter().filter(shouted).map(|name| format!("{name:?} is heard in capitals")).collect()
     });
+}
+
+/// What is wrong with the typeset texts of `row`: each of its own texts is in the look's family, struck unless the
+/// user edits it, and taller, stays where it was drawn and covers no other text.
+fn typeset_faults(row: &Row, plain: &mut Fixture, set: &mut Fixture) -> Vec<String> {
+    let mut faults = Vec::new();
+    let typeset = typeset_texts(&set.frame_shapes(), !row.values);
+    let (old, new) = (painted(plain), painted(set));
+    let ours = |text: &&Painted| !text.text.is_empty() && !row.other.contains(&text.text.as_str());
+    let tallest = old.iter().filter(ours).map(|text| text.rect.height()).fold(0.0, f32::max);
+    for text in new.iter().filter(ours) {
+        if !typeset.contains(&text.text) {
+            faults.push(format!("{:?} is not set in the look's strike and face", text.text));
+        }
+        let before = old.iter().find(|before| before.text == text.text);
+        let height = before.map_or(tallest, |before| before.rect.height());
+        if !row.unspaced && text.rect.height() < LEAST_GROWTH * height {
+            faults.push(format!("{:?} is {} high, from {height}", text.text, text.rect.height()));
+        }
+        if !row.fixed && !in_place(text, set) && before.is_none_or(|before| in_place(before, plain)) {
+            faults.push(format!("{:?} at {} leaves {} in {}", text.text, text.rect, text.clip, set.shown()));
+        }
+    }
+    let (before, after) = (overlaps(&old), overlaps(&new));
+    if !row.fixed && after > before {
+        faults.push(format!("{after} pairs of texts overlap, from {before}"));
+    }
+    if names(plain) != names(set) {
+        faults.push(format!("its names changed: {:?}, from {:?}", names(set), names(plain)));
+    }
+    faults
+}
+
+/// The texts among `shapes` whose every section is in the family [`TALL`] and, with `struck`, struck through.
+fn typeset_texts(shapes: &[Shape], struck: bool) -> Vec<String> {
+    let set = |shape: &Shape| {
+        let Shape::Text(text) = shape else { return None };
+        let job = &text.galley.job;
+        let all = job
+            .sections
+            .iter()
+            .all(|section| (!struck || section.format.strikethrough.width > 0.0) && section.format.font_id.family == FontFamily::Name(TALL.into()));
+        all.then(|| job.text.clone())
+    };
+    shapes.iter().filter_map(set).collect()
+}
+
+#[trial]
+fn a_text_takes_its_strike_face_and_line_spacing() {
+    every_row(|row, story| {
+        let set = with_tall_family(Fixture::story_scoped(story, row.typeset));
+        typeset_faults(row, &mut row.settled(Fixture::story(story)), &mut row.settled(set))
+    });
+}
+
+/// A menu item with room to spare puts its label at the end its look names.
+#[trial]
+fn a_text_with_room_follows_the_alignment() {
+    static END: Adjust<StyleOf<craft_ui::menu::MenuItem<'static>>> = Adjust::new("test.end", |style, _| style.text.align = Some(HAlign::End));
+    let registry = craft_ui_gallery::registry();
+    let story = registry.stories().iter().find(|found| display_name((found.type_name)()) == "MenuItem").map(|found| &found.story);
+    let story = story.expect("a menu item story");
+    let starts = |mut fixture: Fixture| {
+        fixture.room(Vec2::new(480.0, 300.0)).settle();
+        painted(&fixture).into_iter().map(|text| (text.text, text.rect.left())).collect::<Vec<_>>()
+    };
+    let plain = starts(Fixture::story(story));
+    let ended = starts(Fixture::story_scoped(story, |scope| {
+        scope.adjust(&END);
+    }));
+    assert!(plain.iter().zip(&ended).any(|((_, was), (_, is))| *is > was + 1.0), "{ended:?}, from {plain:?}");
 }
