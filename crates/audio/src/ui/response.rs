@@ -748,6 +748,11 @@ struct WidthDrag {
     now: f64,
 }
 
+/// From where a drag pressed a node to the node's point. The drag keeps it, so a node pressed beside its middle does not
+/// jump to the pointer.
+#[derive(Clone, Debug, Default)]
+struct Grip(Vec2);
+
 impl<'a> PlotHandle<'a> {
     /// The node named `label` editing `value` over `map`.
     fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, fixed_y: bool) -> Self {
@@ -815,8 +820,7 @@ impl<'a> PlotHandle<'a> {
         self.width_events.push(event);
     }
 
-    /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
-    /// mixed.
+    /// The value with the node's point at `pos`, with y kept for a `fixed_y` node. A mixed y stays mixed.
     fn dragged(&self, now: [Mixed<f64>; 2], pos: Pos2) -> [Mixed<f64>; 2] {
         let mut at = self.map.value(pos);
         if let Some(step) = self.step {
@@ -916,6 +920,10 @@ impl Component for PlotHandle<'_> {
         let scrubbing = self.scrubs_width(press.mods);
         // A press that never passes slop begins no gesture, so a click changes nothing.
         if press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
+            if let PressPhase::DragStart { start, .. } = press.phase {
+                *cx.press_slot::<Grip>() = Some(Grip(self.map.point(self.map.placed(&now)) - start.origin));
+            }
+            let grip = cx.press_slot::<Grip>().as_ref().map_or(Vec2::ZERO, |grip| grip.0);
             match press.phase {
                 // A drag starts after crossing the motion threshold. Keep that first movement
                 // when scrubbing from the press, but start here if Shift joins a running drag.
@@ -923,7 +931,7 @@ impl Component for PlotHandle<'_> {
                 PressPhase::Drag { pos, .. } if scrubbing => self.scrub_width(cx, pos.y, pos.y),
                 PressPhase::DragStart { pos, .. } => {
                     cx.begin();
-                    cx.propose(self.dragged(now, pos));
+                    cx.propose(self.dragged(now, pos + grip));
                 }
                 PressPhase::Drag { pos, .. } => {
                     // A drag begun scrubbing the width moves the point once its modifiers are let go; one Escape ended
@@ -932,13 +940,13 @@ impl Component for PlotHandle<'_> {
                         cx.begin();
                     }
                     if cx.gesture().is_some() {
-                        cx.propose(self.dragged(now, pos));
+                        cx.propose(self.dragged(now, pos + grip));
                     }
                 }
                 PressPhase::Release { pos, click: false, .. } => {
                     if cx.gesture().is_some() {
                         if !scrubbing {
-                            cx.propose(self.dragged(now, pos));
+                            cx.propose(self.dragged(now, pos + grip));
                         }
                         cx.commit();
                     }
