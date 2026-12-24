@@ -7,6 +7,7 @@ use craft_pcraft_bundle::{
     DirectoryBundle, DirectoryBundleWriter, Error, Limits, ObjectKind, ZipBundle, ZipBundleWriter, decode_frame, decode_object, encode_object,
     hash_content,
 };
+use craft_pcraft_format::{COMPOSITE, THUMB};
 
 const OBJECT: usize = 64 << 10;
 
@@ -77,6 +78,24 @@ fn a_save_past_a_readers_limit_is_refused_and_publishes_nothing() {
     let two_entries = Limits { max_entries: 2, ..limits() };
     assert!(bundle(two_entries, &[1]).0.finish().is_ok());
     assert!(matches!(bundle(two_entries, &[1, 2]).0.finish(), Err(Error::Zip(_))), "the number of entries");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A ZIP reader counts the stored bytes of all entries, previews included; a directory reader reads
+/// each file on its own.
+#[test]
+fn only_a_zip_save_is_held_to_the_stored_total() {
+    let root = temp("stored");
+    let with_previews = || {
+        let mut writer = bundle(limits(), &[1]).0;
+        writer.set_preview(THUMB, vec![0; OBJECT]).unwrap();
+        writer.set_preview(COMPOSITE, vec![0; OBJECT]).unwrap();
+        writer
+    };
+    assert!(refused(with_previews().finish()));
+    with_previews().save_directory(&root).unwrap();
+    let saved = DirectoryBundle::open(&root, limits()).unwrap();
+    assert!([THUMB, COMPOSITE].iter().all(|path| saved.preview(path).unwrap().is_some()));
     std::fs::remove_dir_all(root).unwrap();
 }
 

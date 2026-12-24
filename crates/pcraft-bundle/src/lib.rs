@@ -18,6 +18,10 @@ use craft_zip::{Archive, Compression, Writer};
 /// use; [`encode_frame`] needs far less.
 const MAX_WINDOW_BYTES: u64 = 128 << 20;
 
+/// Largest preview a reader takes. A preview is optional, so it does not need the room that a
+/// document's embedded files do.
+const MAX_PREVIEW_BYTES: u64 = 1 << 30;
+
 /// Default bounds for opening an untrusted `.pcraft` ZIP, and for saving one that opens again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -210,12 +214,12 @@ impl<'a> ZipBundle<'a> {
         self.archive.read(path, max_bytes).map_err(Into::into)
     }
 
-    /// Reads an optional preview entry.
+    /// Reads an optional preview entry of at most 1 GiB.
     pub fn preview(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
         if !matches!(path, craft_pcraft_format::THUMB | craft_pcraft_format::COMPOSITE | craft_pcraft_format::FULL_COMPOSITE) {
             return Err(Error::InvalidPath(path.to_owned()));
         }
-        self.archive.read(path, self.limits.max_object_bytes).map_err(Into::into)
+        self.archive.read(path, self.limits.max_object_bytes.min(MAX_PREVIEW_BYTES)).map_err(Into::into)
     }
 
     /// Reads and verifies a compressed content-addressed object.
@@ -235,21 +239,17 @@ impl<'a> ZipBundle<'a> {
 /// What a save has used of the limits its reader applies.
 struct SaveBudget {
     limits: Limits,
-    stored: u64,
     decoded: u64,
 }
 
 impl SaveBudget {
-    /// Counts the stored bytes of every entry and refuses one that a reader would not read.
+    /// Refuses an entry stored larger than a reader takes.
     fn new(entries: &BTreeMap<String, Vec<u8>>, limits: Limits) -> Result<Self> {
-        let mut budget = Self { limits, stored: 0, decoded: 0 };
         for (path, bytes) in entries {
             let max = if path == craft_pcraft_format::MANIFEST { limits.max_manifest_bytes } else { limits.max_object_bytes };
             within(path, bytes.len() as u64, max)?;
-            budget.stored = budget.stored.saturating_add(bytes.len() as u64);
         }
-        within("bundle", budget.stored, limits.max_total_bytes)?;
-        Ok(budget)
+        Ok(Self { limits, decoded: 0 })
     }
 
     /// Counts one object's decoded bytes.
@@ -273,7 +273,8 @@ pub struct ZipBundleWriter {
 
 impl ZipBundleWriter {
     /// A writer that saves only what a reader with the same `limits` opens again: each entry and
-    /// object, and all of them together. The default writer uses [`Limits::default`].
+    /// object, and all of them together. The default writer uses [`Limits::default`]. A preview
+    /// over 1 GiB is saved too, although a reader does not take it.
     pub fn with_limits(limits: Limits) -> Self {
         Self { entries: BTreeMap::new(), limits }
     }
@@ -332,6 +333,9 @@ impl ZipBundleWriter {
         if declared > self.limits.max_entries {
             return Err(craft_zip::Error::TooManyEntries { declared, limit: self.limits.max_entries }.into());
         }
+        // A ZIP reader also counts the stored bytes it reads; a directory reader does not.
+        let stored = self.entries.values().fold(0u64, |sum, bytes| sum.saturating_add(bytes.len() as u64));
+        within("bundle", stored, self.limits.max_total_bytes)?;
         let mut budget = SaveBudget::new(&self.entries, self.limits)?;
         let mut writer = Writer::new();
         let mut entries = self.entries;
@@ -428,6 +432,8 @@ impl DirectoryBundleWriter {
     /// window. The manifest is atomically published last, then stale previews and objects are
     /// collected while the bundle lock is held. Collection is best-effort after publication:
     /// inaccessible or unsafe leftovers cannot turn a committed save into a reported failure.
+    /// A refused save leaves the manifest as it was, but can leave objects it had already written;
+    /// the next save that succeeds collects those it does not use.
     pub fn save_directory(&mut self, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
         if !bundle.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
@@ -703,12 +709,12 @@ impl DirectoryBundle {
         self.read_optional(path, max_bytes)
     }
 
-    /// Reads an optional preview entry.
+    /// Reads an optional preview entry of at most 1 GiB.
     pub fn preview(&self, path: &str) -> Result<Option<Vec<u8>>> {
         if !matches!(path, craft_pcraft_format::THUMB | craft_pcraft_format::COMPOSITE | craft_pcraft_format::FULL_COMPOSITE) {
             return Err(Error::InvalidPath(path.to_owned()));
         }
-        self.read_optional(path, self.limits.max_object_bytes)
+        self.read_optional(path, self.limits.max_object_bytes.min(MAX_PREVIEW_BYTES))
     }
 
     /// Reads and verifies a compressed content-addressed object.
