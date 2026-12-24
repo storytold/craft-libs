@@ -256,6 +256,8 @@ fn duplicate_none_enables_only_duplicate_for_character_style_none() {
         assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", item), vec![], "{item}");
     }
 
+    // A disabled item leaves its menu open, over the row the drag starts on.
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
     let none = fixture.by_label("None, overridden").expect("the None row is shown");
     let new = fixture.by_label("Create new style (from the selected type)").expect("the New footer button");
     fixture.advance(1.0).drag(&none, new.center() - none.center()).idle(4);
