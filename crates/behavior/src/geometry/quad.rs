@@ -985,19 +985,28 @@ impl BoxState {
             }
         }
         // A collapsed box: the corners' averages.
+        self.between_corners(at)
+    }
+
+    /// One of the box's nine points as the average of its corners: an edge's midpoint, or the mean of all four. Only on a
+    /// distorted box is that not [`point_at`](Self::point_at).
+    fn between_corners(&self, at: Anchor9) -> Point {
+        let (u, v) = at.uv();
         let q = &self.quad;
         let top = q[0].lerp(q[1], u);
         let bottom = q[3].lerp(q[2], u);
         top.lerp(bottom, v)
     }
 
-    /// The point of the nine the reference point is on, within 0.05 document units; `None` for a
-    /// reference point placed elsewhere.
+    /// The point of the nine the reference point is on, within 0.05 document units: the nearest on a box so small that
+    /// several are. `None` for a reference point placed elsewhere. On a distorted box, an edge's midpoint and the mean of
+    /// the corners, where a dragged reference point snaps, count as well as [`point_at`](Self::point_at).
     pub fn anchor_of_pivot(&self) -> Option<Anchor9> {
-        Anchor9::ALL.into_iter().find(|&a| {
-            let p = self.point_at(a);
-            (p.x - self.pivot.x).abs() <= 0.05 && (p.y - self.pivot.y).abs() <= 0.05
-        })
+        let places = Anchor9::ALL.into_iter().flat_map(|a| [(a, self.point_at(a)), (a, self.between_corners(a))]);
+        places
+            .filter(|(_, p)| (p.x - self.pivot.x).abs() <= 0.05 && (p.y - self.pivot.y).abs() <= 0.05)
+            .min_by(|(_, a), (_, b)| a.distance(self.pivot).total_cmp(&b.distance(self.pivot)))
+            .map(|(a, _)| a)
     }
 
     /// The part at `p`: the nearest of the corners, edge midpoints and reference point within

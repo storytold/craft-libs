@@ -917,6 +917,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (storytold/photocraft#28333).
 - A `TransformBox` drag that rounds the box to the pixel grid keeps a reference point on its place of the box. It could
   end up to half a unit beside it.
+- `BoxState::anchor_of_pivot` gives the nearest place on a box so small that several are in reach, and on a distorted box
+  also takes the edges' midpoints and the mean of the corners, where a dragged reference point snaps.
 
 ### craft-gcode
 
