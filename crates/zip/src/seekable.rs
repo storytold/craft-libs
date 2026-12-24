@@ -299,7 +299,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
     }
 
     /// Where the bytes of the entry at `index` lie in the archive, when it has a
-    /// [`Self::virtual_entry_name`] and is stored as it is: not compressed and not encrypted.
+    /// [`Self::virtual_entry_name`] and is stored as it is: not compressed, not encrypted and not a
+    /// directory by [`Self::entry_is_dir`]'s rules.
     /// `None` for any other entry, which has to be read through [`Self::read_virtual_index`]
     /// (into memory, under its limits): [`Self::open_entry_index`] streams an entry but applies
     /// the ordinary name rules, which refuse a legacy name with a leading `/` or `\` that this
@@ -319,7 +320,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         // The central directory says whether the entry is stored as it is; only then is its local
         // header read (for where its bytes start), so a damaged one costs only its own range.
         let record = self.zip.by_index_data(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
-        if record.compression() != zip::CompressionMethod::Stored || record.encrypted() || record.is_dir() {
+        let directory = crate::entry::is_directory_entry(record.name_raw(), record.system(), record.external_attributes());
+        if record.compression() != zip::CompressionMethod::Stored || record.encrypted() || directory {
             return Ok(None);
         }
         let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
@@ -728,6 +730,16 @@ mod tests {
             let bytes = crate::entry::single_entry_with_attributes("x.wasm", host, attributes);
             let mut archive = SeekableArchive::open(Cursor::new(bytes), limits).unwrap();
             assert_eq!(archive.entry_is_dir(0).unwrap(), Some(directory), "host {host}, attributes {attributes:#x}");
+        }
+    }
+
+    #[test]
+    fn a_directory_by_its_attributes_has_no_stored_range() {
+        let limits = SeekableLimits { max_entries: 1, max_metadata_bytes: 4096, max_total_bytes: 1 };
+        for (host, attributes, directory) in [(19, 0o040755 << 16, true), (0, 0x10, true), (3, 0o100644 << 16, false)] {
+            let bytes = crate::entry::single_entry_with_attributes("x.wasm", host, attributes);
+            let mut archive = SeekableArchive::open(Cursor::new(bytes), limits).unwrap();
+            assert_eq!(archive.stored_range(0).unwrap().is_none(), directory, "host {host}, attributes {attributes:#x}");
         }
     }
 }
