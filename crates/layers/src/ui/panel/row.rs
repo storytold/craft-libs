@@ -492,6 +492,14 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
     row
 }
 
+/// `row` with the host's tooltip over its empty part ([`LayerTree::row_tip`]), when it has one.
+fn with_row_tip(row: ListRow<'_>, tip: Option<Label>) -> ListRow<'_> {
+    match tip {
+        Some(tip) => row.room_tip(tip),
+        None => row,
+    }
+}
+
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
     let info = cx.tree.info(id);
     let words = cx.words;
@@ -655,9 +663,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
-    if let Some(tip) = cx.tree.row_tip(id) {
-        row = row.room_tip(tip);
-    }
+    row = with_row_tip(row, cx.tree.row_tip(id));
     let description = row_description(words, &info, active.then_some(cx.selection.target));
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
