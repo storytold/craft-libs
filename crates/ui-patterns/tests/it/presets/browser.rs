@@ -1545,6 +1545,6 @@ fn a_secondary_click_picks_only_with_secondary_picks() {
         }
         fixture.key(Key::F10, Modifiers::SHIFT);
         fixture.idle(2);
-        assert_eq!(picked(&events), [], "the context-menu key, {view:?}");
+        assert!(picked(&events).is_empty(), "the context-menu key, {view:?}");
     }
 }

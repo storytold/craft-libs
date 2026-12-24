@@ -447,7 +447,9 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                 },
                 // A secondary click on a pane row's label acts as a click on it. On its box or lock, on a switch row and
                 // from the context-menu key it does nothing.
-                CollectionEvent::ContextMenu(request) if request.pointer.is_some() && !matches!(request.column, Some(CHECK | LOCK)) => {
+                CollectionEvent::ContextMenu(request)
+                    if request.pointer.is_some() && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
+                {
                     if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane) {
                         Self::open_pane(&mut events, section);
                     }
