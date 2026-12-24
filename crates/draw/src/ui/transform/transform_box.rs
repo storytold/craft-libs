@@ -1730,7 +1730,8 @@ impl TransformBox<'_> {
 
     /// The zones inside the box that take the presses of handle `part` where [`control_handles`](Self::control_handles)
     /// is in use: a middle handle's half disc and its core, a corner's quarter disc. None for another handle, and none
-    /// for the side's own band, so the rest of a side does not light the middle handle.
+    /// for the side's own band: [`paint_handle`](Self::paint_handle) reads that only on the handle's own square, so the
+    /// rest of a side does not light the middle handle.
     fn handle_zones(&self, part: BoxPart) -> Vec<PartRef> {
         if self.control_handles.is_none() || !self.uses_control_bands() {
             return Vec::new();
@@ -1752,9 +1753,24 @@ impl TransformBox<'_> {
         };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
         let shape = self.handle_shape(at, side);
-        // Where the zones inside the box take the handle's presses, the handle shows their hover and press.
-        let lit =
-            self.handle_zones(part).into_iter().find(|zone| cx.part_if_declared(*zone).is_some_and(|result| result.hovered || result.pressed()));
+        // Where the zones inside the box take the handle's presses, the handle shows their hover and press. A middle
+        // handle's square also reaches outside the box, where its side's band takes the press: the handle shows the
+        // band's hover and press there too, but only where the pointer or the press lies on the handle's own square.
+        let zones = self.handle_zones(part);
+        let in_square = |point: Pos2| match &shape {
+            PaintShape::Rect(rect, _) => rect.contains(point),
+            PaintShape::Circle(centre, radius) => centre.distance(point) <= *radius,
+            _ => false,
+        };
+        let band = match part {
+            BoxPart::Edge(k) if !zones.is_empty() => Some(EDGE.at(u64::from(k))),
+            _ => None,
+        }
+        .filter(|&band| {
+            cx.hover_pos(band).is_some_and(in_square)
+                || cx.part_if_declared(band).is_some_and(|result| result.press.phase.start().is_some_and(|start| in_square(start.origin)))
+        });
+        let lit = zones.into_iter().find(|zone| cx.part_if_declared(*zone).is_some_and(|result| result.hovered || result.pressed())).or(band);
         self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| lit.unwrap_or(BOX.at(part.index()))));
         if !enlarged {
             return;
@@ -2548,10 +2564,18 @@ pub(crate) mod hit_trials {
             assert_ne!(pressed, rest, "{handle:?} shows the press on its zone inside the box");
             fixture.frame(vec![pointer::release(inside)]).settle();
         }
-        // Hovering the rest of a side outside the box does not light the middle handle.
+        // The outer half of a middle handle's square lies on its side's band: hover and press light it there too.
         let handle = on_screen(200.0, 100.0);
+        let outer = on_screen(200.0, 97.0);
         fixture.frame(vec![pointer::moved(egui::pos2(-10.0, -10.0))]).settle();
         let rest = fill_at(&mut fixture, handle);
+        fixture.frame(vec![pointer::moved(outer)]).settle();
+        assert_ne!(fill_at(&mut fixture, handle), rest, "the handle lights when the outer half of its square is hovered");
+        fixture.frame(vec![pointer::press(outer)]).settle();
+        assert_ne!(fill_at(&mut fixture, handle), rest, "the handle shows a press on the outer half of its square");
+        fixture.frame(vec![pointer::release(outer)]).settle();
+        // Hovering the rest of a side outside the box does not light the middle handle.
+        fixture.frame(vec![pointer::moved(egui::pos2(-10.0, -10.0))]).settle();
         fixture.frame(vec![pointer::moved(on_screen(150.0, 95.0))]).settle();
         assert_eq!(fill_at(&mut fixture, handle), rest, "the side's band does not light the middle handle");
     }
