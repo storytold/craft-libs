@@ -5,7 +5,7 @@ craft_ui::words! {
     pub struct BrushSettingsWords {
         /// The section list, for AccessKit.
         sections: "brushSettings.sections" = "Brush settings sections";
-        /// The link row at the top of the section list, which opens the Brushes panel.
+        /// The link row at the top of the section list, which shows or hides the Brushes panel.
         brushes: "brushSettings.brushes" = "Brushes";
         /// The link row's tooltip.
         brushes_tip: "brushSettings.brushesTip" = "Show or hide the Brushes panel";

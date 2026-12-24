@@ -126,7 +126,7 @@ pub enum BrushSectionEvent<K> {
         /// The new state.
         on: bool,
     },
-    /// The "Brushes" link row was clicked: open the Brushes panel.
+    /// The "Brushes" link row was clicked: show the Brushes panel, or hide it if it shows.
     OpenLink,
 }
 
