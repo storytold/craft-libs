@@ -5,8 +5,8 @@ use craft_artcraft_account::{
     AccountConfig, ArtCraftAccount, CancelToken, Clock, ErrorKind, Library, LibraryPage, LibraryView, Picture, PictureFormat, Session,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 const ALL: &str = "/v1/media_files/list/user/mira?";
@@ -225,6 +225,59 @@ fn a_refresh_checks_the_session_every_time() {
     let shelf = long_list(|| json(r#"{"success":true,"logged_in":false}"#));
     shelf.first(&LibraryView::AllPictures);
     assert_eq!(shelf.first_error(&LibraryView::AllPictures), ErrorKind::Auth);
+}
+
+#[test]
+fn a_session_that_one_of_two_checks_found_ended_is_checked_again() {
+    // Which of the two finds the end: the one that began first, or the one that is answered first.
+    for earlier_finds_it in [false, true] {
+        let (arrived, second_check) = mpsc::channel();
+        let (go, gate) = mpsc::channel();
+        let (checks, gate) = (AtomicUsize::new(0), Mutex::new(gate));
+        let shelf = Shelf::new(move |request| {
+            if request.path == CHECK {
+                let check = checks.fetch_add(1, Ordering::SeqCst);
+                if check == 1 {
+                    arrived.send(()).unwrap();
+                    gate.lock().unwrap().recv().unwrap();
+                }
+                let works = check == 0 || check == if earlier_finds_it { 2 } else { 1 };
+                return (!works).then(|| json(r#"{"success":true,"logged_in":false}"#));
+            }
+            Some(json(&numbered(&[plain("m_0")], 0, 9).to_string()))
+        });
+        let first = shelf.first(&LibraryView::AllPictures);
+        let library = shelf.library.clone();
+        let earlier = std::thread::spawn(move || library.first_page(&LibraryView::AllPictures, &CancelToken::new()));
+        second_check.recv().unwrap();
+        shelf.clock.pause(Duration::from_secs(1), None);
+        let later = shelf.library.first_page(&LibraryView::AllPictures, &CancelToken::new());
+        go.send(()).unwrap();
+        let earlier = earlier.join().unwrap();
+        assert_eq!((earlier.is_err(), later.is_err()), (earlier_finds_it, !earlier_finds_it));
+
+        let ended = shelf.library.next_page(first.next.as_ref().unwrap(), &CancelToken::new()).unwrap_err();
+        assert_eq!((ended.kind, shelf.asked(CHECK).len()), (ErrorKind::Auth, 4));
+    }
+}
+
+#[test]
+fn an_answer_with_more_pictures_than_were_asked_for_is_an_error() {
+    let entries: Vec<Value> = (0..61).map(|index| plain(&format!("m_{index}"))).collect();
+    let lists = move |count: usize| {
+        let (all, folder) = (numbered(&entries[..count], 0, 1).to_string(), marked(&entries[..count], None).to_string());
+        Shelf::new(move |request| match request.path.as_str() {
+            path if path.starts_with(ALL) => Some(json(&all)),
+            path if path.starts_with(UNFILED) || path.starts_with(IN_FOLDER) => Some(json(&folder)),
+            path if path.starts_with(FOLDERS) => Some(json(&one_folder().to_string())),
+            _ => None,
+        })
+    };
+    let (full, over) = (lists(60), lists(61));
+    for view in [LibraryView::AllPictures, LibraryView::NotInFolder, full.folder()] {
+        assert_eq!(full.first(&view).pictures.len(), 60, "{view:?}");
+        assert_eq!(over.first_error(&view), ErrorKind::Provider, "{view:?}");
+    }
 }
 
 #[test]

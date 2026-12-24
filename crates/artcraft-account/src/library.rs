@@ -17,8 +17,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// How many pictures one request asks for.
-const PICTURES_AT_ONCE: u32 = 60;
+/// How many pictures one request asks for, and the most an answer can have.
+const PICTURES_AT_ONCE: usize = 60;
 /// How many pages without a new picture one call reads before it returns.
 const PAGES_PER_CALL: u32 = 5;
 /// How many folder names one request asks for.
@@ -102,9 +102,9 @@ struct Shared {
     checked: Mutex<Option<Checked>>,
 }
 
-/// Who the session belonged to, and when that was asked.
+/// Who the session belonged to, and when that was asked. No account means that it had ended.
 struct Checked {
-    account: Account,
+    account: Option<Account>,
     at: Duration,
     /// The same moment by the calendar. The other clock can stand still while the computer sleeps.
     date: SystemTime,
@@ -131,7 +131,8 @@ impl Library {
     ///
     /// # Errors
     /// [`ErrorKind::Auth`] when the session has ended, [`ErrorKind::Gone`] when the folder is no
-    /// longer there, and the errors of a request.
+    /// longer there, [`ErrorKind::Provider`] when an answer has more than 60 entries, and the errors
+    /// of a request.
     pub fn first_page(&self, view: &LibraryView, cancel: &CancelToken) -> Result<LibraryPage, Error> {
         let position = if *view == LibraryView::AllPictures { Position::Page(0) } else { Position::Marks(Vec::new()) };
         let view = view.clone();
@@ -216,16 +217,22 @@ impl Shared {
             SessionCheck::SignedIn(account) => Some(account),
             SessionCheck::SignedOut | SessionCheck::NotAccepted => None,
         };
-        let checked = found.clone().map(|account| Checked { account, at, date });
-        *self.checked.lock().unwrap_or_else(PoisonError::into_inner) = checked;
+        let mut known = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        // Checks run side by side, and the answer to an earlier one can come last. An ended session
+        // does not come back, so its end counts from now on, whenever that check began.
+        let at = if found.is_some() { at } else { self.core.clock.now() };
+        if known.as_ref().is_none_or(|last| last.at <= at) {
+            *known = Some(Checked { account: found.clone(), at, date });
+        }
+        drop(known);
         found.ok_or_else(|| Error::new(ErrorKind::Auth, "the ArtCraft sign-in has ended"))
     }
 
-    /// The account of the last check, or of a new one when that is too old.
+    /// The account of the last check, or of a new one when that is too old or the session had ended.
     fn account(&self) -> Result<Account, Error> {
         let (now, date) = (self.core.clock.now(), SystemTime::now());
         let known = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
-        let recent = known.as_ref().filter(|last| last.is_recent(now, date)).map(|last| last.account.clone());
+        let recent = known.as_ref().filter(|last| last.is_recent(now, date)).and_then(|last| last.account.clone());
         drop(known);
         recent.map_or_else(|| self.check(), Ok)
     }
@@ -306,7 +313,8 @@ impl NextPage {
     }
 
     fn entries<'a>(&self, body: &'a Value) -> Result<&'a [Value], Error> {
-        array(body, if self.view == LibraryView::AllPictures { "results" } else { "media_files" })
+        let entries = array(body, if self.view == LibraryView::AllPictures { "results" } else { "media_files" })?;
+        if entries.len() > PICTURES_AT_ONCE { Err(unexpected()) } else { Ok(entries) }
     }
 }
 
@@ -389,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_check_is_old_when_either_clock_says_so() {
-        let account = Account::new("user_1", "mira");
+        let account = Some(Account::new("user_1", "mira"));
         let (at, date) = (Duration::from_secs(100), SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000));
         let last = Checked { account, at, date };
         let over = CHECK_AGE + Duration::from_secs(1);
