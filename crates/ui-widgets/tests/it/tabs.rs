@@ -2506,8 +2506,8 @@ fn underlined_panel_tabs_underline_the_shown_label_and_fill_no_tab() {
     assert!(idle_lines.is_empty(), "the tab that is not shown has no underline: {idle_lines:?} under {idle:?}");
 }
 
-/// Short of room, underlined panel tabs (FilmCraft's) end a cut label in an ellipsis and shrink the shown tab with the
-/// others, where plain panel tabs clip their labels and keep the shown tab's whole title.
+/// Short of room, underlined panel tabs (FilmCraft's) shrink the shown tab with the others, where plain panel tabs keep
+/// the shown tab's whole title. Both end a cut label in an ellipsis.
 #[trial]
 fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
     use craft_ui::tabs::PanelTabLook;
@@ -2520,7 +2520,7 @@ fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
             let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(1);
             let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(LONG[*key]));
         });
-        fixture.room(egui::Vec2::new(220.0, 120.0)).settle();
+        fixture.room(egui::Vec2::new(280.0, 120.0)).settle();
         let shown = tab_rect(fixture.tree(), LONG[1]);
         let elided =
             fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.job.text.ends_with('\u{2026}')));
@@ -2528,7 +2528,7 @@ fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
     };
     let (plain_shown, plain_elided) = frame(PanelTabLook::Plain);
     let (shown, elided) = frame(PanelTabLook::Underline);
-    assert!(!plain_elided, "plain panel tabs clip their labels with no ellipsis");
+    assert!(plain_elided, "a plain panel tab cut short ends its label in an ellipsis");
     assert!(elided, "an underlined panel tab cut short ends its label in an ellipsis");
     assert!(shown.width() < plain_shown.width(), "the shown underlined tab {shown:?} shrinks where a plain one keeps its title {plain_shown:?}");
 }
@@ -2550,9 +2550,9 @@ fn block_strip(look: craft_ui::tabs::PanelTabLook, width: f32, scale: f32, direc
     fixture
 }
 
-/// Short of room, block panel tabs (VectorCraft's) end a cut label in an ellipsis inside the tab, where plain panel
-/// tabs clip it mid-letter, and lay their tabs out as plain tabs do; a name that fits is painted whole. At every scale
-/// and in both directions.
+/// Short of room, block panel tabs (VectorCraft's) end a cut label in an ellipsis inside the tab, down to their least
+/// width, and lay their tabs out as plain tabs do; a name that fits is painted whole. At every scale and in both
+/// directions.
 #[trial]
 fn block_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
     use craft_ui::runtime::env::Direction;
@@ -2619,6 +2619,101 @@ fn hovering_a_cut_block_tab_shows_its_whole_name() {
         let count = fixture.texts().iter().filter(|run| run.text == whole).count();
         assert_eq!(count, 1, "{direction:?}: hovering the tab {whole}, which fits, shows no tooltip: {:?}", fixture.texts());
     }
+}
+
+/// Short of room, plain, pill and pill caption panel tabs end a cut name in an ellipsis inside the tab with at least
+/// three letters before it. A tab too narrow for that shows at least three letters alone, and is narrower than every tab
+/// that shows the same name with an ellipsis. The shown tab's name is painted whole. At every scale and in both
+/// directions.
+#[trial]
+fn plain_and_pill_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
+    use craft_ui::runtime::env::{Direction, Scale};
+    use craft_ui::tabs::PanelTabLook;
+    // Beside the long names, one whose letters are narrower than the ellipsis and one of three letters, never cut.
+    const NAMES: [&str; 6] = ["Transform", "Character", "Align", "Metadata", "Tilt", "Map"];
+    const SHOWN: usize = 2;
+    let sides = [(Direction::Ltr, 1.0_f32), (Direction::Ltr, 1.25), (Direction::Rtl, 1.5), (Direction::Rtl, 2.0)];
+    for (look, (direction, scale)) in
+        [PanelTabLook::Plain, PanelTabLook::Pill, PanelTabLook::PillCaption].into_iter().flat_map(|look| sides.map(|side| (look, side)))
+    {
+        // By name, the widest tab that shows letters alone and the narrowest that shows the ellipsis.
+        let mut widths = [(0.0_f32, f32::INFINITY); NAMES.len()];
+        for width in (160..=460).step_by(10) {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize, 1, 2, 3, 4, 5];
+                let source = keyed(&keys, |key: &usize| *key);
+                let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(SHOWN);
+                let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(NAMES[*key]));
+            });
+            fixture.scale(Scale::new(scale)).direction(direction);
+            fixture.room(egui::Vec2::new(width as f32, 120.0)).settle();
+            // The glyphs painted, not the text laid out: a clipped run still holds its whole text.
+            let painted: Vec<(String, Rect)> = fixture
+                .frame_shapes()
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Text(text) => {
+                        let glyphs = text.galley.rows.iter().flat_map(|row| row.row.glyphs.iter().map(|glyph| glyph.chr));
+                        Some((glyphs.collect::<String>().to_uppercase(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (name, (alone, elided)) in NAMES.iter().zip(&mut widths) {
+                let Some(tab) = tab_rects(fixture.tree(), name).first().copied() else { continue };
+                let case = format!("{look:?}, {direction:?} at scale {scale} in {width} points: {name} in {tab:?}");
+                let inside = |rect: &Rect| tab.expand(0.5).contains_rect(*rect);
+                let found = painted.iter().find(|(_, rect)| inside(rect)).unwrap_or_else(|| panic!("{case}: paints its name inside: {painted:?}"));
+                let upper = name.to_uppercase();
+                let kept = found.0.strip_suffix('\u{2026}').unwrap_or(&found.0);
+                assert!(upper.starts_with(kept) && kept.chars().count() >= 3, "{case}: keeps at least three letters: {:?}", found.0);
+                if kept != found.0 {
+                    *elided = elided.min(tab.width());
+                } else if kept != upper {
+                    *alone = alone.max(tab.width());
+                }
+                assert!(found.0 == upper || *name != NAMES[SHOWN], "{case}: the shown tab keeps its whole name: {:?}", found.0);
+            }
+        }
+        for (name, (alone, elided)) in NAMES.iter().zip(widths) {
+            let case = format!("{look:?}, {direction:?} at scale {scale}: {name}");
+            assert!(alone < elided, "{case}: letters alone at {alone} points, where {elided} points show an ellipsis");
+        }
+        for name in ["Transform", "Character", "Metadata"] {
+            let elided = NAMES.iter().zip(widths).any(|(at, (_, elided))| *at == name && elided.is_finite());
+            assert!(elided, "{look:?}, {direction:?} at scale {scale}: some room ends {name} in an ellipsis");
+        }
+        let alone = widths.iter().any(|(alone, _)| *alone > 0.0);
+        assert!(alone, "{look:?}, {direction:?} at scale {scale}: some room leaves a cut name its letters alone: {widths:?}");
+    }
+}
+
+/// Hovering a plain panel tab whose name is cut shows the whole name as a tooltip, whether the cut ends in an ellipsis
+/// or in letters alone; a tab whose name fits shows none.
+#[trial]
+fn hovering_a_cut_plain_tab_shows_its_whole_name() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tabs::PanelTabLook;
+    let mut ends = Vec::new();
+    for width in (200..=300).step_by(10) {
+        let strip = || block_strip(PanelTabLook::Plain, width as f32, 1.0, Direction::Ltr);
+        for name in BLOCK_NAMES {
+            let mut fixture = strip();
+            let Some(tab) = tab_rects(fixture.tree(), name).first().copied() else { continue };
+            let runs = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == name).map(|run| run.elided).collect::<Vec<_>>();
+            let cut = runs(&fixture).contains(&true);
+            ends.extend(cut.then(|| {
+                fixture.frame_shapes().iter().any(|shape| {
+                    matches!(shape, egui::Shape::Text(text) if text.galley.job.text.strip_suffix('\u{2026}').is_some_and(|kept| name.starts_with(kept)))
+                })
+            }));
+            fixture.frame(vec![moved(tab.center())]).advance(DELAY).settle();
+            let tip = runs(&fixture).len() > 1 && runs(&fixture).contains(&false);
+            assert_eq!(tip, cut, "hovering {name} in {width} points shows its whole name only where the tab cuts it: {:?}", fixture.texts());
+        }
+    }
+    assert!(ends.contains(&true) && ends.contains(&false), "the rooms cut names with an ellipsis and to letters alone: {ends:?}");
 }
 
 /// Underlined panel tabs share a narrowing strip down to two letters and the ellipsis before one of them goes to the

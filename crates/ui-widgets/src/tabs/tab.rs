@@ -255,8 +255,8 @@ pub struct TabStyle {
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
-    /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
-    /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
+    /// A label cut too short for an ellipsis after its least letters shows letters alone, as panel tabs do in most
+    /// looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
     clips: bool,
     /// A tab shrunk to its least letters keeps room for an ellipsis after them ([`PanelTabLook::least_ellipsis`]).
     least_ellipsis: bool,
@@ -284,7 +284,7 @@ struct Pill {
 }
 
 /// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is
-/// longer and `ellipsis` (a panel tab whose look keeps room for one at its least, [`PanelTabLook::least_ellipsis`]).
+/// longer and `ellipsis`.
 fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
     let mut first: String = label.chars().take(least).collect();
     if ellipsis && label.chars().nth(least).is_some() {
@@ -314,6 +314,9 @@ struct Placed {
     band: Rect,
     /// Whether the band cuts the label or the detail.
     cut: bool,
+    /// Whether a cut label shows letters alone: no room for its least letters and an ellipsis, in a look that clips
+    /// ([`PanelTabLook::clips_label`]).
+    clips: bool,
 }
 
 /// One tab of a strip.
@@ -518,7 +521,7 @@ impl<'a> Tab<'a> {
             let side = sizes.icon.min(content.width()).min(content.height()).max(0.0);
             let icon = Rect::from_center_size(middle, Vec2::splat(side));
             let label = Rect::from_center_size(middle, Vec2::ZERO);
-            return Placed { close: None, icon: Some(icon), label, detail: None, mark: None, marker: None, band: content, cut: true };
+            return Placed { close: None, icon: Some(icon), label, detail: None, mark: None, marker: None, band: content, cut: true, clips: false };
         }
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
@@ -538,7 +541,7 @@ impl<'a> Tab<'a> {
             let band = flow.rect();
             let icon = Rect::from_center_size(band.center(), Vec2::splat(sizes.icon));
             let label = Rect::from_center_size(band.center(), Vec2::ZERO);
-            return Placed { close, icon: Some(icon), label, detail: None, mark: None, marker: None, band, cut: true };
+            return Placed { close, icon: Some(icon), label, detail: None, mark: None, marker: None, band, cut: true, clips: false };
         }
         let mut icon = None;
         if self.icon.is_some() {
@@ -559,6 +562,9 @@ impl<'a> Tab<'a> {
         // ellipsis that reads as a stray dot, as production's narrowest tab (FilmCraft's Tools) showed no title.
         let least = least_prefix(label, style.least_letters, style.least_ellipsis);
         let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) { 0.0 } else { label_width };
+        let clips = style.clips
+            && label_width < label_natural
+            && label_width < natural(&self.label_run(style, &least_prefix(label, style.least_letters, true)));
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
@@ -587,7 +593,7 @@ impl<'a> Tab<'a> {
         });
         // A label or detail short of its natural width by less than `tolerance` is painted whole, so it is not cut.
         let cut = label_width + tolerance < label_natural || detail_width + tolerance < detail_natural;
-        Placed { close, icon, label, detail, mark, marker, band, cut }
+        Placed { close, icon, label, detail, mark, marker, band, cut, clips }
     }
 
     fn name(&self, label: &str, words: &TabWords) -> String {
@@ -954,7 +960,7 @@ impl Component for Tab<'_> {
         // A label given no room shows nothing, an icon-only tab's included: an elided run still paints its ellipsis,
         // which a narrow tab clips to a stray dot.
         if placed.label.width() > 0.0 {
-            draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
+            draw.text(placed.label, &if placed.clips { label.wrap(Wrap::Clip) } else { label.elide() });
         }
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
             draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());

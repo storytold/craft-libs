@@ -1252,6 +1252,14 @@ even when the embedding binary disables defaults.
   widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
   unaffected.
 
+### craft-ui-widgets: a cut panel tab name ends in an ellipsis in the default look too
+
+- A panel tab too narrow for its name ends it in an ellipsis under `PanelTabLook::Plain` (the default), `Pill` and
+  `PillCaption`, as under `Block` and `Underline` (craft-libs#10890). These looks used to cut the name after the last
+  letter that fit, with nothing to show that more follows.
+- A tab too narrow for three letters and the ellipsis still shows the letters alone. The tabs keep their widths, and a
+  strip sends tabs to the overflow menu at the same widths as before.
+
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
 - Repinned egui at `58dd45e6ca9dad66a23207499769e4b8c76fbee0`, the merge of storytold/egui#127 into egui's `next`
