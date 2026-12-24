@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Finishing as Windows Print Schema options. Each choice has a job-wide and a document-wide
 //! feature (the output bin a page-wide one too); a driver lists the one it takes, so the option
 //! goes in the first feature whose options in the driver's PrintCapabilities hold it. A choice
