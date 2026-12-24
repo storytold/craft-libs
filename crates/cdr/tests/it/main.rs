@@ -8,4 +8,5 @@ mod cmx;
 mod cmx_write;
 mod provenance;
 mod read;
+mod tiles;
 mod write;

@@ -1152,7 +1152,8 @@ pub struct ContainerProps {
     /// fills the width of a form and fits its content in a bar. Setting `sizing` clears it.
     pub content_in_bar: bool,
     /// Centre an unwrapped row's line in the height it is given, including the room shared with
-    /// a taller sibling. Fixed extents centre their line regardless of this preference.
+    /// a taller sibling, and in its [`least_height`](Self::least_height). Fixed extents centre their line regardless of
+    /// this preference.
     pub center_line: bool,
     /// The height the body offers its children in flow, in place of the flow's (unbounded in a scrolling body): the
     /// most a child takes. Every child takes its content height, a child that fills or scrolls at most this height,

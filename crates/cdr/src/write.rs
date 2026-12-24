@@ -128,7 +128,7 @@ const GUIDE_STEPS: i32 = 128;
 /// spot color without a name, at a tint that rounds to 0 percent or at a tint too low for its look
 /// to read back within one step of 1/255; objects on the master page's grid layer; a guideline at
 /// the edge of the coordinate range with no room for a second point on it whose rounded
-/// coordinates lie within 1 degree of its angle; bitmaps; text.
+/// coordinates lie within 1 degree of its angle; fills of tiles; bitmaps; text.
 pub fn write(drawing: &Drawing, limits: Limits) -> Result<Vec<u8>, Error> {
     // Every package holds two members (R64).
     if limits.members < 2 {
@@ -816,6 +816,9 @@ impl<'d> Writer<'d> {
     /// list. `clip` names the group it clips.
     fn shape(&mut self, out: &mut Out, s: &Shape, clip: Option<u32>) -> Result<(), Error> {
         self.take_object()?;
+        if s.tiles.is_some() {
+            return Err(Error::Unwritable("pattern and texture fills"));
+        }
         // The arguments the shape's `loda` takes, counted before its points are encoded: the
         // outline, the fill and the coordinates, and the winding, transparency and container
         // arguments it carries.
