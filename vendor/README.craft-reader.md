@@ -638,6 +638,16 @@ cell or a soft mask. Nothing is skipped while an `ink_sink` is set. The same cha
 outer glyph keeps glyph rules. Tests: `crates/pdf/tests/interpretation.rs`, `plates.rs` and
 `upstream_raster.rs`.
 
+## Large image reductions on the thread pool
+
+A craft-libs patch, labeled `Craft patch (shrink threads)` in code comments: the area shrink of
+a non-interpolated image with a result of 256 KiB or more and at least 128 rows is made in bands
+of 64 target rows on rayon's pool, each band with its own row buffers; the bytes are those of one
+thread. hayro depends on `rayon` except on wasm, where the shrink stays on the calling thread,
+as it does if rayon's pool could not start. Tests: in `renderer.rs`,
+`a_row_at_a_time_shrink_equals_two_whole_passes`, which now includes sizes large enough to be
+split, and `a_large_shrink_runs_without_a_thread_pool`.
+
 ## Overdeep dictionary entries (PdfCraft #5320)
 
 Content-stream operands pass a nesting refusal back to the tokenizer so callers can detect incomplete content. The recovery described below applies to document dictionaries.

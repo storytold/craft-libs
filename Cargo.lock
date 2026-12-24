@@ -7983,6 +7983,7 @@ dependencies = [
  "kurbo",
  "log",
  "pic-scale",
+ "rayon",
  "vello_cpu 0.0.8",
 ]
 
