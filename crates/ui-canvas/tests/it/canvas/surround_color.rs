@@ -184,6 +184,35 @@ fn an_outline_turned_off_is_gone_from_a_sample_in_the_same_pass() {
 }
 
 #[trial]
+fn a_pasteboard_no_longer_shown_gives_no_surround_colour() {
+    let pasteboard = Rc::new(Cell::new(true));
+    let space = Rc::new(Cell::new(None));
+    let (on, seen) = (Rc::clone(&pasteboard), Rc::clone(&space));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
+        let shown = Canvas::new("Document").view(view).pasteboard(PasteboardColor::Default).show(ui, |ui, body| {
+            if on.get() {
+                Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
+            }
+        });
+        seen.set(shown.space);
+    });
+    fixture.root(root(false));
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let sample = |fixture: &Fixture| {
+        let space = space.get().expect("the canvas published its space");
+        space.surround_color_at(fixture.ctx(), space.view.to_screen(Point::new(-10.0, 45.0)))
+    };
+    assert!(sample(&fixture).is_some(), "the pasteboard shows the surround while it is shown");
+
+    pasteboard.set(false);
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+    }
+    assert_eq!(sample(&fixture), None, "the canvas stays, but the pasteboard no longer paints");
+}
+
+#[trial]
 fn a_page_has_no_surround_colour_and_the_gap_between_artboards_does() {
     let page = show(Setup { border: PageBorder::DropShadow, ..PLAIN });
     assert_eq!(page.at(60.0, 45.0), None, "the picture shows on the page");

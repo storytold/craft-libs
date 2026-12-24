@@ -56,7 +56,10 @@ pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Ground, look: &Surr
         drawn.ground = ground;
         drawn.ground_pass = pass;
         drawn.tile = tile;
-        drawn.last_outlines = drawn.outlines.take();
+        // Outlines older than the pass before belong to a canvas that was not shown in between: they are gone from the screen.
+        let continuous = pass.saturating_sub(drawn.outlines_pass) <= 1;
+        let outlines = drawn.outlines.take();
+        drawn.last_outlines = outlines.filter(|_| continuous);
     });
 }
 
@@ -91,7 +94,9 @@ pub(super) fn color_at(ctx: &Context, canvas: Id, pos: Pos2, pixels_per_point: f
     let mut tessellator = surround_tessellator(ctx, pixels_per_point);
     with_drawn(ctx, canvas, |drawn| {
         let holds = |&[a, b, c, d]: &[Pos2; 4]| weights([a, b, c], at).or_else(|| weights([a, c, d], at)).is_some();
-        if !drawn.ground.quads.iter().any(holds) {
+        // The ground of this pass or of the one before (a sample taken before the canvas body); an older one is no longer
+        // on screen, as the pasteboard stopped being shown.
+        if pass.saturating_sub(drawn.ground_pass) > 1 || !drawn.ground.quads.iter().any(holds) {
             return None;
         }
         // In the pasteboard's own pass the picture may still be to come: what it showed last is on screen.
