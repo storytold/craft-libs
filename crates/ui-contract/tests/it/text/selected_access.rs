@@ -2830,6 +2830,32 @@ fn text_a_utf16_budget_refuses_leaves_the_selection() {
     }
 }
 
+/// A composition over a selection that is refused when it is committed gives the selection back with its direction, and
+/// a selection request in the same frame selects what was reported.
+#[trial]
+fn a_composition_a_utf16_budget_refuses_gives_the_selection_back() {
+    for requested in [false, true] {
+        for (anchor, focus) in [(0, 2), (2, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+            let mut events = vec![
+                Event::Ime(egui::ImeEvent::Preedit { text: "\u{1F600}".into(), active_range_chars: None }),
+                Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into())),
+            ];
+            if requested {
+                events.extend(select(&fixture, id, anchor, focus));
+            }
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), "abc", "{anchor}..{focus}, requested {requested}");
+            let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(selection, Some((anchor, focus)), "requested {requested}");
+        }
+    }
+}
+
 #[trial]
 fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);

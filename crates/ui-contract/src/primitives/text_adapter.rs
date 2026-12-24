@@ -54,6 +54,8 @@ pub(crate) struct Preedit {
     /// How many characters of the draft from `at` the composing text is shown in place of: the selection the
     /// composition started over. The draft keeps them until the composition ends, so the app sees one edit.
     over: usize,
+    /// Whether the caret stood before the anchor in that selection.
+    backwards: bool,
     /// The draft `at` and `over` count in.
     draft: String,
     pub text: String,
@@ -606,6 +608,18 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     record_access_edits(input.ctx, input.id, state, &before, text, &changes);
 }
 
+/// Records with `back` that the characters composing text was shown in place of are back. When the change before it put
+/// that text there, and it may go (`cancels`), the two leave no change: a selection reported for those characters keeps
+/// them selected.
+fn take_back_preedit(changes: &mut Vec<Splice>, back: Splice, cancels: bool) {
+    let undone = |last: &Splice| (last.start, last.removed, last.inserted) == (back.start, back.inserted, back.removed);
+    if cancels && changes.last().is_some_and(undone) {
+        changes.pop();
+    } else {
+        changes.push(back);
+    }
+}
+
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
 /// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
 pub(crate) fn apply_ime(
@@ -638,13 +652,9 @@ pub(crate) fn apply_ime(
                 // The composing text is shown in place of the selection it starts over, which leaves the draft when the
                 // composition ends, committed or cancelled.
                 let old = state.preedit.as_ref();
-                let replaced = old.map_or_else(
-                    || {
-                        let (caret, anchor) = selection(text);
-                        caret.min(anchor)..caret.max(anchor)
-                    },
-                    |p| p.replaced(text),
-                );
+                let (caret, anchor) = selection(text);
+                let backwards = old.map_or(caret < anchor, |p| p.backwards);
+                let replaced = old.map_or_else(|| caret.min(anchor)..caret.max(anchor), |p| p.replaced(text));
                 if old.map_or("", |p| p.text.as_str()) != composing.as_ref() {
                     if old.is_none() {
                         // The widget's history stands still while text is composed (`text_edit::show`).
@@ -666,7 +676,8 @@ pub(crate) fn apply_ime(
                 if composing.is_empty() {
                     changed |= state.preedit.take().is_some_and(|preedit| drop_replaced(ctx, &preedit, text, widget));
                 } else {
-                    state.preedit = Some(Preedit { at: replaced.start, over: replaced.len(), draft: text.clone(), text: composing.to_string() });
+                    state.preedit =
+                        Some(Preedit { at: replaced.start, over: replaced.len(), backwards, draft: text.clone(), text: composing.to_string() });
                 }
             }
             EditorInput::ImeCommit => {}
@@ -688,10 +699,10 @@ pub(crate) fn apply_ime(
                         _ => changes.push(Splice::replacement(lo, removed, inserted)),
                     }
                     replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
-                } else if preedit.is_some() {
-                    // The characters the composing text was shown in place of are back, selected.
-                    changes.push(Splice::replacement(lo, removed, hi - lo));
-                    text_edit::select(ctx, widget, lo, hi);
+                } else if let Some(preedit) = &preedit {
+                    let (caret, anchor) = if preedit.backwards { (lo, hi) } else { (hi, lo) };
+                    text_edit::select(ctx, widget, anchor, caret);
+                    take_back_preedit(changes, Splice::replacement(lo, removed, hi - lo), kept.is_none());
                 }
                 if let Some((caret, anchor)) = kept {
                     let (anchor, caret) = Splice::selection(&changes[first_change..], anchor, caret);
