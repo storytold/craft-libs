@@ -68,12 +68,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
-### craft-layers, craft-ui-contract: a rename can ignore Shift+Enter and Ctrl+Enter
-
-- With `LayersPanel::rename_plain_enter(true)`, Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field: it stays open
-  and Escape still brings the old name back. `rename_plain_enter` does so for the rename editor of any collection. Without
-  the call nothing changes.
-
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
@@ -173,6 +167,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
+
+### craft-layers, craft-ui-contract: a rename can ignore Shift+Enter and Ctrl+Enter
+
+- With `LayersPanel::rename_plain_enter(true)`, Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field: it stays open
+  and Escape still brings the old name back. `rename_plain_enter` does so for the rename editor of any collection. Without
+  the call nothing changes.
 
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
