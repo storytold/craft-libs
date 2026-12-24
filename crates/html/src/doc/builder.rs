@@ -1,5 +1,6 @@
 use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
+use super::lexer::unmark;
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
@@ -752,6 +753,11 @@ impl<'r> Builder<'r> {
             // Whitespace-only text between blocks.
             return;
         }
+        for inline in &mut p.inlines {
+            if let Inline::Text(t, _) = inline {
+                *t = unmark(t);
+            }
+        }
         let cont = std::mem::take(&mut self.para_cont);
         let level = p.list.map(|l| l.level);
         let c = self.container();
@@ -798,7 +804,7 @@ impl<'r> Builder<'r> {
 
     pub(super) fn text(&mut self, t: &str) {
         if let Some(title) = &mut self.title {
-            title.push_str(t);
+            title.push_str(&unmark(t));
             return;
         }
         if self.in_head() {
@@ -811,7 +817,12 @@ impl<'r> Builder<'r> {
             self.stack.iter().rev().find(|e| matches!(e.kind, ElKind::Table | ElKind::Tr | ElKind::Cell)).map(|e| e.kind),
             Some(ElKind::Table | ElKind::Tr)
         );
-        if inside_table_only && t.trim().is_empty() {
+        // Referenced white space is kept in a cell or a caption, but adds no paragraph between a table's parts.
+        let between_parts = || {
+            let block = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline && !(e.kind == ElKind::Block && is_row_group(&e.name)));
+            self.para.is_none() && block.is_some_and(|e| matches!(e.kind, ElKind::Table | ElKind::Tr))
+        };
+        if inside_table_only && (t.trim().is_empty() || (unmark(t).trim().is_empty() && between_parts())) {
             return;
         }
         let code = self.stack.iter().any(|e| e.kind == ElKind::Pre);

@@ -2771,3 +2771,45 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// storytold/wordcraft#6020: space and tab character references keep every character they name, as Word does on
+/// paste; literal white space and `&#10;` collapse, and indentation between blocks adds no paragraph.
+#[test]
+fn space_and_tab_references_are_kept_and_literal_white_space_is_not() {
+    let cases: &[(&str, &[&str])] = &[
+        ("<div>a&#9;b</div>", &["a\tb"]),
+        ("<div>a&#32;&#x20;b</div>", &["a  b"]),
+        ("<div>a&#9&#32b&#x20</div>", &["a\t b "]),
+        ("<div>&#9;a&#32;</div>", &["\ta "]),
+        ("<div>&#32;&#32;</div>", &["  "]),
+        ("<div>&#9;</div>", &["\t"]),
+        ("<div> &#32;a</div>", &[" a"]),
+        ("<div>a &#32;b</div>", &["a  b"]),
+        ("<div>a&#9; \nb</div>", &["a\t b"]),
+        ("<div>a&#9;\n</div>", &["a\t"]),
+        ("<div>&#9; \n</div>", &["\t"]),
+        ("<div><br>&#9;a</div>", &["\ta"]),
+        ("<div>\n<span>&#9;</span>a</div>", &["\ta"]),
+        ("<div><br><span>&#9;</span>a</div>", &["\ta"]),
+        ("<div>a\tb&#10;c</div>", &["a b c"]),
+        ("<pre>a&#9;b\nc&#32;&#32;d</pre>", &["a\tb", "c  d"]),
+        ("<table>a&#9;b<tr><td>x</td></tr></table>", &["a\tb", "table1x1"]),
+        ("<table><caption>&#9;</caption><tr><td>x</td></tr></table>", &["\t", "table1x1"]),
+        ("<table>&#9;<caption>&#32;a&#32;</caption>&#9;<tbody>&#32;<tr>&#32;<td>x</td></tr></tbody></table>", &[" a ", "table1x1"]),
+        ("<ul style=\"white-space:pre-wrap\">\n  <li>a</li>\n  <li>b</li>\n</ul>", &["a", "b"]),
+        ("<div style=\"white-space:pre-wrap\">\n  <p>a</p>\n  <p>b</p>\n</div>", &["a", "b"]),
+        ("<div style=\"white-space:pre-wrap\">\n  <p>&#9;</p>\n</div>", &["\t"]),
+    ];
+    for (html, expected) in cases {
+        // The paragraphs' text without their style and list names.
+        let shown: Vec<String> = texts(&parse(html)).iter().map(|t| t.split_once(':').map_or(t.as_str(), |(_, text)| text).to_owned()).collect();
+        assert_eq!(shown, *expected, "{html:?}");
+    }
+    let flow = parse("<table>&#9;<tr>&#32;<td>a&#9;b</td>&#32;</tr></table>");
+    let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected a table: {flow:?}") };
+    assert_eq!(texts(&Flow { blocks: table.rows[0][0].blocks.clone(), meta: Default::default() }), ["NormalNone:a\tb"]);
+    // The readers beside paragraph text get the characters themselves, never their stand-ins.
+    let flow = parse("<title>t&#32;t</title><p><ruby>b&#9;b<rt>r&#32;r</rt></ruby><math><mtext>m&#32;m</mtext></math></p>");
+    let shown = format!("{:?} {:?}", flow.meta, flow.blocks);
+    assert!(shown.contains("t t") && !shown.contains("fdd"), "{shown}");
+}

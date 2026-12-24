@@ -1,5 +1,5 @@
 use super::builder::block_kind;
-use super::lexer::{Lexer, Tok};
+use super::lexer::{Lexer, Tok, unmark};
 
 /// A `<math>` element (#816): its tokens up to the matching end tag, as a tree. Nesting and size
 /// are bounded; an unclosed element ends with the input.
@@ -24,6 +24,7 @@ pub(super) fn read_math(lx: &mut Lexer, name: String, attrs: Vec<(String, String
         }
         match t {
             Tok::Text(t) => {
+                let t = unmark(&t);
                 if let Some(top) = stack.last_mut()
                     && !t.is_empty()
                 {
@@ -131,8 +132,8 @@ pub(super) fn read_ruby(lx: &mut Lexer) -> RubyText {
         }
         match t {
             Tok::Text(t) => match part {
-                RubyPart::Base => out.base.push_str(&t),
-                RubyPart::Ruby => out.ruby.push_str(&t),
+                RubyPart::Base => out.base.push_str(&unmark(&t)),
+                RubyPart::Ruby => out.ruby.push_str(&unmark(&t)),
                 RubyPart::Fallback => {}
             },
             // The self-closing slash is ignored on HTML elements (`<rt/>` opens an `rt`), as in a

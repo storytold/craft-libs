@@ -97,16 +97,17 @@ pub fn decode_entity(body: &str) -> Option<char> {
 /// Anything that is no reference stays as it is. A legacy name decodes without its `;`
 /// (`&copy 2024`), as in browsers.
 pub fn unescape(text: &str) -> String {
-    unescape_in(text, false)
+    unescape_in(text, false, |c| c)
 }
 
 /// [`unescape`] for an attribute value: a legacy name without its `;` stays text when a letter,
 /// a digit or `=` follows, so `?a=1&copy=2` is a query string and not a copyright sign.
 pub fn unescape_attr(text: &str) -> String {
-    unescape_in(text, true)
+    unescape_in(text, true, |c| c)
 }
 
-fn unescape_in(text: &str, attr: bool) -> String {
+/// `map` is applied to each character a reference names.
+pub(crate) fn unescape_in(text: &str, attr: bool, map: fn(char) -> char) -> String {
     if !text.contains('&') {
         return text.to_string();
     }
@@ -118,7 +119,7 @@ fn unescape_in(text: &str, attr: bool) -> String {
         let after = rest.get(i + 1..).unwrap_or("");
         match reference(after, attr) {
             Some((c, used)) => {
-                out.push(c);
+                out.push(map(c));
                 rest = after.get(used..).unwrap_or("");
             }
             None => {
