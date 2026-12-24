@@ -352,3 +352,28 @@ fn a_typed_letter_never_reaches_opacity_or_fill() {
         assert!(set(&seen, 25.0), "typed arithmetic in {value} still reads: {:?}", seen.borrow());
     }
 }
+
+#[trial]
+fn a_layer_with_lock_all_names_the_lock_and_its_greyed_percentages_take_no_focus() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = false;
+    properties.locks.all = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.settle();
+    for value in ["80", "65"] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(run(&fixture, "Lock all is on").is_some(), "the tooltip of {value} names the lock");
+        assert!(run(&fixture, "The Background").is_none(), "the layer is not the Background");
+        fixture.click_at(at).settle();
+        assert!(fixture.focused().is_none(), "a click on the greyed {value} takes no focus");
+    }
+}
