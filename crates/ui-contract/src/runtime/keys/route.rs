@@ -1198,7 +1198,9 @@ fn route_focused_press(
     held_claims: &[(Id, Chord)],
     (routed, activated): (&mut HashMap<Option<Id>, Routed>, &mut IdMap<Id>),
 ) -> Taken {
-    accept_first(driven, press.key, routed);
+    if press.mods.is_none() {
+        accept_first(driven, press.key, routed);
+    }
     let route = press_route(ctx, os, rec, press, driven.or(field_list));
     // The list had no lead when the claims were taken (Tab is claimed, Enter is not) and has one now: the Enter is the
     // list's alone, as a claimed one is.

@@ -24,6 +24,7 @@ use crate::text::{Adornment, place, reserve};
 use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
+use std::hash::{Hash as _, Hasher as _};
 
 /// The text part.
 const TEXT: PartKey = PartKey::new("text");
@@ -45,6 +46,8 @@ struct Typing {
     lead: Option<String>,
     /// The pointer proposed the lead, so it ends when the pointer leaves the rows (a keyed row keeps its preview).
     lead_by_pointer: bool,
+    /// Counts the times the active row stopped being the user's choice while the query stayed: the lead starts over.
+    released: u64,
 }
 
 /// The option text the keys in the open list put in the field, and the draft from before the keys (`None` when the keys
@@ -254,8 +257,11 @@ impl Component for ComboBox<'_> {
         let target_changed = typing.edit_target != self.edit_target;
         typing.edit_target = self.edit_target;
         let by_keys = typing.keyed.as_ref().is_some_and(|keyed| draft.as_ref() == Some(&keyed.shown));
-        if target_changed || (!by_keys && typing.draft != draft) {
+        // Typing over the text a key put in is typing, also when it gives the query again.
+        let typed_over = typing.keyed.is_some() && !by_keys;
+        if target_changed || typed_over || (!by_keys && typing.draft != draft) {
             typing.keyed = None;
+            typing.released += u64::from(typed_over);
             typing.draft.clone_from(&draft);
             if target_changed {
                 // A list opened directly can have an option preview without a typed filter.
@@ -303,6 +309,11 @@ impl Component for ComboBox<'_> {
         let popup = cx.popup("options");
         let options = self.options;
         let query = cx.memory::<Typing>().draft.clone().unwrap_or_default();
+        let stamp = {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (query.trim(), cx.memory::<Typing>().released).hash(&mut hasher);
+            hasher.finish()
+        };
         let labels: Vec<Label> = options.iter().map(|option| cx.env.resolve(option.label())).collect();
         let shortcuts = super::rows::shortcuts(options, |text| cx.env.resolve(text));
         let current = cx.value().and_then(|text| options.iter().position(|option| option.value() == Some(text)));
@@ -322,6 +333,7 @@ impl Component for ComboBox<'_> {
                 .selection(Bind::given(selection))
                 .lead_on_open(lead)
                 .filter(&query, |key| vec![labels[*key].clone()])
+                .rows_stamp(stamp)
                 .ranked(true)
                 .show_items(ui, &rows, &mut |key, _| rows.row(*key, current, decorate, None));
             under_pointer = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
@@ -338,12 +350,17 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = picked.and_then(|key| options.get(key)).and_then(Entry::value) {
-            let typing = cx.memory::<Typing>();
-            typing.keyed = None;
-            typing.draft = Some(value.clone());
-            cx.set_draft(Some(value.clone()));
+            cx.memory::<Typing>().keyed = None;
+            // The pick takes the place of the typed text: it ends the typing run's gesture as Enter does, and the field
+            // shows the value as the app keeps it.
+            cx.drop_draft();
             self.end_preview(cx);
-            cx.set(value.clone());
+            if cx.gesture_before().is_some() {
+                cx.propose(value.clone());
+                cx.commit();
+            } else {
+                cx.set(value.clone());
+            }
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
@@ -364,6 +381,9 @@ impl Component for ComboBox<'_> {
         if picked.is_none() {
             if by_pointer && !over_rows {
                 self.end_preview(cx);
+                if !query.trim().is_empty() {
+                    cx.memory::<Typing>().released += 1;
+                }
             } else if over_rows
                 && !led
                 && let Some(text) = under_pointer.and_then(|key| options.get(key)).and_then(Entry::value)

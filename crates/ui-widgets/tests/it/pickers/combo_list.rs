@@ -124,7 +124,7 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
 #[trial]
 fn a_filtered_list_commits_typed_text_until_a_row_is_active() {
     use Key::{ArrowDown as Down, Enter, Tab};
-    use craft_behavior::{EditEvent, EditPolicy};
+    use craft_behavior::EditPolicy;
     use craft_ui::contract::Bind;
     use craft_ui::testing::focus::key_release;
     use std::{cell::RefCell, rc::Rc};
@@ -155,10 +155,10 @@ fn a_filtered_list_commits_typed_text_until_a_row_is_active() {
             let mut text = shown.borrow().0.clone();
             let out = ComboBox::new("Font Size", Bind::bound(&mut text).policy(EditPolicy::OnCommit), &options).show(ui);
             let mut seen = shown.borrow_mut();
-            let sets = out.edit.events.iter().filter(|event| matches!(event, EditEvent::Set { .. })).count();
-            seen.1 += sets as u32 + u32::from(out.edit.submitted);
+            let committed = out.edit.events.committed().is_some() || out.edit.submitted;
+            seen.1 += u32::from(committed);
             seen.2 += u32::from(out.edit.submitted);
-            if sets > 0 || out.edit.submitted {
+            if committed {
                 seen.0 = text;
             }
         });

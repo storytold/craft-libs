@@ -242,11 +242,7 @@ impl ValueOps {
                 }
                 let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
                 if changed {
-                    state.draft = None;
-                    state.start = None;
-                    state.normalised = None;
-                    state.dirty = false;
-                    state.invalid = false;
+                    state.drop_run();
                 }
                 changed
             },
@@ -1245,7 +1241,11 @@ pub(crate) fn run<C: Component>(
     // A value set outside the run (a step, the app's Undo, another control) ends the run, and the field's undo history
     // goes with it: undoing there would put back text the app has replaced, as a new edit. The history starts again at
     // the new text, so an edit in this pass is still the field's to undo.
-    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
+    let dropped = state.change.take_if(|change| matches!(change, adapter::DraftChange::Drop)).is_some();
+    if dropped {
+        state.drop_run();
+    }
+    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) || dropped {
         adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     }
     if state.start.is_none() {
@@ -1543,6 +1543,13 @@ impl<C: Component> Cx<'_, C> {
     pub fn set_draft(&mut self, text: Option<String>) {
         self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.change =
             Some(text.map_or(adapter::DraftChange::Revert, adapter::DraftChange::Text));
+        crate::runtime::egui::repaint::request(&self.core.ctx);
+    }
+
+    /// Ends the text part's typing run in the next pass without an event, for a component that set the value itself in
+    /// place of the typed text (a combo box's pick): the part then shows the value as the app keeps it.
+    pub fn drop_draft(&mut self) {
+        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.change = Some(adapter::DraftChange::Drop);
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 

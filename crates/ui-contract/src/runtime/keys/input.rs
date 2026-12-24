@@ -673,8 +673,11 @@ impl Strip<'_> {
             })
         };
         let after_list_key = |key: Key, input: &KeyInput| {
-            (key == Key::Tab || (key == Key::Enter && !matches!(self.use_of(key, input), PressUse::Claimed { .. })))
-                && batch.claimed.iter().any(|chord| chord.mods.is_none() && chord.key != Key::Enter)
+            let claimed = matches!(self.use_of(key, input), PressUse::Claimed { .. });
+            let moved = batch.claimed.iter().any(|chord| chord.mods.is_none() && chord.key != Key::Enter);
+            // Text typed before a claimed Enter or Tab filters the list again, which can take its lead away.
+            let filtered = claimed && !batch.texts.is_empty();
+            ((key == Key::Tab && (moved || filtered)) || (key == Key::Enter && if claimed { filtered } else { moved }))
                 && focus::record(ctx, viewport).keys.is_some_and(|keys| keys.owner == OwnerClass::Text)
         };
         match event {
