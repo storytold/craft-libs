@@ -3,7 +3,8 @@
 use craft_behavior::PixelSize;
 use craft_ui::dialog::{DialogHost, DialogResult, dialog_id};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, PreviewState, Resample};
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::focus::{DialogFocus, Initial};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, vec2};
 use serde_json::json;
@@ -67,37 +68,51 @@ fn image_size_requests_a_bounded_preview_for_the_current_settings() {
 
 #[trial]
 fn image_size_preview_keeps_the_width_as_the_first_focus_stop() {
-    for initial in [Initial::Keep, Initial::FirstField] {
+    for (initial, dialog_focus) in
+        [(Initial::Keep, DialogFocus::FirstField), (Initial::FirstField, DialogFocus::FirstField), (Initial::FirstField, DialogFocus::Unfocused)]
+    {
         let mut host = DialogHost::new();
         host.open(HostedImageSize::new(ImageSizeValues::new(PixelSize::new(400, 300)), move |values| {
             ImageSize::new(values).initial_focus(initial).preview(|_, _, _| PreviewState::Pending(None))
         }));
         let host = Rc::new(RefCell::new(host));
         let mut fixture = Fixture::new(move |ui| host.borrow_mut().run(ui));
-        fixture.room(vec2(1400.0, 1000.0)).settle();
+        let mut root = RootEnv::default();
+        root.dialog_focus = dialog_focus;
+        fixture.root(root).room(vec2(1400.0, 1000.0)).settle();
 
-        if initial == Initial::Keep {
-            assert!(fixture.focused_stop().is_none(), "Keep opens unfocused even with a preview");
+        if initial == Initial::Keep || dialog_focus == DialogFocus::Unfocused {
+            assert!(fixture.focused_stop().is_none(), "the unfocused policy opens without focus even with a preview");
             fixture.key(Key::Tab, Modifiers::NONE).idle(1);
         }
         let tree = fixture.tree();
         assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the size fields take focus first");
 
-        // The preview still takes keyboard focus later in the same cycle.
         let preview = fixture.by_label("Preview").expect("the accessible preview");
         let width = fixture.by_label("Width").expect("the width field");
-        let mut reached_preview = false;
+        let height = fixture.by_label("Height").expect("the height field");
+        let resolution = fixture.by_label("Resolution").expect("the resolution field");
+        let gear = fixture.by_label("Image Size options").expect("the options menu");
+
+        fixture.key(Key::Tab, Modifiers::SHIFT).idle(1);
+        assert_ne!(fixture.tree().focused_key(), width.node, "Shift+Tab wraps away from Width");
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), width.node, "forward Tab returns to Width");
+
+        let mut order = Vec::new();
+        let mut wrapped = false;
         for _ in 0..32 {
             fixture.key(Key::Tab, Modifiers::NONE).idle(1);
             let focused = fixture.tree().focused_key();
-            if focused == preview.node {
-                reached_preview = true;
+            if focused == width.node {
+                wrapped = true;
                 break;
             }
-            if focused == width.node {
-                break;
+            if [height.node, resolution.node, preview.node, gear.node].contains(&focused) {
+                order.push(focused);
             }
         }
-        assert!(reached_preview, "the preview remains reachable by Tab before cycling back to Width");
+        assert!(wrapped, "the Tab cycle returns to Width");
+        assert_eq!(order, [height.node, resolution.node, preview.node, gear.node], "dimensions precede the preview and options");
     }
 }

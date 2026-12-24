@@ -279,7 +279,7 @@ impl<'a> ImageSize<'a> {
                 // An unfocused dialog enters the size fields on Tab. Reserve their place before the preview
                 // or options menu registers its own stop, without moving either control on screen.
                 let fields = ui.scope_id().with("image-size-fields");
-                if initial_focus == Initial::Keep {
+                if initial_focus == Initial::Keep || (preview.is_some() && initial_focus == Initial::FirstField) {
                     focus::reserve_slot(ui.ctx(), fields);
                 }
                 let rows = |ui: &mut Ui, state: &mut ImageSizeValues| {
