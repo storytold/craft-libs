@@ -221,6 +221,13 @@ fn a_later_page_checks_the_session_again_after_a_minute() {
 }
 
 #[test]
+fn a_refresh_checks_the_session_every_time() {
+    let shelf = long_list(|| json(r#"{"success":true,"logged_in":false}"#));
+    shelf.first(&LibraryView::AllPictures);
+    assert_eq!(shelf.first_error(&LibraryView::AllPictures), ErrorKind::Auth);
+}
+
+#[test]
 fn a_list_does_not_go_on_for_another_account() {
     let shelf = long_list(|| json(r#"{"success":true,"logged_in":true,"user":{"user_token":"user_2","username":"mira"}}"#));
     let first = shelf.first(&LibraryView::AllPictures);
@@ -443,8 +450,7 @@ fn a_picture_at_another_address_is_not_opened() {
 }
 
 #[test]
-fn a_cancel_does_not_wait_for_the_answer() {
-    // The answers below never end by themselves.
+fn a_cancel_during_an_answer_ends_a_list_and_a_download() {
     let cancel = CancelToken::new();
     let press = cancel.clone();
     let shelf = Shelf::new(move |request| {

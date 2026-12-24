@@ -124,6 +124,36 @@ impl Clock for SystemClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_cancelled_call_returns_while_its_request_still_runs() {
+        let (end, wait) = mpsc::channel::<()>();
+        let ended = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&ended);
+        let stopped = CancelToken::new().run(move |cancel| {
+            cancel.cancel();
+            // The time is only for a broken build, which would wait for this request.
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+            mark.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(stopped.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(!ended.load(Ordering::SeqCst), "the call waited for the request");
+        drop(end);
+    }
+
+    #[test]
+    fn a_cancelled_token_starts_no_request() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let (ran, runs) = mpsc::channel();
+        let stopped = cancel.run(move |_| ran.send(()).map_err(|_| Error::new(ErrorKind::Internal, "nobody listens")));
+        assert_eq!(stopped.unwrap_err().kind, ErrorKind::Cancelled);
+        // Without a request the sender is gone, so this does not wait.
+        assert!(runs.recv().is_err());
+    }
 
     #[test]
     fn a_request_that_panics_is_an_error_and_not_a_wait_without_end() {
