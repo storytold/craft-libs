@@ -1652,7 +1652,19 @@ impl TransformBox<'_> {
         };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
         let shape = self.handle_shape(at, side);
-        self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| BOX.at(part.index())));
+        // A corner highlights across its whole draggable reach, not only over the visible square:
+        // beside the square a press already takes the corner (through its `CORNER_REACH` parts) and
+        // the cursor already changes, so the fill resolves through a reach part while one is hovered
+        // or pressed (#23925).
+        let part_ref = self.rules.allows(part).then(|| match part {
+            BoxPart::Corner(k) => [0, 1]
+                .map(|end| CORNER_REACH.at(2 * u64::from(k) + end))
+                .into_iter()
+                .find(|reach| cx.part_if_declared(*reach).is_some_and(|r| r.hovered || r.pressed()))
+                .unwrap_or_else(|| BOX.at(part.index())),
+            _ => BOX.at(part.index()),
+        });
+        self.paint_handle_shape(draw, cx, shape.clone(), part_ref);
         if !enlarged {
             return;
         }

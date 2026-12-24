@@ -2650,3 +2650,46 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
+
+/// #23925: a corner handle highlights across its whole draggable reach, not only over its visible
+/// square: beside the square (where the cursor already changes and a press already takes the
+/// corner) its fill is the hover fill, the same as over the square, and differs from rest.
+#[trial]
+fn a_corner_highlights_across_its_reach_not_only_over_its_square() {
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.rules = free_rules());
+    let corner = Point::new(RECT.x1, RECT.y1);
+    let on = h.screen(corner);
+    let fills = |h: &mut Harness| -> Vec<egui::Color32> {
+        h.fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(square) if (square.rect.center() - on).length() < 0.5 && square.fill.a() > 0 => Some(square.fill),
+                _ => None,
+            })
+            .collect()
+    };
+    let side = h
+        .fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(square) if (square.rect.center() - on).length() < 0.5 => Some(square.rect.width()),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(side > 0.0, "the corner handle is drawn as a square");
+    let rest = fills(&mut h);
+    assert!(!rest.is_empty(), "the corner square is filled at rest");
+
+    // Just beside the square, along the bottom edge: still the corner's reach.
+    let beside = Point::new(RECT.x1 - f64::from(side / 2.0 + 2.0), RECT.y1);
+    hover(&mut h, beside);
+    assert_eq!(h.host.borrow().hovered, Some(BoxPart::Corner(2)), "beside the square the corner already takes the hover");
+    let beside_fill = fills(&mut h);
+
+    hover(&mut h, corner);
+    let square_fill = fills(&mut h);
+    assert_eq!(beside_fill, square_fill, "the corner highlights across its reach, as over its square");
+    assert_ne!(beside_fill, rest, "hovering beside the square changes the corner's fill");
+}
