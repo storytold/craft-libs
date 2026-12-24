@@ -49,7 +49,10 @@ python3 scripts/collect-changelog.py --release "v0.1.0 — 2026-10-12" --apply
 ```
 
 Use the actual target heading, not the illustrative historic date. The first
-command previews without writing. The second inserts the fragments sorted by
+command previews the selected release and insertion boundary without writing.
+The canonical changelog must use ordinary level-two ATX release headings
+and no HTML comments outside fenced code except generated fragment receipts.
+If it contains other comments, the collector refuses rather than guessing. The second inserts the fragments sorted by
 category, area and ID into that existing entry, then consumes the inputs.
 Existing notes are preserved. Run `--apply` only in an exclusive release-prep
 worktree: close editors and stop other writers. The collector lock serializes

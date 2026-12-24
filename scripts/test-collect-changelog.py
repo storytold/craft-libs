@@ -151,6 +151,43 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.run_cli(True).returncode, 0)
         self.assertIn(b"https://example.com/a%28b%29", self.log.read_bytes())
 
+    def test_tab_separated_heading_is_a_release_boundary(self):
+        old = ORIGINAL.replace("## v0.1.0", "##\tv0.1.0")
+        self.log.write_bytes(old.encode())
+        path = self.write("tab", note())
+        raw = path.read_bytes()
+        preview = self.run_cli()
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("insert before: 'v0.1.0", preview.stdout)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        out = self.log.read_bytes()
+        self.assertLess(out.index(b"Category: fixed"), out.index(b"##\tv0.1.0"))
+        path.write_bytes(raw)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), out)
+        self.assertFalse(path.exists())
+
+    def test_ambiguous_comments_fail_without_consumption(self):
+        for old in (
+            ORIGINAL.replace("## " + RELEASE, "<!--\n## " + RELEASE + "\n-->"),
+            ORIGINAL.replace("Keep existing.", "Keep existing.\n\n<!--\n## v9.9.9 — 2026-09-09\n-->"),
+        ):
+            self.log.write_bytes(old.encode())
+            path = self.write("comment", note())
+            for apply in (False, True):
+                result = self.run_cli(apply)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsupported HTML comments", result.stderr)
+                self.assertEqual(self.log.read_bytes(), old.encode())
+                self.assertTrue(path.exists())
+
+    def test_indented_inline_span_is_not_a_fence(self):
+        span = "  " + chr(96)*3 + "[example]" + chr(96)*3
+        self.write("inline", note().replace("- Detail.", span))
+        result = self.run_cli(True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(span.encode(), self.log.read_bytes())
+
     def test_reject_complex_markup_before_consuming(self):
         cases = [
             note(area="a"+chr(96), summary="[relative](../x)"+chr(96)),

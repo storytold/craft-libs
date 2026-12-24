@@ -11,7 +11,7 @@ CATEGORIES = ("breaking", "added", "changed", "fixed", "docs")
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MARKER = re.compile(r"^<!-- fragment: ([a-z0-9-]+) ([0-9a-f]{64}) -->$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-HEADING = re.compile(r"^ {0,3}## (.+?)\s*$")
+HEADING = re.compile(r"^ {0,3}##(?:[ \t]+(.*?))?[ \t]*$")
 LINK = re.compile(r"\[[^\[\]<>\n\x60\\]+\]\(https://[^\s()<>\[\]\x60\\]+\)")
 UNSAFE_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
@@ -24,7 +24,9 @@ def outside_fences(text, top_level_only=False):
     for line in text.splitlines(keepends=True):
         plain = line.rstrip("\r\n")
         match = FENCE.match(plain)
-        if top_level_only and not fence and re.match(r"^[ \t]+(?:\x60{3,}|~{3,})", plain):
+        indented = FENCE.match(plain.lstrip(" \t"))
+        if (top_level_only and not fence and plain[:1] in (" ", "\t") and indented
+                and not (indented[1][0] == chr(96) and chr(96) in indented[2])):
             raise ValueError("fragment fences must start at column one")
         if fence:
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
@@ -36,6 +38,25 @@ def outside_fences(text, top_level_only=False):
         offset += len(line)
     if fence:
         raise ValueError("unclosed Markdown fence")
+
+
+def release_layout(text):
+    """Scan canonical ATX release boundaries; refuse ambiguous HTML comments."""
+    headings = []
+    markers = []
+    for offset, line in outside_fences(text):
+        marker = MARKER.fullmatch(line)
+        if marker:
+            markers.append((offset, marker))
+        elif "<!--" in line or "-->" in line:
+            # Do not guess whether an apparent heading is inside a comment.
+            raise ValueError("changelog contains unsupported HTML comments; review release boundaries")
+        else:
+            match = HEADING.fullmatch(line)
+            if match:
+                title = (match[1] or "").strip()
+                headings.append((offset, title))
+    return headings, markers
 
 
 def validate_links(text, path):
@@ -145,8 +166,7 @@ def collect(root, release, apply):
     original_bytes = changelog.read_bytes()
     original = original_bytes.decode("utf-8")
     newline = "\r\n" if "\r\n" in original else "\n"
-    headings = [(offset, match[1]) for offset, line in outside_fences(original)
-                if (match := HEADING.fullmatch(line))]
+    headings, markers = release_layout(original)
     selected = [i for i, (_, title) in enumerate(headings) if title == release]
     if len(selected) != 1:
         raise ValueError("expected exactly one existing dated release heading")
@@ -155,14 +175,12 @@ def collect(root, release, apply):
     end = headings[i + 1][0] if i + 1 < len(headings) else len(original)
     known = {}
     here = {}
-    for offset, line in outside_fences(original):
-        match = MARKER.fullmatch(line)
-        if match:
-            if match[1] in known:
-                raise ValueError(f"duplicate collected ID: {match[1]}")
-            known[match[1]] = match[2]
-            if start <= offset < end:
-                here[match[1]] = match[2]
+    for offset, match in markers:
+        if match[1] in known:
+            raise ValueError(f"duplicate collected ID: {match[1]}")
+        known[match[1]] = match[2]
+        if start <= offset < end:
+            here[match[1]] = match[2]
     selected_section = original[start:end].replace("\r\n", "\n")
     notes = sorted(fragment(p) for p in (root / "changes").glob("*.md") if p.name != "README.md")
     ids = set()
@@ -177,6 +195,8 @@ def collect(root, release, apply):
         else:
             blocks.append(block)
     if not apply:
+        boundary = headings[i + 1][1] if i + 1 < len(headings) else "end of changelog"
+        print(f"Target release: {release}; insert before: {boundary!r}")
         print("\n".join(blocks), end="")
         print(f"\n{len(notes)} fragment(s), {len(blocks)} new; no files changed.")
         return
