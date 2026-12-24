@@ -21,6 +21,7 @@ pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;
 pub(crate) mod panel_filter_switch;
 pub(crate) mod panel_footer_new_layer;
+pub(crate) mod panel_footer_style;
 pub(crate) mod panel_frame_cells;
 pub(crate) mod panel_group_tile;
 pub(crate) mod panel_input;
