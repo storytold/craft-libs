@@ -709,7 +709,8 @@ fn a_column_moved_to_its_own_side_edge_keeps_its_width() {
     let before = Layout::new(Some(split), Vec::new());
     let policy = |p: &u32| if *p == 1 { Permissions::PROTECTED } else { Permissions::ALL.side_edge_columns(true) };
     let edge = || DockPlacement::Edge(DockSide::End);
-    for action in [Action::move_beside(5, 1, edge()), Action::move_group(5, Target::at(1, edge())), Action::move_column(5, Target::at(1, edge()))] {
+    let to = || Target::at(1, edge());
+    for action in [Action::move_beside(5, 1, edge()), Action::open_at(5, 1, edge()), Action::move_group(5, to()), Action::move_column(5, to())] {
         let mut layout = before.clone();
         layout.apply_with_permissions(action, policy).unwrap();
         assert_eq!(layout, before);

@@ -123,6 +123,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let closed = self.closed_by(&action)?;
         let to_side_edge = match &action {
             Action::Move { panel, placement, .. }
+            | Action::OpenAt { panel, placement, .. }
             | Action::MovePanel { panel, to: Target::At { placement, .. } }
             | Action::MoveGroup { panel, to: Target::At { placement, .. } }
             | Action::MoveColumn { panel, to: Target::At { placement, .. } } => {
