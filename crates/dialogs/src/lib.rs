@@ -256,7 +256,7 @@ pub enum Answer {
     /// The chosen files or folder.
     Paths(Vec<PathBuf>),
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
-    /// current filter, or the macOS panel's Format menu; rfd reports `None`).
+    /// current filter, the macOS panel's Format menu, or the Windows Save dialog's file type; rfd reports `None`).
     Saved {
         /// The name as typed. The macOS panel keeps only the last part of an extension with a dot in
         /// it: `backup` saved as a `tar.gz` type is `backup.gz` here, and `backup.tar.gz` from

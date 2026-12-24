@@ -103,7 +103,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
             _ => None,
         });
         let Some(worker) = worker(reply) else { return Shown::default() };
-        let _ = worker.send(Box::pin(async move { windows_save_file(d, parent_hwnd).into() }));
+        let _ = worker.send(Box::pin(async move { windows_save_file(d, hint.filter, parent_hwnd).into() }));
         return Shown::default();
     }
     let mut dialog = rfd::AsyncFileDialog::new();
@@ -267,7 +267,7 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
 /// Shows the native Windows `IFileSaveDialog` on the dialog worker thread so the selected file
 /// type (`GetFileTypeIndex`) is reported alongside the saved path.
 #[cfg(target_os = "windows")]
-fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
+fn windows_save_file(d: FileDialog, start: Option<usize>, parent_hwnd: Option<isize>) -> Answer {
     use winsafe::prelude::{Handle, shell_IFileDialog, shell_IModalWindow, shell_IShellItem};
     use winsafe::{self as w, co};
 
@@ -280,16 +280,21 @@ fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
             return Err(co::HRESULT::RPC_E_CHANGED_MODE);
         }
         let dialog = w::CoCreateInstance::<w::IFileSaveDialog>(&co::CLSID::FileSaveDialog, None::<&w::IUnknown>, co::CLSCTX::INPROC_SERVER)?;
-        let (default_ext, specs) = windows_filter_specs(&d.filters);
+        let start = start.filter(|&at| at < d.filters.len()).unwrap_or(0);
+        let (default_ext, specs) = windows_filter_specs(&d.filters, start);
         if let Some(ext) = default_ext.as_deref() {
             dialog.SetDefaultExtension(ext)?;
         }
         dialog.SetFileTypes(&specs)?;
         if !d.filters.is_empty() {
-            dialog.SetFileTypeIndex(1)?;
+            dialog.SetFileTypeIndex(u32::try_from(start + 1).unwrap_or(1))?;
         }
         if let Some(dir) = d.directory.as_deref().and_then(|p| p.to_str()) {
-            let dir = dir.strip_prefix(r"\\?\").unwrap_or(dir).replace('/', r"\");
+            let dir = dir
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .unwrap_or_else(|| dir.strip_prefix(r"\\?\").unwrap_or(dir).to_string())
+                .replace('/', r"\");
             if let Ok(item) = w::SHCreateItemFromParsingName::<w::IShellItem>(&dir, None::<&w::IBindCtx>) {
                 dialog.SetFolder(&item)?;
             }
@@ -321,11 +326,11 @@ fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
 }
 
 /// Converts dialog filters into Windows `COMDLG_FILTERSPEC` pairs and the initial default
-/// extension (the first filter's first non-glob suffix).
+/// extension (the starting filter's first non-glob suffix).
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_filter_specs(filters: &[crate::Filter]) -> (Option<String>, Vec<(String, String)>) {
+pub(crate) fn windows_filter_specs(filters: &[crate::Filter], start: usize) -> (Option<String>, Vec<(String, String)>) {
     let default_ext = filters
-        .first()
+        .get(start)
         .and_then(|filter| crate::filter::patterns(&filter.extensions, false).into_iter().find_map(|ext| crate::service::supported_suffix(&ext)));
     let mut specs: Vec<(String, String)> = filters
         .iter()
@@ -397,21 +402,23 @@ pub(crate) mod windows_tests {
     #[trial]
     fn windows_save_filters_build_specs_and_map_one_based_indices() {
         let filters = vec![Filter::new("PSD Document", &["psd", "psb"]), Filter::new("PNG", &["png"])];
-        let (default_ext, specs) = windows_filter_specs(&filters);
+        let (default_ext, specs) = windows_filter_specs(&filters, 0);
         assert_eq!(default_ext.as_deref(), Some("psd"));
         assert_eq!(specs, vec![("PSD Document".into(), "*.psd;*.psb".into()), ("PNG".into(), "*.png".into())]);
+        let (second_ext, _) = windows_filter_specs(&filters, 1);
+        assert_eq!(second_ext.as_deref(), Some("png"));
         assert_eq!(chosen_filter_index(Some(1), filters.len()), Some(0));
         assert_eq!(chosen_filter_index(Some(2), filters.len()), Some(1));
         assert_eq!(chosen_filter_index(Some(0), filters.len()), None);
         assert_eq!(chosen_filter_index(Some(3), filters.len()), None);
         assert_eq!(chosen_filter_index(None, filters.len()), None);
 
-        let (empty_default, empty_specs) = windows_filter_specs(&[]);
+        let (empty_default, empty_specs) = windows_filter_specs(&[], 0);
         assert_eq!(empty_default, None);
         assert_eq!(empty_specs, vec![("All Files".into(), "*.*".into())]);
         assert_eq!(chosen_filter_index(Some(1), 0), None);
 
-        let (glob_default, glob_specs) = windows_filter_specs(&[Filter::new("All", &["*"])]);
+        let (glob_default, glob_specs) = windows_filter_specs(&[Filter::new("All", &["*"])], 0);
         assert_eq!(glob_default, None);
         assert_eq!(glob_specs, vec![("All".into(), "*.*".into())]);
     }
