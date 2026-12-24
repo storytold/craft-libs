@@ -13,6 +13,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   results as before.
 - `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
+### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
+
+- A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
+  there is no room below. It used to hang at the control's lower edge, or start at the pointer with
+  `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
+  A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
+  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
+  can cover part of it.
+- `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
+  host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
+- `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
+  Its body is offered the room past that rect.
+- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
+  the avoided rect when the overlay stands off it.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -35,10 +50,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-print: a page that fails to print on Windows is named in the error
+
+- On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
+  the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
+  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
+  and the blank backs between them count too.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: Shift+Enter in a rename selects the committed name
+
+- In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with
+  the name selected, as when the rename opened, so typing replaces it. The caret used to stay at the end of the name,
+  and the next name was added to it.
 
 ### craft-ui-contract: a menu or list of a palette stays open while the focus settles after it opens
 
@@ -457,6 +486,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
+
+### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
+
+- `parse_pict_blended` reads a PICT with the blend each item needs (`Blended`, `Blend`), so inverted shapes and the
+  pen, text and image modes that read what is below them can be drawn.
+- `parse_pict` plays the or, bic, reversed, `blend`, `transparent` and `grayishTextOr` modes, which need no blend. It
+  leaves the invert verbs out and draws the other modes opaque, and counts both.
+- `CompressedQuickTime` images in PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read as well as JPEG, with
+  their transfer mode and mask region, and `UncompressedQuickTime` pixel maps are drawn. A picture's images are held
+  to its 40,000,000 pixels before they are decoded.
+- An image file pays for the pixels its decoder goes through: the image, a GIF's first frame when it is wider or taller
+  than the image, the full width of a TIFF's tiles, the bytes and the strips or tiles of an LZW or deflated TIFF, and
+  the scans of a JPEG. A TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with
+  samples that are neither color nor alpha, or strips or tiles that name more bytes than the file has or share them to
+  read it many times over is left out (`dropped_images`), in EMF+ too. A PNG's color profile is not inflated, and a
+  format other than PNG, JPEG, GIF, TIFF and BMP is not read, whatever the app's `image` crate can read.
 
 ### craft-layers: the Visible attribute filter counts a layer in a hidden group as not visible
 
@@ -1199,6 +1244,25 @@ even when the embedding binary disables defaults.
 - `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
+
+- A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
+  is drawn as a neutral ring with its mixed mark in the open middle. It used to be drawn as a filled well, so a mixed
+  Stroke looked the same as a mixed Fill.
+- `paint_mixed_ring` paints that ring for a host that paints its own wells.
+- The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
+  caption takes the ink that reads on the surface behind the open middle, the ring widens to hold it there, and a mixed
+  ring shows it in place of its mark. The parts of a caption that cross the band, as in a ring of a fixed size, take the
+  ink that stands out from the band where the surface's ink does not read on it. The open middle ends at its rounded
+  corners.
+- The caption and corner marks of a `Swatch` with `stroke()` take the ink that reads on a translucent color over the
+  surface behind the well, and on the white of `MixedMark::QuestionOnWhite`.
+- On a `Swatch` with `CellMarks::transparent`, the caption, the mark of a mixed ring and the global, spot and inverted
+  marks take the ink that reads on the checker in its half, and in the other half the ink that reads there. They used to
+  take one ink for the whole well.
+- A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
+- A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
 
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
