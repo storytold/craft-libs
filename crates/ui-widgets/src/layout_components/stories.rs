@@ -1,11 +1,13 @@
 //! Stories of the layout components `Row`, `Stack` and `Grid`.
 
 use super::{Grid, Row, Stack};
+use crate::buttons::Link;
 use crate::contract::{Bind, Bracket, Gap, LeastWidth, MostHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 use crate::display::{Elide, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout::{CellAlign, GridFit, empty_cell};
 use crate::story_kit::sample::{outlined, words};
+use crate::style::TypeRole;
 use crate::testing::{StoryData, StoryOutput, story};
 use crate::text::{NumberField, link_toggle};
 use craft_behavior::ColumnWidth;
@@ -212,6 +214,31 @@ const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Fixed(60.0
 #[story(Grid, covers = [Default])]
 fn grid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     outlined(ui, |ui| Grid::new(&COLUMNS).pad(Pad::Regular).show(ui, |ui, _| words(ui, 0..4)).into())
+}
+
+const FACTS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::Content];
+
+/// A read-only table of facts: a striped grid whose first column holds links.
+#[story(Grid, covers = [])]
+fn grid_striped(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const PEOPLE: [(&str, &str, &str); 5] =
+        [("Ada", "128", "2024"), ("Grace", "64", "2025"), ("Katherine", "32", "2025"), ("Margaret", "16", "2026"), ("Mary", "8", "2026")];
+    outlined(ui, |ui| {
+        Grid::new(&FACTS)
+            .striped(true)
+            .gap(Gap::Stack)
+            .show(ui, |ui, _| {
+                for heading in ["Name", "Changes", "Since"] {
+                    Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+                }
+                for (name, changes, since) in PEOPLE {
+                    Link::new(name).show(ui);
+                    Text::new(changes).show(ui);
+                    Text::new(since).show(ui);
+                }
+            })
+            .into()
+    })
 }
 
 const FIXED: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::Content, ColumnWidth::Content];

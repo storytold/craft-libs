@@ -34,6 +34,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
   and the blank backs between them count too.
 
+### craft-ui-contract, craft-ui-widgets: a grid with striped rows
+
+- `Grid::striped` puts every second row on the band striped lists use (`state.stripe`), so a read-only table of facts can
+  hold a `Link` or any other component in its cells. The band spans the grid inside its padding, also where the columns
+  overflow it, and holds all the cells of a row where they stack. A striped grid is `space.pad.control` wider at both
+  ends and one row gap taller, so its text keeps clear of the band's edges. `BodyLayout::striped` is the same for a
+  container of an app's own. Grids that don't ask for it are unchanged.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It

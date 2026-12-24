@@ -42,6 +42,8 @@ pub enum BodyLayout {
         fit: GridFit,
         /// Where a cell shorter than its row stands in it.
         cells: CellAlign,
+        /// Whether every second row lies on the band of a striped list.
+        striped: bool,
     },
 }
 
@@ -105,13 +107,13 @@ impl BodyLayout {
     /// far. The rows after it are placed over it: show it as the last child, or put it in a craft body (`Row`), which
     /// takes a cell.
     pub fn grid(columns: impl Into<Cow<'static, [ColumnWidth]>>) -> Self {
-        BodyLayout::Grid { columns: columns.into(), fit: GridFit::Stack, cells: CellAlign::Center }
+        BodyLayout::Grid { columns: columns.into(), fit: GridFit::Stack, cells: CellAlign::Center, striped: false }
     }
 
     /// A `Grid` with `fit`; any other layout is unchanged.
     pub fn fit(self, fit: GridFit) -> Self {
         match self {
-            BodyLayout::Grid { columns, cells, .. } => BodyLayout::Grid { columns, fit, cells },
+            BodyLayout::Grid { columns, cells, striped, .. } => BodyLayout::Grid { columns, fit, cells, striped },
             other => other,
         }
     }
@@ -119,7 +121,16 @@ impl BodyLayout {
     /// A `Grid` with `cells`; any other layout is unchanged.
     pub fn cells(self, cells: CellAlign) -> Self {
         match self {
-            BodyLayout::Grid { columns, fit, .. } => BodyLayout::Grid { columns, fit, cells },
+            BodyLayout::Grid { columns, fit, striped, .. } => BodyLayout::Grid { columns, fit, cells, striped },
+            other => other,
+        }
+    }
+
+    /// A `Grid` whose every second row lies on the band of a striped list, with `space.pad.control` at both ends of every
+    /// row and half a row gap above and below it; any other layout is unchanged.
+    pub fn striped(self, striped: bool) -> Self {
+        match self {
+            BodyLayout::Grid { columns, fit, cells, .. } => BodyLayout::Grid { columns, fit, cells, striped },
             other => other,
         }
     }
@@ -3167,6 +3178,49 @@ fn run_grid<R>(
     inner
 }
 
+/// `run_grid` with every second row on a band. The cells lie half a row gap and `space.pad.control` inside the body, so
+/// a band reaches as far past its cells above as below, and a cell at either end keeps clear of the band's edge.
+#[inline(never)]
+fn run_striped_grid<R>(ui: &mut Ui, env: &Env, id: Id, grid: (&[ColumnWidth], GridFit, CellAlign), gap: Vec2, body: impl FnMut(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let inset = Vec2::new(env.tokens.space.pad.control, gap.y / 2.0);
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let layout = child::column_layout(env.direction.is_rtl());
+    let mut inside = Box::new(alloc::child(ui, egui::UiBuilder::new().max_rect(room.shrink2(inset)).layout(layout)));
+    let inner = run_grid(&mut inside, env, id, grid, gap, body);
+    let cells = inside.min_rect();
+    // A grid with no cells takes no room, striped or not.
+    if !cells.is_positive() {
+        return inner;
+    }
+    let cells = cells.expand2(inset);
+    alloc::advance_past(ui, cells);
+    if !measure::active(ui.ctx()) {
+        // Columns wider than the room overflow it, and the bands with them.
+        let across = room.union(cells).x_range();
+        ui.painter().set(slot, bands(ui.ctx(), env, id, grid.0.len(), (across, room.top()), gap.y));
+    }
+    inner
+}
+
+/// The band of every second row of the grid `id`, from the rows this pass's measuring run found: `across` wide, the
+/// first row starting at `top`.
+fn bands(ctx: &egui::Context, env: &Env, id: Id, columns: usize, (across, mut top): (egui::Rangef, f32), gap: f32) -> egui::Shape {
+    let fill = crate::style::rgba_color(env.tokens.color.state.stripe);
+    // Stacked, each cell is a row of its own, and a band holds the cells of one row of the columns.
+    let stacked = this_pass(ctx, false, sub(id, "stacked")).is_some_and(|stacked| stacked.x > 0.0);
+    let lines = if stacked { columns.max(1) } else { 1 };
+    let mut bands = Vec::new();
+    for (row, heights) in measured_tracks(ctx, false, id, columns).rows.chunks(lines).enumerate() {
+        let bottom = top + heights.iter().map(|height| height + gap).sum::<f32>();
+        if row % 2 == 1 {
+            bands.push(egui::Shape::rect_filled(Rect::from_x_y_ranges(across, top..=bottom), 0.0, fill));
+        }
+        top = bottom;
+    }
+    egui::Shape::Vec(bands)
+}
+
 /// The room a fixed grid of columns `widths` lays its cells out over in `ui`: the room `ui` offers, widened to the
 /// columns and the gaps between them at the reading start.
 fn fixed_room(ui: &Ui, widths: &[f32], gap: f32, rtl: bool) -> Rect {
@@ -3343,7 +3397,8 @@ pub(crate) fn run_body_measured<R>(
         BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, false, body), None),
         BodyLayout::TopRow => (run_start_row(ui, env, &line, true, body), None),
         BodyLayout::Row { wrap, align } => run_row(ui, env, &line, (*wrap, *align), body),
-        BodyLayout::Grid { columns, fit, cells } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
+        BodyLayout::Grid { columns, fit, cells, striped: false } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
+        BodyLayout::Grid { columns, fit, cells, striped: true } => (run_striped_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
     }
 }
 
