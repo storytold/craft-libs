@@ -910,13 +910,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
   in another unit and the Shape panel's cells keep the decimals they had.
 
-### craft-draw: a reference point placed by hand picks no grid cell
+### craft-draw, craft-behavior: a reference point placed by hand picks no grid cell
 
 - `TransformFields` and `TransformBar` pick no cell of the reference point grid while the point is on none of the box's
   nine places; they used to show the centre. The relative-position toggle is disabled meanwhile and keeps its state
   (storytold/photocraft#28333).
 - A `TransformBox` drag that rounds the box to the pixel grid keeps a reference point on its place of the box. It could
   end up to half a unit beside it.
+- A `TransformBox` drag of the reference point keeps the press's offset from it, so a point that snaps to a place of the
+  box lands on it. It ended that offset beside the place.
 - `BoxState::anchor_of_pivot` gives the nearest place on a box so small that several are in reach, and on a distorted box
   also takes the edges' midpoints and the mean of the corners, where a dragged reference point snaps.
 

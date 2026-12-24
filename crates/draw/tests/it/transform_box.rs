@@ -1924,6 +1924,26 @@ fn the_reference_point_snaps_to_the_turned_boxs_points_only() {
     }
 }
 
+/// A press beside the reference point's middle keeps that offset through the drag: the point, not the pointer, snaps
+/// onto a place of the box, and away from the places it moves as far as the pointer does.
+#[trial]
+fn a_reference_point_pressed_beside_its_middle_lands_on_the_place_it_snaps_to() {
+    use craft_behavior::Anchor9;
+    let start = BoxState::from_rect(RECT);
+    let corner = start.point_at(Anchor9::TopRight);
+    let off = kurbo_vec(3.0, 3.0);
+    let mut h = upright();
+    drag(&mut h, start.pivot + off, corner + off + kurbo_vec(-2.0, 1.0));
+    assert_eq!(h.state().anchor_of_pivot(), Some(Anchor9::TopRight), "{:?}", h.state().pivot);
+
+    let mut h = upright();
+    let travel = kurbo_vec(40.0, 20.0);
+    drag(&mut h, start.pivot + off, start.pivot + off + travel);
+    assert_eq!(h.state().quad, start.quad, "the press took the reference point, so the box stays");
+    let pivot = h.state().pivot;
+    assert!(pivot.distance(start.pivot + travel) < 1e-6, "the point keeps its offset from the pointer: {pivot:?}");
+}
+
 /// The reference point's pointer: the black arrow with the target mark beside it.
 fn reference_pointer() -> Cursor {
     PaintedCursor::badged_arrow(CursorBadge::Target).into()

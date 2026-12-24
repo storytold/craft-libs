@@ -1682,6 +1682,9 @@ fn a_reference_point_placed_by_hand_picks_no_cell_and_disables_the_relative_butt
     h.fixture.idle(3);
     assert_eq!(picked_cells(&h), [""; 0], "no cell stands for a point placed by hand");
     assert!(disabled(&h));
+    // The box is untransformed, so the point's offset is nil while its position is not.
+    let offsets = ["X position", "Y position"].map(|label| h.number(label));
+    assert!(offsets.iter().all(|offset| offset.abs() < 1e-6), "X and Y stay relative: {offsets:?}");
     let button = h.target(RELATIVE);
     h.fixture.click(&button).settle();
     assert!(h.host.borrow().relative, "a click on the disabled button changes nothing");
