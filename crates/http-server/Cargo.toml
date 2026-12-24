@@ -1,0 +1,16 @@
+[package]
+name = "craft-http-server"
+description = "Bounded blocking HTTP/1.1 server for local APIs: request limits, timeouts, bearer tokens and JSON replies, with routing left to the caller"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+httparse = "1"
+serde_json = { workspace = true }
+subtle = "2"

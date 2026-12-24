@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-http-server: a bounded local HTTP/1.1 server
+
+- New crate. `serve` answers a `TcpListener` on one thread per connection, one request per connection, with limits
+  on the head, the header count, `Content-Length` and connections, one deadline for receiving a request, and
+  `Transfer-Encoding` refused. A `Handler` can refuse a request from its head before the body is read, and
+  `Head::bearer_matches` checks a bearer token in constant time. From BoxCraft's REST API and web server.
+
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
