@@ -55,7 +55,8 @@ fn tables(file: &[u8], f: &AviFile) -> Written {
 
 /// The top-level chunks of a file: (id, form, size).
 fn riffs(file: &[u8]) -> Vec<([u8; 4], [u8; 4], u64)> {
-    children(&file, 0, file.len() as u64).into_iter().map(|(id, size, data)| (id, fourcc(file, data as usize), size)).collect()
+    let (mut walker, mut at) = (Walker::new(file), 0);
+    std::iter::from_fn(|| walker.next(&mut at, file.len() as u64)).map(|(id, size, data)| (id, fourcc(file, data as usize), size)).collect()
 }
 
 #[test]
