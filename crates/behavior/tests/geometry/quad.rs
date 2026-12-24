@@ -416,6 +416,38 @@ fn a_side_that_reads_no_length_takes_no_factor() {
 }
 
 #[test]
+fn a_leaned_box_that_loses_its_width_keeps_its_side() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let level = BoxState { pivot: p(0.0, 0.0), ..session() };
+    let mut to = level.parts(rect, 0.0);
+    to.skew_h = 60.0;
+    let leaned = level.with_parts(rect, 0.0, to);
+    let side = leaned.quad[3] - leaned.quad[0];
+    for w in [0.0, 5e-10] {
+        let mut to = leaned.parts(rect, 0.0);
+        to.w = w;
+        let got = leaned.with_parts(rect, 0.0, to);
+        assert!((got.quad[3] - got.quad[0] - side).hypot() < 1e-6, "W set to {w}: {got:?}, the side was {side:?}");
+    }
+}
+
+#[test]
+fn a_flipped_box_that_loses_its_width_still_reads_as_flipped() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let flipped = session().scaled_about_pivot(1.0, -1.0);
+    let mut to = flipped.parts(rect, 0.0);
+    to.w = 0.0;
+    let got = flipped.with_parts(rect, 0.0, to).parts(rect, 0.0);
+    assert!(got.w == 0.0 && (got.h + 1.0).abs() < 1e-9 && got.angle.abs() < 1e-9, "{got:?}");
+}
+
+#[test]
+fn a_box_with_three_corners_on_one_line_is_not_scaled_along_a_line() {
+    let folded = BoxState { quad: [p(0.0, 0.0), p(100.0, 0.0), p(50.0, 25.0), p(0.0, 50.0)], pivot: p(0.0, 0.0) };
+    assert_eq!(folded.scaled_about_pivot(0.5, 1.0), folded);
+}
+
+#[test]
 fn a_flip_across_a_turned_line_leaves_it_exactly_as_it_is() {
     let level = line_box(p(20.0, 40.0), p(220.0, 40.0), false, p(120.0, 40.0));
     for degrees in [7.0f64, 33.0, 61.0, 88.0] {

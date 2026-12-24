@@ -178,6 +178,17 @@ fn a_length_typed_for_a_straight_line_scales_it_about_the_reference_point() {
     }
 }
 
+/// The side a line lacks sets no limit on the linked one, so a line made very short grows back past its first length.
+#[trial]
+fn a_linked_line_made_very_short_grows_to_the_length_typed() {
+    let level = Rect::new(20.0, 40.0, 220.0, 40.0);
+    let short = BoxState::from_rect(level).scaled_about_pivot(1e-4, 1.0);
+    let mut h = harness_of(TransformRow::new(short, 0.0), Config { start: level, ..plain() });
+    h.type_into("Width", "200");
+    let got = h.row().state;
+    assert!((got.quad[0].distance(got.quad[1]) - 400.0).abs() < 1e-6, "{got:?}");
+}
+
 /// A side with no length has nothing for the linked side to follow: a scrub of a level line's H, and a length typed for
 /// a side typed down to 0, leave the line as it is.
 #[trial]

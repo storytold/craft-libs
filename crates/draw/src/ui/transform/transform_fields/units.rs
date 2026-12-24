@@ -196,7 +196,9 @@ impl Conversion {
                 let factor = value / self.per_factor(axis);
                 if self.linked {
                     let k = factor / nonzero(side);
-                    let cap = (self.limit(axis) / nonzero(side.abs())).min(self.limit(1 - axis) / nonzero(other.abs()));
+                    // A side the start box lacks reads 1 whatever the box does, so it sets no limit.
+                    let other_cap = if self.side(1 - axis) < NO_LENGTH { f64::INFINITY } else { self.limit(1 - axis) / nonzero(other.abs()) };
+                    let cap = (self.limit(axis) / nonzero(side.abs())).min(other_cap);
                     let capped = side * k.signum() * k.abs().min(cap);
                     (to.w, to.h) = BoxState::linked_scale((now.w, now.h), axis, capped);
                 } else if axis == 0 {

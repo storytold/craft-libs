@@ -832,8 +832,11 @@ struct Frame {
 impl Frame {
     fn from_columns([c0, c1]: [Vec2; 2], skew_v: f64) -> Frame {
         if lacks_length(c0.hypot()) {
-            // With no X edge to give the angle, the Y edge does, read without a lean.
-            return Frame { sx: 0.0, sy: c1.hypot(), angle: Vec2::new(c1.y, -c1.x).atan2(), skew_h: 0.0, skew_v };
+            // With no X edge to give the angle, the Y edge does, read without a lean. Pointing more up than down it
+            // reads as flipped, which keeps the angle nearer 0.
+            let up = c1.y < -1e-9 * c1.hypot();
+            let (sy, down) = if up { (-c1.hypot(), -c1) } else { (c1.hypot(), c1) };
+            return Frame { sx: 0.0, sy, angle: Vec2::new(down.y, -down.x).atan2(), skew_h: 0.0, skew_v };
         }
         // X edge = sx · R(angle) · (1, tan v): its direction is the angle plus v.
         let angle = c0.atan2() - skew_v;
@@ -965,12 +968,14 @@ impl BoxState {
         }
         // A straight line reads a flip as a half turn, and a box that loses its width reads its lean
         // as an angle, so their turn is measured from the reading before the scale.
-        let flat = lacks_length(rect.width()) || lacks_length(rect.height()) || s.frame_maps().is_none();
-        let angle = if flat { now.angle } else { s.parts(rect, skew_v).angle };
+        let scaled = s.parts(rect, skew_v);
+        let flat = lacks_length(rect.width()) || lacks_length(rect.height()) || scaled.w == 0.0 || s.frame_maps().is_none();
+        let angle = if flat { now.angle } else { scaled.angle };
         if to.angle != angle {
             s = s.turned_about_pivot((to.angle - angle).to_radians());
         }
-        let now = s.parts(rect, skew_v);
+        // The lean such a box had is in the direction of its side already.
+        let now = if flat { now } else { s.parts(rect, skew_v) };
         if to.skew_h != now.skew_h || to.skew_v != skew_v {
             s = s.skewed_about_pivot(rect, skew_v, to.skew_h, to.skew_v);
         }
@@ -1117,7 +1122,8 @@ impl BoxState {
     }
 
     /// [`scaled_about_pivot`](Self::scaled_about_pivot) for a box with no inverse: along the longer of its sides, and
-    /// square to it for the other. A box that is one point has the page's axes.
+    /// square to it for the other. A box that is one point has the page's axes. A box with corners off one line has an
+    /// area no one line describes, and stays as it is.
     fn scaled_flat(&self, kx: f64, ky: f64) -> Self {
         let q = &self.quad;
         let x = (q[1] - q[0]) + (q[2] - q[3]);
@@ -1136,6 +1142,10 @@ impl BoxState {
         };
         let length = side.hypot();
         let along = if length > 0.0 { side / length } else { Vec2::new(1.0, 0.0) };
+        let on_line = |c: &Point| along.cross(*c - q[0]).abs() <= length.max(1.0) * 1e-9 + self.rounding();
+        if !q.iter().all(on_line) {
+            return *self;
+        }
         let scaled = |c: Point| {
             let from_pivot = c - self.pivot;
             let run = along * along.dot(from_pivot);
