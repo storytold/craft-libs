@@ -284,6 +284,32 @@ impl Passed {
     }
 }
 
+/// The name the file is to have with menu position `selected` chosen and `name` in the panel's name field: the name as
+/// [`renamed`] gives it, or, for one of the `passed` names, that name with the chosen type's extension in place of
+/// [`PASSING`]. What the sheet shows for the name the last choice gave (`backup.tar.zip`) counts as that name
+/// (`backup.zip`). `None` for a position the menu doesn't have.
+pub(crate) fn chosen_name(name: &str, filters: &[Filter], entries: &[usize], selected: usize, passed: &Passed) -> Option<String> {
+    let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
+    let first = first_extension(chosen)?;
+    Some(match passed.taken_back(name) {
+        Some(bare) => format!("{bare}.{first}"),
+        None => renamed(passed.last_shown_as(name).map_or(name, |last| last.name.as_str()), chosen, filters, passed.spelled),
+    })
+}
+
+/// The name the in-app chooser goes on with after the panel refused one ([`Passed::stopped_half_way`]): as [`chosen_name`],
+/// with the chosen type's extension spelled as the type lists it. The save flow compares extensions as they are, so it
+/// would add the listed one after another spelling (`backup.RÉS.rés`).
+pub(crate) fn refused_name(name: &str, filters: &[Filter], entries: &[usize], selected: usize, passed: &Passed) -> Option<String> {
+    let name = chosen_name(name, filters, entries, selected, passed)?;
+    let chosen = entries.get(selected).and_then(|&at| filters.get(at)).filter(|chosen| passed.has_extension_respelled(&name, chosen));
+    let listed = chosen.and_then(|chosen| listed_suffix(&name, std::iter::once(chosen), |name| passed.folded(name)));
+    Some(match listed {
+        Some(ext) => format!("{}.{ext}", stem(&name, &ext)),
+        None => name,
+    })
+}
+
 /// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
 /// given, or `None` for a position the menu doesn't have. `name` is the text of the panel's name field; one of the
 /// `passed` names, which an earlier choice left there, gets the chosen type's extension in place of [`PASSING`].
@@ -304,13 +330,9 @@ pub(crate) fn choose(
     passed: &Passed,
     mut set: impl FnMut(&[String], &str),
 ) -> Option<Given> {
+    let new_name = chosen_name(name, filters, entries, selected, passed)?;
     let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
     let first = first_extension(chosen)?;
-    let taken_back = passed.taken_back(name);
-    let new_name = match &taken_back {
-        Some(bare) => format!("{bare}.{first}"),
-        None => renamed(passed.last_shown_as(name).map_or(name, |last| last.name.as_str()), chosen, filters, passed.spelled),
-    };
     let on_screen = passed.last_given_as(name).map_or(name, |last| last.shown.as_str());
     let fold = |name: &str| passed.folded(name);
     // A name kept has an extension of the chosen type, maybe not its first.
@@ -322,7 +344,7 @@ pub(crate) fn choose(
     let another_type = listed.as_ref().is_some_and(|old| !share_a_type(old, &ext));
     let passing = (new_name != name && !another_type).then(|| format!("{bare}.{PASSING}"));
     // The part the sheet changes: the one after the last dot, if that is an extension, or nothing yet.
-    let changed = listed_suffix(on_screen, filters.iter(), fold).or_else(|| extension(on_screen).filter(|_| taken_back.is_some()));
+    let changed = listed_suffix(on_screen, filters.iter(), fold).or_else(|| extension(on_screen).filter(|_| passed.taken_back(name).is_some()));
     let unchanged = changed.map_or(on_screen, |old| stem(on_screen, last_part(&old)));
     let shown = if new_name == on_screen { new_name.clone() } else { format!("{unchanged}.{}", last_part(&ext)) };
     let passing_shown = passing.is_some().then(|| format!("{unchanged}.{PASSING}"));
