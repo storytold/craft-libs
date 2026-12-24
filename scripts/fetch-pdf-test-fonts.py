@@ -2,6 +2,8 @@
 """Fetch the pinned, licensed PDF test fixtures outside the checkout."""
 
 import argparse
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
@@ -39,7 +41,16 @@ def _retry_delay(attempt, error=None):
             try:
                 delay = max(delay, min(int(retry_after), 120))
             except ValueError:
-                pass  # HTTP-date form: fall back to exponential backoff.
+                try:
+                    when = parsedate_to_datetime(retry_after)
+                except (TypeError, ValueError):
+                    when = None
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+                    if seconds > 0:
+                        delay = max(delay, min(seconds, 120))
     return delay + random.uniform(0, 1)
 
 

@@ -86,5 +86,21 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(response.size, 16 * 1024 * 1024 + 1)
 
 
+    def test_retry_after_http_date_is_honoured(self):
+        from datetime import datetime, timedelta, timezone
+        from email.utils import format_datetime
+        from unittest.mock import MagicMock
+        when = datetime(2026, 12, 24, 12, 1, 30, tzinfo=timezone.utc)
+        error = urllib.error.HTTPError(URL, 429, "rate limit", {"Retry-After": format_datetime(when)}, None)
+        self.addCleanup(error.close)
+        fixed = MagicMock()
+        fixed.now.return_value = when - timedelta(seconds=90)
+        with patch.object(fetcher, "datetime", fixed):
+            with patch.object(fetcher.urllib.request, "urlopen", side_effect=[error, io.BytesIO(b"font")]):
+                with patch.object(fetcher.time, "sleep") as sleep:
+                    self.assertEqual(fetcher.fetch(URL), b"font")
+                    self.assertTrue(90 <= sleep.call_args.args[0] <= 91)
+
+
 if __name__ == "__main__":
     unittest.main()
