@@ -14,7 +14,7 @@ use crate::contract::{
     Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
     Props as _, Rename, Role, Show as _,
 };
-use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
+use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::Remember as _;
@@ -116,9 +116,9 @@ pub struct PageFrame {
     pub name: Option<String>,
     /// The page's own fill under the document (an artboard's background), or `None` for none.
     pub fill: Option<PageFill>,
-    /// An artboard's edge: `Some(true)` for the active board (its name in the normal text colour), `Some(false)` for
-    /// another board (its name muted), each edged as the pasteboard's [`ArtboardEdge`] says; `None` for a plain page,
-    /// which only the border shows.
+    /// An artboard's edge: `Some(true)` for the active board (its name semibold, in the normal text colour),
+    /// `Some(false)` for another board (its name regular and muted), each edged as the pasteboard's [`ArtboardEdge`]
+    /// says; `None` for a plain page, which only the border shows.
     pub active: Option<bool>,
     /// Whether a double press on the page's name renames the page.
     pub renames: bool,
@@ -367,9 +367,11 @@ fn bounds(quad: &[Pos2; 4]) -> Rect {
     Rect::from_points(quad)
 }
 
-/// The run a page name is shown and measured with.
-fn name_run<'n>(name: &'n str, color: StyleColor) -> TextRun<'n> {
-    TextRun::new(name).role(TypeRole::Caption).color(color)
+/// The run a page name is shown and measured with: semibold for the active artboard, so colour is not its only mark.
+/// `craft-draw`'s `ArtboardOverlay` measures the names the same way.
+fn name_run<'n>(name: &'n str, active: Option<bool>, color: StyleColor) -> TextRun<'n> {
+    let name = Span::new(name);
+    TextRun::spans(vec![if active == Some(true) { name.strong() } else { name }]).role(TypeRole::Caption).color(color).elide()
 }
 
 /// The ink of a page name on the pasteboard. On the theme's surround it is the style's ink for it. On a colour the canvas
@@ -494,7 +496,7 @@ impl Component for Pasteboard<'_> {
             .pages
             .iter()
             .map(|page| {
-                let run = name_run(page.name.as_ref()?, name_color(cx.style, page.active, space.pasteboard().fill())).elide();
+                let run = name_run(page.name.as_ref()?, page.active, name_color(cx.style, page.active, space.pasteboard().fill()));
                 let width = bounds(&space.view.quad(page.rect)).width();
                 (width >= cx.least(&run).width).then(|| cx.layout_at(&run, width).size())
             })
@@ -646,7 +648,7 @@ impl Component for Pasteboard<'_> {
                 let rect = name_rect(&view, page, style.name_gap, size);
                 // The field of an open rename stands in the name's place.
                 if rect.intersects(view.rect) && self.renaming_at != Some(at) {
-                    draw.text(rect, &name_run(name, name_color(style, page.active, fill)).elide());
+                    draw.text(rect, &name_run(name, page.active, name_color(style, page.active, fill)));
                 }
             }
         }
