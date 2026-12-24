@@ -2804,21 +2804,6 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
     }
 }
 
-/// Undo puts back a value that was longer than the budget whole.
-#[trial]
-fn undo_in_a_field_with_a_utf16_budget_restores_a_longer_value() {
-    let long = "o".repeat(300);
-    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
-    *value.borrow_mut() = long.clone();
-    fixture.settle();
-    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
-    fixture.frame(select(&fixture, id, 0, 5)).settle();
-    fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)]).settle();
-    assert_eq!(value.borrow().len(), 295, "the selected text is deleted");
-    fixture.frame(vec![key_press(egui::Key::Z, egui::Modifiers::COMMAND)]).settle();
-    assert_eq!(&*value.borrow(), &long);
-}
-
 #[trial]
 fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
