@@ -230,8 +230,9 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
-/// The columns of a row that shares its line: the include check only as wide as it is, then the field.
-const HALF_ROW: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+/// The columns of a row that shares its line or stands on the page of a dialog ([`TextStyleOptions::page`]): the include
+/// check only as wide as it is, then the field.
+const CHECK_AND_FIELD: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
 
 /// The columns of a line of three rows.
 const THREE_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
@@ -245,10 +246,6 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
             | (StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift)
     )
 }
-
-/// The columns of a row on the page of a dialog ([`TextStyleOptions::page`]): the include check only as wide as it is, and
-/// the field takes the rest of the row, instead of half the row each.
-const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
@@ -391,13 +388,7 @@ impl<'a> TextStyleOptions<'a> {
             // A row that shares its line has room for a mark in its field only, as in the Character controls.
             let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
-                let columns: &'static [ColumnWidth] = if shares {
-                    &HALF_ROW
-                } else if page.is_some() {
-                    &PAGE_COLUMNS
-                } else {
-                    &TWO_COLUMNS
-                };
+                let columns: &'static [ColumnWidth] = if shares || page.is_some() { &CHECK_AND_FIELD } else { &TWO_COLUMNS };
                 match attribute {
                     StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]

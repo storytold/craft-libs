@@ -2129,7 +2129,7 @@ Breaking (migrate as shown):
 
 - `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
   and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
-  so only the next one presses the dialog's OK. A row's check is as wide as it is and the field takes the rest. The
+  so only the next one presses the dialog's OK. A row's check has a narrow column and the field takes the rest. The
   dialog picks the rows of each page. Without it nothing changes.
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
