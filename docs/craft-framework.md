@@ -1336,7 +1336,7 @@ Installed fonts: discovery on every platform, family and style lookup, shared lo
 | --- | --- | --- |
 | `catalog` | Every installed face, found by any of its names | exists |
 | `env`, `fontconfig`, `registry` | Font folders, fontconfig folders, registry-listed faces | exists |
-| `saved` | The saved font list, so a launch reads only new and changed font files | exists |
+| `saved` | The saved font list, for an app that names a folder for it (`set_saved_list_dir`): later launches read only new and changed font files | exists |
 | `scan` | Face records from font files | exists |
 | `suitcase` | Classic suitcase font files | exists |
 | `system` | The platform's font service | exists |

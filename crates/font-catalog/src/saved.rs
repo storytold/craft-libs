@@ -115,6 +115,9 @@ thread_local! {
     /// Run once by this thread's next scan, after it has looked at the metadata of a file whose faces it may remember
     /// and before it opens that file.
     pub(crate) static AFTER_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Run once by this thread's next write of a list, after it has removed what can't stay in the list's place and
+    /// before it writes.
+    pub(crate) static BEFORE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -127,6 +130,13 @@ pub(crate) fn recalled() {
 #[cfg(test)]
 pub(crate) fn looked() {
     if let Some(step) = AFTER_LOOK.take() {
+        step();
+    }
+}
+
+#[cfg(test)]
+fn cleared() {
+    if let Some(step) = BEFORE_WRITE.take() {
         step();
     }
 }
@@ -369,21 +379,41 @@ fn remove_abandoned(dir: &Path) {
 /// Replaces the list in `dir` with `bytes` in one step, so another copy of the app reads the old one or the new one.
 /// Paths can hold the user's name: on Unix only the user can read the file, and a `dir` made here.
 pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-    let path = dir.join(LIST_FILE);
     let mut folder = std::fs::DirBuilder::new();
     folder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
     folder.create(dir)?;
-    remove_abandoned(dir);
-    // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place. A
-    // list that can be made private stays there until the new one replaces it.
+    // `.` for an empty `dir`, the current folder.
+    let dir = std::fs::canonicalize(dir.join("."))?;
+    let path = dir.join(LIST_FILE);
+    remove_abandoned(&dir);
+    // A replaced file keeps its permissions, and nothing is written where a link is: neither may be left at the list's
+    // place. A list that can be made private stays there until the new one replaces it.
+    let mut keeps_no_permissions = false;
     if let Ok(meta) = std::fs::symlink_metadata(&path)
-        && (!meta.is_file() || is_open_to_others(&meta) && open_list(&path).and_then(|list| make_private(&list)).is_err())
+        && (!meta.is_file() || is_open_to_others(&meta))
     {
-        std::fs::remove_file(&path)?;
+        match open_list(&path).and_then(|list| make_private(&list).and_then(|()| list.metadata())) {
+            // Some drives ignore new permissions without an error.
+            Ok(meta) => keeps_no_permissions = is_open_to_others(&meta),
+            Err(_) => std::fs::remove_file(&path)?,
+        }
     }
-    craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write(&path, bytes)
+    #[cfg(test)]
+    cleared();
+    // Refuses what was put there since: a link would lead the write to another file, and a file would give the list its
+    // permissions. The name can be stored with other letter case.
+    let is_as_left = |target: &Path| {
+        let is_list = target.parent() == Some(&*dir) && target.file_name().is_some_and(|name| name.eq_ignore_ascii_case(LIST_FILE));
+        let gives_access = !keeps_no_permissions && std::fs::symlink_metadata(target).is_ok_and(|meta| is_open_to_others(&meta));
+        if is_list && !gives_access { Ok(()) } else { Err(io::Error::other("something else was put in the place of the font list")) }
+    };
+    craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write_checked(
+        &path,
+        |file| io::Write::write_all(file, bytes),
+        is_as_left,
+    )
 }
 
 struct Writer(Vec<u8>);

@@ -279,7 +279,20 @@ fn a_font_read_from_another_file_than_the_scan_found_is_not_saved() {
 
     // Also when the list has the file the scan found.
     assert_eq!(&*swapped_launch(), ["Two"]);
-    assert_eq!(&*launch(plain(&root), &root).families(), ["One"]);
+    let catalog = launch(plain(&root), &root);
+    assert_eq!(&*catalog.families(), ["One"]);
+
+    // Also when a scan read the other file while the app kept no list.
+    catalog.set_saved_list_dir(None);
+    std::fs::remove_file(&link).unwrap();
+    catalog.rescan();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    catalog.rescan();
+    assert_eq!(&*catalog.families(), ["Two"]);
+    write(&link.with_file_name("New.ttf"), font(&spec("New", "Regular", 400)));
+    assert_eq!(&*launch(catalog, &root).families(), ["New", "Two"]);
+    lead_to(one)();
+    assert_eq!(&*launch(plain(&root), &root).families(), ["New", "One"]);
 }
 
 /// The folder can be one no list can be written to: the fonts are there all the same.
@@ -493,6 +506,71 @@ fn only_the_user_can_read_the_list() {
     assert_eq!(others(&shared), 0o044);
     assert!(std::fs::symlink_metadata(list_file(&root)).unwrap().is_file());
     assert_eq!(std::fs::read(&shared).unwrap(), b"theirs");
+}
+
+/// Another user of the folder can change what is in the list's place once the write has looked at it.
+#[cfg(unix)]
+#[test]
+fn a_write_gives_up_when_the_place_of_the_list_changes() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = temp("list-late-change");
+    let _remove = RemoveOnDrop(root.clone());
+    let fonts = root.join("home/.local/share/fonts");
+    write(&fonts.join("One.ttf"), font(&spec("One", "Regular", 400)));
+    let catalog = launch(plain(&root), &root);
+    let (theirs, list) = (root.join("theirs"), list_file(&root));
+    write(&theirs, b"theirs");
+    let link = {
+        let (theirs, list) = (theirs.clone(), list.clone());
+        move || {
+            std::fs::remove_file(&list).unwrap();
+            std::os::unix::fs::symlink(&theirs, &list).unwrap();
+        }
+    };
+    saved::BEFORE_WRITE.set(Some(Box::new(link)));
+    write(&fonts.join("Two.ttf"), font(&spec("Two", "Regular", 400)));
+    catalog.rescan();
+    assert!(saved::BEFORE_WRITE.take().is_none(), "the write ran the swap");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+
+    // The next scan removes the link and writes the list.
+    catalog.rescan();
+    assert!(std::fs::symlink_metadata(&list).unwrap().is_file());
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+
+    // A file that others can read would give the list its permissions.
+    let before = std::fs::read(&list).unwrap();
+    let open_up = {
+        let list = list.clone();
+        move || std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o644)).unwrap()
+    };
+    saved::BEFORE_WRITE.set(Some(Box::new(open_up)));
+    write(&fonts.join("Three.ttf"), font(&spec("Three", "Regular", 400)));
+    catalog.rescan();
+    assert!(saved::BEFORE_WRITE.take().is_none(), "the write ran the change");
+    assert_eq!(std::fs::read(&list).unwrap(), before);
+    catalog.rescan();
+    assert_eq!(std::fs::metadata(&list).unwrap().permissions().mode() & 0o077, 0);
+    files_read(&root);
+    assert_eq!(&*launch(plain(&root), &root).families(), ["One", "Three", "Two"]);
+    assert!(files_read(&root).is_empty());
+}
+
+/// Where letter case makes no difference, a list restored under another spelling of its name is the list.
+#[test]
+fn a_list_stored_with_other_letter_case_is_replaced() {
+    let root = temp("list-case");
+    let _remove = RemoveOnDrop(root.clone());
+    let fonts = root.join("home/.local/share/fonts");
+    write(&fonts.join("One.ttf"), font(&spec("One", "Regular", 400)));
+    launch(plain(&root), &root);
+    let list = list_file(&root);
+    std::fs::rename(&list, list.with_file_name("Craft-Font-List.bin")).unwrap();
+    write(&fonts.join("Two.ttf"), font(&spec("Two", "Regular", 400)));
+    launch(plain(&root), &root);
+    files_read(&root);
+    assert_eq!(&*launch(plain(&root), &root).families(), ["One", "Two"]);
+    assert!(files_read(&root).is_empty(), "the list has the new font");
 }
 
 /// Two copies of an app that start together write one list each in turn, whole.

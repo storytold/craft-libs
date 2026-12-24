@@ -1089,11 +1089,16 @@ impl Catalog {
     /// that is read. A list that is damaged, too large or from another build of the app is not used: the scan then
     /// reads every file and replaces it. When a list can't be written, the one before it stays.
     ///
+    /// On Windows a scan compares a file's change time once. A file rewritten later in that scan with its old size and
+    /// modification time keeps the faces of the list until the next launch, which reads it.
+    ///
     /// The list has the paths and names of the installed fonts, and paths can hold the user's name. Give a folder of
     /// the app's own data on this computer (the app's data folder in a portable copy). On Unix only the user can read
-    /// the file, except on a drive that keeps no permissions; on Windows it has the folder's permissions. A missing `dir` is made. Apps with their own font folders
-    /// each need their own `dir`; several copies of one app can share it. The list is written after a scan that found a
-    /// change, on the thread that scanned, once lookups no longer wait for the scan.
+    /// the file, except on a drive that keeps no permissions; on Windows it has the folder's permissions. A missing
+    /// `dir` is made. Apps with their own font folders each need their own `dir`; several copies of one app can share
+    /// it. The list is written after a scan that found a change, on the thread that scanned, once lookups no longer
+    /// wait for the scan. Nothing is written through a link in the list's place, and no list is written in a folder
+    /// whose real path the system can't give, as on some virtual drives on Windows.
     pub fn set_saved_list_dir(&self, dir: Option<PathBuf>) {
         let dir = dir.filter(|_| !cfg!(target_arch = "wasm32")).inspect(|_| {
             saved::build();
