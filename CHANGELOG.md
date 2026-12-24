@@ -26,6 +26,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-print: a page that fails to print on Windows is named in the error
+
+- On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
+  the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
+  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
+  and the blank backs between them count too.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
