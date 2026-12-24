@@ -377,6 +377,9 @@ pub struct StripLayout {
     shown: Vec<bool>,
     left: Vec<f32>,
     wide: Vec<f32>,
+    /// The hidden tab that peeks out after the shown ones, where it is a later tab than they are. It is placed at its
+    /// part in sight, so a dragged tab drops beside it (`drop_hit`), and stays hidden for everything else.
+    drop_peek: Option<usize>,
     report: Arc<Mutex<Report>>,
     /// The layout was made in a measuring run, which computes the fit and leaves the report to the real pass
     /// (`measure::effect`).
@@ -402,6 +405,7 @@ impl StripLayout {
             shown: Vec::new(),
             left: Vec::new(),
             wide: Vec::new(),
+            drop_peek: None,
             report,
             measuring,
         };
@@ -452,6 +456,7 @@ impl StripLayout {
     /// hidden tab after the shown ones peeks out, or the first hidden tab when none follows them.
     fn refit(&mut self) {
         let count = self.ideal.len();
+        self.drop_peek = None;
         let (ends_room, ends) = self.fit_ends();
         if let Some(pitch) = self.pitch
             && let Some(each) = equal_pitch(pitch, &self.ideal, (self.width - ends_room).max(0.0))
@@ -459,7 +464,7 @@ impl StripLayout {
             self.share(each, ends_room, ends);
             return;
         }
-        let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
+        let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, drop_peek, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
         let Fitting { selected, mode, align, kept, ghosts, departed, own_least, peeks, .. } = &*fitting;
@@ -586,6 +591,12 @@ impl StripLayout {
         } else {
             None
         };
+        // A tab from before the shown ones peeks out at the end of the row too; a drop there still goes last.
+        if let Some(peek) = peek.filter(|peek| placed.iter().all(|&(index, ..)| index < peek.index)) {
+            left[peek.index] = peek.start;
+            wide[peek.index] = peek.width;
+            *drop_peek = Some(peek.index);
+        }
         if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
                 Report { hidden, tabs_start, tabs_end: at, overflow: button, placed, ends, ends_room, trail: *trail, ghosts: slots, peek };
@@ -650,10 +661,14 @@ impl ItemLayout for StripLayout {
     fn drop_hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         self.hit(point, offset).or_else(|| {
             (0..self.ideal.len()).find(|&at| {
-                if !self.shown[at] || self.left[at] <= 0.0 {
+                let peeks = self.drop_peek == Some(at);
+                if !(self.shown[at] || peeks) || self.left[at] <= 0.0 {
                     return false;
                 }
                 let rect = self.rect(at, offset);
+                if peeks && rect.contains(point) {
+                    return true;
+                }
                 point.y >= rect.top() && point.y <= rect.bottom() && point.x >= rect.left() - self.tab_gap && point.x < rect.left()
             })
         })

@@ -1191,7 +1191,9 @@ Breaking (migrate as shown):
   fit; short of room the widest tabs shrink first, the shown tab keeping its width, each title cut at its end with an
   ellipsis and a modified tab's `*` kept after it. A tab shrinks no further than its title's first three letters and
   the ellipsis; then the last tabs go to the overflow menu, and the first of them peeks out, cut off, before the overflow
-  button, where a click shows it. `TabKind::peeks_in` says whether a strip does this. The other looks are unchanged.
+  button, where a click shows it and a dragged tab drops beside it. It keeps its modified mark, which
+  `TabStrip::marks` (`TabMark`, `TabMarks`) gives the strip. `TabKind::peeks_in` says whether a strip does this.
+  The other looks are unchanged.
 - `craft_behavior::fit::fit_each`: tabs that shrink around the selected one, each down to a least width of its own.
 
 ### craft-win32: displays and their colour profiles

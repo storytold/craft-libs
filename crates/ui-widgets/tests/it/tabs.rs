@@ -3110,6 +3110,39 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     assert!(picked.get().is_some_and(|key: usize| key > 0), "the enabled tab is picked: {:?}", picked.get());
 }
 
+/// A tab dragged onto the tab that peeks out drops before it, as on any tab of the row; it is not torn off.
+#[trial]
+fn a_tab_dropped_on_the_tab_that_peeks_out_goes_before_it() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(900.0);
+        let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).reorderable(true).tear_off(true).show(ui);
+        events.borrow_mut().extend(out.events);
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let peek = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some(view_title(hidden).as_str()))
+        .expect("the hidden tab peeks out");
+    let from = strip.tab(1).expect("the second tab shows").center();
+    let to = Pos2::new(peek.rect.left() + 3.0, peek.rect.center().y);
+    fixture.drag_at(from, to - from).settle();
+    let seen = seen.borrow();
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, DocumentTabsEvent::Reordered { documents, before, .. } if documents == &[1] && *before == Some(hidden))),
+        "the tab goes before {hidden}: {seen:?}"
+    );
+    assert!(!seen.iter().any(|event| matches!(event, DocumentTabsEvent::TornOff { .. })), "it stays in the strip: {seen:?}");
+}
+
 /// The hidden tab that peeks out keeps its modified mark, painted after its title and told in its name.
 #[trial]
 fn a_modified_tab_that_peeks_out_keeps_its_mark() {
