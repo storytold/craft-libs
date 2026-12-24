@@ -4,8 +4,7 @@ use std::hash::Hash;
 
 use craft_behavior::IconId;
 use craft_keymap::CommandRef;
-use craft_theme::Variant;
-use craft_ui::buttons::{Arrangement, Button, ControlPlace};
+use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
 use craft_ui::contract::MemoProps;
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
 use craft_ui::display::{Divider, Shade, Text};
@@ -88,6 +87,7 @@ impl<'a> RibbonGroup<'a> {
             // The title centred across the group's width as the old ribbon centred it, the launcher's square included:
             // the row keeps the launcher's room on both sides of the title, so a group as narrow as its title still
             // centres it clear of the launcher.
+            // The launcher covers the whole line, under the title so its hover and press fills never hide the text.
             let title_row = ui.available_rect_before_wrap();
             let launcher_at = Rect::from_min_size(title_row.min, Vec2::new(title_row.width(), line));
             Row::new().gap(Gap::None).fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -100,13 +100,7 @@ impl<'a> RibbonGroup<'a> {
                             overrides.values.set(RibbonLook::default());
                         },
                         |ui| {
-                            Button::command(command.clone())
-                                .label(name)
-                                .painted(Label::Empty)
-                                .trailing_icon(room.launcher.clone())
-                                .align(HAlign::End)
-                                .variant(Variant::GHOST)
-                                .show_at(ui, launcher_at);
+                            IconButton::command(room.launcher.clone(), command.clone()).label(name).align(HAlign::End).show_at(ui, launcher_at);
                         },
                     );
                 }
@@ -128,20 +122,14 @@ impl<'a> RibbonGroup<'a> {
             let at = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
             let words = Env::of(ui).words::<GroupWords>();
             let name = words.launcher.fill(&[("title", self.title.as_str())]);
-            // The untitled launcher keeps its square target and paints no group title in that square.
+            // The launcher keeps the framework's glyph side: the ribbon's icon sides are its buttons', not this square's.
+            let icon = room.launcher.clone();
             with_env(
                 ui,
                 |overrides| {
                     overrides.values.set(RibbonLook::default());
                 },
-                |ui| {
-                    Button::command(command.clone())
-                        .label(name)
-                        .painted(Label::Empty)
-                        .trailing_icon(room.launcher.clone())
-                        .variant(Variant::GHOST)
-                        .show_at(ui, at);
-                },
+                |ui| IconButton::command(icon, command.clone()).label(name).show_at(ui, at),
             );
         }
     }
