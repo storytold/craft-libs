@@ -240,6 +240,50 @@ fn table_and_cell_margins_round_trip() {
     assert_eq!(cells[2].props.partial_margins, Some([Some(3.0), None, None, None]));
 }
 
+/// A one-row table of cells with these margins, the last one starting a vertical merge, saved
+/// and reopened.
+fn round_padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) -> Table {
+    let mut cells: Vec<Cell> = margins
+        .iter()
+        .map(|m| {
+            let mut c = cell("x");
+            c.props.margins = *m;
+            c
+        })
+        .collect();
+    cells.last_mut().unwrap().props.vmerge = VMerge::Restart;
+    let t = Table {
+        props: TableProps { cell_margins: defaults, ..Default::default() },
+        grid: vec![36.0; cells.len()],
+        rows: vec![Row { props: RowProps::default(), cells, controls: Default::default() }],
+        controls: Default::default(),
+    };
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
+    round(&d).body[0].as_table().expect("a table").clone()
+}
+
+#[test]
+fn padding_in_a_row_does_not_cost_its_last_cell_a_merge() {
+    // A row's properties share one size-limited PAPX. Six cells padded alike keep everything.
+    let own = Some([3.0, 6.0, 9.0, 12.0]);
+    let t = round_padded_row(None, vec![own; 6]);
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[5].props.vmerge, VMerge::Restart);
+    assert!(cells.iter().all(|c| c.props.margins == own), "{:?}", cells.iter().map(|c| c.props.margins).collect::<Vec<_>>());
+
+    // Six cells padded all differently don't fit: the last cell's padding is what gives way.
+    let mixed: Vec<_> = (0..6u8).map(|i| Some([1.0, 10.0, 20.0, 30.0].map(|v| v + f32::from(i)))).collect();
+    let t = round_padded_row(None, mixed.clone());
+    let cells = &t.rows[0].cells;
+    assert_eq!(cells[5].props.vmerge, VMerge::Restart);
+    assert_eq!(cells[..5].iter().map(|c| c.props.margins).collect::<Vec<_>>(), mixed[..5]);
+
+    // Nor does the table's default padding push out a wide row's last merge.
+    let t = round_padded_row(own, vec![None; 12]);
+    assert_eq!(t.rows[0].cells[11].props.vmerge, VMerge::Restart);
+}
+
 #[test]
 fn sections_headers_and_footers_round_trip() {
     let mut d = Document::new();

@@ -122,6 +122,15 @@ impl RowInfo {
         }
     }
 
+    /// The table's default cell margins, when the row sets any. Sides the default padding leaves
+    /// out: no space above or below the text, and half the cell gap beside it.
+    fn default_margins(&self) -> Option<[f32; 4]> {
+        let [t, l, b, r] = self.default_padding;
+        let gap = self.gap_half.unwrap_or(0.0);
+        let set = self.default_padding.iter().any(Option::is_some);
+        set.then(|| [t.unwrap_or(0.0), l.unwrap_or(gap), b.unwrap_or(0.0), r.unwrap_or(gap)])
+    }
+
     /// The row height from `sprmTDyaRowHeight`, for tests.
     #[cfg(test)]
     pub(crate) fn height(&self) -> Option<f32> {
@@ -174,6 +183,11 @@ fn set<T>(slots: &mut Vec<(u8, T)>, c: u8, v: T) {
     }
 }
 
+/// A `sprmTDxaGapHalf` in points, as a padding.
+fn gap_points(g: i16) -> f32 {
+    (g as f32 / 20.0).clamp(0.0, 1584.0)
+}
+
 #[cfg(test)]
 pub(crate) fn decode(papx: &[u8]) -> RowInfo {
     decode_with_revs(papx, None)
@@ -192,6 +206,7 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             rmark::T_WALL => {
                 old_snap = if rmark::wall_on(prl.operand) {
                     let mut snap = r.clone();
+                    snap.gap_half = gap_half.map(gap_points);
                     if let Some(l) = dxa_left {
                         let gap = gap_half.unwrap_or(0) as f32 / 20.0;
                         snap.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
@@ -322,7 +337,7 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             _ => {}
         }
     }
-    r.gap_half = gap_half.map(|g| (g as f32 / 20.0).clamp(0.0, 1584.0));
+    r.gap_half = gap_half.map(gap_points);
     // The table indent is the row origin minus half the cell gap.
     if let Some(l) = dxa_left {
         let gap = gap_half.unwrap_or(0) as f32 / 20.0;
@@ -362,6 +377,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     let mut old_borders: Option<Option<Borders>> = None;
     let mut old_align: Option<Option<Align>> = None;
     let mut old_indent: Option<Option<f32>> = None;
+    let mut old_margins: Option<Option<[f32; 4]>> = None;
     let mut open = false;
     let mut depth_seen = 0u32;
 
@@ -405,6 +421,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         old_borders: Option<Option<Borders>>,
         old_align: Option<Option<Align>>,
         old_indent: Option<Option<f32>>,
+        old_margins: Option<Option<[f32; 4]>>,
     ) {
         if let Some(rev) = tbl_rev {
             let mut old_tp = props.clone();
@@ -417,6 +434,9 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             }
             if let Some(ind) = old_indent {
                 old_tp.indent = ind;
+            }
+            if let Some(m) = old_margins {
+                old_tp.cell_margins = m;
             }
             props.fmt_change = PropChange::boxed(rev, old_tp);
         }
@@ -516,7 +536,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     for p in paras {
         let Some(info) = p.row else {
             if open {
-                finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+                finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take(), old_margins.take());
                 flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
                 grid.clear();
                 // Table props are per-table (first row carrying the sprm wins within the
@@ -566,12 +586,15 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 old_indent.get_or_insert(old_info.indent);
             }
         }
-        if props.cell_margins.is_none() && info.default_padding.iter().any(Option::is_some) {
-            // Sides the default padding leaves out: no space above or below the text, and
-            // half the cell gap beside it.
-            let [t, l, b, r] = info.default_padding;
-            let gap = info.gap_half.unwrap_or(0.0);
-            props.cell_margins = Some([t.unwrap_or(0.0), l.unwrap_or(gap), b.unwrap_or(0.0), r.unwrap_or(gap)]);
+        let margins = info.default_margins();
+        if margins.is_some() && props.cell_margins.is_none() {
+            props.cell_margins = margins;
+            if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
+                && old_info.default_margins() != margins
+                && *tbl_rev.get_or_insert(rev) == rev
+            {
+                old_margins.get_or_insert(old_info.default_margins());
+            }
         }
         if info.cell_mark {
             // A row-end (TTP) mark terminates the row. Word writes rows as N content
@@ -602,7 +625,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
     }
     if open {
-        finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+        finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent, old_margins);
         flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
     }
     out

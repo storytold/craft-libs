@@ -1,6 +1,6 @@
 //! A table row's properties, carried by its row-end mark ([MS-DOC] §2.4.3, §2.6.3): the cell
 //! edges and per-cell borders (`sprmTDefTable`), the table's borders, alignment and indent, row
-//! height and flags, and the cells' shading, widths, vertical merges and alignment.
+//! height and flags, and the cells' shading, widths, vertical merges, alignment and padding.
 
 use craft_wordmodel::props::{Align, Border, Borders, HeightRule, VAlign, VMerge};
 use craft_wordmodel::table::Table;
@@ -54,16 +54,6 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     g.i16(T_DXA_GAP_HALF, twips(gap));
     let indent = tp.indent.unwrap_or(0.0);
     g.i16(T_DXA_LEFT, twips(indent + gap));
-    if let Some(m) = tp.cell_margins {
-        // CSSAOperand: itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), ftsWidth
-        // (3 = twips), wWidth.
-        for (side, v) in [(1u8, m[0]), (2, m[1]), (4, m[2]), (8, m[3])] {
-            let w = twips(v.max(0.0)) as u16;
-            let mut op = vec![0, n.max(1) as u8, side, 3];
-            op.extend_from_slice(&w.to_le_bytes());
-            g.var(T_CELL_PADDING_DEFAULT, &op);
-        }
-    }
     if let Some(pct) = tp.width_pct {
         // ftsWidth 2: fiftieths of a percent.
         let mut op = vec![2u8];
@@ -166,15 +156,6 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             op.extend_from_slice(&(twips(widths.get(ci).copied().unwrap_or(0.0)) as u16).to_le_bytes());
         }
         g.var(T_CELL_WIDTH, &op);
-        // The cell's own margins, a CSSAOperand per side it sets.
-        let own = cell.props.margins.map(|m| m.map(Some)).or(cell.props.partial_margins).unwrap_or_default();
-        for (side, v) in [1u8, 2, 4, 8].into_iter().zip(own) {
-            if let Some(v) = v {
-                let mut op = vec![i, i + 1, side, 3];
-                op.extend_from_slice(&(twips(v.max(0.0)) as u16).to_le_bytes());
-                g.var(T_CELL_PADDING, &op);
-            }
-        }
         match cell.props.vmerge {
             VMerge::Restart => g.var(T_VERT_MERGE, &[i, 3]),
             VMerge::Continue => g.var(T_VERT_MERGE, &[i, 1]),
@@ -186,7 +167,51 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             g.var(T_VERT_ALIGN, &[i, i + 1, valign_bits(Some(v)) as u8]);
         }
     }
+    // Padding goes last: a row whose sprms outgrow its PAPX loses the ones at the end, so a wide
+    // row of differently padded cells loses its last cells' padding rather than their merges,
+    // and one that is full without any loses the table's default padding too.
+    if let Some(m) = tp.cell_margins {
+        for (sides, w) in padding_sides(m.map(Some)) {
+            g.var(T_CELL_PADDING_DEFAULT, &cssa(0, n.max(1) as u8, sides, w));
+        }
+    }
+    // The cells' own margins; neighbours with the same sides and width share an operand.
+    let mut own: Vec<(u8, u8, u8, u16)> = Vec::new();
+    for (ci, cell) in cells.iter().enumerate() {
+        let i = ci as u8;
+        let m = cell.props.margins.map(|m| m.map(Some)).or(cell.props.partial_margins).unwrap_or_default();
+        for (sides, w) in padding_sides(m) {
+            match own.iter_mut().find(|(_, lim, s, v)| (*lim, *s, *v) == (i, sides, w)) {
+                Some((_, lim, _, _)) => *lim = i + 1,
+                None => own.push((i, i + 1, sides, w)),
+            }
+        }
+    }
+    for (first, lim, sides, w) in own {
+        g.var(T_CELL_PADDING, &cssa(first, lim, sides, w));
+    }
     g
+}
+
+/// The padding (top, left, bottom, right) as `grfbrc` side bits (top 1, left 2, bottom 4,
+/// right 8) and twips, equal sides together.
+fn padding_sides(m: [Option<f32>; 4]) -> Vec<(u8, u16)> {
+    let mut out: Vec<(u8, u16)> = Vec::with_capacity(4);
+    for (side, v) in [1u8, 2, 4, 8].into_iter().zip(m) {
+        let Some(v) = v else { continue };
+        let w = twips(v.max(0.0)) as u16;
+        match out.iter_mut().find(|(_, x)| *x == w) {
+            Some((sides, _)) => *sides |= side,
+            None => out.push((side, w)),
+        }
+    }
+    out
+}
+
+/// A CSSAOperand: itcFirst, itcLim, grfbrc, ftsWidth (3 = twips), wWidth.
+fn cssa(first: u8, lim: u8, sides: u8, w: u16) -> [u8; 6] {
+    let [w0, w1] = w.to_le_bytes();
+    [first, lim, sides, 3, w0, w1]
 }
 
 fn valign_bits(v: Option<VAlign>) -> u16 {

@@ -2932,6 +2932,49 @@ fn cell_padding_sprms_set_the_sides_they_name() {
 }
 
 #[test]
+fn a_tracked_default_padding_change_keeps_the_old_padding() {
+    // Default padding: itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), twips.
+    let padding = |sides: u8, w: u16| sprm_cb(0xD634, &[vec![0, 1, sides, 3], w.to_le_bytes().to_vec()].concat());
+    let gap = |w: i16| grpprl(&[(0x9602, &w.to_le_bytes())]);
+    let table = |before: Vec<u8>, after: Vec<u8>| {
+        let mut rm = vec![1u8, 0, 0];
+        rm.extend_from_slice(&0x07C3_2B21u32.to_le_bytes());
+        let papx_row = [
+            grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+            t_def_edges(&[0, 1440]),
+            before,
+            grpprl(&[(0x3668, &[1])]),
+            after,
+            sprm_cb(0xD667, &rm),
+        ]
+        .concat();
+        let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+        let mut spec = one_section("A\u{7}\u{7}\r", Vec::new(), vec![(1, 0, in_tbl), (2, 0, papx_row), (3, 0, Vec::new())]);
+        spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+        read(&struct_doc(&spec)).expect("opens").body[0].as_table().expect("table").clone()
+    };
+    let old_margins = |t: &craft_wordmodel::table::Table| t.props.fmt_change.as_deref().map(|c| c.old.cell_margins);
+
+    // 12 pt to 24 pt on every side.
+    let t = table(padding(15, 240), padding(15, 480));
+    assert_eq!(t.props.cell_margins, Some([24.0; 4]));
+    assert_eq!(old_margins(&t), Some(Some([12.0; 4])));
+
+    // Sides the padding leaves out follow the cell gap, each version its own.
+    let t = table([gap(100), padding(1, 240)].concat(), gap(200));
+    assert_eq!(t.props.cell_margins, Some([12.0, 10.0, 0.0, 10.0]));
+    assert_eq!(old_margins(&t), Some(Some([12.0, 5.0, 0.0, 5.0])));
+
+    // Padding added by the change: there was none before it.
+    let t = table(Vec::new(), padding(15, 480));
+    assert_eq!(old_margins(&t), Some(None));
+
+    // The same padding again is no change.
+    let t = table(padding(15, 240), padding(15, 240));
+    assert_eq!(old_margins(&t), None);
+}
+
+#[test]
 fn shd_arrays_keep_to_their_cell_ranges() {
     // sprmTDefTableShd and sprmTDefTableShdRaw cover cells 0-21; their 2nd and 3rd forms
     // cover 22-43 and 44-62. An over-long first array must not reach cell 22.
