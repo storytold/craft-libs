@@ -66,7 +66,7 @@ fn half_width_interpolation_equals_the_general_one() {
     let mut seed = 7u32;
     for w in 1..=67usize {
         let cw = w.div_ceil(2);
-        let xs = super::idct::upsample_map(w, cw, 1, 2);
+        let xs = super::idct::upsample_map(w, cw, 1, 2).unwrap();
         let row: Vec<f32> = (0..cw + 3)
             .map(|_| {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -75,14 +75,14 @@ fn half_width_interpolation_equals_the_general_one() {
             .collect();
         let (mut general, mut half) = (vec![0.0; w], vec![0.0; w]);
         super::idct::across(&xs, &row, &mut general);
-        let mut across = super::idct::Across::new(Some(&xs), w);
+        let mut across = super::idct::Across::new(Some(&xs), w, super::alloc::zeroed).unwrap();
         across.load(&xs, 0, || row.as_slice());
         half.copy_from_slice(across.get(0));
         assert!(general.iter().zip(&half).all(|(a, b)| a.to_bits() == b.to_bits()), "width {w}");
         assert!(super::idct::half_map(&xs).is_some(), "width {w}");
     }
     for (factor, fmax) in [(1usize, 3usize), (1, 4), (3, 4)] {
-        let xs = super::idct::upsample_map(40, (40 * factor).div_ceil(fmax), factor, fmax);
+        let xs = super::idct::upsample_map(40, (40 * factor).div_ceil(fmax), factor, fmax).unwrap();
         assert!(super::idct::half_map(&xs).is_none(), "{factor}/{fmax}");
     }
 }
@@ -740,21 +740,40 @@ fn avi1_default_huffman_tables_restore_a_missing_dht() {
 }
 
 /// Every buffer of the picture the system refuses, one after another, is an error with its own
-/// message: the coefficients, the samples and the output of each decode.
+/// message: the coefficients, the samples, the maps and rows that interpolate a subsampled
+/// component, and the output of each decode, and the buffers of a reader of bands.
 #[test]
 fn a_refused_allocation_is_an_error() {
     use super::alloc::ALLOWED;
     let gray = |precision| arith_stream(precision, 2, 2, &coefficients(4, 1, 100), &[(0, 63, 0, 0)], 0);
-    let mut sequential = Vec::new();
-    jpeg_encoder::Encoder::new(&mut sequential, 90).encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
-    // The last goes band by band, with the output alone, and through the whole image when that is
-    // refused: it succeeds with one allocation.
-    for (what, stream, needed) in [("8-bit", gray(8), 3), ("12-bit", gray(12), 3), ("in bands", sequential, 1)] {
+    let color = |sampling, progressive| {
+        let mut out = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut out, 90);
+        enc.set_sampling_factor(sampling);
+        enc.set_progressive(progressive);
+        enc.encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
+        out
+    };
+    use jpeg_encoder::SamplingFactor::{F_1_1, F_2_2};
+    // Two components halved both ways have two maps, a row and two rows interpolated across each.
+    let halved = 2 * (2 + 1 + 2);
+    let cases = [
+        ("8-bit", gray(8), 3),
+        ("12-bit", gray(12), 3),
+        ("whole", color(F_1_1, true), 3 + 3 + 1),
+        ("whole, subsampled", color(F_2_2, true), 3 + 3 + halved + 1),
+        // The output, and a reader's band and planes. A refusal sends the file through the whole
+        // image, which has no allocation left then.
+        ("in bands", color(F_1_1, false), 1 + 1 + 3),
+        ("in bands, subsampled", color(F_2_2, false), 1 + 1 + 3 + halved),
+    ];
+    for (what, stream, needed) in &cases {
+        let needed = *needed;
         for shrink in 0..=1 {
             for allowed in 0..=needed {
                 ALLOWED.set(Some(allowed));
                 let decoded =
-                    if shrink == 0 { decode(&stream, &Limits::default(), None) } else { decode_reduced(&stream, &Limits::default(), None, shrink) };
+                    if shrink == 0 { decode(stream, &Limits::default(), None) } else { decode_reduced(stream, &Limits::default(), None, shrink) };
                 ALLOWED.set(None);
                 match decoded {
                     Err(Error::LimitExceeded(m)) if allowed < needed && m.starts_with("cannot allocate ") => {}
@@ -762,6 +781,29 @@ fn a_refused_allocation_is_an_error() {
                     other => panic!("{what}, 1/{}, {allowed} allowed: {other:?}", 1 << shrink),
                 }
             }
+        }
+    }
+    // The maps are made with the bands, and the rest with each reader.
+    let stream = color(F_2_2, false);
+    let limits = Limits::default();
+    let refused = |e: Option<Error>| matches!(e, Some(Error::LimitExceeded(m)) if m.starts_with("cannot allocate "));
+    for allowed in 0..4 {
+        ALLOWED.set(Some(allowed));
+        let bands = Bands::new(&stream, &limits, None);
+        ALLOWED.set(None);
+        assert!(refused(bands.err()), "bands, {allowed} allowed");
+    }
+    let bands = Bands::new(&stream, &limits, None).unwrap();
+    let needed = 1 + 3 + 2 * (1 + 2);
+    for allowed in 0..=needed {
+        ALLOWED.set(Some(allowed));
+        let reader = bands.try_reader();
+        ALLOWED.set(None);
+        if allowed < needed {
+            assert!(refused(reader.err()), "a reader, {allowed} allowed");
+        } else {
+            let (mut reader, mut other) = (reader.unwrap(), bands.reader());
+            assert_eq!(reader.next_band().unwrap(), other.next_band().unwrap());
         }
     }
 }

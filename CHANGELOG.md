@@ -2022,7 +2022,9 @@ Breaking (migrate as shown):
   with "cannot allocate", when the system refuses the memory for the picture. Such a refusal used to end the process.
   For a JPEG whose coefficients the decoder holds for the whole picture, as for a progressive one, there must be room
   for those as well.
-- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way.
+- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way, also for the buffers that
+  interpolate subsampled components. `Bands::new` does for its maps. The new `Bands::try_reader` does for a reader's
+  buffers, where `Bands::reader` ends the process. `JpegBands` and `craft-video`'s MJPEG decoder use it.
 - Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
   returns are the same.
 

@@ -11,14 +11,14 @@ pub(super) fn zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, Error> {
 /// `len` copies of `value`, allocated as [`zeroed`] does.
 pub(super) fn filled<T: Copy>(len: usize, value: T) -> Result<Vec<T>, Error> {
     let mut v = Vec::new();
-    if !may_allocate() || v.try_reserve_exact(len).is_err() {
+    if len > 0 && (!may_allocate() || v.try_reserve_exact(len).is_err()) {
         return Err(Error::LimitExceeded(format!("cannot allocate {len} elements for the image")));
     }
     v.resize(len, value);
     Ok(v)
 }
 
-/// Asked before each allocation of [`filled`]; tests answer no to reach the error paths.
+/// Asked before each allocation of [`filled`] (none for no elements); tests answer no to reach the error paths.
 #[cfg(not(test))]
 fn may_allocate() -> bool {
     true

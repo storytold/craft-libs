@@ -1047,7 +1047,7 @@ impl<'a> JpegBands<'a> {
         let plan = self.plan();
         let this = &*self;
         let pool = std::sync::Mutex::new(Vec::new());
-        let mut in_order = this.bands.reader();
+        let mut in_order = this.bands.try_reader().map_err(craft_jpeg_error)?;
         let mut damaged = false;
         let (mut spare, mut ready): (Vec<u8>, Option<Rows>) = (Vec::new(), None);
         for group in plan.iter().map(Some).chain([None]) {
@@ -1119,7 +1119,8 @@ impl<'a> JpegBands<'a> {
         // Every byte is written by the bands: the allocation is reused, not cleared.
         let mut data = std::mem::take(buf);
         data.truncate(len);
-        data.try_reserve_exact(len - data.len()).map_err(|_| CodecError::LimitExceeded(format!("{len} bytes for a group of rows")))?;
+        data.try_reserve_exact(len - data.len())
+            .map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for a group of rows")))?;
         data.resize(len, 0);
         fill(&mut data)?;
         // Match the whole-image adapter for direct inks in non-Adobe CMYK files.
@@ -1179,7 +1180,7 @@ fn read_stretches<'b>(
     }
     let read = |(range, part): (std::ops::Range<usize>, &mut [u8])| -> Result<bool, CodecError> {
         let pooled = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
-        let mut reader = pooled.unwrap_or_else(|| bands.reader());
+        let mut reader = pooled.map_or_else(|| bands.try_reader(), Ok).map_err(craft_jpeg_error)?;
         let was = reader.damaged();
         let r = reader.seek(range.start).map_err(craft_jpeg_error).and_then(|()| read_bands(&mut reader, range, part));
         let hurt = reader.damaged() && !was;

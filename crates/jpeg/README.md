@@ -146,7 +146,9 @@ if reader.damaged() { /* warn: part of the image is missing */ }
 ```
 
 - `limits.max_pixels` bounds the image; `limits.max_alloc` bounds one reader's buffers
-  (`Bands::reader_bytes`) and the upsampling maps, not the image.
+  (`Bands::reader_bytes`) and the upsampling maps, not the image. `Bands::try_reader` returns
+  `LimitExceeded` when the system has no memory for a reader's buffers; `Bands::reader` ends the
+  process then.
 - **In parallel.** A band that starts a restart interval is a seek point once
   `Bands::find_seek_points` has found the restart marker before it (one pass over the scan
   data). The k-th marker in the data begins interval k, as a reader that reads in order pairs
