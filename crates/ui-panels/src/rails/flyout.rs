@@ -250,6 +250,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// tipped by its own label.
     #[prop(into)]
     idle_icon: Option<IconId>,
+    /// The icon the button shows with a `click` command, in place of that command's: what the shown row stands for, as a
+    /// mode button shows the current mode. Has no effect without `click`, nor while the button shows its `idle_icon`.
+    #[prop(into)]
+    face_icon: Option<IconId>,
     /// A right click selects the shown tool as well as opening the flyout.
     #[prop(flag)]
     context_selects: bool,
@@ -297,6 +301,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             button_title: None,
             lead_row: None,
             idle_icon: None,
+            face_icon: None,
             context_selects: false,
             reveal_row: None,
             row_keys: None,
@@ -347,8 +352,13 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             let face = IconButton::new(IconSpec::svg(self.idle_glyph())).glyphs(glyphs);
             return if self.has_flyout() { face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup) } else { face };
         }
-        // The shown tool's own icon, when it has one and the face stands for it, else its command's.
-        let own = if self.click.is_none() { self.tools.get(laid.shown).and_then(|tool| tool.icon.clone()) } else { None };
+        // The shown tool's own icon, when it has one and the face stands for it, or the host's face icon beside a click
+        // command, else the command's.
+        let own = if self.click.is_none() {
+            self.tools.get(laid.shown).and_then(|tool| tool.icon.clone())
+        } else {
+            self.face_icon.clone().map(IconSpec::svg)
+        };
         let icon = own.unwrap_or_else(|| {
             IconSpec::svg(
                 self.lead(laid)
@@ -682,6 +692,13 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         }
         if let Some(hint) = resolved.and_then(|resolved| resolved.hint.as_ref()) {
             access.description(hint.as_ref().to_owned());
+        }
+        // A click command names the button, so the shown row, the current one, is the button's value.
+        if self.click.is_some()
+            && !idle
+            && let Some(shown) = laid.and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref)
+        {
+            access.value(shown.label.as_ref().to_owned());
         }
         // The face covers the whole button, so the button's own node is the face's node. The corner mark is the
         // pointer's and has no node: the button's node reports the flyout open or closed and serves Expand and Collapse.
