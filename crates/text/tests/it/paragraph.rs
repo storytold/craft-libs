@@ -5,6 +5,7 @@ use craft_behavior::{Mixed, Proposal};
 use craft_text::ui::character::{
     AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
 };
+use craft_text::ui::tabs_dialog::TabStopsDialog;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
@@ -71,6 +72,98 @@ fn a_mixed_contextual_spacing_box_clicked_is_on_in_the_answer() {
     fixture.click(&ok).idle(4);
     let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
     assert_eq!(answer.format.contextual_spacing, Some(Some(true)), "the answer carries the box");
+}
+
+/// Drawn bare, for a window of its own that has the title and close button, the dialog shows its pages and its OK,
+/// Cancel and Tabs… without its own close box, and OK still files the answer.
+#[trial]
+fn a_bare_dialog_has_no_close_box_of_its_own_and_ok_answers() {
+    let shown_with = |bare: bool| {
+        let format =
+            ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+        let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true).held_ok().bare(bare)));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        (dialog, fixture)
+    };
+    let (_, framed) = shown_with(false);
+    assert!(framed.by_label("Close").is_some(), "the dialog over a window has its own close box");
+
+    let (dialog, mut fixture) = shown_with(true);
+    assert!(fixture.by_label("Close").is_none(), "the bare dialog leaves the close box to its window");
+    for label in ["Line and Page Breaks", "Asian Typography", "OK", "Cancel"] {
+        assert!(fixture.by_label(label).is_some(), "{label} is shown");
+    }
+    let ok = fixture.by_label("OK").expect("OK is shown");
+    fixture.click(&ok).idle(4);
+    assert!(dialog.borrow_mut().take_ok().is_some(), "OK filed its answer");
+}
+
+/// With a Tabs page (the dialog in a window of its own), Tabs is a fourth page instead of the Tabs… button: a stop
+/// set there comes back in OK's answer with the paragraph's format.
+#[trial]
+fn a_tabs_page_replaces_the_button_and_ok_answers_its_stops() {
+    let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+    let dialog = ParagraphDialog::new(format).word(true).held_ok().bare(true).tabs_page(TabStopsDialog::new(Vec::new(), 36.0));
+    let dialog = Rc::new(RefCell::new(dialog));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    assert!(fixture.by_label("Tabs…").is_none(), "the page takes the button's place");
+    let page = fixture.by_label("Tabs").expect("the Tabs page's tab is shown");
+    fixture.click(&page).idle(4);
+    let set = fixture.by_label("Set").expect("the Tabs page shows the stops' buttons");
+    fixture.click(&set).idle(4);
+    let ok = fixture.by_label("OK").expect("OK is shown");
+    fixture.click(&ok).idle(4);
+    let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
+    let tabs = answer.tabs.expect("the answer carries the Tabs page");
+    assert!(!tabs.stops.is_empty(), "the stop set on the page is in the answer");
+    assert!(!answer.open_tabs, "no second dialog is asked for");
+}
+
+/// A Tabs page on a dialog without Word's pages has no strip to reach it, so the Tabs… button stays.
+#[trial]
+fn a_tabs_page_without_the_word_pages_keeps_the_tabs_button() {
+    let dialog = ParagraphDialog::new(ParagraphFormat::default()).held_ok().bare(true).tabs_page(TabStopsDialog::new(Vec::new(), 36.0));
+    let dialog = Rc::new(RefCell::new(dialog));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    let tabs = fixture.by_label("Tabs…").expect("the Tabs… button stays");
+    fixture.click(&tabs).idle(4);
+    assert!(dialog.borrow_mut().take_ok().expect("Tabs… filed its answer").open_tabs, "Tabs… asks for the Tabs dialog");
+}
+
+/// A bare dialog's refused answer shows its reason until a field changes; a stop set on the Tabs page is a change.
+#[trial]
+fn a_bare_dialog_shows_a_refusal_until_a_stop_changes() {
+    let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+    let dialog = ParagraphDialog::new(format).word(true).held_ok().bare(true).tabs_page(TabStopsDialog::new(Vec::new(), 36.0));
+    let dialog = Rc::new(RefCell::new(dialog));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    let ok = fixture.by_label("OK").expect("OK is shown");
+    fixture.click(&ok).idle(4);
+    assert!(dialog.borrow_mut().take_ok().is_some(), "OK filed its answer");
+    dialog.borrow_mut().answer_ok(Err("Not allowed".into()));
+    fixture.idle(4);
+    assert!(fixture.by_label("Not allowed").is_some(), "the refusal is shown");
+    let page = fixture.by_label("Tabs").expect("the Tabs page's tab is shown");
+    fixture.click(&page).idle(4);
+    let set = fixture.by_label("Set").expect("the Tabs page shows the stops' buttons");
+    fixture.click(&set).idle(4);
+    assert!(fixture.by_label("Not allowed").is_none(), "a stop set on the page ends the refusal");
 }
 
 /// The command key follows the host's result path even on cancellation, which has no typed answer to carry it.
