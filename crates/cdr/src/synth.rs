@@ -509,6 +509,20 @@ pub fn object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64; 6]>
     list(b"obj ", vec![chunk(b"flgs", vec![0, 0, 0, 0x08]), list(b"lgob", own)])
 }
 
+/// A linked group (R95): the `loda` of type `kind` (7 a blend, 15 a contour, 28 a brush stroke)
+/// and its `matrix`, when it has one, in a `lgob` list, a `bbox` of its left, top, right and bottom
+/// when `bounds` gives one, then `objects`.
+pub fn linked_group(v: V, kind: u32, matrix: Option<[f64; 6]>, bounds: Option<[f64; 4]>, objects: Vec<Node>) -> Node {
+    let mut own = vec![chunk(b"loda", v.loda(kind, &[]))];
+    if let Some(m) = matrix {
+        own.push(list(b"trfl", vec![chunk(b"trfd", v.trfd(&[m]))]));
+    }
+    let mut kids = vec![chunk(b"flgs", vec![0, 0, 0, 0x08]), list(b"lgob", own)];
+    kids.extend(bounds.map(|b| chunk(b"bbox", b.map(|c| v.coord(c)).concat())));
+    kids.extend(objects);
+    list(b"lnkg", kids)
+}
+
 /// A layer list of `kind` flags named `name` holding `objects`, its `loda` in a `lgob` list (R22),
 /// with the object type that layers of such flags have in sample files (R19).
 pub fn layer(v: V, flags: [u8; 4], name: &str, objects: Vec<Node>) -> Node {

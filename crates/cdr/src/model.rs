@@ -359,8 +359,9 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
     /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
-    /// read, splines and other objects not read yet; text set along a path, which is read as
-    /// straight text; and characters turned or shifted by their style, which are read in place.
+    /// read, blends and the other linked groups that hold no objects, splines and other objects not
+    /// read yet; text set along a path, which is read as straight text; and characters turned or
+    /// shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
     /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
@@ -409,8 +410,9 @@ pub struct LeftOut {
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.
     pub bitmaps: usize,
-    /// Linked groups: blends, contours, brush strokes and other groups that place their objects
-    /// with a matrix of their own.
+    /// Linked groups that hold no objects: the settings of blends, drop shadows and extrusions,
+    /// whose steps and faces the file does not store. A linked group that holds objects, such as
+    /// the steps of a contour or the strokes of a brush, reads as an [`Object::Group`].
     pub linked_groups: usize,
     /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
     /// or 2 file, and ellipses and rectangles in a `.cmx` file.

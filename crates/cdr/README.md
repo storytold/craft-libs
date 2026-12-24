@@ -18,6 +18,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | The hidden and locked flags of layers, groups and objects | flags |
 | Guidelines (object type 0x16, and the version 7 `guid` chunk) | guidelines at their point and angle |
 | Groups (`LIST grp `) | groups |
+| Linked groups that hold objects (`LIST lnkg`: the steps of a contour, the strokes of a brush), with the matrix that places them | groups of those objects; the link to the contoured object or the brushed path is not read |
 | Clipping containers and the groups of `LIST clpt` they clip | the container with the objects it clips |
 | Curves (point lists of moves, lines and cubic curves) and paths (object type 0x25, version 10 on) | paths |
 | Rectangles (one corner radius, four from version 9) | rectangles with each corner's radius |
@@ -52,16 +53,16 @@ a bitmap, are left out with that warning. The `.cdr` writer refuses a drawing wi
 `.cmx` writer leaves them out and reports it.
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups (blends, contours, brush strokes), B-spline curves, fountain, vector pattern and
-PostScript fills, pattern and texture fills before version 6, outline arrowheads, lenses,
-transparency other than uniform transparency of version 7 and later, merge modes without a
-VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
-drawing's
-`warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
-objects of other types left out, and the clipping containers, bitmaps and text objects that lost
-what they clip: a bitmap or text object counts there when it names a group to clip that holds
-objects, whether the object itself is read or left out. Drawings of versions after 27 are refused,
-and so are packages that are encrypted, ZIP64 archives or split across files.
+linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
+vector pattern and PostScript fills, pattern and texture fills before version 6, outline
+arrowheads, lenses, transparency other than uniform transparency of version 7 and later, merge
+modes without a VectorCraft blend mode, and groups that a bitmap or a text object would clip are
+not read; the drawing's `warnings` name each kind it held.
+Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
+left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
+or text object counts there when it names a group to clip that holds objects, whether the object
+itself is read or left out. Drawings of versions after 27 are refused, and so are packages
+that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
 100 clear), and a winding flag other than 0 as the nonzero fill rule. These are VectorCraft's own
