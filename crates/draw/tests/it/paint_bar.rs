@@ -947,6 +947,7 @@ fn angle_harness(start: f64) -> (Fixture, Rc<RefCell<AngleHost>>) {
             invalid.extend(out.invalid_entry);
         });
     });
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
