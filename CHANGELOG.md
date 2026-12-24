@@ -29,7 +29,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
   at its deadline, at its release, at another key's press or at a modifier change. The release of a momentary or tool
-  command carries what its press did. `Fired::place` does not tell a hold from a tap: either binding can fire with or
+  command carries what its press did, and so does an Undo or Redo that the focused text field or editor has no step for
+  and that goes on to the app. `Fired::place` does not tell a hold from a tap: either binding can fire with or
   without a place.
 
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list

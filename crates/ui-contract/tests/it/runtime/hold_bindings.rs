@@ -1,12 +1,20 @@
 //! `Fired::from_hold`: an app tells the command a key's hold binding fired from the key's other bindings, whatever ends
 //! the key's wait.
 
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandKind, FirePhase, Platform, Scope};
+use craft_behavior::{PartKey, PlainText, Sense};
+use craft_ui::contract::{Common, Component, Cx, Input, PartsCx, Props as _, Role, Show as _};
+use craft_ui::primitives::{EditorPurpose, TextKey, TextOptions};
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, CommandDef, CommandInput, CommandKind, CommandRef, CommandState, EditCommands, FirePhase, Platform, Scope,
+};
+use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Event, Key, Modifiers};
+use craft_ui_test_kit::contract::PlainStyle;
+use egui::{Event, Key, Modifiers, Pos2, Rect, Response};
 
 const TAP: &str = "holdTrial.tap";
 const HOLD: &str = "holdTrial.hold";
@@ -71,5 +79,106 @@ fn a_tap_that_settles_a_wait_is_not_marked() {
     for end in [End::Release, End::OtherKey, End::Modifier] {
         let expected = [(TAP.to_owned(), FirePhase::Press, false), (TAP.to_owned(), FirePhase::Release, false)];
         assert_eq!(fired(end, DELAY / 3.0), expected, "ended by {end:?}");
+    }
+}
+
+const AT: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(210.0, 40.0) };
+const PART: PartKey = PartKey::new("part");
+
+/// A text part without an undo step that leaves command keys to the app while it types.
+#[derive(craft_ui::contract::Component)]
+struct TextPart {
+    #[common]
+    common: Common,
+}
+
+impl Component for TextPart {
+    const ROLE: Role = Role::TEXT_INPUT;
+    const INPUT: Input = Input::Text;
+    const KEYS: KeyUse = KeyUse::of(Input::Text).with_command_keys();
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TextPartStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.text(TextKey::<String>::new(PART), rect, &PlainText, &String::from("abc"), &TextOptions::default());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// An editor part without an undo step that leaves command keys to the app while it types.
+#[derive(craft_ui::contract::Component)]
+struct EditorPart {
+    #[common]
+    common: Common,
+}
+
+impl Component for EditorPart {
+    const ROLE: Role = Role::MULTILINE_TEXT_INPUT;
+    const INPUT: Input = Input::Editor;
+    const KEYS: KeyUse = KeyUse::of(Input::Editor).with_command_keys();
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: EditorPartStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.editor(PART, rect, EditorPurpose::Text);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The `from_hold` of each Undo the app receives when F8, bound to Undo as `binding`, goes down and up in one frame while
+/// the text part or, with `editor`, the editor part has the focus. The hold delay is zero, so the release ends a hold.
+fn undone(editor: bool, binding: &str) -> Vec<bool> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = if editor {
+            EditorPart { common: Common::new() }.id_salt("part").show_at(ui, AT)
+        } else {
+            TextPart { common: Common::new() }.id_salt("part").show_at(ui, AT)
+        };
+    });
+    fixture.os(Platform::Linux);
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let binding = Binding::parse(binding).expect("the trial's chord parses");
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("the trial's catalog is valid").replace_defaults(undo.clone(), vec![binding]);
+    fixture.commands(CommandInput::new().catalog(catalog).holds(Some(0.0)));
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(true));
+    fixture.settle();
+    fixture.click_at(AT.center()).settle();
+    assert!(fixture.focused_stop().is_some(), "the click focuses the part");
+    take_output(fixture.ctx());
+
+    fixture.frame(vec![key_press(Key::F8, Modifiers::NONE), key_release(Key::F8, Modifiers::NONE)]).settle();
+    let fired = take_output(fixture.ctx()).fired;
+    fired.into_iter().filter(|fired| fired.command.id == undo).map(|fired| fired.from_hold).collect()
+}
+
+/// An Undo that the focused text part or editor part has no step for goes on to the app with the origin of its binding: a
+/// hold binding's is marked, an ordinary binding's is not.
+#[trial]
+fn an_undo_the_focused_part_has_no_step_for_keeps_its_origin() {
+    for editor in [false, true] {
+        assert_eq!(undone(editor, "Hold F8"), [true], "a hold binding, editor part: {editor}");
+        assert_eq!(undone(editor, "F8"), [false], "an ordinary binding, editor part: {editor}");
     }
 }

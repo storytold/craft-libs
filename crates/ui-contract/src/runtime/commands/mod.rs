@@ -1063,7 +1063,8 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
     board::set_modal_open(ctx, open, viewport, root);
 }
 
-/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
-    board::fall_through(ctx, command, place);
+/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
+/// with whether a hold binding fired it (`Fired::from_hold`).
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+    board::fall_through(ctx, command, place, from_hold);
 }
