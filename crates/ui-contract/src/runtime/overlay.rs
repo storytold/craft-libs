@@ -510,10 +510,14 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
 }
 
 /// Queues a close of the layer `id` that the latest pass of another viewport showed, and wakes that viewport to take it;
-/// nothing when that pass did not show the layer.
+/// nothing when that pass did not show the layer. A viewport waiting in its pass for the running child it opened may not
+/// have come to the layer yet, so its pass before counts too.
 pub(crate) fn request_close_in(ctx: &Context, viewport: ViewportId, id: Id, why: CloseReason) {
-    let shown =
-        PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| pass.value().current.iter().any(|entry| entry.id == id && !entry.exiting));
+    let waiting = pass_state::outer_running(ctx, viewport);
+    let shown = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| {
+        let pass = pass.value();
+        pass.current.iter().chain(pass.last.iter().filter(|_| waiting)).any(|entry| entry.id == id && !entry.exiting)
+    });
     if shown == Some(true) {
         push_close(ctx, id, why, Wait::Owner);
         crate::runtime::egui::repaint::request_of(ctx, viewport);

@@ -534,6 +534,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     Some(HoverStep::Enter) => self.enter = true,
                     _ => {}
                 }
+            } else {
+                // What the pointer opened before the option went off is no longer its own once the option is back on.
+                *cx.memory::<HoverOpen>() = HoverOpen::default();
             }
             open = menu.is_open(cx);
         }
