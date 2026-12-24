@@ -70,6 +70,17 @@ fn popover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     popover_with(ui, data, |popover| popover.resizable(resizable).close_on_enter(enter), body)
 }
 
+/// A popover as wide as the panel its opener is in, less the panel's padding.
+#[story(Popover<'static>, covers = [], drive = Drive::Never)]
+fn popover_fill_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let panel = Stack::new().fill().surface(SurfaceKind::Panel);
+    let shown = panel.show(ui, |ui, _| popover_with(ui, data, |popover| popover.fill_panel(), body));
+    match shown.inner {
+        Some(output) => output,
+        None => shown.output.into(),
+    }
+}
+
 #[story(Popover<'static>, covers = [], drive = Drive::Never)]
 fn popover_resizable_closing_on_enter(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     popover_with(ui, data, |popover| popover.resizable(true).close_on_enter(true).initial_focus(Initial::First), body)

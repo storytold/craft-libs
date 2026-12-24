@@ -1,9 +1,11 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
+use crate::runtime::overlay;
 use craft_host::target::{Backend, WindowChrome};
 use egui::{
     Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -115,9 +117,27 @@ pub(crate) fn builder(spec: &Spec<'_>) -> ViewportBuilder {
 
 /// Opens (or keeps) the OS viewport `id` with `builder` and runs `body` once for each pass the viewport gets in this
 /// call; `None` when the window could not be opened.
+///
+/// A panic of `body` goes on to the caller once egui has ended the window's pass. Unwinding through egui would leave the
+/// window on its stack of running viewports, and a host that catches the panic would then end the window's pass where it
+/// means its own.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, builder: ViewportBuilder, mut body: impl FnMut(&mut Ui) -> T) -> Option<T> {
+    let mut panicked = None;
     // A window or surface that fails to attach never runs the body: None, not a panic.
-    ctx.try_show_viewport_immediate(id, builder, |ui, _| body(ui))
+    let shown = ctx.try_show_viewport_immediate(id, builder, |ui, _| {
+        // egui may run the window again to lay it out: a body that panicked does not run twice.
+        if panicked.is_some() {
+            return None;
+        }
+        let outside = overlay::begin_window_run(ctx);
+        let ran = catch_unwind(AssertUnwindSafe(|| body(ui))).map_err(|payload| panicked = Some(payload)).ok();
+        overlay::end_window_run(ctx, outside);
+        ran
+    });
+    if let Some(payload) = panicked {
+        resume_unwind(payload);
+    }
+    shown.flatten()
 }
 
 /// Shows or hides the window of viewport `id`.
@@ -176,6 +196,68 @@ pub(crate) fn facts_of(info: &ViewportInfo) -> Facts {
 #[doc(hidden)]
 pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
+}
+
+/// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Built {
+    pub level: Option<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+    /// The viewport whose window owns this one on Windows.
+    pub owner: Option<ViewportId>,
+}
+
+impl Built {
+    /// What `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        Self { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
+    }
+
+    /// These settings with those of a `later` builder, which leaves what it does not set as it is
+    /// (`ViewportBuilder::patch`).
+    pub(crate) fn patched(self, later: Self) -> Self {
+        Self {
+            level: later.level.or(self.level),
+            passes_pointer: later.passes_pointer.or(self.passes_pointer),
+            visible: later.visible.or(self.visible),
+            owner: later.owner.or(self.owner),
+        }
+    }
+}
+
+/// What a pass's commands to a viewport say of where its window stands; `None` for what no command sets.
+pub(crate) struct Commanded<'a> {
+    pub viewport: ViewportId,
+    /// The viewport's builder, which reaches the window before the commands do.
+    pub builder: &'a ViewportBuilder,
+    /// The levels the commands give the window, in order.
+    pub levels: Vec<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+/// The viewports whose level, visibility or pointer passthrough the commands in `output` set, in the order the output
+/// lists them: the backend runs the commands in that order.
+pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
+    output.viewport_output.iter().filter_map(|(viewport, output)| {
+        let (mut levels, mut passes_pointer, mut visible) = (Vec::new(), None, None);
+        for command in &output.commands {
+            match command {
+                ViewportCommand::WindowLevel(level) => levels.push(*level),
+                ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
+                ViewportCommand::Visible(on) => visible = Some(*on),
+                _ => {}
+            }
+        }
+        let any = visible.is_some() || passes_pointer.is_some() || !levels.is_empty();
+        any.then_some(Commanded { viewport: *viewport, builder: &output.builder, levels, passes_pointer, visible })
+    })
+}
+
+/// The running viewport's builder, as its opener last gave it.
+pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
+    ctx.viewport(|viewport| viewport.builder.clone())
 }
 
 /// The facts of every viewport the last root input reported, from outside a pass.

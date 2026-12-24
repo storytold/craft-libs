@@ -1851,7 +1851,7 @@ Test kits the library crates' integration binaries share: components written wit
 | `buttons` | `Button`, `IconButton`, `ToggleButton`, `SplitButton`, `Link` | exists |
 | `choice` | `Checkbox`, `Switch`, `RadioGroup`, `Segmented`, `Rating` | exists |
 | `controls` | `Disclosure` | exists |
-| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `Text`, `Icon`, `Picture`, `Divider`, `StatusCard` | exists |
+| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `PlaceholderBlock`, `Text`, `Icon`, `Picture`, `Divider`, `StatusCard` | exists |
 | `edit` | Undo adapters over `EditHistory`, panel events and `DialogValue` | exists |
 | `form` | `Field`, `FieldGroup`, `SliderField` | exists |
 | `graph` | `NodeGraph`, `Node`, `NodeKind` | exists |
