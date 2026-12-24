@@ -942,6 +942,38 @@ fn the_sidebar_lists_the_tabs_before_the_content_and_a_click_or_an_arrow_key_swi
     assert!(painted(&fixture, "Guides and reference").is_some(), "two ArrowUps come back to About");
 }
 
+/// The sidebar layout with the single page shows About without the list of sections, and the app's button, then the
+/// footer's only one, still reports once and leaves the dialog open.
+#[trial]
+fn the_sidebar_with_the_single_page_shows_about_without_the_list() {
+    use craft_ui::patterns::form_dialogs::AboutPages;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let info = sidebar_info();
+    let (open, actions) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
+    let (shown_open, shown_actions) = (open.clone(), actions.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown_open.get();
+        let out = AboutDialog::new(&info, &CREDITS)
+            .opened(Bind::bound(&mut now))
+            .layout(AboutLayout::Sidebar)
+            .pages(AboutPages::Single)
+            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+            .show(ui);
+        shown_open.set(now);
+        shown_actions.set(shown_actions.get() + u32::from(out.action));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.texts().iter().any(|text| text.text == "Guides and reference"), "the About page shows");
+    for section in ["Contributors", "Models"] {
+        assert!(fixture.by_label(section).is_none(), "{section} is not listed");
+    }
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    assert!(fixture.by_label("Close").is_none_or(|close| close.rect.bottom() < button.rect.top()), "no Close in the footer");
+    fixture.click(&button).idle(3);
+    assert_eq!((actions.get(), open.get()), (1, true), "the app's button reports once and the dialog stays");
+}
+
 /// The selected tab is marked by more than its colour, and the tab names keep their automation keys.
 #[trial]
 fn the_sidebar_marks_the_shown_tab_as_selected_and_keeps_the_tab_keys() {
