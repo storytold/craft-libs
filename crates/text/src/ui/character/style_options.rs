@@ -1,7 +1,7 @@
 //! `TextStyleOptions`: the body of the Character Style and Paragraph Style options dialogs, a name and one include
 //! check with a field per row.
 
-use craft_behavior::{EditEvent, IconId, Mixed};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft_theme::Srgba;
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Swatch};
@@ -204,6 +204,14 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyRight, "justify-right"),
     (TextAlign::JustifyAll, "justify-all"),
 ];
+
+/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): each check is as wide as it is and the
+/// field takes the rest of the row, instead of half the row each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+struct OnPage(bool);
+
+/// The columns of a row on the page of a dialog.
+const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
@@ -482,6 +490,7 @@ impl<'a> TextStyleOptions<'a> {
                     ui,
                     |env| {
                         env.values.set(NumberEnter::EndsEdit);
+                        env.values.set(OnPage(true));
                     },
                     &mut body,
                 );
@@ -534,7 +543,8 @@ fn include_row(
     let name = attribute_name(attribute, &env.words::<CharacterWords>(), &env.words::<ParagraphWords>());
     let include = Label::from(include.fill(&[("attribute", name.as_str())]));
     let mut found = Vec::new();
-    Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
+    let columns = if env.get::<OnPage>().0 { &PAGE_COLUMNS } else { &TWO_COLUMNS };
+    Grid::new(columns).fill_width().show(ui, |ui, _| {
         let check = Field::new(include.clone()).side(hidden_side()).show(ui, |ui, _| Checkbox::new(Bind::given(Mixed::Same(on))).show(ui).events);
         found.extend(check.inner.unwrap_or_default().map(move |on| StyleOptionsChange::Include { attribute, on }));
         Stack::new().enabled(on).show(ui, |ui, _| found.extend(field(ui)));
