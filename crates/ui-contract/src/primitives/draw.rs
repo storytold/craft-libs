@@ -711,19 +711,13 @@ impl<'a> Draw<'a> {
             Some(color) => marker.with_fill(self.data_color(DataColor::new(color))),
             None => *marker,
         };
-        let mut shapes = marker.shapes(look);
-        if self.env.tokens.icons().own_icon(crate::style::marks::MARKER).is_some() {
-            // The app's icon takes the place of the ring and its halo, which come last.
-            let ring = shapes.split_off(shapes.len() - 2);
-            self.painter.extend(shapes);
-            let reach = marker.outer_radius(look);
-            let color = if marker.is_selected() { look.selected } else { look.ring };
-            if !self.own_mark(crate::style::marks::MARKER, Rect::from_center_size(marker.at(), Vec2::splat(2.0 * reach)), color) {
-                self.painter.extend(ring);
-            }
-            return;
+        self.painter.extend(marker.fill_shapes(look));
+        // The app's icon takes the place of the ring and its halo.
+        let square = Rect::from_center_size(marker.at(), Vec2::splat(2.0 * marker.outer_radius(look)));
+        let color = if marker.is_selected() { look.selected } else { look.ring };
+        if !self.own_mark(crate::style::marks::MARKER, square, color) {
+            self.painter.extend(marker.ring_shapes(look));
         }
-        self.painter.extend(shapes);
     }
 
     /// Paints the line of `kind` from `from` to `to`.

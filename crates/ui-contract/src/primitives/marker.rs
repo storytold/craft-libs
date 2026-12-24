@@ -94,6 +94,13 @@ impl Marker {
 
     /// The shapes, bottom first.
     pub fn shapes(&self, look: &MarkerLook) -> Vec<Shape> {
+        let mut shapes = self.fill_shapes(look);
+        shapes.extend(self.ring_shapes(look));
+        shapes
+    }
+
+    /// The fill, on its backing where the colour lets it through; none for a marker without a fill.
+    pub(crate) fn fill_shapes(&self, look: &MarkerLook) -> Vec<Shape> {
         let radius = self.radius.unwrap_or_else(|| Self::size_radius(look, self.size));
         let mut shapes = Vec::with_capacity(4);
         if let Some(color) = self.fill {
@@ -102,11 +109,18 @@ impl Marker {
             }
             shapes.push(Shape::circle_filled(self.at, radius, color));
         }
+        shapes
+    }
+
+    /// The ring and its halo, over the fill.
+    pub(crate) fn ring_shapes(&self, look: &MarkerLook) -> [Shape; 2] {
+        let radius = self.radius.unwrap_or_else(|| Self::size_radius(look, self.size));
         let ring = if self.selected { look.selected } else { look.ring };
-        shapes.push(Shape::circle_stroke(self.at, radius, Stroke::new(look.ring_width, ring.egui())));
         // A circle strokes outside its radius: the halo starts where the ring ends.
         let halo = radius + look.ring_width;
-        shapes.push(Shape::circle_stroke(self.at, halo, Stroke::new(look.halo_width, look.halo.egui())));
-        shapes
+        [
+            Shape::circle_stroke(self.at, radius, Stroke::new(look.ring_width, ring.egui())),
+            Shape::circle_stroke(self.at, halo, Stroke::new(look.halo_width, look.halo.egui())),
+        ]
     }
 }
