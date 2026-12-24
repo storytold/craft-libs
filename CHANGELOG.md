@@ -285,7 +285,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a palette or another window that stays on top
   before the ordinary windows, and one kept at the bottom after them. On Windows, a window that came to the front is
   listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
-  front of the document windows that had the focus before it. A window that passes the pointer to the windows behind it
+  front of the document windows that had the focus before it. On X11 the same holds for a document window that belongs to
+  the main window, which is listed before it. A window that passes the pointer to the windows behind it
   (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
   passthrough and the owner of its `ViewportBuilder`, or with the level, the visibility and the passthrough an egui
   command gave it since. `WindowAction::Raise` leaves such a window at its level.

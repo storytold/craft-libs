@@ -721,14 +721,16 @@ pub(super) fn os_owners(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
     owner_chain(ctx, window, |record| record.owner.filter(|_| record.has_os_owner))
 }
 
-/// The windows Windows keeps `window` above: its chain of OS owners ([`os_owners`]), the owners named by the builders of
-/// windows no mount opened included. A windowless root and a closed window own none.
+/// The windows the window system keeps `window` above ([`Record::kept_above_owner`]). On Windows they are its chain of OS
+/// owners ([`os_owners`]), the owners named by the builders of windows no mount opened included; a windowless root and a
+/// closed window own none. On X11 a window marked as belonging to the root window has that one, and elsewhere no window
+/// has any.
 pub(super) fn owners_below(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
-    let (windowless, open) = (super::windowless_root(ctx), viewports::reported(ctx));
+    let (os, windowless, open) = (os_of(ctx), super::windowless_root(ctx), viewports::reported(ctx));
     let has_window = |owner: &ViewportId| if *owner == ViewportId::ROOT { !windowless } else { open.iter().any(|(id, _)| id == owner) };
     owner_chain(ctx, window, |record| {
-        let built = || record.built?.owner.filter(has_window);
-        record.owner.filter(|_| record.has_os_owner).or_else(built)
+        let built = || record.built?.owner.filter(|owner| os == Os::Windows && has_window(owner));
+        record.owner.filter(|_| record.kept_above_owner(os)).or_else(built)
     })
 }
 

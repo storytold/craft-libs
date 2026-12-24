@@ -7048,6 +7048,36 @@ fn a_window_comes_to_the_front_with_its_owner_on_windows() {
     }
 }
 
+/// On Windows a tool palette that opens while another app has the focus lies over the main window that owns it, though
+/// only the main window had the focus before.
+#[trial]
+fn a_palette_opened_without_the_focus_lies_over_its_owner_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let frame = |open: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if open {
+                Palette::new("palette", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
+            }
+        })
+    };
+    windows.root_info(info(600.0, true));
+    after_frames(3, || frame(false));
+    windows.root_info(info(600.0, false));
+    windows.child_info(info(300.0, false));
+    windows.focus(ViewportId::from_hash_of("another app's window"));
+    let palette = builder_titled(&frame(true), "palette").0;
+    after_frames(3, || frame(true));
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [palette, ViewportId::ROOT], "the owned palette lies over the main window that had the focus");
+}
+
 /// Of overlapping windows the one at the highest level the window system has them at lies in front, whatever sets the
 /// level: a focused document window that stays on top lies over an unfocused palette at the same level, and a main window
 /// that stays on top lies over a focused document. On Windows a palette stays over the main window that owns it, and on

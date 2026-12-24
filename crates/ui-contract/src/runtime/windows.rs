@@ -246,7 +246,7 @@ struct FocusedAt {
 
 impl FocusedAt {
     /// The width, in points, of the border Windows has around a window: a maximized window's frame starts that far outside
-    /// its display.
+    /// its display, and so does the frame of one snapped to the display's edge, which reports itself as an ordinary window.
     const BORDER: f32 = 8.0;
 
     /// Where `viewport`'s window last reported itself.
@@ -1140,7 +1140,7 @@ fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
             windows.push(window);
         }
     }
-    let stacking = restacked(ctx, &windows, fronts);
+    let stacking = restacked(ctx, &windows, fronts, true);
     shared(ctx, |shared| shared.stacking = stacking);
 }
 
@@ -1838,14 +1838,19 @@ pub fn finish_placement_writes(_ctx: &Context) {}
 #[cfg(target_arch = "wasm32")]
 fn flush_store(_ctx: &Context) {}
 
-/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. On
-/// Windows a window that comes to the front brings its OS owners and every window they own with it, and an owned window
-/// stays above its owner.
-fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId]) -> Vec<ViewportId> {
+/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. A
+/// window that comes to the front brings the owners it is kept above ([`viewport::owners_below`]) and every window kept
+/// above them with it. Each stays above its owner, also one that got its owner while neither came to the front. `came`
+/// tells whether one of the `focused` ones may have come to the front since the last order: marking the window in front
+/// as belonging to another on X11 moves neither.
+fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came: bool) -> Vec<ViewportId> {
     let mut stacking = shared(ctx, |shared| shared.stacking.clone());
     stacking.retain(|viewport| windows.contains(viewport));
-    let owners = |viewport: ViewportId| if os_of(ctx) == Os::Windows { viewport::owners_below(ctx, viewport) } else { Vec::new() };
+    let owners = |viewport: ViewportId| viewport::owners_below(ctx, viewport);
     for front in focused {
+        if !came && os_of(ctx) != Os::Windows && stacking.last() == Some(front) {
+            continue;
+        }
         let top = owners(*front).last().copied().unwrap_or(*front);
         // The windows that never had the focus stand behind the ones that had it.
         let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
@@ -1858,6 +1863,27 @@ fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId]) -> V
         group.sort_by_key(|(depth, viewport)| (*depth, viewport == front));
         stacking.retain(|viewport| group.iter().all(|(_, raised)| raised != viewport));
         stacking.extend(group.into_iter().map(|(_, viewport)| viewport));
+    }
+    // Owners go before the windows they own, and of those the front ones first, as each comes right over its owner.
+    let mut owned: Vec<(usize, ViewportId, ViewportId)> = windows
+        .iter()
+        .filter(|viewport| !stacking.contains(viewport))
+        .chain(&stacking)
+        .rev()
+        .filter_map(|viewport| {
+            let owners = owners(*viewport);
+            Some((owners.len(), *viewport, *owners.first()?))
+        })
+        .collect();
+    owned.sort_by_key(|(depth, ..)| *depth);
+    for (_, viewport, owner) in owned {
+        let place = |of: ViewportId| stacking.iter().position(|stacked| *stacked == of);
+        let (own, Some(under)) = (place(viewport), place(owner)) else { continue };
+        if own.is_none_or(|own| own < under) {
+            stacking.retain(|stacked| *stacked != viewport);
+            let over = stacking.iter().position(|stacked| *stacked == owner).map_or(stacking.len(), |at| at + 1);
+            stacking.insert(over, viewport);
+        }
     }
     stacking
 }
@@ -1973,7 +1999,7 @@ fn follow_activity(ctx: &Context) -> bool {
     // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when it is
     // pressed, moved or resized: the app sees no press on a frame the system draws.
     let has_focus_at: Vec<_> = in_front.iter().map(|viewport| (*viewport, FocusedAt::of(ctx, *viewport))).collect();
-    let raised = shared(ctx, |shared| {
+    let (raised, came) = shared(ctx, |shared| {
         let came = |(window, at): &(ViewportId, Option<FocusedAt>)| {
             let before = shared.had_focus.iter().find(|(held, _)| held == window);
             before.is_none_or(|(_, before)| FocusedAt::changed(*before, *at))
@@ -1983,13 +2009,13 @@ fn follow_activity(ctx: &Context) -> bool {
         shared.had_focus = has_focus_at;
         let stands = |raised: &Raised| !took_or_moved && !pressed && stacked.contains(&raised.window);
         shared.raised.retain(|raised| raised.fresh || stands(raised));
-        std::mem::take(&mut shared.raised)
+        (std::mem::take(&mut shared.raised), took_or_moved || pressed)
     });
     let raised: Vec<Raised> =
         raised.into_iter().filter(|raised| raised.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
     let fronts: Vec<ViewportId> = in_front.into_iter().chain(raised.iter().map(|raised| raised.window)).collect();
     shared(ctx, |shared| shared.raised = raised);
-    let stacking = restacked(ctx, &stacked, &fronts);
+    let stacking = restacked(ctx, &stacked, &fronts, came);
     let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking = stacking;

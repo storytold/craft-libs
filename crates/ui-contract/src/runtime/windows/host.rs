@@ -15,7 +15,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, Os, ShellInfo, WindowKind, WindowState};
+use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -562,7 +562,8 @@ impl WindowHost {
     /// The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or
     /// another window that stays on top), else the focused one, else the one focused last, else the smallest. A window
     /// that [`WindowAction::Raise`] brought to the front counts as the focused one until a window takes the focus. On
-    /// Windows a palette comes to the front with the window that owns it and lies over it.
+    /// Windows a palette comes to the front with the window that owns it and lies over it. On X11 a document window
+    /// marked as belonging to the main window ([`WindowSpec::owned`](super::WindowSpec::owned)) does the same.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -630,8 +631,9 @@ impl WindowHost {
             let size = facts.outer.unwrap_or(facts.inner).size() * self.place(*viewport).and_then(|place| place.scale).unwrap_or(1.0);
             size.x * size.y
         };
-        // On Windows a window lies over its owners, at the highest of their levels and with the focus one of them has.
-        let owners = |viewport: &ViewportId| if super::os_of(&self.ctx) == Os::Windows { owners_below(&self.ctx, *viewport) } else { Vec::new() };
+        // A window the window system keeps above its owners lies over them, at the highest of their levels and with the
+        // focus one of them has.
+        let owners = |viewport: &ViewportId| owners_below(&self.ctx, *viewport);
         // It is minimized with each of them.
         let minimized = |viewport: &ViewportId| self.facts(*viewport).is_some_and(|facts| facts.state == WindowState::Minimized);
         under.retain(|(viewport, _)| !owners(viewport).iter().any(minimized));
