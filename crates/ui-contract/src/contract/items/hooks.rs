@@ -1594,6 +1594,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // framework tooltip to the response that already exists.
                 let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
                 crate::contract::tooltip::attach(&editor.response, &tip);
+                // The field keeps the focus (requested above), so the hold goes on through the refused name.
+                if comp.items().rename_ignores_down && !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx) {
+                    hold_down(ctx, id);
+                }
                 return;
             }
             let gesture = self.renaming.gesture;
@@ -1664,10 +1668,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 _ => {}
             }
             if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
-                // Held for an owner nothing reads, the key reaches neither the collection (a toggle column's key would flip
-                // its cell) nor a command of the app. A hold takes the key wherever the focus is, so it stands only while
-                // the field has the focus.
-                keys::capture(ctx, sub(id, "rename-hold"), Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
+                hold_down(ctx, id);
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
@@ -1675,6 +1676,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
     }
+}
+
+/// Holds the plain Down arrow for the next input pass of the collection `id`, whose rename field has the focus. The hold
+/// is for an owner nothing reads, so the key reaches neither the collection (a toggle column's key would flip its cell)
+/// nor a command of the app. A hold takes the key wherever the focus is, so it stands only while the field has the focus.
+fn hold_down(ctx: &Context, id: Id) {
+    keys::capture(ctx, sub(id, "rename-hold"), Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
 }
 
 /// The width `item` gives its cell in `column` at its ideal width in `ui`; `None` when it has no cell there.
