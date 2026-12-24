@@ -422,9 +422,9 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
-    /// Whether Opacity and Flow take only digits, `-`, `%` and the locale's decimal separator as typed, so a letter or
-    /// the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds
-    /// to 6. Off by default; Smoothing and the Mixer Brush's fields always take any text.
+    /// Whether Opacity, Flow and Smoothing take only digits, `-`, `%` and the locale's decimal separator as typed, so a
+    /// letter or the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while
+    /// "5,5" rounds to 6. Off by default; the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self
@@ -526,7 +526,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            let smoothing = Percents::any(true).whole_typing(whole_percent_typing);
+            pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
             // mode it is greyed out with an empty field.
