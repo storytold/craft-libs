@@ -274,6 +274,8 @@ craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
 craft-font-instructions = { workspace = true, optional = true }
 craft-font-marks = { workspace = true, optional = true }
+craft-artcraft-account = { workspace = true, optional = true }
+craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 
 [features]
@@ -304,6 +306,7 @@ ui = [
 screen-testing = [
     "ui",
     "craft-ui/testing",
+    "craft-artcraft-ui?/screen-testing",
     "craft-audio?/screen-testing",
     "craft-automation?/screen-testing",
     "craft-browse?/screen-testing",
@@ -326,6 +329,7 @@ screen-testing = [
 suite = [
     "screen-testing",
     "craft-ui/suite",
+    "craft-artcraft-ui?/suite",
     "craft-audio?/suite",
     "craft-automation?/suite",
     "craft-browse?/suite",
@@ -363,6 +367,10 @@ ai-core = ["dep:craft-ai-core"]
 android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
+
+artcraft-account = ["dep:craft-artcraft-account"] # native only: HTTPS through ring, the keychain and a lock file
+
+artcraft-ui = ["dep:craft-artcraft-ui"]
 
 asr = ["dep:craft-asr"]
 asr-candle = ["asr", "craft-asr/candle"]
@@ -800,6 +808,7 @@ mesh-ops = ["dep:craft-mesh-ops"]
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
+metafile-clip-ops = ["metafile", "craft-metafile/clip-ops"]
 metafile-write = ["metafile", "craft-metafile/write"]
 
 midi = ["dep:craft-midi"]
