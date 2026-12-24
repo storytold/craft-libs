@@ -2804,6 +2804,32 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
     }
 }
 
+/// Text that is refused leaves the selection too, so shorter text entered next still replaces it.
+#[trial]
+fn text_a_utf16_budget_refuses_leaves_the_selection() {
+    let entered: [fn(Id) -> Vec<Event>; 4] = [
+        |_| vec![Event::Text("\u{1F600}".into())],
+        |_| vec![Event::Paste("\u{1F600}".into())],
+        |_| vec![Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()))],
+        |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}")),
+    ];
+    for (way, enter) in entered.into_iter().enumerate() {
+        for (anchor, focus) in [(0, 2), (2, 0)] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(2), ..TextOptions::default() }, false);
+            *value.borrow_mut() = "abc".into();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+            fixture.frame(enter(id)).settle();
+            assert_eq!(&*value.borrow(), "abc", "way {way}, {anchor}..{focus}");
+            let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(selection, Some((anchor, focus)), "way {way}");
+            fixture.frame(vec![Event::Text("Y".into())]).settle();
+            assert_eq!(&*value.borrow(), "Yc", "way {way}, {anchor}..{focus}");
+        }
+    }
+}
+
 #[trial]
 fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);

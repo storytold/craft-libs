@@ -522,20 +522,22 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
+/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count, or `None`
+/// with `text` unchanged when nothing of `insert` fits.
+fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> Option<(usize, usize)> {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
-    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units).to_owned();
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units)?;
     let inserted = insert.chars().count();
-    text.replace_range(start..end, &insert);
-    (lo + inserted, inserted)
+    text.replace_range(start..end, insert);
+    Some((lo + inserted, inserted))
 }
 
-/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count.
+/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count. When
+/// nothing of `insert` fits, the text and the widget's selection stay.
 fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
-    let (caret, inserted) = replace(text, selection, insert, max_utf16_units);
+    let Some((caret, inserted)) = replace(text, selection, insert, max_utf16_units) else { return 0 };
     text_edit::select(ctx, widget, caret, caret);
     inserted
 }
@@ -554,7 +556,7 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     let end = before.chars().count();
     let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
     // A UTF-16 budget cuts the clipboard text first; the filter below only drops characters, so it stays within it.
-    let pasted = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units);
+    let Some(pasted) = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units) else { return };
     let inserted = pasted.chars().count();
     let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
         replace_selection(input.ctx, widget, text, (lo, hi), pasted, input.options.max_utf16_units);
@@ -674,20 +676,23 @@ pub(crate) fn apply_ime(
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
                 let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
-                let accepted = utf16_insert(text, lo..hi, &typed, max_utf16_units);
-                let inserted = accepted.chars().count();
                 let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
-                match preedit.as_ref().map(|p| p.text.as_str()) {
-                    // The composing text shown is committed as it stands.
-                    Some(marked) if marked == accepted => {}
-                    // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
-                    // reported selections, including selections inside that retained prefix.
-                    Some(marked) if marked == &*typed && marked.starts_with(accepted) => {
-                        changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0));
+                if let Some(accepted) = utf16_insert(text, lo..hi, &typed, max_utf16_units) {
+                    let inserted = accepted.chars().count();
+                    match preedit.as_ref().map(|p| p.text.as_str()) {
+                        // The composing text shown is committed as it stands.
+                        Some(marked) if marked == accepted => {}
+                        // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                        // reported selections, including selections inside that retained prefix.
+                        Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                        _ => changes.push(Splice::replacement(lo, removed, inserted)),
                     }
-                    _ => changes.push(Splice::replacement(lo, removed, inserted)),
+                    replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
+                } else if preedit.is_some() {
+                    // The characters the composing text was shown in place of are back, selected.
+                    changes.push(Splice::replacement(lo, removed, hi - lo));
+                    text_edit::select(ctx, widget, lo, hi);
                 }
-                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
                 if let Some((caret, anchor)) = kept {
                     let (anchor, caret) = Splice::selection(&changes[first_change..], anchor, caret);
                     text_edit::select(ctx, widget, anchor, caret);

@@ -276,6 +276,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // every text it is shown.
     let history = preedit.is_some().then(|| read_state(ui.ctx(), id, TextEditState::undoer).unwrap_or_default());
     let mut edits = Vec::new();
+    let mut refused = None;
+    let selected = self::selection(ui.ctx(), id);
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
         super::style::set_text_edit_unfloored(ui);
@@ -328,7 +330,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new() };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -345,6 +347,13 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    // egui put the caret after the characters it entered text over: they are selected again, as they were.
+    if let Some((start, end)) = refused
+        && self::selection(ui.ctx(), id) == Some((end, end))
+    {
+        let (caret, anchor) = selected.filter(|&(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == (start, end)).unwrap_or((end, start));
+        select(ui.ctx(), id, anchor, caret);
+    }
     if let Some(history) = history
         && let Some(mut state) = TextEditState::load(ui.ctx(), id)
     {
@@ -591,6 +600,8 @@ struct TrackedText<'a> {
     /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
     /// then an insertion.
     removed: String,
+    /// The characters text was entered over last, `(start, end)`, when nothing of it fit and they stayed.
+    refused: &'a mut Option<(usize, usize)>,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -608,10 +619,17 @@ impl egui::TextBuffer for TrackedText<'_> {
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
         let removed = std::mem::take(&mut self.removed);
-        let accepted = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
-        // Text of which nothing fits leaves the selection it was entered over as it was.
-        let text = if accepted.is_empty() && !text.is_empty() { removed } else { accepted.to_owned() };
-        let inserted = egui::TextBuffer::insert_text(self.text, &text, at);
+        *self.refused = None;
+        let Some(text) = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units) else {
+            // Nothing fits: the deletion before it is taken back.
+            let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
+            if kept != 0 {
+                self.edits.pop();
+                *self.refused = Some((at.0, at.0 + kept));
+            }
+            return kept;
+        };
+        let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
         }
@@ -621,6 +639,7 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
         let len = self.text.chars().count();
         let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        *self.refused = None;
         self.removed = self.text.chars().skip(start).take(end.saturating_sub(start)).collect();
         egui::TextBuffer::delete_char_range(self.text, range);
         if end > start {
