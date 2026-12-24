@@ -11,7 +11,7 @@ use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Id, Key, Modifiers};
+use egui::{Event, Id, Key, Modifiers};
 
 /// A menu bar with File, Edit and Help.
 struct Rig {
@@ -1543,4 +1543,85 @@ fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
         let on_bar = fixture.focused_stop().is_some_and(|(id, _)| id != layer);
         assert_eq!(on_bar, alt_keys, "alt_keys {alt_keys}: the next lone Alt focuses the bar only where Alt reaches it");
     }
+}
+
+/// A window with a File title and what `field` shows under it, with the keyboard in the control labelled "Name".
+fn typing_under_a_bar(mut field: impl FnMut(&mut egui::Ui) + 'static) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("Open file").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        field(ui);
+    });
+    fixture.os(Os::Windows).settle();
+    let name = fixture.by_label("Name").expect("the field");
+    fixture.click(&name).settle();
+    fixture.advance(1.0).settle();
+    fixture
+}
+
+/// While a text field has the keyboard, F10 and a lone Alt move it to the bar and Escape gives it back to the field with
+/// what was typed; Alt with a title's letter opens that title. None of them types into the field.
+#[trial]
+fn the_menu_keys_reach_the_bar_from_a_text_field() {
+    use craft_ui::contract::Bind;
+    use craft_ui::text::TextField;
+    use std::cell::RefCell;
+    let text = Rc::new(RefCell::new(String::new()));
+    let held = Rc::clone(&text);
+    let mut fixture = typing_under_a_bar(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.type_text("ab").settle();
+    let field = fixture.focused_stop();
+    assert!(fixture.ctx().text_edit_focused(), "the field has the keyboard");
+    for key in ["Alt", "F10"] {
+        match key {
+            "Alt" => fixture.hold(Modifiers::ALT).settle().hold(Modifiers::NONE).settle(),
+            _ => fixture.key(Key::F10, Modifiers::NONE).settle(),
+        };
+        assert_ne!(fixture.focused_stop(), field, "{key} moves the keyboard to the bar");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(fixture.focused_stop(), field, "{key}: Escape gives the keyboard back to the field");
+    }
+    fixture.type_text("c").settle();
+    assert_eq!(*text.borrow(), "abc", "the typing goes on where it was");
+    // Linux sends the letter's text beside the press.
+    let letter = Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    fixture.hold(Modifiers::ALT).frame(vec![letter, Event::Text("f".to_owned())]).settle();
+    fixture.hold(Modifiers::NONE).settle();
+    assert!(fixture.by_label("Open file").is_some(), "Alt+F opens File");
+    assert_eq!(*text.borrow(), "abc", "and types nothing");
+}
+
+/// What a text field types with Alt stays typing: an AltGr character and an Alt+numpad code go into the field, and
+/// neither moves the keyboard to the bar nor opens a menu.
+#[trial]
+fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
+    use craft_ui::contract::Bind;
+    use craft_ui::text::TextField;
+    use std::cell::RefCell;
+    let text = Rc::new(RefCell::new(String::new()));
+    let held = Rc::clone(&text);
+    let mut fixture = typing_under_a_bar(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    let field = fixture.focused_stop();
+    let press = |key, physical, pressed, modifiers| Event::Key { key, physical_key: Some(physical), pressed, repeat: false, modifiers };
+    // AltGr on Windows is Ctrl+Alt.
+    let altgr = Modifiers { alt: true, ctrl: true, command: true, ..Modifiers::NONE };
+    fixture.hold(altgr).frame(vec![press(Key::AltRight, Key::AltRight, true, altgr)]);
+    fixture.frame(vec![press(Key::F, Key::F, true, altgr), Event::Text("đ".to_owned())]).frame(vec![press(Key::F, Key::F, false, altgr)]);
+    fixture.hold(Modifiers::NONE).frame(vec![press(Key::AltRight, Key::AltRight, false, Modifiers::NONE)]).settle();
+    assert_eq!(*text.borrow(), "đ", "AltGr+F types its character");
+    assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
+    fixture.hold(Modifiers::ALT).settle();
+    for (key, physical) in [(Key::Num6, Key::Numpad6), (Key::Num5, Key::Numpad5)] {
+        fixture.frame(vec![press(key, physical, true, Modifiers::ALT)]).frame(vec![press(key, physical, false, Modifiers::ALT)]);
+    }
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(*text.borrow(), "đA", "Alt+65 types its character");
+    assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
+    assert!(fixture.by_label("Open file").is_none(), "no menu opens");
 }

@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: the menu bar's keys work while a text field has the keyboard
+
+- On Windows and Linux, F10 and a tap on Alt move the keyboard from a text field to the in-window menu bar, Escape gives
+  it back, and Alt with a title's letter opens that menu. They did nothing there. Fields that hold drafts (the zoom
+  field, a canvas text editor), shortcut recorders and keytips are as before, and AltGr and Alt codes still type. An app
+  whose fields use Alt themselves passes `MenuBarUi::alt_keys(false)`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the

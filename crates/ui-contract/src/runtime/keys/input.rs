@@ -952,7 +952,11 @@ pub(crate) fn input_hook(
     let os = crate::runtime::windows::os_of(ctx);
     let record = focus::record(ctx, viewport);
     let keys = record.keys;
-    let menu_bar = record.menu_bar.is_some() && keys.is_none_or(|keys| !focus::takes_letters(&keys));
+    // A text field leaves the bar its keys, as the platform's own fields do: F10, a lone Alt and Alt+letter type nothing
+    // there. A shortcut recorder reads them, a field that holds drafts keeps its focus, and keytips, whose bar registers
+    // by claim, stay off while a field has the focus.
+    let leaves_bar = |keys: &KeyUse| keys.owner == OwnerClass::Text && !keys.holds_drafts && !record.menu_bar_by_claim;
+    let menu_bar = record.menu_bar.is_some() && keys.is_none_or(|keys| !focus::takes_letters(&keys) || leaves_bar(&keys));
     let before = events.len();
     let target_canvas = target_canvas(ctx, viewport, &record);
     let canvas = target_canvas.as_ref().map(|stop| stop.keys);
