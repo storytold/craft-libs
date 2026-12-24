@@ -1571,8 +1571,8 @@ fn resize_edits(sec: &Section, q: usize, w: f32, h: f32) -> Vec<Edit> {
                     if let Some((cw, ch)) = cur.filter(|_| flip_h || flip_v) {
                         for t in sec.kids(k, Some("transMatrix")).into_iter().take(1) {
                             let n = |a: &str| sec.attr(t, a, "0").parse::<f64>().unwrap_or(0.0);
-                            let e3 = n("e3") + if flip_h { (wd - cw) as f64 } else { 0.0 };
-                            let e6 = n("e6") + if flip_v { (ht - ch) as f64 } else { 0.0 };
+                            let e3 = n("e3") + if flip_h { wd as f64 - cw as f64 } else { 0.0 };
+                            let e6 = n("e6") + if flip_v { ht as f64 - ch as f64 } else { 0.0 };
                             set(t, &[("e3", format!("{e3}")), ("e6", format!("{e6}"))]);
                         }
                     }
