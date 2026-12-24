@@ -506,3 +506,34 @@ fn a_path_in_a_bar_elides_no_further_than_its_readable_least() {
     }
     assert!(elided > 0, "no width elided the path");
 }
+
+/// The last member and the cancel button of an options bar of `members` buttons in `direction`, its end group after
+/// the members or at the bar's end.
+fn member_and_cancel(direction: Direction, members: usize, after: bool) -> (Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        let bar = Bar::new("Options", BarKind::Options).commit_cancel("Commit", "Cancel");
+        let bar = if after { bar.end_after_members() } else { bar };
+        bar.show(ui, |ui, _| {
+            for at in 0..members {
+                Button::new(format!("Button {at}")).show(ui);
+            }
+        });
+    });
+    fixture.direction(direction).room(ROOM).settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("no {name}")).rect;
+    (rect(&format!("Button {}", members - 1)), rect("Cancel"))
+}
+
+#[trial]
+fn an_end_group_follows_the_members_only_where_the_bar_asks_and_both_fit() {
+    let (member, cancel) = member_and_cancel(Direction::Ltr, 2, true);
+    let gap = cancel.min.x - member.max.x;
+    assert!(gap >= 0.0 && gap < cancel.width(), "the end group follows the last member: {member:?} {cancel:?}");
+    let (rtl_member, rtl_cancel) = member_and_cancel(Direction::Rtl, 2, true);
+    let rtl_gap = rtl_member.min.x - rtl_cancel.max.x;
+    assert!((gap - rtl_gap).abs() <= SLACK, "right to left mirrors the gap: {gap} / {rtl_gap}");
+    let (_, pinned) = member_and_cancel(Direction::Ltr, 2, false);
+    assert!(pinned.min.x > cancel.max.x + cancel.width(), "a bar that does not ask keeps the group at its end");
+    // Members that do not fit scroll before a group at the bar's end, asked or not.
+    assert_eq!(member_and_cancel(Direction::Ltr, 12, true).1, member_and_cancel(Direction::Ltr, 12, false).1);
+}

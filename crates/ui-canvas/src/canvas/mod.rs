@@ -290,6 +290,11 @@ pub struct Canvas<'a> {
     /// [`CanvasSpace`] ([`CanvasSpace::precise`]), where the tool and the body's controls read it.
     #[prop]
     precise_cursors: bool,
+    /// Whether a smart line one pixel wide is one opaque pixel wherever it lies, in place of a line centred on the edge
+    /// it marks, half on the pixel on each side. For an app that wants that look on some of its canvases (one whose
+    /// picture is drawn without the GPU); published in the [`CanvasSpace`] ([`CanvasSpace::whole_pixel_smart_lines`]).
+    #[prop]
+    whole_pixel_smart_lines: bool,
     /// Whether the view is fitted: the canvas fits it on this pass's content rect, inside the rulers, before input, as it
     /// fits a view never shown; the pass's input then moves from the fitted view.
     #[prop]
@@ -419,6 +424,7 @@ impl<'a> Canvas<'a> {
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
+            whole_pixel_smart_lines: false,
             fitted: false,
             rulers: None,
             ruler_zero: Point::ZERO,
@@ -1104,6 +1110,7 @@ impl<'a> Canvas<'a> {
             .with_pasteboard(self.pasteboard)
             .with_background(background)
             .with_precise(self.precise_cursors != caps_lock)
+            .with_whole_pixel_smart_lines(self.whole_pixel_smart_lines)
             .with_zoom_scheme(scheme)
             .with_wheel(wheel)
             .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))

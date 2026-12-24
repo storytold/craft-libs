@@ -771,6 +771,38 @@ fn cff_fonts_from_startdata_draw_their_glyphs() {
     assert!(c.contains("10.5 20 m") && c.contains("16.5 20 m"), "{c}");
 }
 
+/// Each size of a Type 1 or CFF font runs the glyph's program again and keeps a path of its own.
+#[test]
+fn each_size_of_a_type1_or_cff_font_pays_for_its_glyphs() {
+    // Fonts `a` and `b` are two sizes. The glyph is measured in `a`, then in `then`.
+    let measure = |font: &str, text: &str, then: &str| {
+        format!(
+            "/F {{ {font} }} def /a F def /b F def a setfont {text} stringwidth pop pop
+             {then} setfont {text} stringwidth pop pop 0 0 1 1 rectfill"
+        )
+    };
+    let named = |then: &str| measure("/T findfont 1 scalefont", "(A)", then);
+    let cff = |then: &str| startdata_eps(&tiny_cff(false), &named(then));
+    let cid = |then: &str| {
+        let font = "/U /Identity-H [/T /CIDFont findresource 1 scalefont] composefont";
+        startdata_eps(&tiny_cff(true), &measure(font, "<0005>", then))
+    };
+    let type1 = |then: &str| {
+        let font = "/T << /FontType 1 /FontMatrix [0.001 0 0 0.001 0 0] /Encoding 256 array dup 65 /A put /Private << /lenIV -1 >>
+                    /CharStrings << /A <8bef0d8b8b15ef06ef07090e> >> >> definefont pop";
+        eps(&format!("{font} {}", named(then)))
+    };
+    let used = |program: Vec<u8>| {
+        let done = eps_to_pdf(&program, Limits::default()).unwrap();
+        assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+        (done.steps, done.memory)
+    };
+    for (kind, same, other) in [("CFF", cff("a"), cff("b")), ("CFF with CIDs", cid("a"), cid("b")), ("Type 1", type1("a"), type1("b"))] {
+        let (same, other) = (used(same), used(other));
+        assert!(other.0 > same.0 && other.1 > same.1, "{kind}: {same:?} {other:?}");
+    }
+}
+
 #[test]
 fn cid_fonts_draw_through_cmaps() {
     let body = "/T-Identity-H findfont 10 scalefont setfont 10 20 moveto <00050005> show
