@@ -3260,6 +3260,40 @@ fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
     assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }
 
+// The overlay covers the canvas while ⌘ makes the pens Direct Selection, so off the paths it shows the hollow arrow the
+// Pen shows without a path (storytold/photocraft#27211). Over the parts, with ⌥ too and on an open draft nothing changes.
+#[trial]
+fn command_with_a_pen_shows_the_hollow_arrow_off_the_paths() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let command = egui::Modifiers::COMMAND;
+    let empty = p(320.0, 250.0);
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let hollow = Some(Cursor::Painted(PaintedCursor::arrow(true)));
+    for source in [PathTool::Pen, PathTool::Curvature] {
+        let mut h = two_paths();
+        h.update(|st| st.resolved_from = Some(source));
+        assert_eq!(at(&mut h, empty, command), hollow, "{source:?}");
+        assert_ne!(at(&mut h, empty, egui::Modifiers::NONE), hollow, "{source:?}: ⌘ released");
+        assert_ne!(at(&mut h, empty, command | egui::Modifiers::ALT), hollow, "{source:?}: ⌘⌥");
+        for part in [p(160.0, 60.0), p(110.0, 60.0)] {
+            assert_ne!(at(&mut h, part, command), hollow, "{source:?}: over {part:?}");
+        }
+        h.update(|st| st.precise = true);
+        assert_eq!(at(&mut h, empty, command), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{source:?}: precise");
+        h.update(|st| {
+            st.precise = false;
+            st.paths.last_mut().expect("two paths").copies = false;
+        });
+        assert_ne!(at(&mut h, empty, command), hollow, "{source:?}: an open draft");
+    }
+}
+
 // The app resolves modifiers before building the overlay: Command/Ctrl edits with Direct, while the selected
 // Delete Anchor tool still owns the black-arrow cursor. The older cursor trial kept Delete as the edit tool.
 #[trial]

@@ -6,7 +6,7 @@ use craft_keymap::Mods;
 use craft_ui::primitives::ToolIcon;
 use egui::Vec2;
 
-use super::{AnchorDelete, BezierHit, BezierTool, PathSelection, PathTool, Report};
+use super::{AnchorDelete, BezierHit, BezierTool, EditPath, PathSelection, PathTool, Report};
 use crate::ui::pen::anchor_tool::cursor_of;
 use crate::ui::pen::tool::ICON_BOX;
 
@@ -16,6 +16,18 @@ use crate::ui::pen::tool::ICON_BOX;
 pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, hit: Option<&BezierHit>, mods: Mods) -> BezierTool {
     let converts = tool == BezierTool::DirectConvert && matches!(hit, Some(BezierHit::Anchor { .. } | BezierHit::Handle { .. }));
     if tool.direct() && !converts && source == Some(PathTool::DeleteAnchor) && mods.cmd { BezierTool::DeleteAnchor } else { tool }
+}
+
+/// The cursor off the parts while the overlay is Direct Selection, which covers the canvas there and so owns the cursor
+/// the host tool shows without a path: Delete Anchor's, and with the pens ⌘'s hollow arrow
+/// ([`PenTool`](crate::ui::pen::PenTool) shows the same). `None` keeps the default arrow, as ⌘⌥ and ⌘ on an open draft
+/// (a path that takes no copies) do with the pens.
+pub(super) fn marquee_cursor(tool: BezierTool, source: Option<PathTool>, mods: Mods, precise: bool, paths: &[EditPath]) -> Option<PaintedCursor> {
+    if cursor_tool(tool, source, None, mods) == BezierTool::DeleteAnchor {
+        return Some(cursor_of(PathTool::DeleteAnchor, mods, precise, !paths.is_empty()));
+    }
+    let directs = matches!(source, Some(PathTool::Pen | PathTool::Curvature)) && mods.cmd && !mods.alt && paths.iter().all(|path| path.copies);
+    directs.then(|| if precise { PaintedCursor::Crosshair } else { PaintedCursor::arrow(true) })
 }
 
 impl BezierTool {

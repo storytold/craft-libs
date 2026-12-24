@@ -585,8 +585,10 @@ pub struct BezierOverlay<'a> {
     /// The selected tool before modifier resolution, when it differs from `tool`. With Delete Anchor selected
     /// and command held, `PathMode::resolve` selects Direct for editing, or DirectConvert with ⌥ too; this retains
     /// Delete Anchor's black arrow (or the precise crosshair) over Direct's parts, and over those DirectConvert does not
-    /// convert. It changes no presses, selection or edits. Unset by default; all other source/effective-tool
-    /// combinations keep their existing cursors.
+    /// convert. With the Pen or the Curvature Pen selected and command held alone, off the paths it is Direct
+    /// Selection's hollow arrow (or the crosshair), unless one of the paths is an open draft ([`EditPath::copies`] off).
+    /// It changes no presses, selection or edits. Unset by default; all other source/effective-tool combinations keep
+    /// their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
     /// Whose direction handles show.
@@ -1334,8 +1336,10 @@ impl<'a> BezierOverlay<'a> {
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
-            if tools::cursor_tool(self.tool, self.cursor_tool, None, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some() {
-                cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
+            if cx.hover_pos(MARQUEE).is_some()
+                && let Some(cursor) = tools::marquee_cursor(self.tool, self.cursor_tool, press.mods, space.precise(), paths)
+            {
+                cx.cursor(Cursor::Painted(cursor), CursorPriority::Part);
             }
             pressed |= press.phase.is_press();
             // The marquee part senses a drag, so it captures a secondary press too: its release is the host's menu.
