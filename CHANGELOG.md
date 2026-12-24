@@ -1294,6 +1294,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
+  on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
 ### craft-platform: an app that goes back to the system's mode shows the mode the system has now
 
