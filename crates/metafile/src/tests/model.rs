@@ -51,6 +51,9 @@ fn parse_emf(recs: &[Vec<u8>]) -> crate::Picture {
 
 const PS_GEOMETRIC: u32 = 0x0001_0000;
 
+/// The crate is built without the feature that merges outlines.
+pub(super) const NO_CLIP_OPS: bool = cfg!(not(feature = "clip-ops"));
+
 #[test]
 fn emf_geometric_pen_keeps_its_cap_join_miter_limit_and_dashes() {
     // PS_USERSTYLE with flat caps and miter joins, 4 wide, dashes of 8 and gaps of 4.
@@ -123,7 +126,9 @@ fn clip_path_ops_count_against_the_byte_budget() {
     let mut selected = 0;
     while !cv.full() && selected < 100 {
         cv.begin_path();
-        cv.line_chain(&vec![(1.0, 1.0); big - 1], false, false);
+        // Every path is another one: a clip that is selected again is held once.
+        let points: Vec<(f64, f64)> = (0..big - 1).map(|i| (selected as f64 + (i % 3) as f64, (i % 2) as f64)).collect();
+        cv.line_chain(&points, false, false);
         cv.end_path();
         cv.select_clip_path(5);
         selected += 1;
@@ -365,19 +370,23 @@ fn raster_operations_that_are_not_played_are_counted() {
     for rop in [0x00CC_0020, 0x0088_00C6, 0x00EE_0086, 0x0066_0046] {
         assert_eq!(copied(rop), (1, 0), "{rop:#x}");
     }
-    // NOTSRCCOPY and MERGEPAINT are drawn as the source.
-    assert_eq!(copied(0x0033_0008), (1, 1));
-    assert_eq!(copied(0x00BB_0226), (1, 1));
-    // A bitmap that is clipped away is not drawn, so nothing is copied.
+    // So are NOTSRCCOPY and MERGEPAINT, which invert nothing that is below.
+    assert_eq!(copied(0x0033_0008), (1, 0));
+    assert_eq!(copied(0x00BB_0226), (1, 0));
+    // SRCERASE inverts what is below where the source has bits set.
+    assert_eq!(copied(0x0044_0328), (1, 1));
+    // A bitmap that is clipped away is not drawn.
     let mut rec = stretch_dibits(1, 1, 0, &[10, 20, 30, 255]);
-    rec[68..72].copy_from_slice(&0x0033_0008u32.to_le_bytes());
+    rec[68..72].copy_from_slice(&0x0044_0328u32.to_le_bytes());
     let recs = [erec(59, &[]), erec(60, &[]), erec(67, &h32(1)), rec];
     assert_eq!(parse_emf(&recs).unplayed_raster_ops, 0);
-    // WMF STRETCHDIB with NOTSRCCOPY.
-    let mut file = stretch_dib(dib24_bottom_up());
-    let at = file.windows(4).position(|w| w == 0x00CC_0020u32.to_le_bytes()).unwrap();
-    file[at..at + 4].copy_from_slice(&0x0033_0008u32.to_le_bytes());
-    assert_eq!(parse(&file).unwrap().unplayed_raster_ops, 1);
+    // WMF STRETCHDIB with NOTSRCCOPY and SRCERASE.
+    for (rop, unplayed) in [(0x0033_0008u32, 0), (0x0044_0328, 1)] {
+        let mut file = stretch_dib(dib24_bottom_up());
+        let at = file.windows(4).position(|w| w == 0x00CC_0020u32.to_le_bytes()).unwrap();
+        file[at..at + 4].copy_from_slice(&rop.to_le_bytes());
+        assert_eq!(parse(&file).unwrap().unplayed_raster_ops, unplayed, "{rop:#x}");
+    }
     // Operations without a source: BLACKNESS is played; DSTINVERT and PATINVERT are left out.
     let bitblt = |rop: u32| {
         let mut payload = vec![0u8; 92];
@@ -408,7 +417,7 @@ fn raster_operations_that_are_not_played_are_counted() {
     };
     assert_eq!(patblt(0x00FF_0062), (1, 0));
     assert_eq!(patblt(0x0055_0009), (0, 1));
-    assert!(!crate::dib::uses_source(0x00F0_0021) && crate::dib::uses_source(0x00CC_0020) && crate::dib::uses_source(0x00BB_0226));
+    assert!(Canvas::sourceless(0x00F0_0021) && !Canvas::sourceless(0x00CC_0020) && !Canvas::sourceless(0x00BB_0226));
 }
 
 #[test]
@@ -421,13 +430,16 @@ fn clips_that_are_not_applied_are_counted() {
     };
     assert_eq!(ignored(after(1)), 0, "RGN_AND is applied");
     assert_eq!(ignored(after(5)), 0, "RGN_COPY is applied");
-    assert_eq!(ignored(after(3)), 1, "RGN_XOR");
-    assert_eq!(ignored(after(4)), 1, "RGN_DIFF");
+    assert_eq!(ignored(after(3)), 0, "RGN_XOR is applied");
+    assert_eq!(ignored(after(4)), 0, "RGN_DIFF is applied");
     assert_eq!(ignored(after(2)), 0, "RGN_OR on the whole surface leaves the whole surface");
     assert_eq!(ignored(after(0)), 0, "an invalid mode selects nothing");
+    let mut recs = clip_to_rect(50, 0, 100, 50, 1);
+    recs.extend(after(2));
+    assert_eq!(ignored(recs), 0, "RGN_OR with a path beside the clip is applied");
     let mut recs = clip_to_rect(0, 0, 50, 50, 1);
     recs.extend(after(2));
-    assert_eq!(ignored(recs), 1, "RGN_OR on a clip path is counted, whether or not it widens it");
+    assert_eq!(ignored(recs), u32::from(NO_CLIP_OPS), "RGN_OR on a clip path that overlaps needs the outlines merged");
     let recs = vec![erec(59, &[]), erec(60, &[]), erec(67, &h32(4)), rect(0, 0, 100, 100)];
     assert_eq!(ignored(recs), 0, "an empty path cuts nothing");
     let line = vec![erec(59, &[]), move_to(0, 0), line_to(50, 50), move_to(60, 0), erec(60, &[]), erec(67, &h32(3)), rect(0, 0, 100, 100)];
@@ -444,22 +456,24 @@ fn emfplus_clips_that_are_not_applied_are_counted() {
     };
     let clip = |mode: u16, r: [f32; 4]| prec(0x4032, mode << 8, &f32s(&r));
     for mode in 3..=5 {
-        assert_eq!(plus(vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(mode, [10.0, 10.0, 10.0, 10.0])]), 1, "mode {mode}");
-        assert_eq!(plus(vec![clip(mode, [10.0, 10.0, 0.0, 10.0])]), u32::from(mode == 5), "mode {mode} with no area");
+        assert_eq!(plus(vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(mode, [10.0, 10.0, 10.0, 10.0])]), 0, "mode {mode}");
+        assert_eq!(plus(vec![clip(mode, [10.0, 10.0, 0.0, 10.0])]), 0, "mode {mode} with no area");
         let empty_on_clip = vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(mode, [10.0, 10.0, 0.0, 10.0])];
-        assert_eq!(plus(empty_on_clip), u32::from(mode == 5), "mode {mode} with no area on a clip");
+        assert_eq!(plus(empty_on_clip), 0, "mode {mode} with no area on a clip");
     }
     assert_eq!(plus(vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(2, [10.0, 10.0, 10.0, 10.0])]), 0, "a union inside the clip");
-    assert_eq!(plus(vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(2, [60.0, 60.0, 10.0, 10.0])]), 1, "a union apart from it");
+    assert_eq!(plus(vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(2, [60.0, 60.0, 10.0, 10.0])]), 0, "a union apart from it");
+    let step = vec![clip(0, [0.0, 0.0, 50.0, 50.0]), clip(2, [40.0, 40.0, 50.0, 50.0])];
+    assert_eq!(plus(step), u32::from(NO_CLIP_OPS), "a union that overlaps the clip needs the outlines merged");
     assert_eq!(plus(vec![clip(2, [60.0, 60.0, 10.0, 10.0])]), 0, "a union with no clip set");
     assert_eq!(plus(vec![clip(0, [0.0, 0.0, 10.0, 10.0]), clip(2, [10.0, 0.0, 10.0, 10.0])]), 0, "a union that is its rectangle");
-    // A region whose area is a stand-in: an XOR node, unless its right area is empty.
+    // Regions built with every kind of node.
     let node = |r: [f32; 4]| cat(vec![h32(0x1000_0000), f32s(&r)]);
     let region = |mode: u32, right: Vec<u8>| {
         let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(mode), node([0.0, 0.0, 30.0, 30.0]), right]);
         vec![prec(0x4008, 0x0400 | 6, &obj), prec(0x4034, 6, &[])]
     };
-    assert_eq!(plus(region(3, node([10.0, 10.0, 90.0, 90.0]))), 1, "an XOR region");
+    assert_eq!(plus(region(3, node([10.0, 10.0, 90.0, 90.0]))), 0, "an XOR region");
     assert_eq!(plus(region(3, h32(0x1000_0002))), 0, "XOR with an empty region");
     let empty_pair = cat(vec![h32(0xDBC0_1002), h32(3), h32(5), h32(0x1000_0002), h32(0x1000_0002)]);
     assert_eq!(plus(vec![prec(0x4008, 0x0400 | 6, &empty_pair), prec(0x4034, 6, &[])]), 0, "the complement of two empty regions");
@@ -467,16 +481,15 @@ fn emfplus_clips_that_are_not_applied_are_counted() {
     assert_eq!(plus(cut_empty), 0, "an exclude from an empty clip");
     assert_eq!(plus(region(1, node([10.0, 10.0, 90.0, 90.0]))), 0, "an intersection");
     assert_eq!(plus(region(2, node([30.0, 0.0, 30.0, 30.0]))), 0, "a union that is its rectangle");
-    assert_eq!(plus(region(2, node([40.0, 40.0, 30.0, 30.0]))), 1, "a union drawn as a larger rectangle");
-    // A clip path that is not one convex figure is drawn as its rectangle.
+    assert_eq!(plus(region(2, node([40.0, 40.0, 30.0, 30.0]))), 0, "a union of areas apart");
+    assert_eq!(plus(region(2, node([20.0, 20.0, 30.0, 30.0]))), u32::from(NO_CLIP_OPS), "a union of areas that overlap");
     let path = |pts: &[f32], types: Vec<u8>| {
         let obj = cat(vec![h32(0xDBC0_1002), h32(types.len() as u32), h32(0), f32s(pts), types]);
         vec![prec(0x4008, 0x0300 | 9, &obj), prec(0x4033, 9, &[])]
     };
     assert_eq!(plus(path(&[0.0, 50.0, 50.0, 0.0, 100.0, 50.0, 50.0, 100.0], vec![0, 1, 1, 0x81])), 0, "a convex path");
     let l_shape = [0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 10.0, 10.0, 10.0, 20.0, 0.0, 20.0];
-    assert_eq!(plus(path(&l_shape, vec![0, 1, 1, 1, 1, 0x81])), 1, "an L shape");
-    // A stand-in that cannot show: intersected with an empty clip, or added to an unlimited one.
+    assert_eq!(plus(path(&l_shape, vec![0, 1, 1, 1, 1, 0x81])), 0, "an L shape");
     let combined = |mode: u16, first: Vec<Vec<u8>>| {
         let mut recs = first;
         recs.extend(path(&l_shape, vec![0, 1, 1, 1, 1, 0x81]));
@@ -486,11 +499,12 @@ fn emfplus_clips_that_are_not_applied_are_counted() {
     };
     assert_eq!(combined(1, vec![clip(0, [0.0, 0.0, 0.0, 10.0])]), 0, "an L shape inside an empty clip");
     assert_eq!(combined(2, Vec::new()), 0, "an L shape added to no clip");
-    assert_eq!(combined(1, Vec::new()), 1, "an L shape inside no clip");
+    assert_eq!(combined(1, Vec::new()), 0, "an L shape inside no clip");
+    // A stand-in that cannot show: a union that is not exact, added to an unlimited area.
     let inf = h32(0x1000_0003);
-    let xor = cat(vec![h32(3), node([0.0, 0.0, 30.0, 30.0]), node([10.0, 10.0, 90.0, 90.0])]);
-    let obj = cat(vec![h32(0xDBC0_1002), h32(4), h32(2), xor, inf]);
-    assert_eq!(plus(vec![prec(0x4008, 0x0400 | 6, &obj), prec(0x4034, 6, &[])]), 0, "an XOR region added to an unlimited one");
+    let step = cat(vec![h32(2), node([0.0, 0.0, 30.0, 30.0]), node([10.0, 10.0, 90.0, 90.0])]);
+    let obj = cat(vec![h32(0xDBC0_1002), h32(4), h32(2), step, inf]);
+    assert_eq!(plus(vec![prec(0x4008, 0x0400 | 6, &obj), prec(0x4034, 6, &[])]), 0, "a union added to an unlimited area");
     assert_eq!(plus(vec![clip(1, [0.0, 0.0, 50.0, 50.0]), clip(0, [1.0, 1.0, 5.0, 5.0])]), 0, "intersect and replace are applied");
 }
 
@@ -523,12 +537,24 @@ fn a_parse_stopped_at_a_limit_is_truncated() {
     assert!(p.truncated && p.items.is_empty());
     let recs = vec![erec(33, &[]); crate::MAX_STACK];
     assert!(!parse_emf(&recs).truncated, "a full stack is not past it");
-    // One clip path past the nesting cap.
+}
+
+#[test]
+fn a_clip_path_past_the_nesting_cap_is_merged_or_counted() {
     let mut recs = Vec::new();
-    for _ in 0..=MAX_CLIP_PATHS {
-        recs.extend(clip_to_rect(0, 0, 100, 100, 1));
+    for i in 0..=MAX_CLIP_PATHS as i32 {
+        recs.extend(clip_to_rect(i, i, 100, 100, 1));
     }
-    assert!(parse_emf(&recs).truncated);
+    recs.push(rect(0, 0, 100, 100));
+    let p = parse_emf(&recs);
+    assert_eq!((p.truncated, p.items.len()), (false, 1), "the drawing goes on either way");
+    assert_eq!(p.ignored_clips, u32::from(NO_CLIP_OPS));
+    assert_eq!(clips_of(&p.items[0]).len(), if NO_CLIP_OPS { MAX_CLIP_PATHS } else { 1 });
+    // The same path again leaves the clip as it is, and does not count toward the cap.
+    let mut recs: Vec<Vec<u8>> = (0..=MAX_CLIP_PATHS).flat_map(|_| clip_to_rect(0, 0, 100, 100, 1)).collect();
+    recs.push(rect(0, 0, 100, 100));
+    let p = parse_emf(&recs);
+    assert_eq!((p.ignored_clips, clips_of(&p.items[0]).len()), (0, 1));
 }
 
 #[test]

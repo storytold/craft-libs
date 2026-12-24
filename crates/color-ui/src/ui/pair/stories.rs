@@ -78,7 +78,7 @@ fn swatch_pair_host_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(SwatchPair<'static, u8>, covers = [Mixed], drive = Drive::Never)]
 fn swatch_pair_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let wells = [PairWell::new("Fill", Mixed::<Srgba>::Mixed), PairWell::new("Stroke", Srgba::rgb(0.1, 0.3, 0.8)).ring(true)];
+    let wells = [PairWell::new("Fill", Mixed::<Srgba>::Mixed), PairWell::new("Stroke", Mixed::<Srgba>::Mixed).ring(true)];
     SwatchPair::<()>::new("Fill and stroke", wells, data.bind("active", Well::Primary)).show(ui).into()
 }
 

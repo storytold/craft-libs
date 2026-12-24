@@ -89,6 +89,26 @@ impl Snap {
         self.rounded(snapped)
     }
 
+    /// [`apply_of`](Self::apply_of) for a coordinate whose extent on the other axis is known, `across`: a target's span
+    /// does not limit it either, but the extent a target pulls in does ([`SnapTarget::pulls_within`]).
+    ///
+    /// [`SnapTarget::pulls_within`]: craft_behavior::geometry::SnapTarget::pulls_within
+    pub fn apply_at(&self, along: Axis, position: f64, across: (f64, f64), mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
+        let snapped = match self.reach(mods, false) {
+            Some(tolerance) => self.targets.nearest_at(along, position, across, tolerance, kinds).map_or(position, |target| target.position),
+            None => position,
+        };
+        self.rounded(snapped)
+    }
+
+    /// `point` with each coordinate snapped by [`apply_at`](Self::apply_at): x from where y was, then y from where the
+    /// snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands on
+    /// it. The x guide's extent is checked against the original y only, so the snapped y may lie beyond it.
+    pub fn apply_point(&self, point: Point, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> Point {
+        let x = self.apply_at(Axis::Y, point.x, (point.y, point.y), mods, kinds);
+        Point::new(x, self.apply_at(Axis::X, point.y, (x, x), mods, kinds))
+    }
+
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines
     /// when snapping is off.
     pub fn point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> (Point, Vec<SnapLine>) {
