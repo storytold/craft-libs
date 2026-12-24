@@ -994,10 +994,10 @@ fn the_move_resize_and_not_allowed_pointers_center_on_the_hotspot_and_run_along_
     }
 }
 
-/// The hand closes into a fist while the primary or the middle button is down, and the grabbing hand is the fist with
-/// no button down.
+/// The hand stays open while the primary button is down and closes into a fist while the middle button is, and the
+/// grabbing hand is the fist whatever button is down (photocraft#27168).
 #[trial]
-fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_always_closed() {
+fn the_hand_closes_for_the_middle_button_only_and_the_grabbing_hand_is_always_closed() {
     use craft_ui::testing::pointer::{middle, press, release};
     let mut frames = frames(linux(), 1.0);
     let mut with = |events: Vec<egui::Event>, cursor: PaintedCursor| {
@@ -1012,8 +1012,9 @@ fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_alw
     assert!(open != fist, "the grabbing hand is closed with no button down");
     assert!(with(vec![middle(AT, true)], PaintedCursor::Hand) == fist, "the hand closes while the middle button is down");
     assert!(with(vec![middle(AT, false)], PaintedCursor::Hand) == open, "and opens when it comes up");
-    assert!(with(vec![press(AT)], PaintedCursor::Hand) == fist, "the hand closes while the primary button is down");
-    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and opens when it comes up");
+    assert!(with(vec![press(AT)], PaintedCursor::Hand) == open, "the hand stays open while the primary button is down");
+    assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand is closed during a primary drag");
+    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and the hand is open after the release");
     assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand stays closed");
 }
 

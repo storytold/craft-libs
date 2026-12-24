@@ -111,7 +111,17 @@ impl SnapTarget {
     /// A full-height line of `kind` running `along` an axis, at `position` across it: a line along `Axis::Y`
     /// snaps x, a line along `Axis::X` snaps y.
     pub const fn new(along: Axis, position: f64, kind: SnapKind) -> Self {
-        SnapTarget { along, position, kind, span: None, except: None }
+        SnapTarget { along, position, kind, span: None, except: None, pull_extent: None }
+    }
+
+    /// This target pulling only what lies at least partly within `extent` along its line, or touches its end: a guide
+    /// drawn across one page or board only. Unlike [`span`](Self::span) it also holds with
+    /// [`SnapTargets::reach_past_spans`] and shapes no smart guide. A query that gives no extent (a dragged guide) is
+    /// not limited. The ends of `extent` may be given in either order.
+    #[must_use]
+    pub const fn pulls_within(mut self, extent: (f64, f64)) -> Self {
+        self.pull_extent = Some((extent.0.min(extent.1), extent.0.max(extent.1)));
+        self
     }
 
     /// This target without `anchor` of a moved box: that part neither snaps to it nor draws its line. A box dragged
@@ -122,9 +132,9 @@ impl SnapTarget {
         self
     }
 
-    /// Whether `anchor` of a moved box may meet this target; a query without one (a point, a guide) always may.
-    fn takes(&self, anchor: Option<SnapAnchor>) -> bool {
-        anchor.is_none() || self.except != anchor
+    /// Whether `anchor` of a moved box may meet this target.
+    fn takes(&self, anchor: SnapAnchor) -> bool {
+        self.except != Some(anchor)
     }
 }
 
@@ -156,6 +166,9 @@ pub struct SnapTarget {
     pub span: Option<(f64, f64)>,
     /// The part of a moved box this target leaves alone ([`except`](Self::except)); `None` takes every part.
     pub except: Option<SnapAnchor>,
+    /// The extent along its line this target pulls in ([`pulls_within`](Self::pulls_within)); `None` pulls anywhere
+    /// [`span`](Self::span) lets it.
+    pub pull_extent: Option<(f64, f64)>,
 }
 
 /// The line the UI draws for a snap that happened.
@@ -322,12 +335,36 @@ fn extents(r: &Rect, along: Axis) -> ((f64, f64), (f64, f64)) {
 
 /// Whether `target` reaches a point or box spanning `across` on the other axis: a target with a span (a layer's
 /// edge on its page) only where the two overlap, unless `past_spans`; a target without a span, or a query without an
-/// extent, always.
+/// extent, always. The target's own [`pull_extent`](SnapTarget::pull_extent) limits it also with `past_spans`.
 fn reaches(target: &SnapTarget, across: Option<(f64, f64)>, past_spans: bool) -> bool {
-    match (target.span, across) {
-        (Some((a, b)), Some((lo, hi))) if !past_spans => lo <= b && a <= hi,
-        _ => true,
+    let Some((lo, hi)) = across else { return true };
+    let overlaps = |extent: Option<(f64, f64)>| extent.is_none_or(|(a, b)| lo <= b && a <= hi);
+    pulls_at(target, (lo, hi)) && (past_spans || overlaps(target.span))
+}
+
+/// Whether `target` pulls a point or box spanning `across` on the other axis, by its
+/// [`pull_extent`](SnapTarget::pull_extent) alone. One moved by a snap to exactly the extent's end still touches it.
+fn pulls_at(target: &SnapTarget, (lo, hi): (f64, f64)) -> bool {
+    target.pull_extent.is_none_or(|(a, b)| lo <= b + TIE && a <= hi + TIE)
+}
+
+/// A point at `raw_y` snapped on both axes, where `x_at` gives the x it snaps to for a y, `y_at` the y for an x, and
+/// `x_holds` whether the target that gave `x_at(raw_y)` also pulls at a y (true where none did). x snaps from
+/// `raw_y`, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
+///
+/// Both hold where the point lands: where the x target does not pull at the snapped y
+/// ([`pull_extent`](SnapTarget::pull_extent)), x is looked up again at that y. The two hold where y is still the same
+/// from there; else x alone snaps.
+///
+/// Public: craft-ui-canvas's `Snap::apply_point` and craft-draw's slice and artboard drags settle through it.
+pub fn snap_both(raw_y: f64, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64, x_holds: impl Fn(f64) -> bool) -> Point {
+    let x = x_at(raw_y);
+    let y = y_at(x);
+    if x_holds(y) {
+        return Point::new(x, y);
     }
+    let settled = x_at(y);
+    if y_at(settled) == y { Point::new(settled, y) } else { Point::new(x, raw_y) }
 }
 
 /// The line through `target` reaching the snapped object at `a..b` along the line; a target
@@ -405,7 +442,7 @@ impl SnapTargets {
             (Axis::X, r.y1, edge, ys),
             (Axis::X, (r.y0 + r.y1) / 2.0, center, ys),
         ] {
-            self.add(SnapTarget { along, position, kind, span: Some(span), except: None });
+            self.add(SnapTarget { along, position, kind, span: Some(span), except: None, pull_extent: None });
         }
     }
 
@@ -600,24 +637,23 @@ impl SnapTargets {
     }
 
     /// [`nearest_of`](Self::nearest_of) that also takes the query's extent `across` the other axis: a target with a
-    /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
-    /// span, it is `nearest_of`.
+    /// span catches only a point or box overlapping that span there, and a target with a
+    /// [`pull_extent`](SnapTarget::pull_extent) only one inside that extent (with or without a span); without
+    /// `across`, or for a target with neither, it is `nearest_of`.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
-        self.nearest_for(None, along, value, across, tolerance, kinds)
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, across, self.past_spans))
     }
 
-    /// [`nearest_within`](Self::nearest_within) for `anchor` of a moved box: only the targets that take it.
-    fn nearest_for(
-        &self,
-        anchor: Option<SnapAnchor>,
-        along: Axis,
-        value: f64,
-        across: Option<(f64, f64)>,
-        tolerance: f64,
-        kinds: SnapKinds,
-    ) -> Option<SnapTarget> {
+    /// [`nearest_of`](Self::nearest_of) for a point or box at `across` on the other axis: a target's span does not limit
+    /// it, as in `nearest_of`, but its [`pull_extent`](SnapTarget::pull_extent) does.
+    pub fn nearest_at(&self, along: Axis, value: f64, across: (f64, f64), tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, Some(across), true))
+    }
+
+    /// The nearest target [`nearest_of`](Self::nearest_of) finds among those `catches` accepts.
+    fn nearest_where(&self, along: Axis, value: f64, tolerance: f64, kinds: SnapKinds, catches: impl Fn(&SnapTarget) -> bool) -> Option<SnapTarget> {
         let mut best: Option<(f64, SnapTarget)> = None;
-        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && t.takes(anchor) && reaches(t, across, self.past_spans);
+        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && catches(t);
         for target in self.targets.iter().filter(caught) {
             let distance = (target.position - value).abs();
             if distance > tolerance {
@@ -645,20 +681,27 @@ impl SnapTargets {
     }
 
     /// [`snap_point`](Self::snap_point) to the targets of a kind in `kinds` only (a Distort corner snaps to guides
-    /// only).
+    /// only); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the point lands within it.
     ///
     /// Public: craft-ui-canvas's `Snap::point` filters through it.
     pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>) {
-        let mut out = point;
+        let y_from = |x: f64| self.nearest_within(Axis::X, point.y, Some((x, x)), tolerance, kinds);
+        let mut x = self.nearest_within(Axis::Y, point.x, Some((point.y, point.y)), tolerance, kinds);
+        let mut y = y_from(x.map_or(point.x, |t| t.position));
+        if let (Some(across), Some(down)) = (x, y)
+            && !pulls_at(&across, (down.position, down.position))
+        {
+            // The snapped y lies beside the x target's extent, so only one of the two holds: y, unless it is only
+            // reached from the snapped x.
+            y = y_from(point.x);
+            if y.is_some() {
+                x = None;
+            }
+        }
+        let out = Point::new(x.map_or(point.x, |t| t.position), y.map_or(point.y, |t| t.position));
         let mut lines = Vec::new();
-        if let Some(t) = self.nearest_within(Axis::Y, point.x, Some((point.y, point.y)), tolerance, kinds) {
-            out.x = t.position;
-            lines.push(line(&t, point.y, point.y));
-        }
-        if let Some(t) = self.nearest_within(Axis::X, point.y, Some((out.x, out.x)), tolerance, kinds) {
-            out.y = t.position;
-            lines.push(line(&t, out.x, out.x));
-        }
+        lines.extend(x.map(|t| line(&t, point.y, point.y)));
+        lines.extend(y.map(|t| line(&t, out.x, out.x)));
         (out, lines)
     }
 
@@ -695,7 +738,8 @@ impl SnapTargets {
     }
 
     /// [`snap_rect`](Self::snap_rect) to the targets of a kind in `kinds` only (moving a selection skips the selection's
-    /// own edges).
+    /// own edges); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the rect lands on it: one
+    /// that the other axis's snap moves the rect off is dropped, and the other axis keeps its snap.
     ///
     /// Public: craft-ui-canvas's `Snap::rect` filters through it.
     pub fn snap_rect_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>) {
@@ -727,7 +771,8 @@ impl SnapTargets {
             let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
             for (anchor, at) in anchors_of(along) {
-                if let Some(t) = self.nearest_for(Some(anchor), along, at, Some(other), tolerance, kinds) {
+                let catches = |t: &SnapTarget| t.takes(anchor) && reaches(t, Some(other), self.past_spans);
+                if let Some(t) = self.nearest_where(along, at, tolerance, kinds, catches) {
                     let d = t.position - at;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
                         best = Some(d);
@@ -779,12 +824,27 @@ impl SnapTargets {
             }
             delta
         };
-        // An equal gap counts only where the box lands with both axes snapped: the other axis's snap can move it off
-        // the run. One that no longer holds falls back to the edge or centre snap, which may undo another, so twice.
-        for _ in 0..2 {
-            if picks.iter().all(|p| p.2.is_none()) {
-                break;
-            }
+        // Whether `t` meets `anchor` of the box, now at `at`, with the box landing at `landed`.
+        let meets = |t: &SnapTarget, along: Axis, anchor: SnapAnchor, at: f64, landed: Rect| {
+            t.along == along
+                && kinds.contains(t.kind)
+                && t.takes(anchor)
+                && (t.position - at).abs() < 1e-6
+                && reaches(t, Some(across(along).2), self.past_spans)
+                && pulls_at(t, extents(&landed, along).0)
+        };
+        // Whether a target still meets the box snapped by `d` across the lines that run `along`, landing at `landed`.
+        let holds = |along: Axis, d: f64, landed: Rect| {
+            let anchors = anchors_of(along);
+            self.targets.iter().any(|t| anchors.iter().any(|&(anchor, at)| meets(t, along, anchor, at + d, landed)))
+        };
+        // A snap counts only where the box lands with both axes snapped: the other axis's snap can move it off an equal
+        // gap's run or past the extent a target pulls in. A gap that no longer holds falls back to the edge or centre
+        // snap, and those dropped so far are judged again without it. Of edge and centre snaps that no longer hold, the
+        // farther goes first, as its going can bring the other back. Every pass but the last drops a gap, at most one
+        // per axis, or a snap, so this ends.
+        let first = picks.clone();
+        loop {
             let landed = rect + delta_of(&picks);
             let mut changed = false;
             for pick in &mut picks {
@@ -793,11 +853,40 @@ impl SnapTargets {
                     changed = true;
                 }
             }
-            if !changed {
-                break;
+            if changed {
+                for (pick, was) in picks.iter_mut().zip(&first) {
+                    pick.1 = was.1;
+                }
+            } else {
+                let lost = picks
+                    .iter_mut()
+                    .filter(|p| p.2.is_none() && p.1.is_some_and(|d| !holds(p.0, d, landed)))
+                    .max_by(|a, b| a.1.map(f64::abs).partial_cmp(&b.1.map(f64::abs)).unwrap_or(std::cmp::Ordering::Equal));
+                match lost {
+                    Some(pick) => pick.1 = None,
+                    None => break,
+                }
+            }
+        }
+        // The other way round: a gap that the other axis's snap moved the box off comes back where that snap was then
+        // dropped, if everything holds with it.
+        if picks.iter().zip(&first).any(|(pick, was)| pick.1.is_none() && was.1.is_some()) {
+            for (i, was) in first.iter().enumerate() {
+                let mut again = picks.clone();
+                let Some(pick) = again.get_mut(i).filter(|pick| pick.2.is_none() && was.2.is_some()) else { continue };
+                pick.2 = was.2;
+                let landed = rect + delta_of(&again);
+                let stands = again.iter().all(|&(along, best, gap)| match gap {
+                    Some(_) => self.makes_equal_gaps(landed, across_axis(along)),
+                    None => best.is_none_or(|d| holds(along, d, landed)),
+                });
+                if stands {
+                    picks = again;
+                }
             }
         }
         let delta = delta_of(&picks);
+        let landed = rect + delta;
         let mut lines = Vec::new();
         // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
         let mut centre_hits = Vec::new();
@@ -806,17 +895,7 @@ impl SnapTargets {
             let (_, _, other) = across(along);
             for (anchor, at) in anchors_of(along) {
                 let moved = at + d;
-                let hit = self
-                    .targets
-                    .iter()
-                    .filter(|t| {
-                        t.along == along
-                            && kinds.contains(t.kind)
-                            && t.takes(Some(anchor))
-                            && reaches(t, Some(other), self.past_spans)
-                            && (t.position - moved).abs() < 1e-6
-                    })
-                    .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
+                let hit = self.targets.iter().filter(|t| meets(t, along, anchor, moved, landed)).min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
                 if let Some(t) = hit {
                     if anchor == SnapAnchor::Center {
                         centre_hits.push((lines.len(), *t));
@@ -825,7 +904,6 @@ impl SnapTargets {
                 }
             }
         }
-        let landed = rect + delta;
         for (at, t) in centre_hits {
             let (a, b) = match t.along {
                 Axis::Y => (landed.y0, landed.y1),
