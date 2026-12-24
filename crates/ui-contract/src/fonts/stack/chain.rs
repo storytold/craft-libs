@@ -177,6 +177,8 @@ impl UiFonts<'_> {
             ui_downloads: Vec::new(),
             cjk_rows: self.cjk_rows,
             cjk_faces: Vec::new(),
+            cjk_tweaks: Default::default(),
+            cjk_after_tweaks: Default::default(),
             system_ui_pending: false,
             fetcher: self.fetcher.clone(),
         };

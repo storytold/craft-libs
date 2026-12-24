@@ -26,6 +26,10 @@ pub struct Config {
     pub max_source_positions: usize,
     pub max_target_positions: usize,
     pub vocab_size: usize,
+    /// Tokens the streaming decoder never produces. Whole-file transcription reads
+    /// `generation_config.json`'s list instead.
+    #[serde(default)]
+    pub suppress_tokens: Vec<u32>,
 }
 
 /// Most attention heads a model may declare.

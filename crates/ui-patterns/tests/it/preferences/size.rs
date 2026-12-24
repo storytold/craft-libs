@@ -4,7 +4,8 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::preferences::{
     MIN_SIZE, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::runtime::overlay::Backdrop;
+use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{Rect, Ui, Vec2, vec2};
 
 struct Model;
@@ -61,4 +62,33 @@ fn the_window_opens_at_the_size_the_host_gives() {
 fn a_size_that_is_not_finite_is_ignored() {
     let endless = opened(Some(vec2(f32::INFINITY, f32::NAN)));
     assert_eq!(endless.size(), opened(None).size(), "a size that is not finite opens the window at its own size");
+}
+
+/// Whether the window as a layer paints a scrim over the whole app room.
+fn dims_the_app(backdrop: Option<Backdrop>) -> bool {
+    let room = vec2(1600.0, 1200.0);
+    let mut state = PreferencesState::default();
+    let mut frames = Frames::new();
+    frames.screen(room);
+    let mut show = |ui: &mut Ui| {
+        let mut window = PreferencesWindow::new(Bind::bound(&mut state)).embedded();
+        if let Some(backdrop) = backdrop {
+            window = window.backdrop(backdrop);
+        }
+        let _ = window.show(ui, &mut Model);
+    };
+    for _ in 0..30 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    frames
+        .frame_shapes(&mut show)
+        .iter()
+        .any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.width() >= room.x && rect.rect.height() >= room.y))
+}
+
+#[trial]
+fn the_window_dims_the_app_unless_the_host_asks_for_no_backdrop() {
+    assert!(dims_the_app(None), "the default window paints a scrim over the app");
+    assert!(dims_the_app(Some(Backdrop::Scrim)));
+    assert!(!dims_the_app(Some(Backdrop::None)), "no backdrop paints no scrim");
 }

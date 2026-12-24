@@ -8,7 +8,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
 use super::words::BrushSettingsWords;
@@ -64,6 +64,9 @@ pub struct DynamicControlRowOutput {
     /// The edit events of the Fade steps field in this pass (whole steps, 1 to 9999), as the row also wrote them
     /// to its binding; empty while the field is hidden or unedited. A host files them under one history key.
     pub steps: EditEvents<f64>,
+    /// A step count typed outside 1 to 9999 and clamped, in the pass it committed; never for a step or a scrub. The
+    /// host shows the range alert.
+    pub steps_out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for DynamicControlRowOutput {
@@ -76,8 +79,10 @@ impl Outcome for DynamicControlRowOutput {
 
 /// Photoshop's `Control: [Off ▾] [25] [~]` row under a jitter slider: the control `Select`, the
 /// Fade steps field (1 to 9999, only while the current control is [`fade`](DynamicControl::fade))
-/// and the response curve toggle (only while it takes a [`curve`](DynamicControl::curve); lit while
-/// the curve is open or not linear). The app lists the entries it offers (the direction controls
+/// and the response curve toggle (only while the current control is an offered entry marked
+/// [`curve`](DynamicControl::curve), or is the unoffered value the app passed to
+/// [`curve_for_unoffered`](Self::curve_for_unoffered); lit while the curve is open or not
+/// linear). The app lists the entries it offers (the direction controls
 /// only for Angle Jitter) and shows its curve editor in its own slot under the row when
 /// [`DynamicControlRowOutput::curve_toggled`] opens it.
 ///
@@ -93,13 +98,14 @@ pub struct DynamicControlRow<'a, C: Value> {
     fade_steps: Bind<'a, f64>,
     curve_open: bool,
     curve_shaped: bool,
+    unoffered_curve: Option<C>,
 }
 
 impl<'a, C: Value> DynamicControlRow<'a, C> {
     /// The row for the `current` control among `controls`, in menu order, with the Fade step count
     /// in `fade_steps`.
     pub fn new(controls: &'a [DynamicControl<C>], current: Bind<'a, C>, fade_steps: Bind<'a, f64>) -> Self {
-        Self { controls, current, fade_steps, curve_open: false, curve_shaped: false }
+        Self { controls, current, fade_steps, curve_open: false, curve_shaped: false, unoffered_curve: None }
     }
 
     /// Whether the app shows the curve editor (`open`) and whether the curve is not linear
@@ -110,21 +116,31 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
         self
     }
 
+    /// Keeps the response curve toggle when `control` is the current value and is absent from the menu.
+    /// The value stays out of the menu. An offered entry keeps its own curve and Fade settings.
+    pub fn curve_for_unoffered(mut self, control: C) -> Self {
+        self.unoffered_curve = Some(control);
+        self
+    }
+
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> DynamicControlRowOutput {
-        let DynamicControlRow { controls, mut current, mut fade_steps, curve_open, curve_shaped } = self;
+        let DynamicControlRow { controls, mut current, mut fade_steps, curve_open, curve_shaped, unoffered_curve } = self;
         let words = Env::of(ui).words::<BrushSettingsWords>();
         let entries: Vec<Entry<C>> = controls.iter().map(|entry| Entry::new(entry.value.clone(), Label::from(entry.label.clone()))).collect();
         let mut curve_toggled = false;
         let mut steps_events = EditEvents::new();
+        let mut steps_out_of_range = None;
         let shown = Field::new(words.control.clone()).show(ui, |ui, _| {
             Row::new().show(ui, |ui, cx| {
                 let held = match current.reborrow().read(cx) {
                     Some(Mixed::Same(held)) => Some(held),
                     _ => None,
                 };
-                let entry = held.and_then(|held| controls.iter().find(|entry| entry.value == held));
-                let (fade, curve) = entry.map_or((false, false), |entry| (entry.fade, entry.curve));
+                let (fade, curve) = held.map_or((false, false), |held| match controls.iter().find(|entry| entry.value == held) {
+                    Some(entry) => (entry.fade, entry.curve),
+                    None => (false, unoffered_curve.as_ref() == Some(&held)),
+                });
                 let _ = Select::new(words.control.clone(), current.reborrowed(), &entries).show(ui);
                 if fade {
                     let steps = match fade_steps.reborrow().read(cx) {
@@ -142,6 +158,7 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                         fade_steps.reborrow().write(cx, &event);
                         steps_events.push(event);
                     }
+                    steps_out_of_range = field.out_of_range.or(steps_out_of_range.take());
                 }
                 if curve {
                     let lit = curve_open || curve_shaped;
@@ -153,6 +170,6 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                 }
             })
         });
-        DynamicControlRowOutput { response: shown.output, curve_toggled, steps: steps_events }
+        DynamicControlRowOutput { response: shown.output, curve_toggled, steps: steps_events, steps_out_of_range }
     }
 }

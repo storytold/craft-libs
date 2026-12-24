@@ -208,7 +208,7 @@ pub enum Picked {
     /// the text is the technical cause, not a sentence for the user. A feature without a status
     /// line to report on treats it as nothing chosen.
     Unavailable(String),
-    /// A chosen save path that could not be written; the message is the system's.
+    /// A chosen file could not be read or written; the message explains why.
     Failed(String),
     /// A save the browser handed to the user as a download, under this file name. The page holds no
     /// file of the document, so it names nothing the app could reopen.
@@ -266,16 +266,18 @@ pub struct PickAnswer {
     pub picked: Picked,
 }
 
-/// Why a file is written: a Save to the document's own place, or a Save As to a new one. A
-/// service that hands the bytes to an embedding page passes it on, so the page can tell the two
-/// apart.
+/// Why a file is written: a Save to the document's own place, a Save As to a new one, or a copy
+/// elsewhere. A service that hands the bytes to an embedding page passes it on, so the page can
+/// tell them apart: after a Save As the document is the new file, after a Copy it keeps its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteIntent {
     /// Save to the place the document already has.
     Save,
-    /// Save to a new place.
+    /// Save to a new place; the document is that file from now on.
     SaveAs,
+    /// Write a copy elsewhere; the document keeps its own place.
+    Copy,
 }
 
 /// Why a read or write failed. The message reads the same in every app (F15.06).
@@ -321,6 +323,11 @@ pub trait Files: Send + Sync {
     /// Queues a picker; the answer comes back from [`take_answer`](Files::take_answer) on a
     /// later pass. The ticket lets a feature match the answer to what it asked.
     fn pick(&self, request: PickRequest) -> PickId;
+    /// Queues a pick with a per-file byte limit for a browser picker that reads selected files.
+    /// Native paths and browser picks by reference carry no file contents.
+    fn pick_with_read_limit(&self, request: PickRequest, _limit: usize) -> PickId {
+        self.pick(request)
+    }
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
@@ -523,6 +530,10 @@ impl ScriptState {
             self.files.insert(path.clone(), bytes);
             self.written.push(path.clone());
         }
+        let picked = match picked {
+            Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
+            picked => picked,
+        };
         self.answered.push(PickAnswer { id, request, picked });
     }
 }

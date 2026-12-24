@@ -124,6 +124,12 @@ impl<'a> Bits<'a> {
         self.d.get(p).is_some_and(|&v| p == self.pos || v == 0x00)
     }
 
+    /// Whether all remaining real (non-synthetic) buffered bits in the current byte are `1`-bits
+    /// as required for byte-alignment padding before a marker (ITU-T T.81 §F.1.2.3).
+    pub(super) fn has_valid_one_bit_padding(&self) -> bool {
+        !self.exhausted && self.acc.leading_ones() >= self.n.saturating_sub(self.pad)
+    }
+
     /// The next `n` (≤ 16) bits, left in place.
     pub(super) fn peek(&mut self, n: u32) -> u32 {
         if self.n < n {
@@ -178,6 +184,11 @@ pub(super) struct HuffmanScan<'a> {
     pub(super) bits: Bits<'a>,
     pub(super) tables: Vec<(&'a Huffman, &'a Huffman)>,
     pub(super) pred: [i32; 4],
+    /// The zigzag index of the last coefficient the last block wrote (0 when only DC). A coded
+    /// AC coefficient is never zero (`EXTEND` of a non-zero size), so in a block that was zero
+    /// before, every coefficient past it is zero. A block whose DC code fails leaves it as it was:
+    /// that block is all zero, which reconstructs the same whatever `last` says.
+    pub(super) last: usize,
 }
 
 impl ScanDecoder for HuffmanScan<'_> {
@@ -196,6 +207,7 @@ impl ScanDecoder for HuffmanScan<'_> {
         let diff = extend(self.bits.get(t), t);
         *pred = pred.wrapping_add(diff);
         blk[0] = *pred;
+        self.last = 0;
         let mut k = 1;
         while k < 64 {
             let rs = ac.decode(&mut self.bits)?;
@@ -210,6 +222,7 @@ impl ScanDecoder for HuffmanScan<'_> {
             k += r;
             let slot = blk.get_mut(k).ok_or_else(|| err("AC coefficient past the end of the block"))?;
             *slot = extend(self.bits.get(s), s);
+            self.last = k;
             k += 1;
         }
         if self.bits.exhausted {

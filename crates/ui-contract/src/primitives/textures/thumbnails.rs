@@ -3,9 +3,9 @@
 
 use super::limits::MAX_TEXTURE;
 use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
-use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
+use super::store::{CachedTexture, Revision, TextureKey, TextureLedger, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
+use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
 use crate::style::{Corners, DataColor, SurfaceKind, TypeRole, surface_style};
 use craft_behavior::{IconId, PixelSize};
@@ -68,7 +68,7 @@ impl ThumbRequest {
 }
 
 /// The request's region as hashable bits.
-fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
+pub(super) fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
     region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()])
 }
 
@@ -127,12 +127,28 @@ pub struct ThumbnailOptions {
     pub jobs: Option<Arc<dyn Jobs>>,
     /// Renders on the UI thread per pass: 16.
     pub renders_per_pass: usize,
+    /// Where the store reports its held bytes and hears a request to evict; see `LoaderOptions::ledger`.
+    pub ledger: Option<Arc<dyn TextureLedger>>,
 }
 
 impl ThumbnailOptions {
     /// Sides up to 512, thumbnail budgets, the machine's lanes, the host's jobs, 16 renders per pass.
     pub fn new() -> Self {
-        Self { max_side: 512, store: TextureStoreOptions::thumbnails(), lanes: QueueOptions::default_lanes(), jobs: None, renders_per_pass: 16 }
+        Self {
+            max_side: 512,
+            store: TextureStoreOptions::thumbnails(),
+            lanes: QueueOptions::default_lanes(),
+            jobs: None,
+            renders_per_pass: 16,
+            ledger: None,
+        }
+    }
+
+    /// Where the store reports its held bytes and hears a request to evict.
+    #[must_use]
+    pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     /// The longest side any request is lowered to.
@@ -198,6 +214,8 @@ pub struct ThumbPaint {
     /// The transparency grid behind the picture (default on). Off for opaque pictures such as photos and pages.
     /// Ignored while `paper` is set.
     pub checker: bool,
+    /// The transparency grid's cells and colours (default the theme's checkerboard).
+    pub grid: Checker,
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
@@ -220,7 +238,14 @@ pub enum StateLook {
 
 impl Default for ThumbPaint {
     fn default() -> Self {
-        Self { fit: ThumbFit::Contain, checker: true, paper: None, tint: DataColor::new(super::UNTINTED), states: StateLook::Glyph }
+        Self {
+            fit: ThumbFit::Contain,
+            checker: true,
+            grid: Checker::new(),
+            paper: None,
+            tint: DataColor::new(super::UNTINTED),
+            states: StateLook::Glyph,
+        }
     }
 }
 
@@ -236,6 +261,13 @@ impl ThumbPaint {
     #[must_use]
     pub fn checker(mut self, checker: bool) -> Self {
         self.checker = checker;
+        self
+    }
+
+    /// Sets the transparency grid's cells and colours, where the grid shows (a Layers panel's own checkerboard).
+    #[must_use]
+    pub fn grid(mut self, grid: Checker) -> Self {
+        self.grid = grid;
         self
     }
 
@@ -339,6 +371,9 @@ impl<K: TextureKey> Thumbnails<K> {
         let mut loader_options = LoaderOptions::new().store(options.store).lanes(options.lanes);
         if let Some(jobs) = &options.jobs {
             loader_options = loader_options.jobs(Arc::clone(jobs));
+        }
+        if let Some(ledger) = &options.ledger {
+            loader_options = loader_options.ledger(Arc::clone(ledger));
         }
         let loader = TextureLoader::in_context(ctx, &salt, loader_options);
         let id = loader.cache().salt();
@@ -482,7 +517,7 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Keeps only the pictures whose key `keep` accepts (the open documents changed).
     pub fn retain(&self, ctx: &Context, keep: impl FnMut(&K) -> bool) {
-        self.loader.cache().retain(ctx, keep);
+        self.loader.retain(ctx, keep);
     }
 
     /// The store under the thumbnails, for `forget`, `clear` and `statistics`.
@@ -543,7 +578,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     if let Some(paper) = paint.paper {
         cx.painter.rect_filled(target, 0.0, paper.0);
     } else if paint.checker {
-        cx.checker(target);
+        cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
     textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }

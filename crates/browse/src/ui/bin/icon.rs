@@ -124,20 +124,21 @@ where
 }
 
 /// The tiles as a source.
-pub(super) struct Cards<K> {
+pub(super) struct Cards<'a, K, M: ?Sized> {
+    pub model: &'a M,
     pub keys: Vec<K>,
     pub names: Vec<String>,
 }
 
-impl<K: Clone> Cards<K> {
-    pub fn new<M: BinModel<K> + ?Sized>(model: &M, entries: Vec<BinEntry<K>>) -> Self {
+impl<'a, K: Clone, M: BinModel<K> + ?Sized> Cards<'a, K, M> {
+    pub fn new(model: &'a M, entries: Vec<BinEntry<K>>) -> Self {
         let keys: Vec<K> = entries.into_iter().map(|(BinEntry::Bin(key) | BinEntry::Item(key))| key).collect();
         let names = keys.iter().map(|key| item_of(model, key).name).collect();
-        Self { keys, names }
+        Self { model, keys, names }
     }
 }
 
-impl<K: Clone> DisplayOrder<K> for Cards<K> {
+impl<K: Clone, M: BinModel<K> + ?Sized> DisplayOrder<K> for Cards<'_, K, M> {
     fn len(&self) -> usize {
         self.keys.len()
     }
@@ -146,12 +147,16 @@ impl<K: Clone> DisplayOrder<K> for Cards<K> {
         self.keys[at].clone()
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.model.is_bin(&self.keys[at])
+    }
+
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
         Some(std::borrow::Cow::Borrowed(self.names[at].as_str()))
     }
 }
 
-impl<K: Clone> ItemSource<K> for Cards<K> {}
+impl<K: Clone, M: BinModel<K> + ?Sized> ItemSource<K> for Cards<'_, K, M> {}
 
 /// The tiles as a stamp: another set of tiles starts the lead over.
 pub(super) fn stamp_of<K: Hash>(shown: Option<&K>, search: &str, sort: Option<&ColumnSort>) -> u64 {
@@ -167,8 +172,7 @@ pub(super) fn stamp_of<K: Hash>(shown: Option<&K>, search: &str, sort: Option<&C
 ///
 /// - Enter and a double click open a bin or activate an item (as the List view).
 /// - A drag from the space between tiles selects with a marquee.
-/// - A drag of the bin's own tiles reorders in User Order only; a drag from another list onto a bin tile is a
-///   `Drop` into it.
+/// - Drop onto a folder's center to move items into it. In User Order the edges still reorder tiles.
 /// - F2 and `MediaBin::start_rename` open the caption's rename field (`Rename` on commit).
 pub(super) fn icon_view<K, M>(ui: &mut Ui, input: ViewIn<'_, K, M>) -> ViewOut<K>
 where
@@ -203,7 +207,7 @@ where
         request_rename(ui.ctx(), id, &key);
     }
     let accepts = |_: &ListDrag<K>, _: Option<&K>, _: usize| user_order;
-    // A drag from elsewhere drops into a bin, or into the bin shown when the view is empty.
+    // A folder takes drops from this grid too. An empty view takes drops from elsewhere.
     let into_bin = |drag: &ListDrag<K>, at: &DropAt<K>| match at {
         DropAt::Onto(bin) => model.is_bin(bin) && !inside_any(model, bin, &drag.keys),
         DropAt::Gap { key, .. } => key.is_none(),

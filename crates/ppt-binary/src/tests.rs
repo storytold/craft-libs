@@ -639,7 +639,8 @@ fn a_damaged_current_user_falls_back_to_the_scan() {
 /// Persist directories nested inside one another are not each read to the end of the stream. A chain
 /// of edits, each naming a directory header 8 bytes after the last one, made every edit reparse the
 /// rest of the stream (4095 edits × the filler): about 48 s for this 64 MiB stream in a debug build.
-/// Within the shared budget it takes milliseconds, and the file is reported as damaged.
+/// All the directories together read at most one stream's worth of words, and the file is reported
+/// as damaged.
 #[test]
 fn nested_persist_directories_are_read_within_the_stream() {
     const FILLER: usize = 1 << 26;
@@ -663,15 +664,43 @@ fn nested_persist_directories_are_read_within_the_stream() {
     }
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, prev, 0, 0]));
     // The streams are read directly: the test file builder can't hold a stream this size.
-    let t = std::time::Instant::now();
+    crate::doc::PERSIST_WORDS_READ.with(|n| n.set(0));
     let r = crate::doc::read(&cu, &stream);
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    let words = crate::doc::PERSIST_WORDS_READ.with(|n| n.get());
+    assert!(words > 0, "no persist directory was read");
+    assert!(words <= stream.len() / 4, "the persist directories read {words} words from a stream of {} words", stream.len() / 4);
     assert!(matches!(r, Err(crate::PptError::Damaged(_))));
 }
 
 #[test]
 fn an_encrypted_presentation_says_so() {
     assert!(matches!(import(&file_with(0xF3D1_C4DF)), Err(crate::PptError::Encrypted)));
+}
+
+#[test]
+fn broken_edit_chain_shares_the_persist_word_budget_with_fallback() {
+    let mut stream = Vec::new();
+    let directory_at = 3 * 36;
+    for k in 0..3u32 {
+        let at = stream.len() as u32;
+        let mut edit = le32(&[0, 0x0300_03F4, at, directory_at + 8 * (2 - k), 1, 5]);
+        edit.extend_from_slice(&[0; 4]);
+        stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
+    }
+    for _ in 0..3 {
+        stream.extend_from_slice(&0u16.to_le_bytes());
+        stream.extend_from_slice(&rt::PERSIST_DIRECTORY.to_le_bytes());
+        stream.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    }
+    stream.resize(stream.len() + 4096, 0);
+    let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, 72, 0, 0]));
+    let first_directory_words = (stream.len() - directory_at as usize - 8) / 4;
+    crate::doc::PERSIST_WORDS_READ.with(|n| n.set(0));
+    let result = crate::doc::read(&cu, &stream);
+    let words = crate::doc::PERSIST_WORDS_READ.with(|n| n.get());
+    assert!(words > first_directory_words, "fallback reads a directory the looping edit did not name: {words}");
+    assert!(words <= stream.len() / 4, "the chain and fallback read {words} words from a stream of {} words", stream.len() / 4);
+    assert!(matches!(result, Err(crate::PptError::Damaged(_))));
 }
 
 #[test]

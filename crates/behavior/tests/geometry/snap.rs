@@ -1,7 +1,7 @@
 //! Snapping to targets within a tolerance.
 
 use craft_behavior::Axis;
-use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SNAP_PX, SnapAnchor, SnapKind, SnapKinds, SnapTarget, SnapTargets, snap_both};
 use kurbo::{Point, Rect, Vec2};
 
 fn guide(along: Axis, position: f64) -> SnapTarget {
@@ -30,6 +30,38 @@ fn a_moving_rect_skips_the_kinds_left_out() {
     assert_eq!(lines.len(), 1);
     let (offset, lines) = targets.snap_rect_of(rect, 4.0, SnapKinds::ALL.without(SnapKind::Selection));
     assert_eq!((offset, lines.len()), (Vec2::ZERO, 0), "a moved selection ignores the selection's edges");
+}
+
+/// A target that leaves out the moved box's bottom: the bottom neither snaps to it nor draws its line, the top and the
+/// centre still do, and another target at the same place still takes the bottom.
+#[test]
+fn a_target_leaves_the_excepted_part_of_a_moved_box_alone() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 500.0, SnapKind::LayerEdge).except(SnapAnchor::HighEdge));
+    let at_top = |top: f64| Rect::new(0.0, top, 150.0, top + 80.0);
+    for top in [417.0, 420.0, 423.0] {
+        let (offset, lines) = targets.snap_rect(at_top(top), SNAP_PX);
+        assert_eq!((offset, lines.len()), (Vec2::ZERO, 0), "bottom at {}", top + 80.0);
+    }
+    for (top, lands) in [(503.0, 500.0), (463.0, 460.0)] {
+        let (offset, lines) = targets.snap_rect(at_top(top), SNAP_PX);
+        assert_eq!((top + offset.y, lines.len()), (lands, 1), "top at {top}");
+    }
+    assert_eq!(targets.snap_point(Point::new(0.0, 503.0), SNAP_PX).0.y, 500.0, "a point has no edges");
+    targets.add(guide(Axis::X, 500.0));
+    let (offset, lines) = targets.snap_rect(at_top(423.0), SNAP_PX);
+    assert_eq!((offset.y, lines.len()), (-3.0, 1), "the guide at the same place takes the bottom");
+}
+
+/// Another target pulls the box so its bottom lands on a target that leaves the bottom out: only the pull draws a line.
+#[test]
+fn an_excepted_part_that_lands_on_the_target_draws_no_line() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 500.0, SnapKind::LayerEdge).except(SnapAnchor::HighEdge));
+    targets.add(guide(Axis::X, 420.0));
+    let (offset, lines) = targets.snap_rect(Rect::new(0.0, 423.0, 150.0, 503.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(0.0, -3.0), "the guide takes the top");
+    assert_eq!(lines.iter().map(|l| l.position).collect::<Vec<_>>(), [420.0]);
 }
 
 #[test]
@@ -78,6 +110,85 @@ fn reach_past_spans_lets_a_box_beside_a_layer_snap_to_its_edge() {
     // The filtered copy keeps the reach.
     let (offset, _) = targets.filtered(|kind| kind == SnapKind::LayerEdge).snap_rect(Rect::new(40.0, 197.0, 90.0, 237.0), 4.0);
     assert_eq!(offset.y, 3.0, "Snap To with a kind off keeps the reach");
+}
+
+/// storytold/photocraft#27081: a guide drawn across one board only (y 0..100) pulls there and not beside it, also with
+/// `reach_past_spans`, for a point, a box and a coordinate whose extent is known. A dragged guide, which gives no extent,
+/// still meets it.
+#[test]
+fn a_target_with_a_pull_extent_leaves_alone_what_lies_outside_it() {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 100.0)));
+
+    let boxed = |y: f64| targets.snap_rect(Rect::new(102.0, y, 140.0, y + 40.0), 4.0);
+    assert_eq!(boxed(80.0).0.x, -2.0, "partly on the board");
+    assert_eq!(boxed(110.0), (Vec2::ZERO, Vec::new()), "below the board");
+    assert_eq!(targets.snap_point(Point::new(102.0, 50.0), 4.0).0.x, 100.0);
+    assert_eq!(targets.snap_point(Point::new(102.0, 150.0), 4.0).0.x, 102.0);
+    let at = |across: (f64, f64)| targets.nearest_at(Axis::Y, 102.0, across, 4.0, SnapKinds::ALL).is_some();
+    assert!(at((80.0, 120.0)) && !at((110.0, 150.0)));
+    assert!(targets.nearest(Axis::Y, 102.0, 4.0).is_some(), "no extent given");
+}
+
+/// storytold/photocraft#28864: the snap on one axis can move a box past the end of a limited guide that pulls it on the
+/// other. That guide lets go, with its line, and the other axis keeps its snap.
+#[test]
+fn a_limited_guide_lets_go_of_a_box_the_other_axis_moves_past_its_end() {
+    // A board of 400 x 400 with a guide of its own at x 350, and one across the whole canvas at y 442.
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add(guide(Axis::Y, 350.0).pulls_within((0.0, 400.0)));
+    targets.add(guide(Axis::X, 442.0));
+    let (offset, lines) = targets.snap_rect(Rect::new(353.0, 399.0, 403.0, 439.0), 4.0);
+    assert_eq!(offset, Vec2::new(0.0, 3.0), "the box lands below the board");
+    assert!(lines.iter().all(|l| l.along == Axis::X) && !lines.is_empty(), "{lines:?}");
+    // Two units higher it still lies on the board where it lands.
+    let (offset, lines) = targets.snap_rect(Rect::new(353.0, 396.0, 403.0, 439.0), 4.0);
+    assert_eq!(offset, Vec2::new(-3.0, 3.0));
+    assert!(lines.iter().any(|l| l.along == Axis::Y), "{lines:?}");
+    // It lands touching the end of the guide's extent.
+    let (offset, _) = targets.snap_rect(Rect::new(353.3, 399.1, 403.3, 441.1), 4.0);
+    assert!((offset - Vec2::new(-3.3, 0.9)).hypot() < 1e-6, "{offset:?}");
+}
+
+/// Where each of two limited guides moves a box off the other, the nearer one alone holds.
+#[test]
+fn of_two_limited_guides_that_exclude_each_other_the_nearer_holds() {
+    let mut targets = SnapTargets::new();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 50.0)));
+    targets.add(guide(Axis::X, 53.0).pulls_within((101.0, 200.0)));
+    // The top left corner at (102, 50): x 100 lets the right edge leave 101.., y 53 lets the top leave ..50.
+    let (offset, lines) = targets.snap_rect(Rect::new(102.0, 50.0, 102.5, 90.0), 4.0);
+    assert_eq!(offset, Vec2::new(-2.0, 0.0));
+    assert!(lines.iter().all(|l| l.along == Axis::Y) && !lines.is_empty(), "{lines:?}");
+}
+
+/// The same for a point: x snaps first, and a y that lands beside the x guide's extent holds alone, unless it is only
+/// reached from the snapped x.
+#[test]
+fn a_limited_guide_lets_go_of_a_point_the_other_axis_moves_past_its_end() {
+    let vertical = guide(Axis::Y, 100.0).pulls_within((0.0, 100.0));
+    let landing = |horizontal: SnapTarget, from: Point| {
+        let mut targets = SnapTargets::new();
+        targets.add(vertical);
+        targets.add(horizontal);
+        let (at, lines) = targets.snap_point(from, 4.0);
+        let on = |along: Axis| lines.iter().any(|l| l.along == along);
+        assert_eq!((on(Axis::Y), on(Axis::X)), (at.x != from.x, at.y != from.y), "a line for each snap held");
+        let nearest = |along: Axis, value: f64, across: f64| {
+            targets.nearest_at(along, value, (across, across), 4.0, SnapKinds::ALL).map_or(value, |t| t.position)
+        };
+        let holds = |y: f64| {
+            let first = targets.nearest_at(Axis::Y, from.x, (from.y, from.y), 4.0, SnapKinds::ALL);
+            first.is_none_or(|t| targets.nearest_at(Axis::Y, t.position, (y, y), 0.0, SnapKinds::ALL).is_some())
+        };
+        let settled = snap_both(from.y, |y| nearest(Axis::Y, from.x, y), |x| nearest(Axis::X, from.y, x), holds);
+        assert_eq!(settled, at, "a coordinate snapped on its own settles the same way");
+        at
+    };
+    let from = Point::new(102.0, 99.0);
+    assert_eq!(landing(guide(Axis::X, 102.0), from), Point::new(102.0, 102.0));
+    assert_eq!(landing(guide(Axis::X, 98.0), from), Point::new(100.0, 98.0), "within the extent both hold");
+    assert_eq!(landing(guide(Axis::X, 102.0).pulls_within((0.0, 100.0)), from), Point::new(100.0, 99.0));
 }
 
 /// storytold/photocraft#15155: a rect snapped by its edges does not move its centre onto a target, and snaps only on
@@ -163,6 +274,34 @@ fn the_moved_object_first_marks_both_gaps() {
     let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
     assert_eq!(ends, [(Point::new(20.0, 10.0), Point::new(40.0, 10.0)), (Point::new(60.0, 10.0), Point::new(80.0, 10.0))]);
     assert!(targets.equal_gaps(Rect::new(1.0, 0.0, 21.0, 20.0)).is_empty(), "gaps of 19 and 20");
+}
+
+#[test]
+fn every_gap_of_a_longer_equal_run_is_marked() {
+    // 20 wide objects with gaps of 20, then one 30 further on: along x, and turned along y.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let turned = |r: Rect| Rect::new(r.y0, r.x0, r.y1, r.x1);
+    let row = [0.0, 40.0, 80.0, 120.0, 170.0].map(at);
+    for (along, objects) in [(Axis::X, row), (Axis::Y, row.map(turned))] {
+        // Each object of the run in turn is the moved one: first, in between and last.
+        for moved in 0..4 {
+            let others: Vec<Rect> = objects.iter().enumerate().filter(|&(i, _)| i != moved).map(|(_, r)| *r).collect();
+            let gaps = layers(&others).equal_gaps(objects[moved]);
+            let spans: Vec<_> = gaps.iter().map(|g| (g.along, g.span)).collect();
+            let run = [(along, (20.0, 40.0)), (along, (60.0, 80.0)), (along, (100.0, 120.0))];
+            assert_eq!(spans, run, "object {moved} moved: the equal run whole, not the gap of 30");
+        }
+    }
+}
+
+#[test]
+fn a_run_through_the_moved_object_does_not_drift() {
+    // Gaps of 19.6 and 20, the moved box, then 20.4 and 20.8: each neighbouring pair is equal, the two ends are not.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
+    assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
+    let mean = (20.0 + 20.4) / 2.0;
+    assert!(gaps.iter().all(|g| (g.len() - mean).abs() < 0.5), "each gap equals the mean of those two: {gaps:?}");
 }
 
 #[test]
@@ -253,6 +392,32 @@ fn the_other_axis_snap_can_bring_a_box_level_with_a_row() {
     targets.add(guide(Axis::X, 95.0));
     let (offset, _) = targets.snap_rect(Rect::new(178.0, 100.0, 228.0, 150.0), SNAP_PX);
     assert_eq!(offset, Vec2::new(-3.0, -5.0));
+}
+
+/// The equal gap moves the box past the end of the guide that brought it level with the row: the gap goes, not the
+/// guide.
+#[test]
+fn a_guide_holds_where_the_equal_gap_that_moved_the_box_past_its_end_goes() {
+    let mut targets = SnapTargets::new().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 100.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(300.0, 0.0, 400.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 95.0).pulls_within((226.0, 400.0)));
+    let (offset, lines) = targets.snap_rect(Rect::new(178.0, 100.0, 228.0, 150.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(0.0, -5.0));
+    assert!(lines.iter().any(|l| l.along == Axis::X && l.position == 95.0), "{lines:?}");
+}
+
+/// The other way round: a guide's snap moves the box off the row, then the other axis's edge snap moves it past that
+/// guide's end. With the guide gone, the equal gap holds again.
+#[test]
+fn an_equal_gap_comes_back_where_the_guide_that_moved_the_box_off_it_lets_go() {
+    let mut targets = SnapTargets::new().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 100.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(300.0, 0.0, 400.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 101.0).pulls_within((100.0, 180.0)));
+    targets.add(guide(Axis::Y, 232.0));
+    let (offset, _) = targets.snap_rect(Rect::new(177.0, 97.0, 227.0, 147.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(-2.0, 0.0));
 }
 
 #[test]

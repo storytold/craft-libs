@@ -19,6 +19,7 @@ use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, To
 use craft_ui::contract::{Bind, FacesCx as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::Draw;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -35,6 +36,8 @@ struct Host {
     styles: Vec<StyleKey>,
     /// The editor is shown with Esc cancelling (`TextEditor::esc_commits(false)`).
     esc_cancels: bool,
+    /// The editor is shown with a physical keypad Enter committing (`TextEditor::keypad_enter_commits(true)`).
+    keypad_commits: bool,
     /// The most chars the host keeps: it inserts the start of a text that fits, as a field with a maximum length.
     max_chars: Option<usize>,
     /// The host's text is set in a document face, which it asks for when it lays the text out.
@@ -311,8 +314,13 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let bounds = Rect::from_min_size(body.rect.min, vec2(200.0, (host.rows().len() as f32 * 10.0).max(20.0)));
             let esc_commits = !host.esc_cancels;
+            let keypad_commits = host.keypad_commits;
             let click_runs = host.click_runs;
-            let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection)).esc_commits(esc_commits).mode(mode).click_runs(click_runs);
+            let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection))
+                .esc_commits(esc_commits)
+                .keypad_enter_commits(keypad_commits)
+                .mode(mode)
+                .click_runs(click_runs);
             let editor = if masked { editor.masked() } else { editor };
             let output = if let Some(style) = quotes { editor.smart_quotes(style) } else { editor }.show_at(ui, bounds);
             let commits = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Commit { .. })).count() as u32;
@@ -399,6 +407,48 @@ fn hosts_may_keep_plain_page_keys_without_changing_modified_navigation() {
             }
         }
     }
+}
+
+/// A canvas editor whose host asks for it ends the edit on a separately reported physical keypad Enter. Without the
+/// request, a field's own Enter policy, IME confirmation and an explicitly remapped physical key keep their meaning.
+#[trial]
+fn keypad_enter_commits_a_canvas_editor_only_when_the_host_asks() {
+    let keypad = Key::from_name("NumpadEnter").unwrap();
+    let press = |logical, physical| Event::Key { key: logical, physical_key: physical, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let host = |keypad_commits| Host { text: "abc".into(), keypad_commits, ..Host::default() };
+    for physical in [None, Some(Key::Enter), Some(Key::A), Some(keypad)] {
+        let mut editor = session_on(host(true), None, false, EditorMode::Canvas, false);
+        editor.focus();
+        editor.fixture.frame(vec![press(Key::Enter, physical)]).settle();
+        if physical == Some(keypad) && keypad != Key::Enter {
+            assert_eq!(*editor.ends.borrow(), [EditorEnd::Commit]);
+            assert_eq!(editor.text(), "abc");
+        } else {
+            assert!(editor.ends.borrow().is_empty());
+            assert_eq!(editor.text(), "abc\n");
+        }
+    }
+    let mut default = session_on(host(false), None, false, EditorMode::Canvas, false);
+    default.focus();
+    default.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(default.ends.borrow().is_empty());
+    assert_eq!(default.text(), "abc\n");
+
+    let mut composing = session_on(host(true), None, false, EditorMode::Canvas, false);
+    composing.focus();
+    composing.fixture.frame(vec![preedit("候")]).settle();
+    let marked = composing.text();
+    composing.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(composing.ends.borrow().is_empty());
+    assert_eq!(composing.text(), marked);
+    composing.fixture.frame(vec![Event::Ime(ImeEvent::Commit("字".into()))]).settle();
+    assert_eq!(composing.text(), "abc字");
+
+    let mut field = session_on(host(true), None, false, EditorMode::FieldLines, false);
+    field.focus();
+    field.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(field.ends.borrow().is_empty());
+    assert_eq!(field.text(), "abc\n");
 }
 
 /// Typing that comes after Cmd+Enter in the same frame is not the committed session's.
@@ -599,6 +649,47 @@ fn a_click_during_composition_keeps_the_marked_text_and_interrupts_the_compositi
     assert_eq!(editor.commits.get(), 0, "a press in the text keeps the session open");
 }
 
+/// The window losing the focus ends the composition with its marked text kept as typed, also when the platform clears the
+/// preedit behind the focus event (Wayland), and leaves the session open.
+#[trial]
+fn the_window_losing_the_focus_keeps_the_marked_text() {
+    for behind in [None, Some(preedit(""))] {
+        let mut editor = session("abc", None);
+        editor.focus();
+        editor.fixture.frame(vec![preedit("kzk")]).settle();
+        editor.fixture.frame(std::iter::once(Event::WindowFocused(false)).chain(behind.clone()).collect());
+        assert!(editor.fixture.ime().is_some_and(|ime| ime.interrupt), "the composition is interrupted, behind the focus: {behind:?}");
+        editor.fixture.settle();
+        assert_eq!(editor.text(), "abckzk", "behind the focus: {behind:?}");
+        assert_eq!(editor.commits.get() + editor.cancels.get(), 0, "the session stays open");
+    }
+}
+
+/// Another input of the frame in which the window loses the focus ends the composition too. Whichever comes first, the
+/// marked text is in the text once.
+#[trial]
+fn the_window_losing_the_focus_beside_another_input_adds_no_second_copy_of_the_marked_text() {
+    let others = [
+        ("paste", Event::Paste("5".into()), "abckzk5"),
+        ("typing", Event::Text("5".into()), "abckzk5"),
+        ("select all", key_press(Key::A, Modifiers::COMMAND), "abckzk"),
+        ("arrow", key_press(Key::ArrowLeft, Modifiers::NONE), "abckzk"),
+    ];
+    for (name, other, expected) in others {
+        for window_first in [false, true] {
+            let mut editor = session("abc", None);
+            editor.focus();
+            editor.fixture.frame(vec![preedit("kzk")]).settle();
+            let mut events = vec![other.clone(), Event::WindowFocused(false)];
+            if window_first {
+                events.reverse();
+            }
+            editor.fixture.frame(events).settle();
+            assert_eq!(editor.text(), expected, "{name}, the window first: {window_first}");
+        }
+    }
+}
+
 /// An input method that counts the text around the caret in bytes (winit on macOS and Wayland) deletes the characters
 /// those bytes cover: "é" is two bytes, "€" three, and a character the range only partly covers stays. Each accepted
 /// replacement keeps the host's complete selection, including its direction and affinity.
@@ -730,6 +821,31 @@ fn a_form_editor_commits_when_a_press_focuses_another_editor() {
     }
 }
 
+/// A field's session that a key ends in the frame a chord fires an app command ends as the key says: the chord's commit
+/// of the focused draft does not turn an Escape's cancel or a Tab's move into a commit end. The chord alone commits.
+#[trial]
+fn a_key_that_ends_a_field_session_outranks_a_chord_fired_in_the_same_frame() {
+    let save =
+        CommandDef::new(CommandRef::new("trial.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let save_chord = || [Event::ModifiersChanged(Modifiers::COMMAND), key_press(Key::S, Modifiers::COMMAND), key_release(Key::S, Modifiers::COMMAND)];
+    let cases: [(&str, Vec<Event>, EditorEnd); 3] = [
+        ("the chord alone", Vec::new(), EditorEnd::Commit),
+        ("Escape, then the chord", vec![key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)], EditorEnd::Cancel),
+        ("Tab, then the chord", vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE)], EditorEnd::Next),
+    ];
+    for (case, keys, end) in cases {
+        let mut editor = session_on(Host { text: "abc".to_owned(), esc_cancels: true, ..Host::default() }, None, false, EditorMode::FieldLine, false);
+        editor.fixture.commands(CommandInput::new().catalog(catalog.clone()));
+        editor.focus();
+        editor.fixture.frame(vec![Event::Text("d".to_owned())]).settle();
+        let mut events = keys;
+        events.extend(save_chord());
+        editor.fixture.frame(events).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+        assert_eq!(*editor.ends.borrow(), [end], "{case}: the session ends once, as {end:?}");
+    }
+}
+
 /// A one-line field ends its session on Enter (commit), Tab (next) and Shift+Tab (previous) and pastes line breaks as
 /// spaces; a multi-line field takes Enter as a line break and ends on Tab; while a composition is open no key ends a
 /// field's session; the canvas editor still types Tab as a tab character.
@@ -761,6 +877,33 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     canvas.fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(canvas.text(), "abc\t", "the canvas editor types Tab");
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
+}
+
+/// Off the Mac a lone Alt tap in the canvas editor refuses nothing, so the app plays no alert, and the session goes on
+/// with the focus on the editor; in a form field, which holds its draft as the other fields do, the tap still alerts.
+#[trial]
+fn a_lone_alt_in_the_canvas_editor_plays_no_alert_but_a_form_fields_does() {
+    use craft_ui::runtime::frame::take_output;
+    for os in [craft_host::target::Os::Windows, craft_host::target::Os::Linux] {
+        for mode in [EditorMode::Canvas, EditorMode::FieldLine, EditorMode::FieldLines] {
+            let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, mode, false);
+            editor.fixture.os(os);
+            editor.focus();
+            let _ = take_output(editor.fixture.ctx());
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+            editor.fixture.settle();
+            let alerted = take_output(editor.fixture.ctx()).refused;
+            if mode == EditorMode::Canvas {
+                assert!(!alerted, "{os:?}: a lone Alt in the canvas editor plays no alert");
+                editor.fixture.type_text("d").settle();
+                assert_eq!(editor.text(), "abcd", "{os:?}: the canvas editor keeps the focus after the tap");
+                assert!(editor.ends.borrow().is_empty(), "{os:?}: the tap does not end the canvas session");
+            } else {
+                assert!(alerted, "{os:?}: a lone Alt in a {mode:?} form field still alerts");
+            }
+        }
+    }
 }
 
 /// The canvas editor keeps Shift+Tab only for a host with its own Tab: on any other host Shift+Tab moves the focus out

@@ -1,11 +1,11 @@
 //! Stories of the rulers.
 
-use super::{CORNER, RulerMargins, Rulers};
+use super::{CORNER, RulerMargins, RulerStrip, Rulers};
 use crate::canvas::testing::canvas_story::{StoryDocument, on_ruled_canvas};
 use crate::canvas::{Canvas, RasterSource as _, RulerText};
 use crate::contract::Validity;
 use crate::primitives::RulerFace;
-use crate::runtime::env::{Message, UnitKind};
+use crate::runtime::env::{Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::testing::{pointer, stage};
 use craft_behavior::kurbo::Point;
@@ -59,8 +59,13 @@ struct Settings {
 }
 
 fn settings(data: &mut StoryData) -> Settings {
+    settings_at(data, 100.0)
+}
+
+/// The settings with the view at `zoom` percent to begin with.
+fn settings_at(data: &mut StoryData, zoom: f64) -> Settings {
     Settings {
-        zoom: *data.ranged("zoom", 100.0, 10.0..=800.0),
+        zoom: *data.ranged("zoom", zoom, 10.0..=800.0),
         rotation: *data.ranged("rotation", 0.0, -180.0..=180.0),
         flip: *data.value("flip", false),
         aspect: *data.ranged("aspect", 1.0, 0.5..=2.0),
@@ -144,6 +149,24 @@ fn edge_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Rulers<'static>, covers = [], drive = Drive::Never)]
 fn centred_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_face(ui, data, RulerFace::Centred)
+}
+
+/// Slim strips ([`RulerStrip::Slim`]) on a millimetre ruler: as thin as the numbers and the short ticks under them
+/// allow. The left strip numbers the same steps as the top one, and the ticks beside its numbers stop short of them.
+#[story(Rulers<'static>, covers = [], drive = Drive::Never)]
+fn slim_strips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let settings = settings_at(data, 135.0);
+    let (zero, zero_at) = data.value_at("zero", Point::ZERO);
+    let room = stage(ui);
+    let millimetres = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)).with_labels(TickLabels::Signed), UnitKind::Millimetres);
+    let canvas = rulers_canvas(room, ui.pixels_per_point(), settings, millimetres, Rulers::new("Rulers", zero_at.bind(&mut *zero)));
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(RulerStrip::Slim);
+        },
+        |ui| on_ruled_canvas(ui, room, canvas, Some(&StoryDocument::STANDARD)),
+    )
 }
 
 /// Signed labels (VectorCraft's) on an inch ruler counting from the document's centre: ticks left of and above the zero

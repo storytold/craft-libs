@@ -26,6 +26,17 @@ pub enum CommandKind {
     },
     /// Acts while its key is held and ends on the release.
     Momentary,
+    /// A pointer gesture the app runs while the button of one of its click bindings is held (paint, orbit, a
+    /// straight line). Its bindings are clicks, a plain primary click among them, and the shortcut editor records
+    /// only clicks for it.
+    Gesture,
+}
+
+impl CommandKind {
+    /// Whether the command is a pointer gesture ([`CommandKind::Gesture`]): its bindings are clicks.
+    pub const fn is_gesture(&self) -> bool {
+        matches!(self, CommandKind::Gesture)
+    }
 }
 
 /// Who runs a command's keys.

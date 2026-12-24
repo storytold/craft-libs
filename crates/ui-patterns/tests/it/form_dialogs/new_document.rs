@@ -138,6 +138,28 @@ fn automation_writes_reach_the_memory_the_details_rows_read() {
     assert!(shows(&fixture, "Noted count card"), "{:?}", fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>());
 }
 
+/// Host-provided memory reaches automation before the first frame and the actual details rows.
+/// Omitting the seed keeps the default memory.
+#[trial]
+fn initial_host_memory_survives_automation_before_the_first_frame() {
+    for seeded in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        let ctx = fixture.ctx().clone();
+        let mut dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options)));
+        if seeded {
+            dialog = dialog.memory(vec!["initial".into()]);
+        }
+        let id = host.borrow_mut().open(dialog);
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+        fixture.settle();
+        let caption = if seeded { "Noted initial count" } else { "Noted count" };
+        assert!(shows(&fixture, caption), "initial host memory survives the first automation edit (seeded={seeded}): {:?}", fixture.texts());
+    }
+}
+
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it
 /// asked for comes out once per click, and Create answers the edited settings.
 #[trial]
@@ -205,6 +227,53 @@ fn the_orientation_turns_the_built_in_cards() {
     pick(&mut fixture, "Art & Illustration", "1080p");
     let (width, height) = page(&shared);
     assert!(width > height, "a landscape card stays wider than tall: {width} x {height}");
+}
+
+#[trial]
+fn replacing_hosted_saved_presets_keeps_the_draft() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Accepted", DocumentOptions::default()).unwrap();
+    let dialog =
+        HostedNewDocument::new(&ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))).saved(saved.clone());
+    host.borrow_mut().open(dialog);
+    fixture.idle(30);
+    save_preset(&mut fixture, "Rejected");
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
+
+    let draft = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
+        let draft = dialog.options().clone();
+        dialog.set_saved_presets(saved.clone());
+        draft
+    };
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Rejected"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Superseded"));
 }
 
 #[trial]
@@ -988,6 +1057,45 @@ fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
     assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
 }
 
+/// An ISO preset shows its paper exactly in millimetres, though its pixels are rounded: A3 reads 297 x 420 mm, not
+/// 297.01 x 420.03, also turned to landscape and at another print resolution.
+#[trial]
+fn iso_presets_show_their_paper_exactly_in_millimetres() {
+    use craft_ui::patterns::form_dialogs::{LinkedSize, Orientation};
+    use craft_ui::runtime::env::UnitKind;
+    let a3 = standard_preset("print", "A3");
+    for (preset, print, (width, height)) in
+        [(a3.clone(), 300.0, (297.0, 420.0)), (a3.turned(Orientation::Landscape), 300.0, (420.0, 297.0)), (a3.clone(), 200.0, (297.0, 420.0))]
+    {
+        let options = preset.options(print, 72.0);
+        let mut size = LinkedSize::new(options.size).opening_resolution(options.pixels_per_inch).paper(options.paper);
+        size.set_unit(UnitKind::Millimetres);
+        let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-6;
+        assert!(near(size.width(), width) && near(size.height(), height), "{print} ppi: {} x {} mm", size.width(), size.height());
+    }
+
+    let mut options = a3.options(300.0, 72.0);
+    options.unit = UnitKind::Millimetres;
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(shows(&fixture, "297 × 420 mm @ 300 ppi"), "the A3 card reads its paper in millimetres");
+    assert!(shows(&fixture, "210 × 297 mm @ 300 ppi"), "so does A4");
+
+    let mut options = DocumentOptions::default();
+    options.unit = UnitKind::Millimetres;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Print", "A3");
+    fixture.idle(10);
+    assert!(shows(&fixture, "297") && shows(&fixture, "420"), "picking the A3 card fills the fields with its paper");
+    assert!(!shows(&fixture, "297.01"), "not its pixels converted");
+}
+
 #[trial]
 fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     let mut options = DocumentOptions::default();
@@ -999,6 +1107,37 @@ fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     fixture.click(&art).idle(10);
     assert!(shows(&fixture, "1000 × 1000 px @ 300 ppi"), "the grid's card is in pixels");
     assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
+}
+
+/// Print and screen presets each show their resolution in the unit the host gives, which the Resolution field takes
+/// with the card; the document's resolution stays in pixels per inch.
+#[trial]
+fn presets_show_their_resolution_in_the_hosts_unit() {
+    use craft_ui::runtime::env::UnitKind;
+    let options = Rc::new(RefCell::new(DocumentOptions::default()));
+    let held = options.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut *held.borrow_mut()))
+            .print_resolution(250.0 * 2.54)
+            .print_resolution_unit(UnitKind::PixelsPerCentimetre)
+            .screen_resolution(96.0)
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Art & Illustration", "Postcard");
+    fixture.idle(10);
+    assert!(shows(&fixture, "4 × 6 in @ 250 ppcm"), "a print card is in the print unit");
+    assert!(shows(&fixture, "1280 × 720 px @ 96 ppi"), "a screen card keeps the screen unit");
+    {
+        let options = options.borrow();
+        assert_eq!((options.pixels_per_inch, options.resolution_unit), (635.0, UnitKind::PixelsPerCentimetre));
+        assert_eq!((options.size.width, options.size.height), (2540, 3810), "4 x 6 in at 635 ppi");
+    }
+    assert!(shows(&fixture, "250"), "the Resolution field shows the card's number");
+    pick(&mut fixture, "Art & Illustration", "720p");
+    fixture.idle(10);
+    let options = options.borrow();
+    assert_eq!((options.pixels_per_inch, options.resolution_unit), (96.0, UnitKind::PixelsPerInch), "the field follows a screen card back");
 }
 
 /// Whether the card or row whose accessible name starts with `title` is shown selected; `None` when no such node is

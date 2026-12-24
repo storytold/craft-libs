@@ -204,6 +204,55 @@ fn a_collection_sweep_follows_each_move_in_the_same_frame() {
     assert_eq!(scene.toggles(), vec![(0, true), (2, true)]);
 }
 
+/// The toggle column of the sweep trials, beside a name column.
+fn sweep_columns() -> CollectionProps {
+    CollectionProps::new().columns(vec![
+        ColumnSpec::new(NAME, "Name", ColumnWidth::Fixed(COL)),
+        ColumnSpec::new(MUTE, "Mute", ColumnWidth::Fixed(COL)).kind(ColumnKind::Toggle(ToggleColumn::sweepable())),
+    ])
+}
+
+/// A sweep whose pointer jumps from one row's cell to a row two below between frames, with no move over the row
+/// between, still flips that row: the sweep follows the travel from frame to frame, not only the cells it was seen in.
+#[trial]
+fn a_sweep_that_jumps_past_a_row_between_frames_flips_it() {
+    let scene = Scene::default();
+    let mut frames = Frames::new();
+    let rows = [0, 1, 2];
+    let mut show = |ui: &mut Ui| show_table(ui, sweep_columns(), &keyed(&rows, |row| *row), &scene);
+    frames.idle(3, &mut show);
+    let cell = |row| Pos2::new(ORIGIN.x + COL * 1.5, scene.row(row).center().y);
+    let (first, last) = (cell(0), cell(2));
+    frames.frame(vec![pointer::moved(first)], &mut show);
+    frames.frame(vec![pointer::press(first)], &mut show);
+    frames.frame(vec![pointer::moved(last)], &mut show);
+    frames.frame(vec![pointer::release(last)], &mut show);
+    let flipped: Vec<usize> = scene.toggles().into_iter().map(|(key, _)| key).collect();
+    assert!(flipped.contains(&1), "the row the pointer jumped past flips with the rows at both ends: {flipped:?}");
+    assert!(flipped.contains(&0) && flipped.contains(&2), "the sweep flips the rows it starts and ends on: {flipped:?}");
+}
+
+/// A secondary press and release on a toggle cell flips nothing: only the primary button presses or sweeps a toggle.
+#[trial]
+fn a_secondary_press_on_a_toggle_cell_flips_nothing() {
+    let scene = Scene::default();
+    let mut frames = Frames::new();
+    let rows = [0, 1, 2];
+    let mut show = |ui: &mut Ui| show_table(ui, sweep_columns(), &keyed(&rows, |row| *row), &scene);
+    frames.idle(3, &mut show);
+    let cell = Pos2::new(ORIGIN.x + COL * 1.5, scene.row(1).center().y);
+    frames.frame(vec![pointer::moved(cell)], &mut show);
+    frames.frame(vec![pointer::secondary(cell, true)], &mut show);
+    frames.frame(vec![pointer::secondary(cell, false)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(scene.toggles().is_empty(), "a secondary press reports no toggle: {:?}", scene.toggles());
+    // The same cell under the primary button does flip, so the cell is one a press reaches. Past the double-click time,
+    // so the click is one of its own.
+    frames.advance(1.0);
+    pointer::click(&mut frames, cell, &mut show);
+    assert_eq!(scene.toggles(), vec![(1, true)], "a primary click on the same cell flips it");
+}
+
 #[trial]
 fn a_sweep_uses_the_transformed_collection_body() {
     let scene = Scene::default();

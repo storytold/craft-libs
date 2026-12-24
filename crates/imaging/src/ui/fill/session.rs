@@ -282,8 +282,8 @@ impl FillSession {
 
 /// Content-Aware Fill's remembered settings (PhotoCraft `CafOpts`,
 /// `edit.contentAwareFill.workspace`), persisted by the app on Apply, OK and Cancel (serde, every
-/// field defaulted). Defaults: Show Sampling Area on, Opacity 50, Color (142, 208, 106) (the 50 %
-/// tint reads as Photoshop's (171, 204, 153)), Indicates Sampling Area, Auto, Sample All Layers
+/// field defaulted). Defaults: Show Sampling Area on, Opacity 50, Color (133, 208, 68),
+/// Indicates Sampling Area, Auto, Sample All Layers
 /// off, Color Adaptation Default, Rotation Adaptation None, Scale and Mirror off, Output To New
 /// Layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -320,7 +320,7 @@ impl Default for FillSettings {
         Self {
             show_overlay: true,
             opacity: 50.0,
-            color: [142, 208, 106],
+            color: [133, 208, 68],
             excluded: false,
             sampling: SamplingMode::Auto,
             sample_all_layers: false,

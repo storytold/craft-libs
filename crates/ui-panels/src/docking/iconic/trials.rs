@@ -1,16 +1,17 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the heights and resizes of its flyouts, and a flyout that a command or a popover it opens leaves open.
+//! groups, the heights and resizes of its flyouts, a flyout that a command or a popover it opens leaves open, and one
+//! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
-use crate::buttons::Button;
+use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockGripMarks, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
-    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
+    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -24,11 +25,13 @@ use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
-use craft_behavior::DockSide;
+use crate::text::TextField;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node};
 use craft_behavior::overlay::Side;
+use craft_behavior::{DockSide, IconId};
 use egui::{Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 /// The float slack of the grip comparisons: paint positions are sums of token values.
@@ -144,6 +147,10 @@ struct Flyouts {
     shown: Rc<Cell<Option<Rect>>>,
     /// A drag of the group started on its strip.
     strip_dragged: Rc<Cell<bool>>,
+    /// Where a button under the flyout's layer stands while set, so a trial sees what a press there reaches.
+    probe: Rc<Cell<Option<Rect>>>,
+    /// The clicks the probe button took.
+    probed: Rc<Cell<usize>>,
 }
 
 impl Flyouts {
@@ -160,12 +167,19 @@ impl Flyouts {
         let layout = Rc::new(RefCell::new(Layout::new(Some(Node::dock(edge, vec![column])), Vec::new())));
         let (shown, strip_dragged) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
         let (held, seen, dragged, open) = (Rc::clone(&layout), Rc::clone(&shown), Rc::clone(&strip_dragged), Cell::new(None));
+        let (probe, probed) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+        let (probe_at, hits) = (Rc::clone(&probe), Rc::clone(&probed));
         let place = if right {
             Rect::from_min_max(Pos2::new(SCREEN.x - RAIL, 0.0), SCREEN.to_pos2())
         } else {
             Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y))
         };
         let mut fixture = Fixture::new(move |ui| {
+            if let Some(rect) = probe_at.get()
+                && clicked(&Button::new("Probe").show_at(ui, rect))
+            {
+                hits.set(hits.get() + 1);
+            }
             let column = first_column(&held.borrow());
             let mut now = open.get();
             let groups = RefCell::new(Vec::new());
@@ -191,7 +205,7 @@ impl Flyouts {
             }
         });
         fixture.room(SCREEN).settle();
-        Flyouts { fixture, layout, shown, strip_dragged }
+        Flyouts { fixture, layout, shown, strip_dragged, probe, probed }
     }
 
     /// The open flyout's rect.
@@ -235,15 +249,24 @@ impl Flyouts {
     }
 }
 
-/// A press outside the open flyout leaves it open; with Auto-Collapse Iconic Panels on it closes it.
+/// A press outside the open flyout leaves it open and reaches the button under it; with Auto-Collapse Iconic Panels on
+/// it closes the flyout and reaches nothing below.
 #[trial]
 fn a_press_outside_closes_the_flyout_only_with_auto_collapse() {
     for auto_collapse in [false, true] {
         let mut d = Flyouts::with(&[&[1, 2]], false, screen(), auto_collapse);
         d.open("Brushes");
         let away = d.rect().right_center() + Vec2::new(100.0, 0.0);
+        d.probe.set(Some(Rect::from_center_size(away, Vec2::splat(40.0))));
+        d.fixture.settle();
+        assert!(d.shown.get().is_some(), "auto-collapse {auto_collapse}: showing the probe leaves the flyout open");
         d.fixture.click_at(away).settle();
         assert_eq!(d.shown.get().is_none(), auto_collapse, "auto-collapse {auto_collapse}: a press outside closes the flyout only with it on");
+        assert_eq!(
+            d.probed.get() == 0,
+            auto_collapse,
+            "auto-collapse {auto_collapse}: the press reaches the button under it only while it does not close the flyout"
+        );
     }
 }
 
@@ -292,6 +315,203 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
     }
+}
+
+/// A flyout whose content panics, once it has shown or as the bound value opens it, closes with `overlay::end_popups`:
+/// the bound value is cleared, no later pass runs the content, and a click on the icon opens the flyout again.
+#[trial]
+fn a_flyout_the_host_ends_stays_closed_and_clears_the_bound_value() {
+    for shown_before in [true, false] {
+        let open = Rc::new(Cell::new(None));
+        let (fails, runs, caught) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+        let (seen, failing, ran, panics) = (Rc::clone(&open), Rc::clone(&fails), Rc::clone(&runs), Rc::clone(&caught));
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            let shown = catch_unwind(AssertUnwindSafe(|| {
+                IconicColumn::new("Panels", global("iconic column", "ended"), &column, Bind::bound(&mut now), &spec)
+                    .within(screen())
+                    .show_flyouts_at(ui, place, |_, at, ui, _| {
+                        let GroupAt::Show(rect) = at else { return None };
+                        ran.set(ran.get() + 1);
+                        if failing.get() {
+                            // Unwinds as a panic does, without a message in the test's output.
+                            resume_unwind(Box::new("the flyout's content fails"));
+                        }
+                        Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                        None
+                    });
+            }));
+            if shown.is_err() {
+                panics.set(panics.get() + 1);
+                overlay::end_popups(ui.ctx());
+            }
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+        if shown_before {
+            fixture.click_at(icon).settle();
+            assert!(open.get() == Some(1) && runs.get() > 0, "the flyout shows");
+        } else {
+            open.set(Some(1));
+        }
+        fails.set(true);
+        fixture.idle(1);
+        assert_eq!(caught.get(), 1, "shown before {shown_before}: the content fails in one pass");
+        let ran = runs.get();
+        fixture.idle(4);
+        assert_eq!(caught.get(), 1, "shown before {shown_before}: no later pass fails");
+        assert_eq!(runs.get(), ran, "shown before {shown_before}: the content of the closed flyout does not run");
+        assert_eq!(open.get(), None, "shown before {shown_before}: the bound value is cleared");
+        fails.set(false);
+        fixture.click_at(icon).settle();
+        assert_eq!(open.get(), Some(1), "shown before {shown_before}: a click on the icon opens the flyout again");
+        assert!(runs.get() > ran, "shown before {shown_before}: and its content shows");
+    }
+}
+
+/// A flyout that `overlay::end_popups` closes stays closed in a read-only or disabled column, whose bound value goes on
+/// naming its panel. It opens again once the value has named no panel in between, or at a click on its icon, and the
+/// value is cleared once the column takes edits.
+#[trial]
+fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
+    for disabled in [false, true] {
+        let open = Rc::new(Cell::new(Some(1)));
+        let (fails, runs, caught) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+        let (refusing, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (seen, failing, ran, panics) = (Rc::clone(&open), Rc::clone(&fails), Rc::clone(&runs), Rc::clone(&caught));
+        let (refused, left) = (Rc::clone(&refusing), Rc::clone(&away));
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(if left.get() { vec![0] } else { vec![0, 1] }, 0)]);
+            let mut now = seen.get();
+            let shown = catch_unwind(AssertUnwindSafe(|| {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.read_only = Some(refused.get() && !disabled);
+                        overrides.enabled = Some(!(refused.get() && disabled));
+                    },
+                    |ui| {
+                        IconicColumn::new("Panels", global("iconic column", "refused"), &column, Bind::bound(&mut now), &spec)
+                            .within(screen())
+                            .show_flyouts_at(ui, place, |_, at, ui, _| {
+                                let GroupAt::Show(rect) = at else { return None };
+                                ran.set(ran.get() + 1);
+                                if failing.get() {
+                                    // Unwinds as a panic does, without a message in the test's output.
+                                    resume_unwind(Box::new("the flyout's content fails"));
+                                }
+                                Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                                None
+                            });
+                    },
+                );
+            }));
+            if shown.is_err() {
+                panics.set(panics.get() + 1);
+                overlay::end_popups(ui.ctx());
+            }
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        assert!(runs.get() > 0, "disabled {disabled}: the bound value shows the flyout");
+        refusing.set(true);
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!(caught.get(), 1, "disabled {disabled}: the content fails in one pass and in no later one");
+        assert_eq!(open.get(), Some(1), "disabled {disabled}: the column does not clear the bound value");
+        fails.set(false);
+        let ended = runs.get();
+        fixture.idle(4);
+        assert_eq!(runs.get(), ended, "disabled {disabled}: the content of the closed flyout does not run");
+        away.set(true);
+        fixture.idle(1);
+        away.set(false);
+        fixture.idle(4);
+        assert_eq!(runs.get(), ended, "disabled {disabled}: nor does it once its panel left the column and came back");
+        open.set(None);
+        fixture.idle(1);
+        open.set(Some(1));
+        fixture.idle(4);
+        assert!(runs.get() > ended, "disabled {disabled}: a value that names the panel anew opens the flyout");
+        // A disabled icon takes no click, and a disabled column closes its flyout by itself.
+        if disabled {
+            continue;
+        }
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!(caught.get(), 2, "the content fails once more");
+        fails.set(false);
+        let ended = runs.get();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+        fixture.click_at(icon).settle();
+        assert!(runs.get() > ended, "a click on the icon opens the flyout again");
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!((caught.get(), open.get()), (3, Some(1)), "the content fails a third time and the value still names it");
+        refusing.set(false);
+        fixture.idle(4);
+        assert_eq!((caught.get(), open.get()), (3, None), "the column that takes edits clears the value and opens nothing");
+    }
+}
+
+/// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows
+/// there), and a search field and a button in its body; it reports the two buttons' ids.
+fn host_group(ui: &mut egui::Ui, rect: Rect, header_place: HeaderPlace, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
+    let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
+    let group = DockGroup::new(1usize, titles, PanelKey::new(1))
+        .header_place(header_place)
+        .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
+    group.show_at(ui, rect, |ui, _| {
+        let mut search = String::new();
+        TextField::new("Search", Bind::bound(&mut search)).show(ui);
+        body.set(Some(Button::new("Snap").show(ui).id));
+    });
+}
+
+/// A click on an icon opens its flyout with the focus on the first control of the group's body: not on a host button
+/// before the tab strip in the group's header, and not in a field a key would type into.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
+    assert_opened_flyout_focuses_body(HeaderPlace::Start);
+}
+
+/// The same with the host button after the tabs, where the header shows it in rows of its own.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_with_end_placed_header_items() {
+    assert_opened_flyout_focuses_body(HeaderPlace::end(0.5));
+}
+
+/// Opens the flyout of a [`host_group`] with its host button at `header_place` and checks where the focus goes.
+fn assert_opened_flyout_focuses_body(header_place: HeaderPlace) {
+    let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (seen, in_header, in_body) = (Rc::clone(&open), Rc::clone(&header), Rc::clone(&body));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture =
+        Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            IconicColumn::new("Panels", global("iconic column", "first focus"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, ui, _| {
+                    if let GroupAt::Show(rect) = at {
+                        host_group(ui, rect, header_place, &in_header, &in_body);
+                    }
+                    None
+                });
+            seen.set(now);
+        });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+    let (header, body) = (header.get().expect("the group's header shows its host button"), body.get().expect("the body shows its stop"));
+    let focused = fixture.focused_stop().map(|(id, _)| id);
+    assert_ne!(focused, Some(header), "the header's host button does not take the focus");
+    assert_eq!(focused, Some(body), "the body's first control after its search field takes the focus");
 }
 
 /// The button inside the popover the flyout's panel opens on the dialog host.
@@ -568,9 +788,14 @@ fn one_line(sizes: &DockSizes) -> f32 {
 /// The height of the flyout of the [`docked_tall`] panel at `height`, whose group measures [`one_line`], and the dock
 /// sizes it showed in.
 fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
+    flyout_height_under(docked_tall(height))
+}
+
+/// The height of the flyout of the panel "Swatches" of `spec`, whose group measures [`one_line`], and the dock sizes it
+/// showed in.
+fn flyout_height_under(spec: impl Fn(&u8) -> PanelSpec + 'static) -> (f32, DockSizes) {
     let shown = Rc::new(Cell::new(None));
     let (seen, open) = (Rc::clone(&shown), Cell::new(None));
-    let spec = docked_tall(height);
     let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
     let mut fixture = Fixture::new(move |ui| {
         let column = Column::new(vec![Group::new(vec![0], 0)]);
@@ -591,6 +816,20 @@ fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
     let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
     fixture.click_at(icon).settle();
     (shown.get().expect("the flyout is open").height(), StyleCx::with_root(fixture.ctx(), DockSizes::style))
+}
+
+/// A panel's flyout growth limits the docked height its flyout opens with too, and a growth that is no height limits
+/// nothing.
+#[trial]
+fn a_flyout_growth_limits_the_docked_height_a_flyout_opens_with() {
+    const GROWTH: f32 = 20.0;
+    let under = |growth: f32| flyout_height_under(move |panel| docked_tall(FlyoutHeight::Docked)(panel).flyout_growth(growth));
+    let (limited, sizes) = under(GROWTH);
+    let measured = one_line(&sizes);
+    assert!(near(limited, measured + GROWTH), "the flyout stops {GROWTH} over the {measured} its body measures: {limited}");
+    for growth in [f32::NAN, -GROWTH] {
+        assert_eq!(under(growth).0, flyout_height_of(FlyoutHeight::Docked).0, "a growth of {growth} limits nothing");
+    }
 }
 
 /// A panel that asks for a tall docked height opens a flyout at least that tall by default; with
@@ -1071,6 +1310,53 @@ fn a_flush_docks_flyout_stands_square_with_no_shadow() {
     for rect in &docked {
         assert_eq!(rect.corner_radius, egui::CornerRadius::ZERO, "the docked flyout's surface is square: {rect:?}");
         assert!(rect.blur_width <= 0.0, "the docked flyout casts no shadow: {rect:?}");
+    }
+}
+
+/// The parts of what the open flyout of the last of the [`TALL`] groups paints that show below `within`, when its body
+/// measures `body` and the column is `framed`: the window goes on below the bounds, as a bar under a dock does.
+fn painted_below(within: Rect, body: f32, framed: bool) -> Vec<Rect> {
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = Some(TALL.len() as u8 - 1);
+        IconicColumn::new("Panels", global("iconic column", "flyout below the bounds"), &column, Bind::bound(&mut open), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .framed(framed)
+        .within(within)
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, within.height())), |_, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(body),
+                GroupAt::Show(rect) => {
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+    });
+    fixture.room(SCREEN).settle();
+    let below = Rect::from_min_max(Pos2::new(RAIL, within.bottom() + EPS), SCREEN.to_pos2());
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| shape.visual_bounding_rect().intersect(clip).intersect(below))
+        .filter(|shown| shown.is_positive())
+        .collect()
+}
+
+/// A flyout that reaches the bottom of its bounds paints nothing below them, a raised flyout's shadow included, whether
+/// its body fits the bounds or measures taller than them: the bar a window shows under a dock keeps its pixels.
+#[trial]
+fn a_flyout_at_the_foot_of_its_bounds_paints_nothing_below_them() {
+    let within = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, SCREEN.y - 100.0));
+    for framed in [true, false] {
+        for body in [TALL_BODY, within.height() - 10.0, within.height(), within.height() + OVERFLOW] {
+            let below = painted_below(within, body, framed);
+            assert!(below.is_empty(), "framed {framed}, body {body}: the flyout paints below its bounds {within:?}: {below:?}");
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use super::common;
 use std::sync::Arc;
 
 use common::{add_slide, export, import, part, rewrite};
-use craft_pptx::{Comment, Presentation};
+use craft_pptx::{Comment, CommentExport, Plain, Presentation, export_as_with_comments};
 
 fn deck() -> Presentation {
     let mut p = common::deck();
@@ -86,18 +86,58 @@ fn package_carries_both_parts_and_the_slide_anchor() {
     let authors = part(&bytes, "ppt/authors.xml");
     assert!(authors.contains("p188:authorLst") && authors.contains("Ada"), "{authors}");
     assert!(part(&bytes, "ppt/commentAuthors.xml").contains("p:cmAuthorLst"));
-    let rels = part(&bytes, "ppt/slides/_rels/slide1.xml.rels");
-    assert!(rels.contains("2018/10/relationships/comments"), "{rels}");
+    assert_modern_comment_anchor(&bytes);
+    let ct = part(&bytes, "[Content_Types].xml");
+    assert!(ct.contains("application/vnd.ms-powerpoint.comments+xml") && ct.contains("application/vnd.ms-powerpoint.authors+xml"), "{ct}");
+}
+
+fn assert_modern_comment_anchor(bytes: &[u8]) {
+    let rels = part(bytes, "ppt/slides/_rels/slide1.xml.rels");
     // The slide's commentRel anchor names the relationship that points at THIS modern part —
     // the wiring PowerPoint needs and the reader does not check.
-    let slide = part(&bytes, "ppt/slides/slide1.xml");
+    let slide = part(bytes, "ppt/slides/slide1.xml");
     assert!(slide.contains("commentRel") && slide.contains("{6950BFC3-D8DA-4A85-94F7-54DA5524770B}"), "{slide}");
     let anchor_at = slide.find("commentRel").expect("anchor");
     let rid = slide[anchor_at..].split(r#"r:id=""#).nth(1).and_then(|s| s.split('"').next()).expect("anchor r:id");
     let rel = rels.split("<Relationship ").find(|r| r.contains(&format!(r#"Id="{rid}""#))).expect("anchor rel");
     assert!(rel.contains("2018/10/relationships/comments") && rel.contains("../comments/modernComment1.xml"), "{rel}");
-    let ct = part(&bytes, "[Content_Types].xml");
-    assert!(ct.contains("application/vnd.ms-powerpoint.comments+xml") && ct.contains("application/vnd.ms-powerpoint.authors+xml"), "{ct}");
+}
+
+#[test]
+fn modern_only_export_keeps_threads_without_legacy_duplicates() {
+    let p = deck();
+    let dual = export(&p);
+    let bytes = export_as_with_comments(&p, &Plain, "pptx", CommentExport::ModernOnly).unwrap();
+    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).unwrap();
+    let content_types = part(&bytes, "[Content_Types].xml");
+    for name in ["ppt/comments/comment1.xml", "ppt/commentAuthors.xml"] {
+        assert!(pkg.get(name).is_none(), "unexpected legacy part {name}");
+        assert!(!content_types.contains(&format!(r#"PartName="/{name}""#)), "unexpected legacy content type for {name}");
+    }
+    let slide_rels = pkg.rels("ppt/slides/slide1.xml");
+    let comment_targets: Vec<_> = slide_rels.all("comments").map(|r| r.target.as_str()).collect();
+    assert_eq!(comment_targets, ["ppt/comments/modernComment1.xml"]);
+    let pres_rels = pkg.rels("ppt/presentation.xml");
+    assert!(pres_rels.first("commentAuthors").is_none());
+    assert_eq!(pres_rels.first("authors").map(|r| r.target.as_str()), Some("ppt/authors.xml"));
+    assert_modern_comment_anchor(&bytes);
+
+    for name in ["ppt/comments/modernComment1.xml", "ppt/authors.xml"] {
+        assert_eq!(part(&bytes, name), part(&dual, name), "modern content and IDs should stay stable");
+    }
+    let reopened = import(&bytes);
+    assert_eq!(reopened.slides[0].comments, import(&dual).slides[0].comments);
+}
+
+#[test]
+fn modern_only_export_leaves_comment_free_packages_without_comment_metadata() {
+    let bytes = export_as_with_comments(&common::deck(), &Plain, "pptx", CommentExport::ModernOnly).unwrap();
+    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).unwrap();
+    assert!(pkg.names().all(|name| !name.starts_with("ppt/comments/") && name != "ppt/commentAuthors.xml" && name != "ppt/authors.xml"));
+    assert!(pkg.rels("ppt/slides/slide1.xml").first("comments").is_none());
+    let pres_rels = pkg.rels("ppt/presentation.xml");
+    assert!(pres_rels.first("commentAuthors").is_none() && pres_rels.first("authors").is_none());
+    assert!(!part(&bytes, "ppt/slides/slide1.xml").contains("commentRel"));
 }
 
 /// Comments on several slides: every comment slide gets its own numbered pair of parts and its

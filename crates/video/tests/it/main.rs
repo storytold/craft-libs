@@ -16,6 +16,10 @@ mod mjpeg;
 #[path = "dnx/main.rs"]
 mod dnx;
 
+#[cfg(feature = "dv-decode")]
+#[path = "dv.rs"]
+mod dv;
+
 #[cfg(feature = "apv")]
 #[path = "apv/main.rs"]
 mod apv;
@@ -63,6 +67,9 @@ mod ffv1;
 #[cfg(feature = "bink-decode")]
 #[path = "bink_oracle.rs"]
 mod bink_oracle;
+
+#[cfg(feature = "cinepak-decode")]
+mod cinepak;
 
 #[cfg(feature = "rawvideo")]
 #[path = "rawvideo.rs"]

@@ -141,6 +141,18 @@ pub enum WheelScope {
     /// the pointer leaves; keyboard focus survives but never rearms wheel editing. Other takers
     /// are unchanged. An outer `Gated` scope still wins.
     Directional,
+    /// An options bar: a value control that senses the wheel takes it without focus, as in `Free`, except a text
+    /// field (a number field), which takes it only while focused, and then only with the pointer over the part of
+    /// the scope [`with_env`] showed (`Scoped::wheel_area`); with the pointer outside it (over the canvas), the field's
+    /// share of the wheel (a vertical wheel, or Shift's) goes to neither the field nor the view. A plain horizontal wheel
+    /// is not that share and still reaches the view. The area is the clip and `max_rect` of the `Ui` that opens the
+    /// scope, so open it in a `Ui` limited to the bar's own space (not a panel or column that also holds the canvas),
+    /// or the canvas is inside the area.
+    Bar,
+    /// No value control takes the wheel, focused, armed or not: the wheel and a trackpad's swipe scroll the region
+    /// around them (a develop workspace's column of settings, where a scroll must never move a value). Other takers
+    /// are unchanged.
+    Scroll,
 }
 
 /// Changes to the inherited values for a stretch of code.
@@ -235,13 +247,37 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
     let id_salt = overrides.id_salt.take();
     let outer = Env::of(ui);
     let ctx = ui.ctx().clone();
-    let inner = outer.derive(|scoped| overrides.apply(&ctx, scoped));
+    // A bar scope's focused text fields take the wheel over what of the scope shows: the clip at its start.
+    let bar = overrides.wheel == Some(WheelScope::Bar);
+    let shown = ui.clip_rect().intersect(ui.max_rect());
+    let mut opens_bar = false;
+    let inner = outer.derive(|scoped| {
+        overrides.apply(&ctx, scoped);
+        if bar && scoped.wheel == WheelScope::Bar {
+            scoped.wheel_area = Some(shown);
+            opens_bar = true;
+        }
+    });
+    if opens_bar {
+        // The area is where the scope shows now: a record open around it replays only here.
+        crate::runtime::replay::note_bar(&ctx);
+    }
     let direction = (inner.direction != outer.direction).then(|| inner.direction.is_rtl());
     let disabled = !inner.enabled;
     child::scope(ui, id_salt, disabled, direction, |child| {
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` in `ui` itself with `set`'s app values over the inherited ones. No child `Ui` is made, so what `body`
+/// shows takes its place in `ui`'s own flow as it would without them: for values that change no layout
+/// (`PressKeepsFocus` around a header's items). A change of size, direction or enablement goes through [`with_env`].
+pub fn with_values<R>(ui: &mut Ui, set: impl FnOnce(&mut AppValues), body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut values = AppValues::default();
+    set(&mut values);
+    let inner = Env::of(ui).derive(|scoped| scoped.extend_values(&values));
+    Env::run_in(ui, inner, body)
 }
 
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content

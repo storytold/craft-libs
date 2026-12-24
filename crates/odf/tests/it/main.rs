@@ -3,6 +3,8 @@
 
 mod number;
 mod style;
+#[cfg(feature = "text")]
+mod table_direction;
 
 use craft_xml::{Canonical, El, Options};
 

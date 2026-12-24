@@ -10,7 +10,7 @@ use craft_tiff::classic::Tiff;
 use craft_tiff::tags as t;
 use craft_tiff::{ByteOrder, ImageData, Value};
 
-fn lines(bytes: &[u8]) -> Result<dng_lines::RawImage, Error> {
+pub(super) fn lines(bytes: &[u8]) -> Result<dng_lines::RawImage, Error> {
     let (tiff, first) = Tiff::new(bytes)?;
     let ifds = tiff.all_ifds(first)?;
     let ifd = dng_lines::find_raw_ifd(&tiff, &ifds)?;

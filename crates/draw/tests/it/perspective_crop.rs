@@ -17,9 +17,9 @@ use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
-const SIZE: Size = Size::new(400.0, 300.0);
-const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
-const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+pub(crate) const SIZE: Size = Size::new(400.0, 300.0);
+pub(crate) const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
+pub(crate) const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
 const BOTH: Modifiers = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
 /// The bounds of the bounded quad, around the upright quad of the trials.
 const BOUNDS: DocRect = DocRect::new(60.0, 50.0, 340.0, 240.0);
@@ -38,6 +38,11 @@ fn button(fixture: &mut Fixture, at: Pos2, pressed: bool, modifiers: Modifiers) 
 /// A drag in document points over four moves; the last move and the release hold `last`, the others `first`.
 fn drag_on(fixture: &mut Fixture, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
     let (from, to) = (screen(fixture, from.0, from.1), screen(fixture, to.0, to.1));
+    drag_between(fixture, from, to, first, last);
+}
+
+/// [`drag_on`] between screen points.
+fn drag_between(fixture: &mut Fixture, from: Pos2, to: Pos2, first: Modifiers, last: Modifiers) {
     fixture.hold(first);
     fixture.frame(vec![Event::PointerMoved(from)]);
     button(fixture, from, true, first);
@@ -52,23 +57,30 @@ fn drag_on(fixture: &mut Fixture, from: (f64, f64), to: (f64, f64), first: Modif
 }
 
 /// The tool on a canvas showing its quad, driven by pointer events.
-struct Rig {
-    fixture: Fixture,
+pub(crate) struct Rig {
+    pub(crate) fixture: Fixture,
     tool: Rc<RefCell<PerspectiveCropTool>>,
     /// The active document the pass is given; `None` keys nothing.
     document: Rc<Cell<Option<CropDocKey>>>,
     /// Whether the quad reported `apply` in any frame since the last [`Rig::applied`].
     apply: Rc<Cell<bool>>,
+    /// Width over height of a document unit on screen.
+    aspect: f64,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::snapping(None)
     }
 
     /// A rig whose canvas snaps with `options` to its document's bounds (the targets an app builds for View > Snap To),
     /// in a room with a pasteboard of 100 points around the document.
-    fn snapping(options: Option<SnapOptions>) -> Self {
+    pub(crate) fn snapping(options: Option<SnapOptions>) -> Self {
+        Self::viewed(options, 1.0)
+    }
+
+    /// [`Rig::snapping`] on a view whose document unit is `aspect` times as wide as it is tall.
+    fn viewed(options: Option<SnapOptions>, aspect: f64) -> Self {
         let snap = options.map(|options| {
             let bounds = DocRect::from_origin_size(Point::ZERO, SIZE);
             Snap::new(Arc::new(SnapTargets::new().with_document(&options, bounds, std::iter::empty(), None)), options)
@@ -81,7 +93,7 @@ impl Rig {
         let mut fixture = Fixture::new(move |ui| {
             let mut tool = shown.borrow_mut();
             let room = ui.available_rect_before_wrap();
-            let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
+            let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0).aspect(aspect);
             let input = PerspectiveInput { document: active.get(), ..Default::default() };
             let mut pass = tool.pass(input);
             let mut canvas = Canvas::new("Document").document(SIZE).view(view);
@@ -97,15 +109,16 @@ impl Rig {
             });
         });
         if pasteboard {
-            fixture.room(Vec2::new(SIZE.width as f32 + 200.0, SIZE.height as f32 + 200.0));
+            fixture.room(Vec2::new((SIZE.width * aspect) as f32 + 200.0, SIZE.height as f32 + 200.0));
         }
         fixture.settle();
-        Rig { fixture, tool, document, apply }
+        Rig { fixture, tool, document, apply, aspect }
     }
 
     /// The screen point of document point `(x, y)`: the view shows (200, 150) at the canvas's centre.
     fn at(&self, x: f64, y: f64) -> Pos2 {
-        screen(&self.fixture, x, y)
+        let canvas = screen(&self.fixture, 200.0, 150.0);
+        canvas + Vec2::new(((x - 200.0) * self.aspect) as f32, (y - 150.0) as f32)
     }
 
     fn button(&mut self, at: Pos2, pressed: bool, modifiers: Modifiers) {
@@ -113,11 +126,12 @@ impl Rig {
     }
 
     /// A drag over four moves; the last move and the release hold `last`, the others `first`.
-    fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
-        drag_on(&mut self.fixture, from, to, first, last);
+    pub(crate) fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
+        let (from, to) = (self.at(from.0, from.1), self.at(to.0, to.1));
+        drag_between(&mut self.fixture, from, to, first, last);
     }
 
-    fn drag(&mut self, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
+    pub(crate) fn drag(&mut self, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
         self.drag_with(from, to, mods, mods);
     }
 
@@ -142,11 +156,11 @@ impl Rig {
         })
     }
 
-    fn set(&self, quad: [(f64, f64); 4]) {
+    pub(crate) fn set(&self, quad: [(f64, f64); 4]) {
         self.tool.borrow_mut().set(Some(quad.map(|(x, y)| Point::new(x, y))));
     }
 
-    fn quad(&self) -> Option<[Point; 4]> {
+    pub(crate) fn quad(&self) -> Option<[Point; 4]> {
         *self.tool.borrow().quad()
     }
 
@@ -164,7 +178,7 @@ impl Rig {
     }
 }
 
-fn near(got: Option<[Point; 4]>, want: [(f64, f64); 4]) -> bool {
+pub(crate) fn near(got: Option<[Point; 4]>, want: [(f64, f64); 4]) -> bool {
     got.is_some_and(|q| q.iter().zip(want).all(|(p, (x, y))| (p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3))
 }
 
@@ -432,5 +446,88 @@ fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
         let mut rig = Rig::snapping(Some(options));
         assert!(near(box_from(&mut rig, (-50.0, -40.0), (100.0, 100.0)), [(-50.0, -40.0), (100.0, -40.0), (100.0, 100.0), (-50.0, 100.0)]));
         assert!(near(box_from(&mut rig, (3.0, 4.0), (100.0, 100.0)), [(3.0, 4.0), (100.0, 4.0), (100.0, 100.0), (3.0, 100.0)]));
+    }
+}
+
+#[trial]
+fn a_new_box_snaps_its_moving_corner_and_uses_the_release_position() {
+    let mut rig = Rig::snapping(Some(SnapOptions::default()));
+    let from = rig.at(7.0, 7.0);
+    let inside = rig.at(392.0, 190.0);
+    let release = rig.at(392.0, 292.0);
+    rig.fixture.frame(vec![Event::PointerMoved(from)]);
+    rig.button(from, true, Modifiers::NONE);
+    rig.fixture.frame(vec![Event::PointerMoved(inside)]);
+    assert!(near(rig.quad(), [(0.0, 0.0), (400.0, 0.0), (400.0, 190.0), (0.0, 190.0)]), "{:?}", rig.quad());
+    rig.button(release, false, Modifiers::NONE);
+    assert!(near(rig.quad(), [(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)]), "{:?}", rig.quad());
+}
+
+#[trial]
+fn a_corner_drag_snaps_within_eight_points_only_with_document_bounds_enabled() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    let snap = SnapOptions::default();
+    let mut no_bounds = snap;
+    no_bounds.document_bounds = false;
+    let mut off = snap;
+    off.on = false;
+    for (options, end, kept) in
+        [(snap, (8.0, 8.0), (0.0, 0.0)), (snap, (10.0, 10.0), (10.0, 10.0)), (no_bounds, (8.0, 8.0), (8.0, 8.0)), (off, (8.0, 8.0), (8.0, 8.0))]
+    {
+        let mut rig = Rig::snapping(Some(options));
+        rig.set(original);
+        rig.fixture.frame(Vec::new());
+        rig.drag(original[0], end, Modifiers::NONE);
+        let mut expected = original;
+        expected[0] = kept;
+        assert!(near(rig.quad(), expected), "end {end:?}, expected {expected:?}, got {:?}", rig.quad());
+    }
+}
+
+#[trial]
+fn a_corner_drag_snaps_within_eight_screen_points_on_each_axis_of_a_non_square_view() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    // A document unit twice as wide as tall, then half as wide: seven screen points from both edges snaps on both
+    // axes, ten misses on both, whatever a document unit measures along x.
+    for aspect in [2.0, 0.5] {
+        for (points, snaps) in [(7.0, true), (10.0, false)] {
+            let end = (points / aspect, points);
+            let mut rig = Rig::viewed(Some(SnapOptions::default()), aspect);
+            rig.set(original);
+            rig.fixture.frame(Vec::new());
+            rig.drag(original[0], end, Modifiers::NONE);
+            let mut expected = original;
+            expected[0] = if snaps { (0.0, 0.0) } else { end };
+            assert!(near(rig.quad(), expected), "aspect {aspect}, end {end:?}, expected {expected:?}, got {:?}", rig.quad());
+        }
+    }
+}
+
+#[trial]
+fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    let snap = SnapOptions::default();
+    let mut off = snap;
+    off.on = false;
+    let mut no_bounds = snap;
+    no_bounds.document_bounds = false;
+    let cmd = Modifiers::COMMAND;
+    let none = Modifiers::NONE;
+    // (options, held at the press, held at the last move and the release, where the corner lands)
+    for (options, first, last, kept) in [
+        (snap, cmd, cmd, (7.0, 7.0)),
+        (off, cmd, cmd, (0.0, 0.0)),
+        (snap, none, cmd, (7.0, 7.0)),
+        (off, none, cmd, (0.0, 0.0)),
+        (off, none, none, (7.0, 7.0)),
+        (no_bounds, cmd, cmd, (7.0, 7.0)),
+    ] {
+        let mut rig = Rig::snapping(Some(options));
+        rig.set(original);
+        rig.fixture.frame(Vec::new());
+        rig.drag_with(original[0], (7.0, 7.0), first, last);
+        let mut expected = original;
+        expected[0] = kept;
+        assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
     }
 }

@@ -6,8 +6,10 @@
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
 //! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
 //! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
-//! idle for [`IO_TIMEOUT`] is closed. Tokens are 64 hex characters in either case, kept
-//! lower-cased by the server and compared in constant time with hex letters folded. None of this depends on the transport: the TCP server and a test channel share it.
+//! idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
+//! kept lower-cased, and compared with hex letters folded; an app may serve any other token it accepts, which is
+//! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
+//! transport: the TCP server and a test channel share it.
 
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
@@ -148,15 +150,19 @@ pub fn validate_token(token: &str) -> Result<(), AutomationError> {
     Ok(())
 }
 
-/// Constant-time comparison (no early exit on a mismatching byte); false unless both are
-/// [`TOKEN_HEX_LEN`] long. Only `A`–`Z` fold to lower case, so a client sending the token as it
-/// was configured authenticates against the server's lower-cased copy, and a non-hex byte never
-/// matches a hex digit.
+/// Constant-time comparison (no early exit on a mismatching byte) of a supplied token with the server's, which is
+/// never empty; false unless both are as long. The bytes compare exactly as given, so a token an app accepts in
+/// another form (TextureCraft takes any 16 to 1024 printable characters) authenticates only as configured. Two
+/// tokens of the framework's form, [`TOKEN_HEX_LEN`] hex digits each, name the same bytes in either case: their
+/// letters fold to lower case, so a client sending the token as it was configured authenticates against the server's
+/// lower-cased copy.
 pub fn token_matches(expected: &str, supplied: &str) -> bool {
-    if expected.len() != TOKEN_HEX_LEN || supplied.len() != TOKEN_HEX_LEN {
+    if expected.is_empty() || expected.len() != supplied.len() {
         return false;
     }
-    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
+    let fold = is_hex256(expected) && is_hex256(supplied);
+    let byte = |b: u8| if fold { b.to_ascii_lowercase() } else { b };
+    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (byte(a) ^ byte(b))) == 0
 }
 
 /// Which side of the challenge handshake a proof comes from. Each side's proof is keyed by the
@@ -169,9 +175,10 @@ pub enum ProofRole {
     Client,
 }
 
-/// HMAC-SHA256 keyed by the lower-cased token over `<label>\n<client nonce>\n<server nonce>`
-/// (nonces lower-cased), as 64 lower-case hex characters. The labels are
-/// `photocraft-control-v1 server` and `photocraft-control-v1 client`.
+/// HMAC-SHA256 keyed by the token over `<label>\n<client nonce>\n<server nonce>` (nonces
+/// lower-cased), as 64 lower-case hex characters. A token of [`TOKEN_HEX_LEN`] hex digits keys it
+/// lower-cased; any other token an app accepts keys it as given, so its case counts as it does in
+/// [`token_matches`]. The labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`.
 pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str) -> Result<String, AutomationError> {
     // The wire label of protocol version 1, which PhotoCraft's clients and scripts already speak:
     // changing these bytes is a protocol version change.
@@ -179,17 +186,19 @@ pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_
         ProofRole::Server => b"photocraft-control-v1 server",
         ProofRole::Client => b"photocraft-control-v1 client",
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(token.to_ascii_lowercase().as_bytes())
-        .map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
+    let key = if is_hex256(token) { token.to_ascii_lowercase() } else { token.to_owned() };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
     for part in [label, b"\n", client_nonce.to_ascii_lowercase().as_bytes(), b"\n", server_nonce.to_ascii_lowercase().as_bytes()] {
         mac.update(part);
     }
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
-/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit.
+/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit. A proof is
+/// [`TOKEN_HEX_LEN`] hex digits in either case; anything else never matches.
 pub fn proof_matches(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str, supplied: &str) -> bool {
-    handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
+    is_hex256(supplied) && handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
 }
 
 /// Where a connection's authentication stands after one frame.
@@ -280,13 +289,39 @@ fn token_conflict() -> AutomationError {
 /// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
+/// A token failure retains its I/O kind internally; the public error text/API stays unchanged.
+#[derive(Debug)]
+pub(crate) struct TokenFileError {
+    pub(crate) error: AutomationError,
+    pub(crate) kind: Option<std::io::ErrorKind>,
+}
+
+impl From<AutomationError> for TokenFileError {
+    fn from(error: AutomationError) -> Self {
+        Self { error, kind: None }
+    }
+}
+
+impl TokenFileError {
+    fn io(error: std::io::Error, text: String) -> Self {
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()) }
+    }
+}
+
 /// Validates what was opened, not just the name: the file must be a regular file of at most
 /// 4096 bytes that no other local principal can read, so a group- or world-readable token is
 /// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
 /// would block the open).
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
-    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display()));
+    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind }| error)
+}
+
+fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
+    let io = |e: std::io::Error| {
+        let text = format!("{}: {e}", path.display());
+        TokenFileError::io(e, text)
+    };
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display())).into();
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(not_regular());
     }
@@ -296,7 +331,7 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         return Err(not_regular());
     }
     if meta.len() > TOKEN_FILE_MAX_BYTES {
-        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
     }
     #[cfg(unix)]
     {
@@ -306,7 +341,8 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
                 "{}: control token file is readable by group or others (mode {:o}); restrict it to its owner (e.g. chmod 600)",
                 path.display(),
                 meta.mode() & 0o777
-            )));
+            ))
+            .into());
         }
     }
     // A Windows file inherits its folder's access list, so the owner and the access list are read with the contents
@@ -322,7 +358,8 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
             return Err(AutomationError::Io(format!(
                 "{}: control token file can be reached by others: {problem}; restrict it to its owner",
                 path.display()
-            )));
+            ))
+            .into());
         }
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
@@ -332,7 +369,7 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         // The file can grow after the size check; the read stops one byte past the limit.
         let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
         if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
-            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
         }
         token
     };
@@ -353,8 +390,7 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use craft_platform::owner_only;
-        owner_only::current_user_sid()
-            .and_then(|me| owner_only::create_private_file(path, &me, format!("{token}\n").as_bytes()))
+        owner_only::create_private_file_for_current_user(path, format!("{token}\n").as_bytes())
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: cannot create the control token file for its owner only: {e}", path.display())))
     }
     #[cfg(not(windows))]
@@ -388,8 +424,9 @@ pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> 
 /// validated. A missing one is created with a generated token (parent directories created,
 /// `create_new`, mode 0600 on Unix, the user and SYSTEM only on Windows, the token and a
 /// newline); losing that create race to another process reads the winner's file instead. On
-/// Windows a create that does not finish in time fails (`I/O: <path>: cannot create the control
-/// token file for its owner only: <why>`), and a file it left at the path is not read as a winner's.
+/// Windows a create that the system ends with a timeout (a network drive that gave up) fails
+/// (`I/O: <path>: cannot create the control token file for its owner only: <why>`), and a file it
+/// left at the path is not read as a winner's. The file operations have no time limit of their own.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
     server_token_with(supplied, token_file, create_token_file)
 }
@@ -400,8 +437,22 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
+    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind }| error)
+}
+
+/// The server token with its original I/O failure kind, for the link's retry policy.
+#[cfg(all(feature = "ui", feature = "agents"))]
+pub(crate) fn server_token_classified(token_file: &Path) -> Result<String, TokenFileError> {
+    server_token_classified_with(None, Some(token_file), create_token_file)
+}
+
+fn server_token_classified_with(
+    supplied: Option<&str>,
+    token_file: Option<&Path>,
+    create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+) -> Result<String, TokenFileError> {
     if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
+        return Err(token_conflict().into());
     }
     if let Some(token) = supplied {
         validate_token(token)?;
@@ -411,13 +462,16 @@ fn server_token_with(
     let Some(path) = token_file else {
         return Ok(token);
     };
-    match read_token_file(path) {
+    match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(AutomationError::Io(_)) if !path.exists() => match create(path, &token) {
+        Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
             Ok(()) => Ok(token),
             // Another process won the create-new race. A file left by a create that ran out of time is this one's.
-            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-            Err(e) => Err(AutomationError::Io(e.to_string())),
+            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
+            Err(e) => {
+                let text = e.to_string();
+                Err(TokenFileError::io(e, text))
+            }
         },
         Err(e) => Err(e),
     }

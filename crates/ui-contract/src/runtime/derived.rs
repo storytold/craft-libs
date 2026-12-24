@@ -50,12 +50,7 @@ impl Store {
 /// While the key is unchanged, every call returns the same `Arc` (`Arc::ptr_eq` holds), so a caller that keeps the
 /// last result can tell "unchanged" from a pointer compare.
 pub fn derived<K: MemoProps, V: Send + Sync + 'static>(ctx: &Context, id: Id, key: &K, build: impl FnOnce() -> V) -> Arc<V> {
-    let mut memo = MemoKey::of_view(ctx);
-    memo.feed_hash(&K::identity());
-    key.key(&mut memo);
-    #[cfg(feature = "testing")]
-    crate::runtime::measure::count_memo_key_bytes(ctx, memo.bytes());
-    let key = memo.finish();
+    let key = memo_key(ctx, key);
     let slot = id.with(TypeId::of::<V>());
     crate::runtime::replay::note_derived_keep(ctx, slot);
     let viewport = pass::current_viewport(ctx);
@@ -76,6 +71,31 @@ pub fn derived<K: MemoProps, V: Send + Sync + 'static>(ctx: &Context, id: Id, ke
     let entry = Entry { key, value: Arc::clone(&value) as Arc<dyn Any + Send + Sync>, touched: frame };
     PerViewport::<Store>::with(ctx, viewport, |store| store.entries.insert(slot, entry));
     value
+}
+
+/// What a [`derived`] call of the component `id` with `key` kept, read without building anything: `Some` only
+/// when a pass already derived the value of type `V` from this very key, and the same `Arc` that call returns. For
+/// content shown before the part that derives it (a readout above the strip whose measure runs after it), which shows
+/// what the later part kept and nothing until it has. The peek does not count as asking for the value, so the value
+/// stays only while its deriving part goes on asking.
+pub fn derived_kept<K: MemoProps, V: Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Option<Arc<V>> {
+    let key = memo_key(ctx, key);
+    let slot = id.with(TypeId::of::<V>());
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Store>::with(ctx, viewport, |store| {
+        let entry = store.entries.get(&slot).filter(|entry| entry.key == key)?;
+        Arc::clone(&entry.value).downcast::<V>().ok()
+    })
+}
+
+/// The finished memo key of `key` in this view, as [`derived`] keeps its values under.
+fn memo_key<K: MemoProps>(ctx: &Context, key: &K) -> u128 {
+    let mut memo = MemoKey::of_view(ctx);
+    memo.feed_hash(&K::identity());
+    key.key(&mut memo);
+    #[cfg(feature = "testing")]
+    crate::runtime::measure::count_memo_key_bytes(ctx, memo.bytes());
+    memo.finish()
 }
 
 /// Keeps the values under `slots` through this frame, for a replayed run that asked for them: the replay asks for

@@ -109,7 +109,9 @@ impl Component for MenuIconRow<'_> {
         let mut metrics = control.metrics();
         metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, 0.0, 0.0);
         // The cells show the face of an icon button: its hover plate, glyph side and ink.
-        let face = crate::buttons::face::icon_face(cx);
+        let mut face = crate::buttons::face::icon_face(cx);
+        // The inner line marks a button that is on, which the row never is: the cells need no room for it (`parts`).
+        face.surface.inner = None;
         MenuIconRowStyle {
             surface: face.surface,
             metrics,
@@ -139,10 +141,16 @@ impl Component for MenuIconRow<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (cell, gap) = (cx.style.cell, cx.style.gap);
+        // A cell's plate paints after the row's surface: the cells stay inside the row's border, so a plate never
+        // covers it. The row's padding keeps the first and last cells in from its ends.
+        let surface = &cx.style.surface;
+        let lines = usize::from(surface.border.is_some()) + usize::from(surface.inner.is_some());
+        let edge = surface.border_width * lines as f32;
         let mut flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         for (at, icon) in self.icons.iter().enumerate() {
             let (slot, rest) = flow.take_start(cell);
             flow = rest.take_start(gap).1;
+            let slot = slot.shrink2(Vec2::new(0.0, edge));
             let part = cx.part(Self::part(at), slot).tooltip(icon.label.clone());
             if icon.enabled {
                 part.sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
@@ -204,6 +212,10 @@ impl Component for MenuIconRow<'_> {
             let ink = cx.resolve_part(part, &cx.style.glyph.color);
             let spec = if icon.icon.color.is_some() { icon.icon.clone() } else { icon.icon.clone().color(ink) };
             draw.icon(Rect::from_center_size(cell.center(), Vec2::splat(side)), &spec);
+            // The icons of a disabled row lie inside the row's own outline.
+            if cx.resolved.enabled {
+                draw.disabled_outline(cell, cx.style.surface.radius, &cx.part_state(part));
+            }
         }
     }
 
