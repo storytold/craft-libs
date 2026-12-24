@@ -69,9 +69,15 @@ fn committed(attribute: StyleAttribute, field: &str, typed: &str) -> f32 {
     let found = fixture.by_label(field).unwrap_or_else(|| panic!("{field} is shown"));
     fixture.click(&found).idle(2);
     fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
-    let Some(StyleOptionsChange::Paragraph(change)) = changes(&edits).pop() else { panic!("{field} commits {typed}") };
-    match change {
-        ParagraphChange::StartIndent(points) | ParagraphChange::SpaceBefore(points) | ParagraphChange::SpaceAfter(points) => points,
-        other => panic!("{field} commits {typed}: {other:?}"),
+    // Only a commit or a set counts: a proposal can still be cancelled.
+    let last = edits.borrow().iter().rev().find_map(|edit| match edit {
+        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
+        _ => None,
+    });
+    match (attribute, last) {
+        (StyleAttribute::StartIndent, Some(StyleOptionsChange::Paragraph(ParagraphChange::StartIndent(points))))
+        | (StyleAttribute::SpaceBefore, Some(StyleOptionsChange::Paragraph(ParagraphChange::SpaceBefore(points))))
+        | (StyleAttribute::SpaceAfter, Some(StyleOptionsChange::Paragraph(ParagraphChange::SpaceAfter(points)))) => points,
+        (_, other) => panic!("{field} commits {typed}: {other:?}"),
     }
 }
