@@ -1073,6 +1073,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Outside craft-shx, build one with `Glyph::default()` and set its fields, and destructure it with `..`. CADCraft only
   reads the fields; no other crate here uses craft-shx.
 
+### craft-imaging: Alt turns RAW Develop's Cancel into Reset
+
+- While Alt is held, the Cancel button of `RawDevelopWorkspace` reads Reset, as in the other dialogs. It gives every raw
+  of the window, selected or not, the settings it opened with, as one undo step, and the window stays open. It is
+  disabled while no raw's settings have changed (storytold/photocraft#28630). The demosaic choice is not part of the
+  undo history and stays, as with Reset to Open.
+- Reset to Open and Reset give a raw whose `RawFilmItem` came without settings the ones `show_item` first showed it
+  with, no longer the defaults, unless an edit reached it before.
+
 ### craft-imaging, craft-ui-widgets: the Blend If black and white handles pass each other
 
 - `BlendIfBar` moves its black and white handles over 0 to 255 each, whatever the level of the other one
