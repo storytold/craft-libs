@@ -205,6 +205,8 @@ pub struct Overrides {
     pub theme: Option<ThemeScope>,
     /// The token changes `adjust_tokens` added; they run after those of `theme`.
     token_adjustments: Vec<&'static crate::style::TokenAdjust>,
+    /// The lists `own_icons` added; they go over those of `theme`.
+    own_icons: Vec<&'static crate::style::OwnIcons>,
     /// The changes `change` added.
     changes: Vec<&'static dyn super::changes::AnyChange>,
     /// The adjustments `adjust` added.
@@ -237,9 +239,9 @@ impl Overrides {
         self
     }
 
-    /// Draws the app's own icons of `list` in the scope: `ThemeScope::own_icons` on `theme`.
+    /// Draws the app's own icons of `list` in the scope, over those of `theme` and of the scopes around this one.
     pub fn own_icons(&mut self, list: &'static crate::style::OwnIcons) -> &mut Self {
-        self.theme = Some(self.theme.take().unwrap_or_default().own_icons(list));
+        self.own_icons.push(list);
         self
     }
 
@@ -251,9 +253,11 @@ impl Overrides {
     }
 
     fn apply(self, ctx: &Context, scoped: &mut Scoped) {
-        if self.theme.is_some() || !self.token_adjustments.is_empty() {
-            let theme = self.theme.unwrap_or_default();
-            self.token_adjustments.iter().fold(theme, |theme, adjust| theme.adjust(adjust)).apply(ctx, scoped);
+        if self.theme.is_some() || !self.token_adjustments.is_empty() || !self.own_icons.is_empty() {
+            let mut theme = self.theme.unwrap_or_default();
+            theme.adjustments.extend(self.token_adjustments);
+            theme.own_icons.extend(self.own_icons);
+            theme.apply(ctx, scoped);
         }
         if let Some(size) = self.size {
             scoped.size = size;

@@ -4,7 +4,7 @@
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CanvasView, IconId};
 use craft_color_ui::ui::{ColorRamp, RampKind, RampPick};
-use craft_theme::Srgba;
+use craft_theme::{Size, Srgba};
 use craft_ui::buttons::{Button, IconButton, PopupMark};
 use craft_ui::canvas::CanvasScrollbars;
 use craft_ui::choice::{Checkbox, Segmented};
@@ -14,7 +14,7 @@ use craft_ui::form::Field;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::commands::CommandState;
-use craft_ui::runtime::env::{Direction, Overrides, with_env};
+use craft_ui::runtime::env::{Direction, Overrides, ThemeScope, with_env};
 use craft_ui::style::{OwnIcons, marks};
 use craft_ui::tabs::{DocumentTab, DocumentTabLook, DocumentTabs};
 use craft_ui::testing::{Fixture, StoryRegistration, install_spec, trial};
@@ -291,6 +291,30 @@ fn the_inner_list_wins_and_an_unknown_icon_leaves_the_mark() {
     assert_eq!(paint(const { &[&OUTER, &INNER] }), paint(const { &[&INNER] }));
     assert_ne!(paint(const { &[&INNER] }), paint(const { &[&OUTER] }));
     assert_eq!(paint(const { &[&UNKNOWN] }), paint(&[]));
+}
+
+/// A scope that sets a theme and a list draws both, whichever it sets first.
+#[trial]
+fn a_scope_takes_its_list_and_its_theme_in_either_order() {
+    static STAR: OwnIcons = OwnIcons::new("test.themed", &[(marks::CHECK, "star")]);
+    fn theme(scope: &mut Overrides) {
+        scope.theme = Some(ThemeScope::new().density(Size::Comfortable));
+    }
+    fn list(scope: &mut Overrides) {
+        scope.own_icons(&STAR);
+    }
+    let paint = |set: fn(&mut Overrides)| shown(Fixture::new(move |ui| with_env(ui, set, checked_box))).0;
+    let both = paint(|scope| {
+        theme(scope);
+        list(scope);
+    });
+    let list_first = paint(|scope| {
+        list(scope);
+        theme(scope);
+    });
+    assert_eq!(list_first, both);
+    assert_ne!(paint(theme), both);
+    assert_ne!(paint(list), both);
 }
 
 fn checked_box(ui: &mut Ui) {
