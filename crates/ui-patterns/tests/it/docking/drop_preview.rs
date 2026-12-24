@@ -4,7 +4,9 @@ use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, PanelSpec, PanelSpecs, WindowColumn, float_drop};
+use craft_ui::docking::{
+    DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, GroupDrag, PanelSpec, PanelSpecs, WindowColumn, float_drop,
+};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release};
@@ -100,6 +102,18 @@ fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
 /// Presses the tab of `panel` and drags it to `to`, holding the button there.
 fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
     let from = tab(bed, panel).center();
+    hold_at(bed, from, to);
+}
+
+/// Presses the empty room of the strip over the group of `panel` and drags the group to `to`, holding the button there.
+fn hold_group_at(bed: &mut Bed, panel: usize, to: Pos2) {
+    let (group, tab) = (group_rect(bed, panel), tab(bed, panel));
+    hold_at(bed, Pos2::new((tab.right() + group.right()) / 2.0, tab.center().y), to);
+    assert!(drag::active::<GroupDrag<usize>>(bed.fixture.ctx()).is_some(), "the strip's empty room drags the group");
+}
+
+/// Presses `from` and drags to `to`, holding the button there.
+fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
     for step in 1..=4 {
@@ -253,10 +267,10 @@ fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_ther
     assert!(placed.top() >= group_rect(&bed, 1).bottom() && placed.bottom() <= row.top() + SLACK, "between the canvas and the row: {placed:?}");
     assert!(same(group_rect(&bed, 2), row), "the row below keeps its place: {row:?}");
 
-    // The top row on its own boundary stays where it is and does not float.
+    // The top row's group on its own boundary stays where it is and does not float.
     let kept = bed.workspace.borrow().layout().clone();
     let to = boundary(group_rect(&bed, 1));
-    hold_tab_at(&mut bed, 5, to);
+    hold_group_at(&mut bed, 5, to);
     assert!(drag::mark(bed.fixture.ctx()).is_none(), "a drop that moves nothing shows no mark");
     bed.fixture.frame(vec![release(to)]);
     bed.fixture.settle();
@@ -268,15 +282,15 @@ fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_ther
     assert!(same(group_rect(&bed, 1), canvas), "the canvas takes the room of the row that went");
 }
 
-/// The one row under the canvas dropped on its own boundary stays, and a canvas that takes no frames beside it takes
-/// none there either: the release floats the panel, as elsewhere over that canvas.
+/// The group of the one row under the canvas dropped on its own boundary stays, and a canvas that takes no frames
+/// beside it takes none there either: the release floats the panel, as elsewhere over that canvas.
 #[trial]
 fn the_only_row_stays_on_its_boundary_and_a_canvas_without_splits_takes_no_row_there() {
     let mut bed = bed_with(Node::split(Axis::Y, SplitSize::Ratio(0.7), Node::tabs(vec![1], 0), Node::tabs(vec![2], 0)), Canvas { splits: true });
     let kept = bed.workspace.borrow().layout().clone();
     let canvas = group_rect(&bed, 1);
     let to = Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
-    hold_tab_at(&mut bed, 2, to);
+    hold_group_at(&mut bed, 2, to);
     bed.fixture.frame(vec![release(to)]);
     bed.fixture.settle();
     assert_eq!(*bed.workspace.borrow().layout(), kept);
