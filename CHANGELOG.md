@@ -350,8 +350,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - In a picker with `FontPicker::search_styles`, the first Down after typing selects the first result, and the next one
   the second. The first result is highlighted while typing, so the first Down used to go to the second.
-- After an arrow or Page key, Enter picks exactly the highlighted face, also when the typed text is a family's whole
-  name. It used to pick the family without the style. Enter with no such key still commits the typed name.
+- After an arrow key, Enter picks exactly the highlighted face, also when the typed text is a family's whole
+  name. It used to pick the family without the style. Enter with no arrow key still commits the typed name.
 
 ### craft-font-manager: the font list takes the room of the hidden class column
 

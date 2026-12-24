@@ -120,11 +120,25 @@ fn down_goes_on_from_the_row_the_pointer_reached() {
     let rows = listed(&fx);
     assert_eq!(rows.len(), 3);
     let label = format!("{} {}", rows[1].0, rows[1].1.as_deref().unwrap_or_default());
-    let Some(second) = fx.by_label(&label) else { panic!("the second row") };
-    fx.frame(vec![Event::PointerMoved(second.center())]);
+    let second = fx.by_label(&label).map(|row| row.center());
+    assert!(second.is_some(), "the second row is listed");
+    fx.frame(second.map(Event::PointerMoved).into_iter().collect());
     fx.settle();
     press(&mut fx, &[Key::ArrowDown, Key::Enter]);
     assert_eq!(seen.borrow().picks, [rows[2].clone()]);
+}
+
+/// Page keys move the highlight, but Enter on a family's whole name still commits the name until an arrow key is used.
+#[trial]
+fn a_page_key_alone_leaves_enter_on_the_typed_family() {
+    let (mut fx, seen) = search("inter");
+    press(&mut fx, &[Key::PageDown, Key::Enter]);
+    assert_eq!(seen.borrow().picks, [("Inter".into(), None)]);
+
+    let (mut fx, seen) = search("inter");
+    let rows = listed(&fx);
+    press(&mut fx, &[Key::PageDown, Key::ArrowUp, Key::Enter]);
+    assert_eq!(seen.borrow().picks, [rows[0].clone()], "Up goes on from the row the Page key reached");
 }
 
 #[trial]

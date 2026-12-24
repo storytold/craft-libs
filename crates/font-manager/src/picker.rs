@@ -1027,10 +1027,10 @@ enum SearchLead {
     /// Nothing yet: the first Down selects the first result, and Enter on a family's whole name commits that name.
     #[default]
     First,
-    /// The pointer: the next arrow goes on from the row it reached.
-    Pointer,
-    /// An arrow or Page key: Enter picks exactly the highlighted row. It stays so when the pointer moves on.
-    Keys,
+    /// The pointer or a Page key: the next arrow goes on from the row it reached, and Enter works as from the first.
+    Moved,
+    /// An arrow key: Enter picks exactly the highlighted row. It stays so when the pointer or a Page key moves on.
+    Arrows,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
