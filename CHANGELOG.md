@@ -26,16 +26,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
-### craft-ui-panels: a panel can ask for the width its flyout opens with
+### craft-print: a page that fails to print on Windows is named in the error
 
-- `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
-  while the panel is the one shown and until the user sizes the flyout, which then stays at least the least width of the
-  panel's limits. The other panels of the column keep their widths, also when that least width is over the column's.
+- On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
+  the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
+  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
+  and the blank backs between them count too.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: Shift+Enter in a rename selects the committed name
+
+- In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with
+  the name selected, as when the rename opened, so typing replaces it. The caret used to stay at the end of the name,
+  and the next name was added to it.
 
 ### craft-ui-contract: a menu or list of a palette stays open while the focus settles after it opens
 
@@ -159,6 +167,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
   rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
   field over a tile without a caption.
+
+### craft-ui-panels: a panel can ask for the width its flyout opens with
+
+- `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
+  while the panel is the one shown and until the user sizes the flyout, which then stays at least the least width of the
+  panel's limits. The other panels of the column keep their widths, also when that least width is over the column's.
 
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 

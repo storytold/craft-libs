@@ -80,6 +80,15 @@ pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize
     state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
 }
 
+/// Has the text part of the component `id`, which keeps the focus, place its caret at the start of its next pass as it
+/// does when focus arrives: with `select_on_focus` its text is selected again. The component has run in this pass.
+/// The request does nothing when the focus is gone in that pass, a screen reader makes a selection in it, or a
+/// composition is under way.
+pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
+    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.arrive_again = true);
+    crate::runtime::egui::repaint::request(ctx);
+}
+
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextMemory>(state_id(id)).text.held_selection
@@ -948,6 +957,13 @@ fn prepare(
     let may_drag = drag_select.is_some() && !select_all;
     if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
+    // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
+    // the pass goes on where it began.
+    let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
+    if again && !access_selected && state.preedit.is_none() {
+        arrive(&ctx, widget, decl, state, false, select_all);
     }
     // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
     if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
