@@ -11,7 +11,7 @@ use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Stack;
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
-use crate::runtime::commands::{CommandRef, ResolvedCommand};
+use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
@@ -361,16 +361,21 @@ pub struct BarItems {
     /// own. Every item of a row shows in it, whatever its `keep`; a row wider than the panel scrolls sideways. A
     /// group's item is disabled where a strip item of its command is, and takes the automation key of one the strip
     /// hides. The panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving
-    /// closes it.
+    /// closes it. Its commands fire as the menu's rows did (from the menu, whether clicked or keyed), not as a press of
+    /// a strip button, so a focused component that claims a command's chord is offered it first, and a paste asks
+    /// for the clipboard first.
     #[prop]
     panel: Vec<PanelGroup>,
+    /// The source every command of this strip fires with, in place of where the activation came from: the menu for
+    /// a panel's row, which stands where the menu's rows stood.
+    fire_as: Option<FireSource>,
     laid: Option<Laid>,
 }
 
 impl BarItems {
     /// A strip of `items`, in the order given, running along the horizontal axis.
     pub fn new(items: Vec<BarItem>) -> Self {
-        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), laid: None }
+        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), fire_as: None, laid: None }
     }
 
     /// The items whose command the registry knows.
@@ -571,7 +576,7 @@ impl Component for BarItems {
             if laid.present[index].item.enabled
                 && let Some(source) = cx.part_activated(ITEM.at(index as u64))
             {
-                cx.fire(laid.present[index].item.command.clone(), source);
+                cx.fire(laid.present[index].item.command.clone(), self.fire_as.unwrap_or(source));
             }
         }
     }
@@ -609,7 +614,8 @@ impl Component for BarItems {
             // sideways.
             let row = |ui: &mut egui::Ui, items: &[BarItem], name: Option<&Label>| {
                 Stack::new().scroll(Scroll::horizontal()).show(ui, |ui, _| {
-                    let strip = BarItems::new(items.iter().map(|item| item.clone().keep(FitKeep::Free)).collect()).glyphs(cx.style.glyphs);
+                    let mut strip = BarItems::new(items.iter().map(|item| item.clone().keep(FitKeep::Free)).collect()).glyphs(cx.style.glyphs);
+                    strip.fire_as = Some(FireSource::Menu);
                     match name {
                         Some(name) => strip.label(name.clone()).show(ui),
                         None => strip.show(ui),

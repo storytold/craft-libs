@@ -2,7 +2,8 @@
 
 use craft_ui::bars::{AlignBar, BarItem, BarItems, FitKeep, MoreMenu, PanelGroup};
 use craft_ui::contract::{Bind, Role, Show as _};
-use craft_ui::runtime::commands::{CommandState, EditCommands};
+use craft_ui::runtime::commands::{CommandRef, CommandState, EditCommands, FireSource};
+use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Vec2, pos2};
@@ -152,6 +153,53 @@ fn a_key_names_one_button_while_the_panel_is_open() {
     };
     assert_eq!(owners(300.0), ([1, 1, 1], [1, 1, 1]), "the strip has room for every item");
     assert_eq!(owners(70.0), ([1, 0, 0], [1, 1, 1]), "the hidden items have their keys in the panel");
+
+    // The panel stays open while the window narrows and widens: its keys follow the strip's pass.
+    let mut fixture = Fixture::new(|ui| {
+        let undo = BarItem::new(EditCommands::Undo).automation_key("undo");
+        let cut = BarItem::new(EditCommands::Cut).section(1).automation_key("cut");
+        let copy = BarItem::new(EditCommands::Copy).section(2).automation_key("copy");
+        let panel = vec![PanelGroup::new("Edit", vec![undo.clone(), copy.clone()])];
+        BarItems::new(vec![undo, cut, copy]).more(MoreMenu::Every).panel(panel).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    click_more(&mut fixture);
+    let owners = |fixture: &Fixture| ["undo", "cut", "copy"].map(|key| fixture.tree().find_key(key).len());
+    assert_eq!(owners(&fixture), [1, 1, 1], "open at room for every item");
+    fixture.room(Vec2::new(70.0, 300.0)).settle();
+    assert!(fixture.by_label("Cut").is_some(), "the panel is still open");
+    assert_eq!(owners(&fixture), [1, 1, 1], "narrowed with the panel open");
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    assert_eq!(owners(&fixture), [1, 1, 1], "widened with the panel open");
+}
+
+#[trial]
+fn a_panels_commands_fire_from_the_menu_whether_clicked_or_keyed() {
+    let mut fixture = Fixture::new(|ui| {
+        BarItems::new(Vec::new()).panel(vec![PanelGroup::new("Clipboard", vec![BarItem::new(EditCommands::Copy)])]).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    let sources = |fixture: &Fixture| -> Vec<FireSource> {
+        frame::take_output(fixture.ctx())
+            .fired
+            .into_iter()
+            .filter(|fired| fired.command == CommandRef::from(EditCommands::Copy))
+            .map(|fired| fired.source)
+            .collect()
+    };
+    click_more(&mut fixture);
+    let copy = fixture.by_label("Copy").expect("the panel's Copy");
+    sources(&fixture);
+    fixture.click(&copy).settle();
+    assert_eq!(sources(&fixture), [FireSource::Menu], "a click");
+
+    click_more(&mut fixture);
+    // The keyboard opens the panel and takes the focus into it, onto its only icon.
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Copy").is_some(), "the keyboard opened the panel");
+    sources(&fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(sources(&fixture), [FireSource::Menu], "the activation key");
 }
 
 #[trial]
