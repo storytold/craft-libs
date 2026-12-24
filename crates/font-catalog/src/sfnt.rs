@@ -103,8 +103,13 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
     let mut best: Option<(u8, String)> = None;
     for i in 0..count {
         let r = 6 + i * 12;
-        let (plat, enc, lang, nid, len, off) =
-            (be16(b, r)?, be16(b, r + 2)?, be16(b, r + 4)?, be16(b, r + 6)?, be16(b, r + 8)? as usize, be16(b, r + 10)? as usize);
+        // A truncated record header ends the records; names already found are kept.
+        let (Some(plat), Some(enc), Some(lang), Some(nid), Some(len), Some(off)) =
+            (be16(b, r), be16(b, r + 2), be16(b, r + 4), be16(b, r + 6), be16(b, r + 8), be16(b, r + 10))
+        else {
+            break;
+        };
+        let (len, off) = (len as usize, off as usize);
         if nid != id {
             continue;
         }
@@ -131,7 +136,9 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
         };
         // Only decode a record that can improve the selected name. A hostile name table may
         // point thousands of records at the same huge string.
-        let raw = b.get(storage + off..storage + off + len)?;
+        // A record whose string runs outside the table is damaged: skip it, keeping any
+        // valid name already found.
+        let Some(raw) = b.get(storage + off..storage + off + len) else { continue };
         let s = match plat {
             3 => {
                 let u: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
@@ -144,6 +151,10 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
             1 => raw.iter().map(|&c| if c < 128 { c as char } else { '?' }).collect(),
             _ => return None,
         };
+        // An empty record is no name: it must not replace or block a valid one.
+        if s.trim().is_empty() {
+            continue;
+        }
         best = Some((rank, s));
     }
     best.map(|(_, s)| s).filter(|s| !s.trim().is_empty())
@@ -174,5 +185,66 @@ mod tests {
         table[second + 8..second + 10].copy_from_slice(&u16::MAX.to_be_bytes());
         table.extend_from_slice(&[0, b'A', 0, b'B']);
         assert_eq!(name_string(&table, 1).as_deref(), Some("AB"));
+    }
+
+    #[test]
+    fn a_damaged_better_ranked_name_record_keeps_the_valid_name() {
+        // A valid Mac Roman record first, then a preferred Windows-English record whose
+        // string range runs outside the table: the valid name is kept.
+        let mut table = vec![0; 30];
+        table[2..4].copy_from_slice(&2u16.to_be_bytes());
+        table[4..6].copy_from_slice(&30u16.to_be_bytes());
+        let first = 6usize;
+        table[first..first + 2].copy_from_slice(&1u16.to_be_bytes());
+        table[first + 6..first + 8].copy_from_slice(&1u16.to_be_bytes());
+        table[first + 8..first + 10].copy_from_slice(&2u16.to_be_bytes());
+        let second = first + 12;
+        table[second..second + 2].copy_from_slice(&3u16.to_be_bytes());
+        table[second + 2..second + 4].copy_from_slice(&1u16.to_be_bytes());
+        table[second + 4..second + 6].copy_from_slice(&0x409u16.to_be_bytes());
+        table[second + 6..second + 8].copy_from_slice(&1u16.to_be_bytes());
+        table[second + 8..second + 10].copy_from_slice(&u16::MAX.to_be_bytes());
+        table.extend_from_slice(b"AB");
+        assert_eq!(name_string(&table, 1).as_deref(), Some("AB"));
+        // A truncated trailing record header likewise keeps the valid name. Here the
+        // string storage sits inside the cut-off header, so the name itself survives.
+        let mut table = vec![0; second + 5];
+        table[2..4].copy_from_slice(&2u16.to_be_bytes());
+        table[4..6].copy_from_slice(&18u16.to_be_bytes());
+        table[first..first + 2].copy_from_slice(&1u16.to_be_bytes());
+        table[first + 6..first + 8].copy_from_slice(&1u16.to_be_bytes());
+        table[first + 8..first + 10].copy_from_slice(&2u16.to_be_bytes());
+        table[18..20].copy_from_slice(b"AB");
+        assert_eq!(name_string(&table, 1).as_deref(), Some("AB"));
+    }
+
+    #[test]
+    fn an_empty_better_ranked_name_record_keeps_the_valid_name() {
+        // (platform, encoding, language, length, offset) records, then the string storage.
+        let table = |records: &[(u16, u16, u16, u16, u16)], storage: &[u8]| {
+            let mut table = vec![0; 6 + records.len() * 12];
+            table[2..4].copy_from_slice(&(records.len() as u16).to_be_bytes());
+            let storage_at = table.len() as u16;
+            table[4..6].copy_from_slice(&storage_at.to_be_bytes());
+            for (i, &(plat, enc, lang, len, off)) in records.iter().enumerate() {
+                let r = 6 + i * 12;
+                for (j, value) in [plat, enc, lang, 1, len, off].iter().enumerate() {
+                    table[r + j * 2..r + j * 2 + 2].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+            table.extend_from_slice(storage);
+            table
+        };
+        let mac_ab = (1, 0, 0, 2, 0);
+        // A preferred Windows-English record with no string does not discard the valid name.
+        let empty_windows = (3, 1, 0x409, 0, 2);
+        assert_eq!(name_string(&table(&[mac_ab, empty_windows], b"AB"), 1).as_deref(), Some("AB"));
+        // A whitespace-only preferred record first does not block the valid name after it.
+        let blank_windows = (3, 1, 0x409, 2, 0);
+        let mac_ab_after = (1, 0, 0, 2, 2);
+        assert_eq!(name_string(&table(&[blank_windows, mac_ab_after], &[0, b' ', b'A', b'B']), 1).as_deref(), Some("AB"));
+        // With no non-empty name at all there is still no name.
+        let blank_mac = (1, 0, 0, 2, 2);
+        assert_eq!(name_string(&table(&[blank_windows, blank_mac], &[0, b' ', b' ', b' ']), 1), None);
     }
 }
