@@ -2267,7 +2267,7 @@ pub(crate) mod hit_trials {
                     }
                 });
             }
-            // On a flat box a middle handle keeps its reach along the side.
+            // On a flat box the handles keep their reach along the side.
             let flat = DocRect::new(100.0, 100.0, 300.0, 106.0);
             let state = BoxState::from_rect(flat);
             let control = TransformBox::new("Flat", Bind::given(state), flat, 0.0)
@@ -2278,8 +2278,9 @@ pub(crate) mod hit_trials {
                 .control_handles(11.0);
             let env = Env::of(ui);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
-                let at = view.to_screen(Point::new(210.0, 100.0));
-                assert_eq!(control.hit_part(&state, &view, within, at, style), Some(BoxPart::Edge(0)));
+                let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                assert_eq!(hit(210.0, 100.0), Some(BoxPart::Edge(0)));
+                assert_eq!(hit(110.0, 101.0), Some(BoxPart::Corner(0)));
             });
             seen.set(true);
         });
@@ -2719,20 +2720,22 @@ fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -
 }
 
 /// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides.
-/// `None` where one of them has no length.
+/// It goes at most half way along either side; `None` where one of them has no length.
 fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32) -> Option<HitShape> {
     let at = quad[corner];
     let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
-    let shortest = next.length().min(prev.length());
-    if shortest < 1e-3 {
+    if next.length().min(prev.length()) < 1e-3 {
         return None;
     }
     let sweep = std::f32::consts::FRAC_PI_2;
-    let reach = arc_radius(reach, sweep).min(shortest / 2.0) + BAND_LINE;
-    let (next, prev) = (next.normalized(), prev.normalized());
-    let mut points = vec![at - (next + prev) * line, at + next * reach - prev * line];
-    points.extend(arc(at, next * reach, prev * reach, sweep));
-    points.push(at + prev * reach - next * line);
+    let reach = arc_radius(reach, sweep);
+    // Each side limits the reach along itself only, so a flat box keeps it along its long sides.
+    let along = |side: Vec2| side.normalized() * (reach.min(side.length() / 2.0) + BAND_LINE);
+    let (out_next, out_prev) = (next.normalized() * line, prev.normalized() * line);
+    let (next, prev) = (along(next), along(prev));
+    let mut points = vec![at - out_next - out_prev, at + next - out_prev];
+    points.extend(arc(at, next, prev, sweep));
+    points.push(at + prev - out_next);
     Some(HitShape::Polygon(points))
 }
 
