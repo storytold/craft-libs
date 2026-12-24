@@ -738,6 +738,50 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
 }
 
+/// With `rename_plain_enter` an Enter with Shift alone or Ctrl alone leaves the name field open, so Escape still ends the
+/// rename with the old name. Enter and Alt+Enter rename, and without the option every one of them does.
+#[trial]
+fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
+    let renamed = |plain: bool, mods: Modifiers, then: egui::Key| -> Vec<String> {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_plain_enter(plain);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+                LayersEvent::Rename { text, .. } => Some(text),
+                _ => None,
+            }));
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        fixture.type_text("New");
+        fixture.settle();
+        fixture.key(egui::Key::Enter, mods).settle();
+        fixture.key(then, Modifiers::NONE).settle();
+        let names = seen.borrow().clone();
+        names
+    };
+    for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
+        assert!(renamed(true, mods, egui::Key::Escape).is_empty(), "{mods:?}: Escape still drops the typed name");
+        assert_eq!(renamed(true, mods, egui::Key::Enter), ["New"], "{mods:?}: the field is open with the typed name");
+        assert_eq!(renamed(false, mods, egui::Key::Escape), ["New"], "{mods:?} commits without the option");
+    }
+    for mods in [Modifiers::NONE, Modifiers::ALT] {
+        assert_eq!(renamed(true, mods, egui::Key::Escape), ["New"], "{mods:?} commits");
+    }
+}
+
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
 /// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
 #[trial]

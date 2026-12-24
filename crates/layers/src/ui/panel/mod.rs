@@ -285,6 +285,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -387,6 +388,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_plain_enter: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -595,6 +597,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
+    /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
+    pub fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -689,6 +698,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_plain_enter,
             label_colors,
             reveal,
             rename,
@@ -728,6 +738,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
