@@ -885,6 +885,47 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
 }
 
+/// With `rename_ignores_down` the Down arrow leaves the name field open on its layer with the typed text, and the list has
+/// its arrows back once the rename ends. Without it Down commits the name and selects the next layer.
+#[trial]
+fn a_rename_can_ignore_the_down_arrow() {
+    let run = |ignores: bool| {
+        let mut tree = FakeLayers::default();
+        let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+        tree.add(None, LayerInfo::new("Low", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(top));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_ignores_down(ignores);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL).settle();
+        fixture.type_text("New").settle();
+        seen.borrow_mut().clear();
+        fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+        (fixture, seen)
+    };
+    let renames = |seen: &Seen| seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Rename { text, .. } if text == "New")).count();
+    let (mut fixture, seen) = run(true);
+    assert!(seen.borrow().is_empty(), "Down does nothing in the field: {:?}", seen.borrow());
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renames(&seen), 1, "the field is still open with the typed name");
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!seen.borrow().is_empty(), "Down on the list moves the selection");
+    let (_fixture, seen) = run(false);
+    assert_eq!(renames(&seen), 1, "without the option Down commits the name");
+}
+
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
 /// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
 #[trial]

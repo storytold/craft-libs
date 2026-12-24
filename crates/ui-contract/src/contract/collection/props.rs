@@ -317,6 +317,9 @@ pub struct CollectionProps {
     /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
     /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
     pub rename_on_name_only: bool,
+    /// The plain Down arrow does nothing in the rename editor, which stays open with the typed text; off, it moves the lead to
+    /// the next item, which commits the name.
+    pub rename_ignores_down: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -554,6 +557,7 @@ impl CollectionProps {
             rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
+            rename_ignores_down: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
@@ -739,6 +743,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_on_name_only(mut self, on: bool) -> Self {
         self.rename_on_name_only = on;
+        self
+    }
+
+    /// The plain Down arrow does nothing in the rename editor instead of committing the name and moving the lead.
+    #[must_use]
+    pub const fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
         self
     }
 

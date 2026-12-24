@@ -90,6 +90,7 @@ pub(super) fn show_body<T: LayerTree>(
         .rename(true)
         .rename_column(NAME)
         .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
+        .rename_ignores_down(cx.rename_ignores_down)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| match key {

@@ -1566,7 +1566,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, _id, rtl): (&Context, Id, bool),
+        (ctx, id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
@@ -1662,6 +1662,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.ended_rename = true;
                 }
                 _ => {}
+            }
+            if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
+                // Held, the key reaches neither the collection nor a command of the app. A hold takes the key wherever the
+                // focus is, so an open edit menu of the field, which has the focus then, keeps its arrows.
+                keys::capture(ctx, id, Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.

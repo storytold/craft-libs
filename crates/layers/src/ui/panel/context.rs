@@ -115,6 +115,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) eye_alt: EyeAlt,
     /// Where a double click renames a row.
     pub(super) rename_on: RenameOn,
+    /// The Down arrow does nothing in the name field.
+    pub(super) rename_ignores_down: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.
