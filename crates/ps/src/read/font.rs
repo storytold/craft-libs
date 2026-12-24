@@ -13,11 +13,133 @@ fn font_matrix(d: &PDict) -> M {
     }
 }
 
+/// Maximum raw bytes of a font name copied into a missing-font warning.
+const MAX_WARNING_NAME_BYTES: usize = 256;
+/// Maximum distinct missing-font names tracked per conversion.
+const MAX_SUBSTITUTE_TRACKING: usize = 1024;
+/// Maximum missing-font warnings recorded per conversion.
+const MAX_MISSING_FONT_WARNINGS: usize = 256;
+
+/// Formats a raw PostScript font name for diagnostics: bounded in length and free of raw control characters.
+fn sanitize_font_name(raw: &[u8]) -> String {
+    let mut end = raw.len().min(MAX_WARNING_NAME_BYTES);
+    let truncated = end < raw.len();
+    if truncated {
+        let mut back = 0;
+        while back < 3 && end > 0 && raw.get(end).is_some_and(|b| (b & 0xC0) == 0x80) {
+            end -= 1;
+            back += 1;
+        }
+    }
+    let text = String::from_utf8_lossy(raw.get(..end).unwrap_or_default());
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+/// Registers an interpreter-owned stand-in font entry for `font_name`, reusing any existing entry for the same label.
+fn register_substitute(ip: &mut Interp, font_name: &[u8]) -> Option<std::num::NonZeroUsize> {
+    let label = sanitize_font_name(font_name);
+    if let Some(&id) = ip.substitute_ids.get(&label) {
+        return Some(id);
+    }
+    if ip.substitutes.len() >= MAX_SUBSTITUTE_TRACKING {
+        return None;
+    }
+    let id = std::num::NonZeroUsize::new(ip.substitutes.len() + 1)?;
+    ip.substitutes.push(crate::read::interp::SubstituteFont { label: label.clone(), warned_drawn: false, warned_undrawn: false });
+    ip.substitute_ids.insert(label, id);
+    Some(id)
+}
+
+/// Interpreter-owned stand-in provenance for `font`: follows re-encoded copies through their shared `CharStrings`
+/// dictionary while falling back to the font dictionary itself if `CharStrings` was removed.
+fn substitute_id(font: &PDict) -> Option<std::num::NonZeroUsize> {
+    if let Some(Obj::Dict(cs)) = font.get_name(b"CharStrings")
+        && let Some(id) = cs.substitute()
+    {
+        return Some(id);
+    }
+    font.substitute()
+}
+
+/// Determines whether showing `code` in `font` with painted-outline status `painted_glyph` should emit a new
+/// missing-font warning. Returns `None` in O(1) when the font is embedded or this outcome was already warned.
+fn missing_font_outcome(ip: &Interp, font: &PDict, code: u8, painted_glyph: bool) -> Option<(std::num::NonZeroUsize, bool)> {
+    let sub_id = substitute_id(font)?;
+    let sub = ip.substitutes.get(sub_id.get() - 1)?;
+    if sub.warned_drawn && sub.warned_undrawn {
+        return None;
+    }
+    if !painted_glyph && sub.warned_undrawn {
+        return None;
+    }
+    let glyph = glyph_name_ref(font, code);
+    if glyph.as_deref() == Some(b"space") {
+        return None;
+    }
+    let drawn = painted_glyph && glyph.as_deref().is_some_and(|g| crate::read::type42::glyph_index(font, g) != 0);
+    let already_warned = if drawn { sub.warned_drawn } else { sub.warned_undrawn };
+    if already_warned {
+        return None;
+    }
+    Some((sub_id, drawn))
+}
+
+/// Records a missing-font warning once per `(substitute, drawn)` outcome, bounded independently of rendering memory.
+pub(crate) fn record_missing_font(ip: &mut Interp, sub_id: std::num::NonZeroUsize, drawn: bool) {
+    let Some(sub) = ip.substitutes.get_mut(sub_id.get() - 1) else { return };
+    let flag = if drawn { &mut sub.warned_drawn } else { &mut sub.warned_undrawn };
+    if *flag {
+        return;
+    }
+    *flag = true;
+    if ip.missing_font_warnings >= MAX_MISSING_FONT_WARNINGS {
+        return;
+    }
+    ip.missing_font_warnings += 1;
+    let name = &sub.label;
+    ip.warnings.push(if drawn {
+        format!("the font {name} is not embedded: text is drawn in a stand-in font")
+    } else {
+        format!("the font {name} is not embedded: text is not drawn")
+    });
+}
+
+/// Records any pending missing-font outcomes staged on the current path.
+pub(crate) fn record_missing_fonts(ip: &mut Interp, pending: &[(std::num::NonZeroUsize, bool)]) {
+    for &(sub_id, drawn) in pending {
+        record_missing_font(ip, sub_id, drawn);
+    }
+}
+
+/// Stages a missing-font outcome on the current path (`charpath`), deduplicated and bounded.
+fn stage_path_missing_font(ip: &mut Interp, sub_id: std::num::NonZeroUsize, drawn: bool) {
+    let entry = (sub_id, drawn);
+    if ip.gs.path_missing_fonts.len() < MAX_MISSING_FONT_WARNINGS && !ip.gs.path_missing_fonts.contains(&entry) {
+        ip.gs.path_missing_fonts.push(entry);
+    }
+}
+
 /// A stand-in for a font the file doesn't carry: a Type 1 shell with StandardEncoding.
 fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     if let Some(bytes) = ip.limits.fallback_font.and_then(|provider| provider(font_name))
         && let Some(d) = substitute_type42(ip, font_name, bytes)?
     {
+        let sub_id = register_substitute(ip, font_name);
+        d.set_substitute(sub_id);
+        if let Some(Obj::Dict(cs)) = d.get_name(b"CharStrings") {
+            cs.set_substitute(sub_id);
+        }
         add_fid(ip, &d);
         return Ok(d);
     }
@@ -30,9 +152,13 @@ fn substitute(ip: &mut Interp, font_name: &[u8]) -> R<PDict> {
     if let Some(enc) = ip.systemdict.get_name(b"StandardEncoding") {
         d.put_name(b"Encoding", enc);
     }
-    d.put_name(b"CharStrings", Obj::Dict(PDict::new(1)));
+    let charstrings = PDict::new(1);
+    let sub_id = register_substitute(ip, font_name);
+    charstrings.set_substitute(sub_id);
+    d.put_name(b"CharStrings", Obj::Dict(charstrings));
     d.put_name(b"Private", Obj::Dict(PDict::new(1)));
     d.put_name(b"CraftPsSubstitute", Obj::Bool(true));
+    d.set_substitute(sub_id);
     add_fid(ip, &d);
     Ok(d)
 }
@@ -262,6 +388,7 @@ fn transformed(ip: &mut Interp, d: &PDict, m: &M) -> PDict {
     for (k, v) in d.entries() {
         copy.put(k, v);
     }
+    copy.set_substitute(d.substitute());
     copy.put_name(b"FontMatrix", matrix_obj(&font_matrix(d).then(m)));
     copy.put_name(b"FID", Obj::FontId(ip.next_fid));
     ip.next_fid += 1;
@@ -314,15 +441,20 @@ pub fn selectfont(ip: &mut Interp) -> R {
     Ok(())
 }
 
-/// The glyph name for a character code through the font's Encoding.
-fn glyph_name(font: &PDict, code: u8) -> Vec<u8> {
+/// The glyph name for a character code through the font's Encoding, sharing its underlying bytes.
+fn glyph_name_ref(font: &PDict, code: u8) -> Option<crate::read::obj::Name> {
     match font.get_name(b"Encoding") {
         Some(Obj::Array(a, _)) => match a.get(usize::from(code)) {
-            Some(Obj::Name(n, _)) => n.to_vec(),
-            _ => b".notdef".to_vec(),
+            Some(Obj::Name(n, _)) => Some(n),
+            _ => None,
         },
-        _ => b".notdef".to_vec(),
+        _ => None,
     }
+}
+
+/// The glyph name for a character code through the font's Encoding.
+fn glyph_name(font: &PDict, code: u8) -> Vec<u8> {
+    glyph_name_ref(font, code).map_or_else(|| b".notdef".to_vec(), |n| n.to_vec())
 }
 
 /// Unicode text represented by the simple font's selected glyph names. Unknown names have no
@@ -418,6 +550,7 @@ fn type3_glyph(ip: &mut Interp, font: &PDict, code: u8) -> R<(f64, f64)> {
         let (ux, uy) = ip.gs.ctm.inv().ok_or(PsErr::Ps("undefinedresult"))?.apply(x, y);
         ip.gs.ctm = fm.then(&M([1.0, 0.0, 0.0, 1.0, ux, uy]).then(&ip.gs.ctm));
         ip.gs.path.clear();
+        ip.gs.path_missing_fonts.clear();
         ip.gs.cur = None;
         ip.gs.char_width = None;
         if let Some(bg) = font.get_name(b"BuildGlyph") {
@@ -462,6 +595,7 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
     }
     let mut total = (0.0, 0.0);
     let mut text_paths: Vec<(Vec<crate::read::gstate::Seg>, crate::read::pdf::Paint)> = Vec::new();
+    let mut pending_drawn: Vec<std::num::NonZeroUsize> = Vec::new();
     let mut text_segments = 0usize;
     let result = (|| -> R<(f64, f64)> {
         for (i, (code, leaf, fm, key)) in jobs.into_iter().enumerate() {
@@ -471,9 +605,13 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                     // Type 3 glyph procedures paint immediately. Commit any earlier staged
                     // outlines first so their paint order remains the same as the input string.
                     let pending = std::mem::take(&mut text_paths);
+                    let pending_warn = std::mem::take(&mut pending_drawn);
                     if !ip.gs.nulldev {
                         for (path, color) in pending {
                             ip.out.fill(&ip.gs.clip, &path, false, &color).map_err(PsErr::Fatal)?;
+                        }
+                        for sub_id in pending_warn {
+                            record_missing_font(ip, sub_id, true);
                         }
                     }
                     ip.charge(GLYPH_STEPS)?;
@@ -512,7 +650,8 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                         _ => None,
                     };
                     let origin = vmetrics.map_or((0.0, 0.0), |(_, v)| v);
-                    match g {
+                    let mut painted_glyph = false;
+                    let w = match g {
                         Some(g) => {
                             if draw && !g.path.is_empty() && ip.gs.cur.is_some() {
                                 ip.charge_path(g.path.len())?;
@@ -523,6 +662,7 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                                         return Err(PsErr::Fatal("PostScript (path limit)".into()));
                                     }
                                     ip.gs.path.extend(path);
+                                    painted_glyph = true;
                                 } else {
                                     if text_segments.saturating_add(path.len()) > crate::read::gstate::MAX_PATH {
                                         return Err(PsErr::Fatal("PostScript (path limit)".into()));
@@ -532,12 +672,14 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                                         // Pattern fills execute a cell program. Keep them on the normal
                                         // path until their deferred representation is prepared.
                                         crate::read::ops::gfx::fill_path(ip, &path, false)?;
+                                        painted_glyph = true;
                                     } else {
                                         let color = crate::read::ops::gfx::current_paint(ip)?;
                                         // Charge the fill work before staging it so completed glyphs
                                         // can still be committed if a later glyph hits the budget.
                                         ip.charge(path.len() as u64 / 4 + 1)?;
                                         text_paths.push((path, color));
+                                        painted_glyph = true;
                                     }
                                 }
                             }
@@ -551,7 +693,21 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
                             Some((w1, _)) => w1,
                             None => estimated_width(&leaf, key_code(code).unwrap_or(0)),
                         },
+                    };
+                    if let Some(c) = key_code(code).filter(|_| draw && ip.gs.cur.is_some() && !ip.gs.nulldev)
+                        && let Some((sub_id, drawn)) = missing_font_outcome(ip, &leaf, c, painted_glyph)
+                    {
+                        if ip.charpath {
+                            stage_path_missing_font(ip, sub_id, drawn);
+                        } else if drawn && !matches!(ip.gs.space, crate::read::gstate::Space::Pattern) {
+                            if !pending_drawn.contains(&sub_id) {
+                                pending_drawn.push(sub_id);
+                            }
+                        } else {
+                            record_missing_font(ip, sub_id, drawn);
+                        }
                     }
+                    w
                 }
             };
             let (wx, wy) = fm.delta(w.0, w.1);
@@ -570,6 +726,9 @@ fn show_glyphs(ip: &mut Interp, s: &[u8], draw: bool, replace: bool, per_char: &
         if (result.is_ok() || !path_limit) && !ip.gs.nulldev {
             for (path, color) in text_paths {
                 ip.out.fill(&ip.gs.clip, &path, false, &color).map_err(PsErr::Fatal)?;
+            }
+            for sub_id in pending_drawn {
+                record_missing_font(ip, sub_id, true);
             }
         }
         Ok(())

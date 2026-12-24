@@ -517,20 +517,22 @@ fn mesh_shadings_keep_their_vertices() {
 
 /// A two-glyph TrueType font: .notdef (empty) and a 500 × 700 box at x 50, 600 wide, in
 /// 1000 units to the em.
-fn tiny_ttf() -> Vec<u8> {
+fn tiny_ttf_variant(include_head: bool, empty_glyph: bool) -> Vec<u8> {
     let be16 = |v: i32| (v as i16 as u16).to_be_bytes();
     // The box: one contour of four on-curve points, coordinates as 16-bit deltas.
     let mut glyph = Vec::new();
-    for v in [1, 50, 0, 550, 700, 3] {
-        glyph.extend(be16(v));
-    }
-    glyph.extend([0, 0]); // no instructions
-    glyph.extend([1, 1, 1, 1]); // on-curve, long coordinates
-    for dx in [50, 500, 0, -500] {
-        glyph.extend(be16(dx));
-    }
-    for dy in [0, 0, 700, 0] {
-        glyph.extend(be16(dy));
+    if !empty_glyph {
+        for v in [1, 50, 0, 550, 700, 3] {
+            glyph.extend(be16(v));
+        }
+        glyph.extend([0, 0]); // no instructions
+        glyph.extend([1, 1, 1, 1]); // on-curve, long coordinates
+        for dx in [50, 500, 0, -500] {
+            glyph.extend(be16(dx));
+        }
+        for dy in [0, 0, 700, 0] {
+            glyph.extend(be16(dy));
+        }
     }
     let mut head = Vec::new();
     head.extend(0x0001_0000u32.to_be_bytes());
@@ -557,7 +559,11 @@ fn tiny_ttf() -> Vec<u8> {
     for v in [0, 0, glyph.len() as i32 / 2] {
         loca.extend(be16(v));
     }
-    let tables: [(&[u8; 4], Vec<u8>); 6] = [(b"glyf", glyph), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"glyf", glyph)];
+    if include_head {
+        tables.push((b"head", head));
+    }
+    tables.extend([(b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)]);
     let mut out = 0x0001_0000u32.to_be_bytes().to_vec();
     out.extend(be16(tables.len() as i32));
     out.extend([0; 6]);
@@ -577,9 +583,23 @@ fn tiny_ttf() -> Vec<u8> {
     out
 }
 
+fn tiny_ttf() -> Vec<u8> {
+    tiny_ttf_variant(true, false)
+}
+
 fn fallback_tiny_ttf(_: &[u8]) -> Option<&'static [u8]> {
     static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     Some(FONT.get_or_init(tiny_ttf).as_slice())
+}
+
+fn fallback_no_head_ttf(_: &[u8]) -> Option<&'static [u8]> {
+    static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    Some(FONT.get_or_init(|| tiny_ttf_variant(false, false)).as_slice())
+}
+
+fn fallback_empty_glyph_ttf(_: &[u8]) -> Option<&'static [u8]> {
+    static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    Some(FONT.get_or_init(|| tiny_ttf_variant(true, true)).as_slice())
 }
 
 #[test]
@@ -587,6 +607,93 @@ fn fallback_font_bytes_are_charged_before_copying() {
     let limits = Limits { memory: 256, fallback_font: Some(fallback_tiny_ttf), ..Limits::default() };
     let error = eps_to_pdf(&eps("/Missing findfont pop"), limits).unwrap_err();
     assert_eq!(error, "out of memory");
+}
+
+// The app tells the user which text is missing or drawn in another font: one warning per font however often it shows
+// text and under whichever name the program re-encodes it, and none for a font that shows nothing.
+#[test]
+fn text_in_a_font_the_file_does_not_embed_gives_one_warning_per_font() {
+    // The fallback font has a box and no names, so the program names it A.
+    let body = "/Absent findfont /CharStrings get /A 1 put \
+         /Absent findfont dup length dict begin { 1 index /FID ne { def } { pop pop } ifelse } forall currentdict end \
+         /Absent-Latin1 exch definefont pop 10 20 moveto \
+         /Absent-Latin1 findfont 10 scalefont setfont (A) show /Absent findfont 12 scalefont setfont (A) show \
+         /Other findfont 10 scalefont setfont (B) show";
+    let convert = |body: &str, fallback_font| eps_to_pdf(&eps(body), Limits { fallback_font, ..Limits::default() }).unwrap().warnings;
+
+    let missing = convert(body, None);
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing[0].contains("Absent ") && missing[1].contains("Other "), "each names the font the file asks for: {missing:?}");
+
+    let stood_in = convert(body, Some(fallback_tiny_ttf as FallbackFont));
+    assert_eq!(stood_in.len(), 2, "{stood_in:?}");
+    assert_ne!(stood_in[0], missing[0], "text a stand-in draws is told apart from text nothing draws");
+    assert_eq!(stood_in[1], missing[1], "a stand-in without the glyph draws no text");
+
+    let unused = convert("/Absent findfont 10 scalefont setfont (A) stringwidth pop pop 10 20 moveto (  ) show 0 0 1 1 rectfill", None);
+    assert!(unused.is_empty(), "{unused:?}");
+}
+
+#[test]
+fn missing_font_warning_reflects_actual_drawn_outline_and_charpath_paint() {
+    let setup = "/Absent findfont /CharStrings get /A 1 put /Absent findfont 10 scalefont setfont 10 20 moveto";
+    let convert = |body: &str, fallback_font| eps_to_pdf(&eps(body), Limits { fallback_font, ..Limits::default() }).unwrap().warnings;
+
+    // A nonzero CharStrings entry whose outline cannot decode (no head table) or has no contours is not drawn.
+    let no_head = convert(&format!("{setup} (A) show"), Some(fallback_no_head_ttf as FallbackFont));
+    let empty_outline = convert(&format!("{setup} (A) show"), Some(fallback_empty_glyph_ttf as FallbackFont));
+    let no_fallback = convert(&format!("{setup} (A) show"), None);
+    assert_eq!(no_head, no_fallback, "a stand-in without a head table draws nothing");
+    assert_eq!(empty_outline, no_fallback, "a stand-in glyph with no contours draws nothing");
+
+    // charpath only warns if the path is painted or clipped, not if discarded after measurement.
+    let discarded =
+        convert(&format!("{setup} (A) false charpath pathbbox pop pop pop pop newpath 0 0 1 1 rectfill"), Some(fallback_tiny_ttf as FallbackFont));
+    assert!(discarded.is_empty(), "{discarded:?}");
+    let discarded_missing = convert(&format!("{setup} (A) false charpath newpath 0 0 1 1 rectfill"), None);
+    assert!(discarded_missing.is_empty(), "{discarded_missing:?}");
+
+    let stroked = convert(&format!("{setup} (A) false charpath stroke"), Some(fallback_tiny_ttf as FallbackFont));
+    assert_eq!(stroked.len(), 1, "{stroked:?}");
+    assert_ne!(stroked, no_fallback, "painted charpath in a stand-in reports drawn in stand-in");
+
+    let filled_missing = convert(&format!("{setup} (A) false charpath fill 0 0 1 1 rectfill"), None);
+    assert_eq!(filled_missing, no_fallback, "filled charpath without fallback reports not drawn");
+
+    let clipped = convert(&format!("{setup} (A) false charpath clip newpath 0 0 10 10 rectfill"), Some(fallback_tiny_ttf as FallbackFont));
+    assert_eq!(clipped, stroked, "clipped charpath warns for stand-in text");
+}
+
+#[test]
+fn missing_font_warning_is_tamper_resistant_sanitized_and_bounded() {
+    // PostScript cannot forge or erase interpreter-owned stand-in provenance.
+    let body = "/Absent findfont dup /CraftPsMissingFont undef dup /CraftPsMissingFont /Spoofed put \
+                10 scalefont setfont 10 20 moveto (A) show";
+    let warnings = eps_to_pdf(&eps(body), Limits::default()).unwrap().warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Absent") && !warnings[0].contains("Spoofed"), "{warnings:?}");
+
+    // Control characters in EPS-supplied font names are escaped in warnings.
+    let ctrl_body = "(Evil\\033[31m\\nLine) cvn findfont 10 scalefont setfont 10 20 moveto (A) show";
+    let ctrl_warnings = eps_to_pdf(&eps(ctrl_body), Limits::default()).unwrap().warnings;
+    assert_eq!(ctrl_warnings.len(), 1, "{ctrl_warnings:?}");
+    assert!(!ctrl_warnings[0].chars().any(char::is_control), "{ctrl_warnings:?}");
+
+    // Repeating a very large font name across many glyphs stays bounded in work and warning length.
+    let long_name = "F".repeat(65_536);
+    let repeated = format!("/{long_name} findfont 10 scalefont setfont 10 20 moveto 200 {{ (AAAAAAAAAA) show }} repeat");
+    let conv = eps_to_pdf(&eps(&repeated), Limits::default()).unwrap();
+    assert_eq!(conv.warnings.len(), 1, "{:?}", conv.warnings);
+    assert!(conv.warnings[0].len() < 512, "warning name is length-bounded: {}", conv.warnings[0].len());
+
+    // Warning collection near the memory limit does not abort rendering.
+    let baseline = eps_to_pdf(&eps("/Absent findfont 10 scalefont setfont 10 20 moveto (A) show 0 0 10 10 rectfill"), Limits::default()).unwrap();
+    let tight = eps_to_pdf(
+        &eps("/Absent findfont 10 scalefont setfont 10 20 moveto (A) show 0 0 10 10 rectfill"),
+        Limits { memory: baseline.memory, ..Limits::default() },
+    )
+    .expect("missing-font warning must not push a conversion past its rendering memory budget");
+    assert_eq!(tight.warnings, baseline.warnings);
 }
 
 #[test]

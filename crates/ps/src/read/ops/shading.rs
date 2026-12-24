@@ -377,6 +377,7 @@ fn cell(ip: &mut Interp, p: &PDict, color: Option<Vec<f64>>) -> R<usize> {
     ip.gs.ctm = M::ID;
     ip.gs.clip = None;
     ip.gs.path.clear();
+    ip.gs.path_missing_fonts.clear();
     ip.gs.cur = None;
     ip.gs.nulldev = false;
     if let Some(c) = color {

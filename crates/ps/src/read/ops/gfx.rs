@@ -332,6 +332,7 @@ fn add_seg(ip: &mut Interp, s: Seg) -> R {
 
 pub fn newpath(ip: &mut Interp) -> R {
     ip.gs.path.clear();
+    ip.gs.path_missing_fonts.clear();
     ip.gs.cur = None;
     ip.gs.start = None;
     Ok(())
@@ -607,6 +608,7 @@ pub fn strokepath(ip: &mut Interp) -> R {
     let ctm = ip.gs.ctm;
     let Some(inv) = ctm.inv() else {
         ip.gs.path.clear();
+        ip.gs.path_missing_fonts.clear();
         return Ok(());
     };
     let p = |x: f64, y: f64| {
@@ -641,6 +643,7 @@ pub fn strokepath(ip: &mut Interp) -> R {
         Seg::Close => true,
     }) {
         ip.gs.path.clear();
+        ip.gs.path_missing_fonts.clear();
         return Ok(());
     }
     if crate::read::gstate::dashes_ok(&user, &g.dash.0) && g.dash.1.is_finite() {
@@ -771,13 +774,21 @@ pub fn fill_path(ip: &mut Interp, path: &[Seg], eo: bool) -> R {
 
 pub fn fill(ip: &mut Interp) -> R {
     let path = std::mem::take(&mut ip.gs.path);
+    let missing = std::mem::take(&mut ip.gs.path_missing_fonts);
     fill_path(ip, &path, false)?;
+    if !ip.gs.nulldev {
+        crate::read::font::record_missing_fonts(ip, &missing);
+    }
     newpath(ip)
 }
 
 pub fn eofill(ip: &mut Interp) -> R {
     let path = std::mem::take(&mut ip.gs.path);
+    let missing = std::mem::take(&mut ip.gs.path_missing_fonts);
     fill_path(ip, &path, true)?;
+    if !ip.gs.nulldev {
+        crate::read::font::record_missing_fonts(ip, &missing);
+    }
     newpath(ip)
 }
 
@@ -794,7 +805,11 @@ pub fn stroke_path(ip: &mut Interp, path: &[Seg]) -> R {
 
 pub fn stroke(ip: &mut Interp) -> R {
     let path = std::mem::take(&mut ip.gs.path);
+    let missing = std::mem::take(&mut ip.gs.path_missing_fonts);
     stroke_path(ip, &path)?;
+    if !ip.gs.nulldev {
+        crate::read::font::record_missing_fonts(ip, &missing);
+    }
     newpath(ip)
 }
 
@@ -834,13 +849,23 @@ fn clip_with(ip: &mut Interp, path: Vec<Seg>, eo: bool) -> R {
 pub fn clip(ip: &mut Interp) -> R {
     ip.charge_path(ip.gs.path.len())?;
     let path = ip.gs.path.clone();
-    clip_with(ip, path, false)
+    clip_with(ip, path, false)?;
+    if !ip.gs.nulldev {
+        let missing = ip.gs.path_missing_fonts.clone();
+        crate::read::font::record_missing_fonts(ip, &missing);
+    }
+    Ok(())
 }
 
 pub fn eoclip(ip: &mut Interp) -> R {
     ip.charge_path(ip.gs.path.len())?;
     let path = ip.gs.path.clone();
-    clip_with(ip, path, true)
+    clip_with(ip, path, true)?;
+    if !ip.gs.nulldev {
+        let missing = ip.gs.path_missing_fonts.clone();
+        crate::read::font::record_missing_fonts(ip, &missing);
+    }
+    Ok(())
 }
 
 pub fn rectclip(ip: &mut Interp) -> R {
@@ -886,6 +911,7 @@ pub fn clippath(ip: &mut Interp) -> R {
         _ => None,
     });
     ip.gs.path = path;
+    ip.gs.path_missing_fonts.clear();
     Ok(())
 }
 
