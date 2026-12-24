@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-pcraft-bundle: a directory save that finds the disk full takes back what it added
-
-- When a write of `DirectoryBundleWriter::save_directory` fails because the disk or the quota is full, the save removes
-  the objects it had added, so that repeated saves do not use up the space the user frees. It does so only while it
-  holds the bundle's lock, and never once the new manifest may be in place. After any other failure they stay, as
-  before, for the next attempt.
-
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
@@ -197,6 +190,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as a pen's samples.
 - It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
 - A cursor whose type the driver does not report is still read as a pen.
+
+### craft-pcraft-bundle: a directory save that finds the disk full takes back what it added
+
+- When a write of `DirectoryBundleWriter::save_directory` fails because the disk or the quota is full, the save removes
+  the objects it had added, so that repeated saves do not use up the space the user frees. It does so only while it
+  holds the bundle's lock, and never once the new manifest may be in place. After any other failure they stay, as
+  before, for the next attempt.
 
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
