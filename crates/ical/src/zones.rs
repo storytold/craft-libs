@@ -217,16 +217,48 @@ impl VTimezone {
         &self.place
     }
 
-    /// What one look at the definition costs, in units of [`WORK_BUDGET`]: each part and
-    /// date, and for a yearly part the years one look may scan — two walks of 64 years
-    /// for an uncounted rule, and for a counted one at most 40 years (the longest gap a
-    /// sparse rule has) per counted beginning, plus the same 128 for the scan's ends.
+    /// What one look at the definition costs, in units of [`WORK_BUDGET`], at the
+    /// furthest time a look can ask about: each part and date, and for a yearly part
+    /// the years one look may scan — two walks of 64 years for an uncounted rule, and
+    /// for a counted one at most 40 years (the longest gap a sparse rule has) per
+    /// counted beginning, plus the same 128 for the scan's ends. A look at a known
+    /// time costs no more than this, and usually far less: charge
+    /// [`cost_for_wall`](Self::cost_for_wall) or [`cost_at`](Self::cost_at) for it.
     pub fn cost(&self) -> u64 {
+        self.cost_in_year(NaiveDateTime::MAX.year())
+    }
+
+    /// What [`offset_for_wall`](Self::offset_for_wall) at `wall` costs, in units of
+    /// [`WORK_BUDGET`]: as [`cost`](Self::cost), but a counted rule is charged for the
+    /// years its scan can reach by then, not for every beginning it declares. A rule
+    /// with `COUNT=500000` asked about near its `DTSTART` scans a year or two.
+    pub fn cost_for_wall(&self, wall: NaiveDateTime) -> u64 {
+        self.cost_in_year(wall.year())
+    }
+
+    /// What [`offset_at`](Self::offset_at) at `instant` costs, in units of
+    /// [`WORK_BUDGET`]; see [`cost_for_wall`](Self::cost_for_wall).
+    pub fn cost_at(&self, instant: i64) -> u64 {
+        self.cost_in_year(from_timestamp(instant, 0).year())
+    }
+
+    fn cost_in_year(&self, year: i32) -> u64 {
         self.parts.iter().fold(0u64, |sum, part| {
             let yearly = match (part.yearly, part.count) {
                 (None, _) => 0,
                 (Some(_), None) => 128,
-                (Some(_), Some(count)) => 128u64.saturating_add(40u64.saturating_mul(u64::from(count))),
+                (Some(_), Some(count)) => {
+                    // The scan in `latest` runs from the part's first year to the year
+                    // after the time asked about, stopping at the count-th beginning
+                    // and just past UNTIL: charge the years it can reach, capped by
+                    // 40 years per counted beginning.
+                    let mut end = year.saturating_add(1);
+                    if let Some(until) = part.until {
+                        end = end.min(from_timestamp(until, 0).year().saturating_add(1));
+                    }
+                    let scanned = u64::try_from(end.saturating_sub(part.start.year()).saturating_add(1)).unwrap_or(0);
+                    128u64.saturating_add(40u64.saturating_mul(u64::from(count)).min(scanned))
+                }
             };
             sum.saturating_add(8).saturating_add(part.dates.len() as u64).saturating_add(yearly)
         })

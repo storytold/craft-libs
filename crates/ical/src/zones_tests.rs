@@ -392,3 +392,19 @@ proptest! {
         let _ = zones.get(&text);
     }
 }
+
+#[test]
+fn a_huge_count_is_charged_for_the_years_a_look_scans() {
+    // COUNT=500000 from 2020: a look near DTSTART scans a year or two, not half a
+    // million beginnings, so it must not eat the whole budget on its own.
+    let text = "BEGIN:VTIMEZONE\nTZID:X\nBEGIN:DAYLIGHT\nDTSTART:20200301T020000\nRRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=1;COUNT=500000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nEND:DAYLIGHT\nEND:VTIMEZONE\n";
+    let zones = TimeZones::collect(text);
+    let zone = zones.get("X").unwrap();
+    assert!(zone.cost() <= WORK_BUDGET, "cost {} over budget", zone.cost());
+    assert!(zones.spend(zone.cost_for_wall(at(2020, 6, 1, 12, 0))));
+    assert!(zones.spend(zone.cost_at(utc(at(2020, 6, 1, 12, 0)))));
+    // A far look scans more years and is charged more, but still within budget.
+    assert!(zone.cost_at(utc(at(9999, 6, 1, 12, 0))) > zone.cost_at(utc(at(2020, 6, 1, 12, 0))));
+    assert!(zone.cost_at(utc(at(9999, 6, 1, 12, 0))) <= WORK_BUDGET);
+    assert_eq!(zone.offset_for_wall(at(2020, 6, 1, 12, 0)), 7200);
+}
