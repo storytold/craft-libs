@@ -20,7 +20,7 @@ mod words;
 
 pub use app_icon::{AppIcon, AppIconSize, AppIconStyle};
 pub use badge::{Badge, BadgeShape, BadgeStyle};
-pub use divider::{Divider, DividerStyle};
+pub use divider::{Divider, DividerRoom, DividerStyle};
 pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
