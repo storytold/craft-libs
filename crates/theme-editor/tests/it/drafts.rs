@@ -111,11 +111,12 @@ fn restore_leaves_both_records_when_ownership_stays_busy() {
         names.sort();
         names
     };
-    let before = records(dir.path());
     let lock =
         std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.path().join(".recovery-ownership.lock")).unwrap();
     lock.try_lock().unwrap();
     let mut drafts = Drafts::open(dir.path()).unwrap();
+    // Baseline after opening: the store publishes its instance lock, which is not a record.
+    let before = records(dir.path());
     let restored = drafts.restore_within(&NoPickFiles::default(), std::time::Duration::from_millis(200));
     assert!(restored.is_empty(), "neither the newest record nor the older one is restored while ownership is busy");
     assert!(drafts.take_note().is_some(), "the draft left for the next run is noted");

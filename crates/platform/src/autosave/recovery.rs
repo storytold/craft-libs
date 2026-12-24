@@ -427,7 +427,18 @@ impl RecoveryStore {
         let sidecar_path = self.dir.join(format!("{}.json", entry.key));
         reject_symlinked_sidecar(&sidecar_path)?;
         reject_linked_copy(&sidecar_path, &entry.path)?;
-        write_sidecar(&sidecar_path, &json).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        // A sidecar another process holds refuses the atomic rename as
+        // PermissionDenied, the writer transient-lock kind. Report the
+        // documented WouldBlock so a newest-first caller defers this copy
+        // instead of restoring an older one in its place.
+        match write_sidecar(&sidecar_path, &json) {
+            Ok(()) => {}
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery sidecar is locked"));
+            }
+            Err(e) => return Err(e),
+        }
         // Recording ownership is not an edit: keep the time the copy was saved, which
         // is what leftover ordering trusts. Best effort; ownership is already recorded.
         if let Ok(sidecar_file) = std::fs::OpenOptions::new().write(true).open(&sidecar_path) {
@@ -693,6 +704,25 @@ mod tests {
         fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
             craft_atomic::AtomicFs::set_group(&craft_atomic::RealFs, file, gid)
         }
+    }
+
+    #[test]
+    fn adoption_reports_a_locked_sidecar_as_would_block() {
+        let dir = craft_testkit::TempDir::new("recovery-adopt-locked").expect("temp dir");
+        let initial = RecoveryStore::open(dir.path()).expect("store");
+        let meta = RecoveryMeta { name: "recovered.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        initial.write(1, &meta, b"original recovery").expect("write");
+        let key = initial.key(1);
+        drop(initial);
+        let store = RecoveryStore::open(dir.path()).expect("adopter");
+        let entry = store.leftovers().into_iter().find(|e| e.key == key).expect("leftover");
+        // A sidecar another process holds without delete sharing: the atomic writer
+        // reports the refused rename as PermissionDenied (its transient-lock kind).
+        let result =
+            store.adopt_with(7, &entry, |_, _| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected: sidecar is locked")));
+        assert!(matches!(result, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock), "{result:?}");
+        assert_ne!(store.key(7), key, "a refused adoption does not claim the key");
+        assert_eq!(std::fs::read(&entry.path).expect("payload"), b"original recovery");
     }
 
     #[test]
