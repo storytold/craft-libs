@@ -182,9 +182,10 @@ impl<'a> PickerSetup<'a> {
 #[derive(Clone, Copy, Default)]
 struct Opened(Option<u64>);
 
-/// Whether the press under way began a drag. Kept to the release, whose own phase does not say so.
+/// The start time of the last press that began a payload drag. Kept to that press's release, whose own phase does not
+/// say that it dragged; the time tells it from the release of a later press.
 #[derive(Clone, Copy, Default)]
-struct Dragged(bool);
+struct Dragged(Option<f64>);
 
 /// What a swatch pair reports.
 #[derive(Debug)]
@@ -201,8 +202,9 @@ pub struct SwatchPairOutput<P = ()> {
     pub clicked: Option<Well>,
     /// The well double-clicked in this pass.
     pub double_clicked: Option<Well>,
-    /// The well whose press ended in this pass away from it: over the other well, or outside both. Such a press is no
-    /// click, so `clicked` is `None`. A press that dragged the well's payload (`drags`) reports none.
+    /// The well whose press ended in this pass away from it, over the other well or outside both, and was no click. A
+    /// press let go within the click tolerance of where it went down can be a click wherever that is: it then reports
+    /// `clicked`, not this. A press that dragged the well's payload (`drags`) reports none.
     pub released_away: Option<Well>,
     /// The edits of the picker in the popup, in order; empty while no popup is open.
     pub events: EditEvents<PickedColor>,
@@ -606,18 +608,14 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         for i in 0..2u64 {
             let well = Well::of(i);
             let press = cx.part(WELL.at(i)).press;
-            match press.phase {
-                PressPhase::Down { .. } => cx.memory::<Dragged>().0 = false,
-                PressPhase::DragStart { .. } => cx.memory::<Dragged>().0 = true,
-                _ => {}
-            }
-            if matches!(press.phase, PressPhase::DragStart { .. })
+            if let PressPhase::DragStart { start, .. } = press.phase
                 && let Some(payload) = self.payload(i as usize)
             {
+                cx.memory::<Dragged>().0 = Some(start.time);
                 cx.start_drag(payload.clone(), DragPreview::None);
             }
-            if let PressPhase::Release { pos, click: false, .. } = press.phase
-                && !cx.memory::<Dragged>().0
+            if let PressPhase::Release { start, pos, click: false, .. } = press.phase
+                && cx.memory::<Dragged>().0 != Some(start.time)
             {
                 let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
                 let front = self.front(active);

@@ -12,7 +12,7 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::Direction;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
 
@@ -767,9 +767,9 @@ fn a_mixed_pair_well_shows_the_mark_it_is_given() {
     }
 }
 
-/// A press let go off its well, over the other well or outside the pair, reports that well as `released_away` and is no
-/// click; a click, and a press let go elsewhere on its own well, report no release away. A well that drags a payload
-/// reports its drop only.
+/// A press moved off its well and let go over the other well or outside the pair reports that well as `released_away`
+/// and is no click; a click, and a press let go elsewhere on its own well, report no release away. A well that drags a
+/// payload reports its drop only.
 #[trial]
 fn a_press_released_off_its_well_reports_the_pressed_well() {
     for drags in [false, true] {
@@ -855,4 +855,26 @@ fn a_payload_drag_that_turns_its_well_mixed_reports_no_release_away() {
     fixture.frame(vec![moved(egui::pos2(190.0, 190.0))]);
     fixture.release_at(egui::pos2(190.0, 190.0));
     assert_eq!(away.get(), None);
+}
+
+/// A press whose well turns mixed before it moves past slop drags no payload, so its release away is reported.
+#[trial]
+fn a_well_that_turns_mixed_before_its_drag_reports_its_release_away() {
+    let (mixed, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen) = (mixed.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).drags([Some(1u8), None]).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let from = in_primary(fixture.by_role(Role::RADIO_BUTTON)[0].rect);
+    let outside = egui::pos2(190.0, 190.0);
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    mixed.set(true);
+    fixture.frame(vec![moved(outside)]);
+    fixture.release_at(outside);
+    assert_eq!(away.get(), Some(Well::Primary));
 }
