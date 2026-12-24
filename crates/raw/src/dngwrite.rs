@@ -5,7 +5,7 @@
 use crate::{Matrix3, RawData, RawError, RawImage, Result, ljpeg, opcodes};
 use craft_tiff::tags::{self as t, compression, photometric};
 use craft_tiff::writer::{rational, srational};
-use craft_tiff::{ByteOrder, Ifd, IfdBuilder, ImageData, Tiff, TiffWriter, Value};
+use craft_tiff::{ByteOrder, Ifd, IfdBuilder, ImageData, ParseOptions, Tiff, TiffWriter, Value};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,13 +256,11 @@ pub fn write_dng_view(raw: &DngImage<'_>, opts: &DngWriteOptions) -> Result<Vec<
 /// The Exif tags of its Exif and GPS IFDs are copied, and from its IFD0 the description, date, artist and copyright. Left
 /// out are the tags about the pixels of the file the block came from, and the maker note, whose offsets would no longer
 /// be right. The other tags of its IFD0 are the writer's own (camera, orientation, software) and come from `raw` and
-/// `opts`. A block whose Exif or GPS IFD can't be read is an error, so none is lost unnoticed.
+/// `opts`. A block that can't be read completely is an error, so nothing of it is lost unnoticed.
 pub fn write_dng_with_exif(raw: &DngImage<'_>, opts: &DngWriteOptions, exif: &[u8]) -> Result<Vec<u8>> {
-    let exif = Tiff::parse(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif))?;
-    for (tag, child) in [(t::EXIF_IFD, exif.exif()), (t::GPS_IFD, exif.gps())] {
-        if child.is_none() && exif.ifds.first().is_some_and(|ifd0| ifd0.contains(tag)) {
-            return Err(RawError::Corrupt(format!("the IFD that tag {tag} of the Exif block points to can't be read")));
-        }
+    let (exif, complete) = Tiff::parse_with_status(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif), &ParseOptions::default())?;
+    if !complete {
+        return Err(RawError::Corrupt("a part of the Exif block can't be read".into()));
     }
     write_image(raw, opts, None, Some(&exif))
 }
@@ -591,8 +589,9 @@ fn write_exif_tags(ifd: &mut IfdBuilder, exif: &Tiff) {
         to
     };
     for (tag, from, tags) in [(t::EXIF_IFD, exif.exif(), EXIF_TAGS), (t::GPS_IFD, exif.gps(), GPS_TAGS)] {
-        if let Some(from) = from.filter(|from| !from.entries.is_empty()) {
-            ifd.set_child(tag, copy(from, tags));
+        // (an IFD without entries can't be read)
+        if let Some(child) = from.map(|from| copy(from, tags)).filter(|child| !child.entries.is_empty()) {
+            ifd.set_child(tag, child);
         }
     }
 }
@@ -744,7 +743,8 @@ mod tests {
         }
         exif.set(t::MAKER_NOTE, Value::Undefined(vec![1; 40])).set(t::PIXEL_X_DIMENSION, Value::Long(vec![9000]));
         // tags that would make it an image of its own, and one that points into the block
-        exif.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA])).set(t::SUB_IFDS, Value::Long(vec![8]));
+        exif.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        exif.sub_ifds.push(IfdBuilder::new().with(t::ARTIST, ascii("Another")));
         exif.set(t::IMAGE_WIDTH, Value::Long(vec![9000])).set(t::IMAGE_LENGTH, Value::Long(vec![9000]));
         let mut ifd0 = IfdBuilder::new();
         ifd0.set(t::ARTIST, ascii("A. Person")).set(t::MODEL, ascii("Another")).set(t::ORIENTATION, Value::Short(vec![6]));
@@ -767,10 +767,20 @@ mod tests {
             // the picture is the same as without the block
             assert_eq!(crate::decode(&dng).unwrap().data, raw.data);
         }
-        // (the last one's GPS IFD is past its end)
-        let cut = IfdBuilder::new().with(t::GPS_IFD, Value::Long(vec![60_000]));
-        let cut = TiffWriter::new(ByteOrder::Little, false).write(&[cut]).unwrap();
-        for block in [b"not a TIFF".as_slice(), &cut] {
+        // nothing of the Exif IFD is left to copy
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set_child(t::EXIF_IFD, IfdBuilder::new().with(t::PIXEL_X_DIMENSION, Value::Long(vec![9000])));
+        let bare = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
+        let dng = write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), &bare).unwrap();
+        assert!(Tiff::parse_with_status(&dng, &ParseOptions::default()).unwrap().1);
+        // a GPS IFD past the end of its block, and a latitude cut off with it
+        let lost = IfdBuilder::new().with(t::GPS_IFD, Value::Long(vec![60_000]));
+        let lost = TiffWriter::new(ByteOrder::Little, false).write(&[lost]).unwrap();
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set_child(t::GPS_IFD, IfdBuilder::new().with(t::GPS_LATITUDE, Value::Rational(vec![(1, 1); 3])));
+        let mut cut = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
+        cut.truncate(cut.len() - 8);
+        for block in [b"not a TIFF".as_slice(), &lost, &cut] {
             assert!(write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), block).is_err());
         }
     }
