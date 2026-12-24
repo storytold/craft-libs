@@ -448,6 +448,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The mark a `Mixed` well shows: the dash, or a question mark (muted, or black on white).
     #[prop]
     mixed_mark: MixedMark,
+    /// What a `Mixed` well reads to assistive technology in place of "Mixed": "Not set" for a colour nobody chose.
+    #[prop(into)]
+    mixed_label: Option<crate::runtime::env::Label>,
     /// The key of the `ColorRequest` a click files.
     #[prop(into)]
     picker: Option<String>,
@@ -489,6 +492,7 @@ impl Swatch<()> {
             drawn: None,
             shape: SwatchShape::default(),
             mixed_mark: MixedMark::default(),
+            mixed_label: None,
             picker: None,
             icon: None,
             bar: None,
@@ -538,6 +542,7 @@ impl<T: Value + 'static> Swatch<T> {
             drawn: self.drawn,
             shape: self.shape,
             mixed_mark: self.mixed_mark,
+            mixed_label: self.mixed_label,
             picker: self.picker,
             icon: self.icon,
             bar: self.bar,
@@ -1009,7 +1014,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
                 access.color(*color);
             }
             SwatchFill::Color(Mixed::Mixed) => {
-                access.value(cx.words::<ChoiceWords>().swatch_mixed.as_str());
+                match &self.mixed_label {
+                    Some(label) => access.value(cx.env.resolve(label).as_str()),
+                    None => access.value(cx.words::<ChoiceWords>().swatch_mixed.as_str()),
+                };
             }
             SwatchFill::Split(before, after) => {
                 let (from, to) = (before.to_hex(), after.to_hex());

@@ -120,3 +120,17 @@ fn page_with_the_scales_baseline_shift_and_language(ui: &mut Ui, _: &mut StoryDa
         .show(ui)
         .into()
 }
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_whose_unset_attributes_look_blank(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut character = character_values();
+    character.style = None;
+    let mut values = StyleOptionValues::new("Emphasis", character);
+    values.included = vec![StyleAttribute::Tracking, StyleAttribute::FauxItalic];
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &StyleAttribute::CHARACTER, &families, &styles)
+        .page("Basic Character Formats")
+        .blank_unset()
+        .show(ui)
+        .into()
+}

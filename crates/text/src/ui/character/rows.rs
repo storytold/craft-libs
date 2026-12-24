@@ -126,6 +126,8 @@ pub(super) struct RowLook {
     /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
     /// sizes), as [`Lengths::row_shown`] shows it.
     pub(super) auto: Option<Label>,
+    /// A missing value is nobody's choice and leaves the field empty, where it otherwise reads "Mixed".
+    pub(super) blank: bool,
 }
 
 impl Lengths<'_> {
@@ -206,7 +208,9 @@ impl Lengths<'_> {
         mode: RowMode,
         auto: Option<Label>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
-        let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { preview: false, auto }) else { return Default::default() };
+        let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { auto, ..RowLook::default() }) else {
+            return Default::default();
+        };
         let alerts = RowAlerts {
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
@@ -230,9 +234,9 @@ impl Lengths<'_> {
         mode: RowMode,
         look: RowLook,
     ) -> Option<NumberOutput> {
-        let RowLook { preview, auto } = look;
+        let RowLook { preview, auto, blank } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
-        let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
+        let points = if auto.is_some() || (blank && value.is_none()) { Mixed::Same(None) } else { plain(value) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone()).scrub_by_label().mixed_word(true).sizing(Sizing::FillWidth);
             // A row without choices has no preset menu. Its numeric field keeps its normal step keys.
@@ -266,26 +270,26 @@ impl Lengths<'_> {
         self.row_keyed(ui, spec, None)
     }
 
-    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
-    /// `whole` a typed number commits as the whole number the field shows.
-    pub(super) fn kerning(
+    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. For
+    /// a style (`of_style`) a typed number commits as the whole number the field shows.
+    pub(super) fn kerning<V: NumberValue + 'static>(
         &self,
         ui: &mut Ui,
         (label, side): (Label, SideLabel),
-        value: Option<NamedOr<KerningName>>,
+        value: Mixed<V>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
-        whole: bool,
-    ) -> EditEvents<NamedOr<KerningName>> {
+        of_style: bool,
+    ) -> EditEvents<V> {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
-            let field = NumberField::named(label.clone(), Bind::given(mixed(value)))
+            let field = NumberField::named(label.clone(), Bind::given(value.clone()))
                 .range(TRACKING_RANGE)
                 .presets(presets)
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
-            let field = if whole { field.commit_decimals(0) } else { field };
+            let field = if of_style { field.commit_decimals(0) } else { field };
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -491,6 +495,7 @@ pub(crate) fn leading_events<T>(
         })
     };
     let at_rest = |shown: Mixed<T>| match (holds, shown) {
+        (None, _) => Mixed::Mixed,
         (Some(Leading::Auto), _) => Mixed::Same(Leading::Auto),
         (_, Mixed::Same(value)) => mixed(leading(value)),
         (_, Mixed::Mixed) => Mixed::Mixed,
@@ -575,6 +580,16 @@ pub(crate) fn leading_menu(words: &CharacterWords, leading: Option<Leading>, siz
     [auto, Entry::separator()].into_iter().chain(sizes.iter().cloned()).collect()
 }
 
+/// What a leading field shows: the points, and the word it reads in their place while Auto has no one size to follow.
+fn leading_shown(words: &CharacterWords, leading: Option<Leading>, size: Option<f32>) -> (Option<f32>, Option<Label>) {
+    let value = match leading {
+        Some(Leading::Fixed(points)) => Some(points),
+        Some(Leading::Auto) => size.map(|size| size * AUTO_LEADING),
+        None => None,
+    };
+    (value, (leading == Some(Leading::Auto) && size.is_none()).then(|| words.auto.clone()))
+}
+
 /// The leading field: a number in points, or Auto, which shows the font size times the auto-leading; Auto over a
 /// mixed size has no one number to show and reads "(Auto)" (the leading itself is not mixed).
 pub(crate) fn leading_row(
@@ -601,16 +616,35 @@ pub(crate) fn leading_row_keyed(
     presets: &[Entry<NumberPick>],
     key: Option<DocKey>,
 ) -> Vec<EditEvent<CharacterChange>> {
-    let value = match leading {
-        Some(Leading::Fixed(points)) => Some(points),
-        Some(Leading::Auto) => size.map(|size| size * AUTO_LEADING),
-        None => None,
-    };
-    let auto_over_mixed_size = (leading == Some(Leading::Auto) && size.is_none()).then(|| words.auto.clone());
+    let (value, auto_over_mixed_size) = leading_shown(words, leading, size);
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
     let mut edits = leading_events(ui, event, leading, |value| value.map(|points| Leading::Fixed(points as f32)));
     if picked == Some(NumberPick::Choice(AUTO_ROW)) {
+        edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
+    }
+    edits
+}
+
+/// The leading field of a style that may leave the leading out: empty while `leading` is `None`. Emptying it, or passing
+/// it empty with Tab, sets Auto, as the reference application does (photocraft#28095).
+pub(crate) fn style_leading_row(
+    lengths: &Lengths<'_>,
+    ui: &mut Ui,
+    words: &CharacterWords,
+    side: SideLabel,
+    leading: Option<Leading>,
+    size: Option<f32>,
+    presets: &[Entry<NumberPick>],
+) -> Vec<EditEvent<CharacterChange>> {
+    let (value, auto) = leading_shown(words, leading, size);
+    let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
+    let look = RowLook { auto, blank: true, ..RowLook::default() };
+    let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
+    let passed = leading.is_none() && out.edit.text_lost_focus && ui.input(|input| input.key_pressed(egui::Key::Tab));
+    let mut edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
+    let decided = edits.iter().any(|edit| matches!(edit, EditEvent::Commit { .. } | EditEvent::Set { .. }));
+    if out.preset == Some(NumberPick::Choice(AUTO_ROW)) || (passed && !decided) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
     }
     edits
@@ -814,6 +848,32 @@ pub(crate) fn family_field_keyed(
     });
     let edits = shown.inner.unwrap_or_default().map(CharacterChange::Family).into_iter().collect();
     FamilyField { edits, ..FamilyField::default() }
+}
+
+/// A number field's value that a style may leave out: a missing one is an empty field, and empty text is no value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OrBlank<V>(pub(crate) Option<V>);
+
+impl<V: NumberValue> NumberValue for OrBlank<V> {
+    fn number(&self) -> Option<f64> {
+        self.0.as_ref().and_then(V::number)
+    }
+
+    fn of_number(number: f64) -> Self {
+        OrBlank(Some(V::of_number(number)))
+    }
+
+    fn blank() -> Option<Self> {
+        Some(OrBlank(None))
+    }
+
+    fn named(&self) -> Option<u32> {
+        self.0.as_ref().and_then(V::named)
+    }
+
+    fn from_name(id: u32) -> Option<Self> {
+        V::from_name(id).map(|value| OrBlank(Some(value)))
+    }
 }
 
 /// Where two selections' optional values agree: that value, else `None` (mixed).

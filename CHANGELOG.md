@@ -2153,6 +2153,15 @@ Breaking (migrate as shown):
   they follow each other, and a line stands above Language.
 - `TextStyleOptions::languages` gives the list its `(tag, name)` pairs. Without them there is no Language row.
 
+### craft-text: the style options editor can show what a style leaves out as blank
+
+- With `TextStyleOptions::blank_unset` the character rows have no include checks. What the style does not define is an
+  empty field, Normal, no tick, or a white well with a question mark, and an edit alone sets it. Emptying the size, the
+  tracking or the baseline shift reports `StyleOptionsChange::Include` with `on` false. Emptying the kerning sets
+  Metrics, and emptying the leading, or passing it empty with Tab, sets Auto. The switches are checkboxes with their
+  names. Without the option nothing changes.
+- `Swatch::mixed_label` is what a mixed well reads to assistive technology in place of "Mixed".
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that
