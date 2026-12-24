@@ -461,6 +461,21 @@ fn drag(h: &mut Harness, from: Point, to: Point) {
     frame(h, Vec::new());
 }
 
+/// The dragged edge itself snaps, not the pointer, from a press on either side of it: 3 short of the guide at 310 it
+/// lands on it, and short of the guide's reach it stays where the drag put it (storytold/photocraft#28326).
+#[trial]
+fn an_edge_pressed_beside_its_line_snaps_the_edge() {
+    for beside in [5.0, 0.0, -5.0] {
+        for (by, want) in [(7.0, 310.0), (-30.0, 270.0)] {
+            let mut h = harness(BoxState::from_rect(RECT), |config| config.snap = true);
+            let press = Point::new(RECT.x1 + beside, 150.0);
+            drag(&mut h, press, Point::new(press.x + by, press.y));
+            let right = h.state().quad[1].x;
+            assert!((right - want).abs() < 1e-6, "pressed {beside} beside the edge and dragged by {by}, it lies at {right}");
+        }
+    }
+}
+
 #[trial]
 fn a_secondary_or_middle_drag_leaves_the_box() {
     for button in [pointer::middle as fn(Pos2, bool) -> egui::Event, pointer::secondary] {
@@ -614,7 +629,8 @@ fn an_edge_band_grabs_a_side_from_inside_the_box_along_its_whole_length() {
     assert_eq!(h.host.borrow().hovered, None, "the middle of the box is past the band");
     drag(&mut h, inside, Point::new(314.0, 110.0));
     let quad = h.state().quad;
-    assert!((quad[1].x - 314.0).abs() < 1e-6 && (quad[2].x - 314.0).abs() < 1e-6, "the grab dragged the side as its handle: {quad:?}");
+    // As from its handle, the side moves by the drag (20 units) and keeps its distance to the pointer.
+    assert!((quad[1].x - 320.0).abs() < 1e-6 && (quad[2].x - 320.0).abs() < 1e-6, "the grab dragged the side as its handle: {quad:?}");
     assert!((quad[0].x - RECT.x0).abs() < 1e-6, "the far side stayed: {quad:?}");
 }
 
