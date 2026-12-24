@@ -337,7 +337,7 @@ impl PlacedPage {
 pub struct PageBody<'b> {
     /// The canvas body's rect; with [`PageView::rulers`] it also covers the strips along the top and left.
     pub rect: Rect,
-    /// The pages on screen this pass.
+    /// The pages on screen this pass, and those listed for their balloons ([`PlacedPage::markup`]).
     pub pages: &'b [PlacedPage],
     /// The view the canvas shows this pass.
     pub view: CanvasView,
