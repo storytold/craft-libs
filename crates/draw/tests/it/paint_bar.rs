@@ -1124,7 +1124,7 @@ fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_f
     };
     for label in ["Opacity", "Flow"] {
         for (start, typed, kept, alerts, filter_matters) in
-            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, false), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
         {
             let (value, reported) = typed_value(label, true, start, typed);
             assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
@@ -1161,8 +1161,9 @@ fn whole_percent_typing_leaves_smoothing_as_it_was() {
     assert!(amount < 0.1, "Smoothing reads the separator: {amount}");
 }
 
-/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5.5"
-/// in Opacity or Flow, over 42 %, keeps its separator and reads as the bar without the filter reads it, never as 55.
+/// Whole-percent typing filters only typed keys (photocraft#17610 measured typing alone): a pasted or composed "5,5"
+/// (the separator the English host does not use) in Opacity or Flow, over 42 %, reads as the bar without the filter
+/// reads it, never as 55, which the typed-key rule would make of it.
 #[trial]
 fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
     const START: f64 = 0.42;
@@ -1180,46 +1181,44 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
         let host = host.borrow();
         if label == "Opacity" { host.values.opacity } else { host.values.flow }
     };
-    let paste = || vec![vec![Event::Paste("5.5".to_owned())]];
+    let paste = || vec![vec![Event::Paste("5,5".to_owned())]];
     let compose = || {
         vec![
-            vec![Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None })],
-            vec![Event::Ime(ImeEvent::Commit("5.5".to_owned()))],
+            vec![Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None })],
+            vec![Event::Ime(ImeEvent::Commit("5,5".to_owned()))],
         ]
     };
     for label in ["Opacity", "Flow"] {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
             let filtered = entered(label, true, events);
             let unfiltered = entered(label, false, events);
-            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 changed the value: {filtered}");
-            assert!(filtered < 0.1, "{label} {how} of 5.5 dropped the separator: {filtered}");
+            assert!((filtered - 0.55).abs() > 1e-9, "{label} {how} of 5,5 was filtered as typed keys: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
         }
         // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
         // that text keeps its separator too and never reads as 55.
         let at_once = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
-                Event::Ime(ImeEvent::Commit("5.5".to_owned())),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
+                Event::Ime(ImeEvent::Commit("5,5".to_owned())),
             ]]
         };
         let filtered = entered(label, true, &at_once);
         let unfiltered = entered(label, false, &at_once);
-        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5.5 never reads as 55: {filtered}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5,5 never reads as 55: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
         // The same with an empty end, so the typed text is the composition's only payload.
         let text_only = || {
             vec![vec![
-                Event::Ime(ImeEvent::Preedit { text: "5.5".to_owned(), active_range_chars: None }),
-                Event::Text("5.5".to_owned()),
+                Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None }),
+                Event::Text("5,5".to_owned()),
                 Event::Ime(ImeEvent::Commit(String::new())),
             ]]
         };
         let filtered = entered(label, true, &text_only);
         let unfiltered = entered(label, false, &text_only);
-        assert!((filtered - START).abs() > 1e-9, "{label} composed text alone changed the value: {filtered}");
-        assert!(filtered < 0.1, "{label} composed text alone kept its separator: {filtered}");
+        assert!((filtered - 0.55).abs() > 1e-9, "{label} composed text alone was filtered as typed keys: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
 }

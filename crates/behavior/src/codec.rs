@@ -504,9 +504,10 @@ impl NumberCodec {
 
     /// The same codec with the typing rules of a whole-percent field: only digits, `-`, `%` and the reader's decimal
     /// separator go in as typed keys, so a typed letter or the other separator never reaches the text ("a7b" types as
-    /// "7"; with a decimal comma "5.5" types as "55" and "5,5" as itself). The field rounds what it commits. Pasted and
-    /// composed text and reading are unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`]
-    /// enabled, the absolute `+` sign is admitted too.
+    /// "7"; with a decimal comma "5.5" types as "55" and "5,5" as itself). A field that commits whole numbers (`commit_decimals(0)`)
+    /// rounds a typed fraction; one without it commits the fraction as typed. Pasted and composed text and reading are
+    /// unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`] enabled, the absolute `+` sign is
+    /// admitted too.
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
