@@ -231,6 +231,11 @@ pub struct ThumbPaint {
     /// instead, so it never samples a neighbour. Off where the caller clips to a core rect the
     /// picture exactly fills: there the added pixel is trimmed away unused.
     pub paper_overscan: bool,
+    /// Paint the rect at its exact, possibly fractional, bounds instead of rounding them to whole
+    /// pixels (default off). For a picture that must land on another picture's mapping (a detail
+    /// region on its base picture's transform), where moving the bounds by half a device pixel
+    /// would shift its content. Other callers keep the rounding that keeps thumbnails crisp.
+    pub exact_bounds: bool,
     /// Fill the paper over the whole cell, not only under the fitted picture (default off): a
     /// contained picture (another aspect, or a stand-in from a differently-shaped layout)
     /// letterboxes inside the cell, and the letterbox stays on paper. Independent of
@@ -264,6 +269,7 @@ impl Default for ThumbPaint {
             paper: None,
             paper_overscan: false,
             paper_cell: false,
+            exact_bounds: false,
             tint: DataColor::new(super::UNTINTED),
             states: StateLook::Glyph,
         }
@@ -313,6 +319,14 @@ impl ThumbPaint {
     #[must_use]
     pub fn paper_cell(mut self, cell: bool) -> Self {
         self.paper_cell = cell;
+        self
+    }
+
+    /// Sets whether painting keeps the rect's exact fractional bounds (see
+    /// [`exact_bounds`](Self::exact_bounds)).
+    #[must_use]
+    pub fn exact_bounds(mut self, exact: bool) -> Self {
+        self.exact_bounds = exact;
         self
     }
 
@@ -512,9 +526,11 @@ impl<K: TextureKey> Thumbnails<K> {
     ///   "Rendering…", "Still rendering…" once the state's `waited` reaches 6 s, and the failure's text when it failed.
     /// - `Empty`: nothing; returns false, and the row paints its own tile.
     ///
-    /// Rects are rounded to whole pixels.
+    /// Rects are rounded to whole pixels, unless [`ThumbPaint::exact_bounds`] asks to keep their
+    /// fractional bounds: a detail region inherits its base picture's mapping, which rounding the
+    /// bounds would shift by up to half a device pixel.
     pub fn paint(&self, cx: &ContentPainterCx<'_>, rect: Rect, state: &TextureState, paint: &ThumbPaint) -> bool {
-        let rect = rect.round_to_pixels(cx.pixels_per_point());
+        let rect = if paint.exact_bounds { rect } else { rect.round_to_pixels(cx.pixels_per_point()) };
         match state {
             TextureState::Empty => false,
             TextureState::Ready(texture) | TextureState::Loading { stand_in: Some(texture), .. } => {

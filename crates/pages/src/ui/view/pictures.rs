@@ -233,7 +233,7 @@ impl Component for PagePictures<'_> {
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
                     let (target, fit) = detail_target(placed, target, fit, detail.rect, &state, ppp);
-                    details.paint(&painter, target, &state, &paint.fit(fit).paper_overscan(false).paper_cell(false));
+                    details.paint(&painter, target, &state, &paint.fit(fit).exact_bounds(true).paper_overscan(false).paper_cell(false));
                 }
             }
         }
@@ -406,7 +406,7 @@ fn detail_target(placed: &PlacedPage, base_target: Rect, base_fit: ThumbFit, reg
         return (target, fit);
     }
     let uv0 = pos2((1.0 - shown.x) / 2.0, (1.0 - shown.y) / 2.0);
-    let map = |p| {
+    let map = |p: egui::Pos2| {
         let f = Vec2::new((p.x - rect.min.x) / rect.width(), (p.y - rect.min.y) / rect.height());
         pos2(base_target.min.x + (f.x - uv0.x) / shown.x * base_target.width(), base_target.min.y + (f.y - uv0.y) / shown.y * base_target.height())
     };
