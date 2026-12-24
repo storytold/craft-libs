@@ -45,9 +45,11 @@ pub(crate) fn hwp_with(section: &[u8]) -> Vec<u8> {
     compound(&[("FileHeader", &file_header(0)), ("DocInfo", &[]), ("BodyText/Section0", section)])
 }
 
-/// The bytes of the picture item `id` of an opened file.
+/// The bytes of the picture item `id` of an opened file, as the package holds them: those of the
+/// first item naming the same stream.
 fn binary<'a>(rebuilt: &'a read::Rebuilt, id: &str) -> Option<&'a [u8]> {
-    rebuilt.binaries.iter().find(|b| b.id == id).map(|b| b.data.as_slice())
+    let name = &rebuilt.binaries.iter().find(|b| b.id == id)?.name;
+    rebuilt.binaries.iter().find(|b| &b.name == name).map(|b| b.data.as_slice())
 }
 
 /// Records of 4095 bytes or more carry their size after the header, so the helper makes such
@@ -195,6 +197,29 @@ fn hwp5_many_picture_records_open() {
     assert_eq!(binary(&rebuilt, "BIN0001"), Some(&b"picture"[..]));
     assert_eq!(binary(&rebuilt, "1"), Some(&b"picture"[..]));
     assert!(binary(&rebuilt, "2").is_none(), "listed, but no stream holds it");
+}
+
+/// Many picture records naming one stream hold its bytes once, not a copy per item: a small file
+/// can't make the reader allocate its picture again for every record.
+#[test]
+fn hwp5_picture_records_of_one_stream_share_its_bytes() {
+    let mut d = Vec::new();
+    d.extend(1u16.to_le_bytes()); // embedded
+    d.extend(1u16.to_le_bytes());
+    d.extend(3u16.to_le_bytes());
+    d.extend("png".encode_utf16().flat_map(u16::to_le_bytes));
+    let doc_info: Vec<u8> = (0..200).flat_map(|_| record(BIN_DATA, 0, &d)).collect();
+    let picture = vec![7u8; 10_000];
+    let bytes = compound(&[
+        ("FileHeader", &file_header(0)),
+        ("DocInfo", &doc_info),
+        ("BodyText/Section0", &record(PARA_HEADER, 0, &[0; 24])),
+        ("BinData/BIN0001.png", &picture),
+    ]);
+    let rebuilt = read::open(&bytes).unwrap();
+    let held: usize = rebuilt.binaries.iter().map(|b| b.data.len()).sum();
+    assert!(held <= picture.len(), "{held} bytes held for one {}-byte picture", picture.len());
+    assert_eq!(binary(&rebuilt, "1"), Some(&picture[..]));
 }
 
 /// A picture item marked always compressed (BIN_DATA 0x10) is inflated in a document that isn't

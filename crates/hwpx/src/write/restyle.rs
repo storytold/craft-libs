@@ -162,6 +162,11 @@ fn para_info(doc: &Document, p: &Paragraph) -> ParaInfo {
             None => weight.push((rc.size, 1)),
         }
     }
+    // the reader also counts the paragraph's last run, the mark, as tall as it is when it holds no
+    // text (an empty run left in the file)
+    if !weight.iter().any(|(s, _)| *s == mark_size) {
+        weight.push((mark_size, 0));
+    }
     let line_size = crate::write::new::main_size(&weight, mark_size);
     ParaInfo { chars, para: para_key(&rp, line_size), pics: pics(doc, p), numbering: p.props.numbering.map(|n| (n.num, n.level)) }
 }

@@ -819,3 +819,13 @@ fn prefixes_are_bound_once_on_the_root() {
     let out = crate::write::bind_prefixes(commented, &[("hc", uri)]);
     assert!(out.contains(&format!(r#"<hs:sec xmlns:hc="{uri}""#)), "{out}");
 }
+
+/// A deleted page break doesn't end the text an exact line height is measured from: it isn't
+/// written, so the reader measures the whole visible text. Before, the part before it was taken
+/// alone (10pt text, 240%) and the line came back twice as tall.
+#[test]
+fn new_hwpx_exact_line_height_ignores_a_deleted_break() {
+    let pb = craft_wordmodel::para::PAGE_BREAK.to_string();
+    let got = line_heights_back(&exact_para(&[("가", 10.0, false), (&pb, 10.0, true), ("나다라마", 20.0, false)], 24.0));
+    assert!(got.len() == 1 && got.iter().all(|v| (v - 24.0).abs() < 0.5), "{got:?}");
+}

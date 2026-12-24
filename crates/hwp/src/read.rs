@@ -9,7 +9,7 @@
 //! through one converter. Where the specification and real files disagree, the comment says what the
 //! files showed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_hwpx::owpml::{Binary, Element};
 
@@ -560,10 +560,14 @@ pub(crate) fn open(bytes: &[u8]) -> Result<Rebuilt> {
         };
         data_of.insert(it.href.as_str(), data);
     }
-    // an item whose stream is missing is left out: the picture referring to it has no image
+    // an item whose stream is missing is left out: the picture referring to it has no image.
+    // Items naming one stream (by name and by number, or repeated records) share its entry: the
+    // package keeps the first one's bytes, so the others carry none rather than a copy each.
+    let found: HashSet<&str> = data_of.keys().copied().collect();
     let binaries = items
         .iter()
-        .filter_map(|it| data_of.get(it.href.as_str()).map(|d| Binary { id: it.id.clone(), name: it.href.clone(), data: d.clone() }))
+        .filter(|it| found.contains(it.href.as_str()))
+        .map(|it| Binary { id: it.id.clone(), name: it.href.clone(), data: data_of.remove(it.href.as_str()).unwrap_or_default() })
         .collect();
     Ok(Rebuilt { header, sections, binaries })
 }
@@ -792,7 +796,8 @@ fn char_shapes(r: &Records, ref_list: &mut Element, recs: &[usize]) {
         if center {
             push(&mut cp, el!("hh:strikeout", "shape" => pick(LINE_TYPES, ((attr >> 4) & 0xF) + 1, "SOLID"), "color" => color(under)));
         }
-        if ut != 0 && !center {
+        // with a strikeout of its own, kind 2 is that strikeout: no underline either way
+        if ut != 0 && ut != 2 {
             // Underline/strikeout shapes use the specification's table as is (0 = solid); their
             // presence is a separate field.
             push(
@@ -1745,9 +1750,12 @@ impl Body<'_, '_> {
             // Text box margins follow the 8-byte list header (left, right, top, bottom).
             push(&mut dt, el!("hp:textMargin", "left" => u16_(ld, 8), "right" => u16_(ld, 10), "top" => u16_(ld, 12), "bottom" => u16_(ld, 14)));
             let mut sub = el!("hp:subList", "vertAlign" => pick(VALIGNS, (u32_(ld, 4) >> 5) & 3, "TOP"));
+            // a text box is a story of its own, as in `sub_list`: its fields don't pair with the body's
+            let outer_fields = std::mem::take(&mut self.field_ids);
             for q in paras {
                 self.paragraph(&mut sub, q, depth + 1);
             }
+            self.field_ids = outer_fields;
             push(&mut dt, sub);
             push(&mut obj, dt);
         }
