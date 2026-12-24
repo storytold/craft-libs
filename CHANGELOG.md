@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a full save encrypts attachments by the edited document
+
+- In a PDF whose attachments are encrypted differently from its pages, a full or linearized save goes by the edited document to tell which streams are attachments. Before, it went by the file as opened: page content put in place of an attachment came back as ciphertext, and an added attachment without `/Type` was not encrypted as one.
+- Opened without the attachments' password, such a document refuses a full save that would write an added attachment in the clear, also when the attachment has no `/Type`.
+
 ### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
 - `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W

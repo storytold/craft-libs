@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use craft_pdf::cos::{Algorithm, CosError, Dict, Document, NewEncryption, ObjRef, Object, SaveOptions, write_full, write_incremental};
+use craft_pdf::cos::{
+    Algorithm, CosError, Dict, Document, NewEncryption, ObjRef, Object, SaveOptions, write_full, write_incremental, write_linearized,
+};
 use craft_pdf::crypt::StreamKind;
 
 const PAGE: &str = "BT /F1 12 Tf 20 100 Td (Visible page) Tj ET";
@@ -222,6 +224,24 @@ fn saves_refuse_what_would_need_the_key() {
     replaced.raw = b"new words".to_vec().into();
     doc.set(EMBEDDED, Object::Stream(replaced));
     assert!(matches!(write_incremental(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    // One without /Type, which only the file specification tells.
+    let mut doc = open();
+    let added = doc.add(Object::Stream(craft_pdf::cos::Stream { dict: Dict::new(), raw: b"new words".to_vec().into() }));
+    let mut ef = Dict::new();
+    ef.set(b"F".to_vec(), Object::Ref(added));
+    doc.update_dict(ObjRef { num: 5, generation: 0 }, |spec| spec.set(b"EF".to_vec(), Object::Dict(ef))).unwrap();
+    assert!(matches!(write_full(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    assert!(matches!(write_linearized(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    // Same when the file specification sits directly in a custom trailer entry.
+    let mut doc = open();
+    let added = doc.add(Object::Stream(craft_pdf::cos::Stream { dict: Dict::new(), raw: b"new words".to_vec().into() }));
+    let mut ef = Dict::new();
+    ef.set(b"F".to_vec(), Object::Ref(added));
+    let mut spec = Dict::new();
+    spec.set(b"EF".to_vec(), Object::Dict(ef));
+    doc.trailer_mut().set(b"Custom".to_vec(), Object::Dict(spec));
+    assert!(matches!(write_full(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
+    assert!(matches!(write_linearized(&doc, &SaveOptions::default()), Err(CosError::Security(_))));
 }
 
 /// The password given after opening unlocks the embedded files; a wrong one doesn't.
@@ -313,6 +333,89 @@ fn page_content(doc: &Document) -> (u32, craft_pdf::cos::Stream) {
     let page = doc.resolve(&kids[0]).as_dict().cloned().unwrap();
     let Some(Object::Ref(r)) = page.get(b"Contents") else { panic!("the page's /Contents isn't a reference") };
     (r.num, stream(doc, *r))
+}
+
+/// A full save encrypts by what the edited document says, as a reader of the saved file goes by that. An object that was
+/// an attachment and now holds the page's content is saved as the page's content (in the clear here), and a stream
+/// added as an attachment without `/Type` is saved as an attachment, in or out of object streams and linearized.
+#[test]
+fn a_full_save_tells_embedded_files_from_the_edited_document() {
+    let plain = |bytes: &[u8]| {
+        let mut dict = Dict::new();
+        dict.set(b"Length".to_vec(), Object::Int(bytes.len() as i64));
+        Object::Stream(craft_pdf::cos::Stream { dict, raw: bytes.to_vec().into() })
+    };
+    let open = || Document::open_with_password(Arc::new(fixture_typed(Algorithm::Aes128, false)), Some(PASSWORD)).unwrap();
+    let saves = |doc: &Document| {
+        let classic = SaveOptions { object_streams: false, ..SaveOptions::default() };
+        let packed = SaveOptions { object_streams: true, ..SaveOptions::default() };
+        [write_full(doc, &classic).unwrap(), write_full(doc, &packed).unwrap(), write_linearized(doc, &SaveOptions::default()).unwrap()]
+    };
+
+    let mut doc = open();
+    doc.set(EMBEDDED, plain(PAGE.as_bytes()));
+    let page = ObjRef { num: 3, generation: 0 };
+    doc.update_dict(page, |p| p.set(b"Contents".to_vec(), Object::Ref(EMBEDDED))).unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        c.remove(b"Names");
+    })
+    .unwrap();
+    for saved in saves(&doc) {
+        for password in [None, Some(PASSWORD)] {
+            let reopened = Document::open_with_password(Arc::new(saved.clone()), password).unwrap();
+            assert_eq!(page_content(&reopened).1.decoded().unwrap(), PAGE.as_bytes(), "password: {password:?}");
+        }
+    }
+
+    // The new attachment, through an /EF given directly and by reference.
+    for by_ref in [false, true] {
+        let mut doc = open();
+        let added = doc.add(plain(b"new words"));
+        let mut ef = Dict::new();
+        ef.set(b"F".to_vec(), Object::Ref(added));
+        let ef = if by_ref { Object::Ref(doc.add(Object::Dict(ef))) } else { Object::Dict(ef) };
+        doc.update_dict(ObjRef { num: 5, generation: 0 }, |spec| spec.set(b"EF".to_vec(), ef)).unwrap();
+        for saved in saves(&doc) {
+            let locked = Document::open(Arc::new(saved.clone())).unwrap();
+            let (num, stored) = listed_attachment(&locked);
+            assert!(locked.reads_as_stored_at(num, &stored) && &stored.raw[..] != b"new words", "by reference: {by_ref}");
+            let reopened = Document::open_with_password(Arc::new(saved), Some(PASSWORD)).unwrap();
+            assert_eq!(listed_attachment(&reopened).1.decoded().unwrap(), b"new words", "by reference: {by_ref}");
+        }
+    }
+
+    // A file specification moved into a direct custom trailer entry, with /EF direct and by reference.
+    for by_ref in [false, true] {
+        let mut doc = open();
+        doc.set(EMBEDDED, plain(b"x"));
+        let mut ef = Dict::new();
+        ef.set(b"F".to_vec(), Object::Ref(EMBEDDED));
+        let ef = if by_ref { Object::Ref(doc.add(Object::Dict(ef))) } else { Object::Dict(ef) };
+        let mut spec = Dict::new();
+        spec.set(b"Type".to_vec(), Object::name("Filespec"));
+        spec.set(b"F".to_vec(), Object::String(craft_pdf::cos::PdfString::literal(b"note.txt".to_vec())));
+        spec.set(b"EF".to_vec(), ef);
+        doc.trailer_mut().set(b"Custom".to_vec(), Object::Dict(spec));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.remove(b"Names");
+        })
+        .unwrap();
+        let trailer_attachment = |doc: &Document| {
+            let spec = doc.trailer().get(b"Custom").and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap();
+            let ef = doc.resolve(spec.get(b"EF").unwrap()).as_dict().cloned().unwrap();
+            let Some(Object::Ref(r)) = ef.get(b"F") else { panic!("trailer /Custom /EF /F isn't a reference") };
+            (r.num, stream(doc, *r))
+        };
+        for saved in saves(&doc) {
+            let locked = Document::open(Arc::new(saved.clone())).unwrap();
+            let (num, stored) = trailer_attachment(&locked);
+            assert!(locked.reads_as_stored_at(num, &stored) && &stored.raw[..] != b"x", "trailer custom, by reference: {by_ref}");
+            let reopened = Document::open_with_password(Arc::new(saved), Some(PASSWORD)).unwrap();
+            assert_eq!(trailer_attachment(&reopened).1.decoded().unwrap(), b"x", "trailer custom, by reference: {by_ref}");
+        }
+    }
 }
 
 /// A file specification can be anywhere, so every object of the file is looked in. Ones that are

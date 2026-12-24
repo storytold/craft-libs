@@ -36,6 +36,7 @@ impl Document {
             encrypt_num: None,
             encrypt_members: Arc::default(),
             embedded_files: Arc::default(),
+            written_embedded_files: None,
             structure_only: None,
             unfound: Arc::default(),
             encryption_changed: false,
@@ -128,6 +129,7 @@ impl Document {
             encrypt_num: None,
             encrypt_members: Arc::default(),
             embedded_files: Arc::default(),
+            written_embedded_files: None,
             structure_only: None,
             unfound: Arc::default(),
             encryption_changed: false,
@@ -268,7 +270,7 @@ impl Document {
         // Read with the handler, which an object stream may need, and with no set yet. The scan
         // leaves the data of other streams as stored (see `embedded_file_streams`).
         self.embedded_files = Arc::default();
-        if self.security.as_deref().is_some_and(|h| !h.dict().ef_f.is_empty() && h.dict().ef_f != h.dict().stm_f) {
+        if self.security.as_deref().is_some_and(crate::crypt::SecurityHandler::embedded_files_differ) {
             self.embedded_files = Arc::new(self.embedded_file_streams());
         }
         // Objects read while locating the catalog were read before decryption was possible.
@@ -320,14 +322,23 @@ impl Document {
     /// object of this document, [`Document::reads_as_stored_at`] also knows the embedded files
     /// that leave it out.
     pub fn reads_as_stored(&self, s: &crate::cos::Stream) -> bool {
-        self.security.as_deref().is_some_and(|h| crate::cos::security::stream_reads_as_stored(self, h, None, s))
+        self.security.as_deref().is_some_and(|h| crate::cos::security::stream_reads_as_stored(self, h, false, s))
     }
 
     /// [`Document::reads_as_stored`] for `s`, object `num` of this document: a stream a file
     /// specification's `/EF` refers to is an embedded file, whether or not it says `/Type
     /// /EmbeddedFile` (ISO 32000-2 §7.11.4), and `/EFF` applies to it (§7.6.5).
     pub fn reads_as_stored_at(&self, num: u32, s: &crate::cos::Stream) -> bool {
-        self.security.as_deref().is_some_and(|h| crate::cos::security::stream_reads_as_stored(self, h, Some(num), s))
+        self.security.as_deref().is_some_and(|h| crate::cos::security::stream_reads_as_stored(self, h, self.is_embedded_file_stream(num), s))
+    }
+
+    /// Whether a full save of the document, opened without the password its embedded files need, would write `s`, object
+    /// `num`, as something other than it is held: data in the clear as an encrypted embedded file's, or the reverse.
+    pub(crate) fn written_needs_the_key(&self, num: u32, s: &crate::cos::Stream) -> bool {
+        let stored = |h, embedded| crate::cos::security::stream_reads_as_stored(self, h, embedded, s);
+        self.security
+            .as_deref()
+            .is_some_and(|h| !h.has_key() && stored(h, self.is_embedded_file_stream(num)) != stored(h, self.is_written_as_embedded_file(num)))
     }
 
     /// Whether object `num` of the file is one a file specification's `/EF` refers to, which
@@ -335,6 +346,18 @@ impl Document {
     /// object added by an edit is told by its `/Type`.
     pub(crate) fn is_embedded_file_stream(&self, num: u32) -> bool {
         self.embedded_files.contains(&num)
+    }
+
+    /// [`Document::is_embedded_file_stream`] of the document as a save writes it: a full save knows the objects it
+    /// writes ([`Document::set_written_embedded_files`]), an edit's included. An incremental save keeps the file's
+    /// objects, and what they refer to.
+    pub(crate) fn is_written_as_embedded_file(&self, num: u32) -> bool {
+        self.written_embedded_files.as_ref().unwrap_or(&self.embedded_files).contains(&num)
+    }
+
+    /// Tells the private copy a full save writes from which of its objects a file specification's `/EF` refers to.
+    pub(crate) fn set_written_embedded_files(&mut self, files: HashSet<u32>) {
+        self.written_embedded_files = Some(Arc::new(files));
     }
 
     /// The objects of the file a file specification's `/EF` refers to (ISO 32000-2 §7.11.4): its
@@ -379,26 +402,16 @@ impl Document {
         // The `/EF` dictionaries given by reference, read after every object has been, in a pass
         // grouped as that one is.
         let mut by_ref = Vec::new();
+        let mut on_ef = |ef: &Object| match ef {
+            Object::Dict(ef) => add(ef),
+            Object::Ref(r) if scanned.insert(*r) => by_ref.push(*r),
+            _ => {}
+        };
+        // Custom entries kept directly in a classic trailer are not indirect objects.
+        crate::cos::security::each_ef_dict(&self.trailer, &mut on_ef);
         for &num in &numbers {
             let object = reader.get(ObjRef::new(num, reader.document.generation(num)));
-            let mut pending = vec![&*object];
-            while let Some(o) = pending.pop() {
-                let d = match o {
-                    Object::Array(a) => {
-                        pending.extend(a);
-                        continue;
-                    }
-                    Object::Dict(d) => d,
-                    Object::Stream(s) => &s.dict,
-                    _ => continue,
-                };
-                match d.get(b"EF") {
-                    Some(Object::Dict(ef)) => add(ef),
-                    Some(Object::Ref(r)) if scanned.insert(*r) => by_ref.push(*r),
-                    _ => {}
-                }
-                pending.extend(d.iter().map(|(_, v)| v));
-            }
+            crate::cos::security::each_ef(&object, &mut on_ef);
         }
         by_ref.sort_by_cached_key(|r| (container(r.num), r.num, r.generation));
         for r in by_ref {

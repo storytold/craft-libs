@@ -192,30 +192,62 @@ pub(crate) fn efopen_only(doc: &Document, d: &Dict) -> bool {
 
 /// Whether `s` holds encrypted data that reads as stored: still encrypted. Either the handler has
 /// no file key and would decrypt it, or the stream names a crypt filter whose method the handler
-/// can't decrypt (ISO 32000-2 Table 25). `source` is the stream's object number in `doc`, when it
-/// is one (see [`stream_kind`]).
-pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
+/// can't decrypt (ISO 32000-2 Table 25). `embedded` is whether a file specification's `/EF` refers to
+/// the stream (see [`stream_kind`]).
+pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, embedded: bool, s: &Stream) -> bool {
     if h.has_key() && !h.dict().crypt_filters.iter().any(|(_, m)| *m == Method::Unsupported) {
         return false;
     }
     let _scope = FollowScope::enter();
     let named = named_crypt_filter(doc, &s.dict);
     let ty = s.dict.get(b"Type").map(|t| followed(doc, t));
-    let kind = stream_kind(doc, named.as_deref(), ty.as_deref().and_then(Object::as_name), source);
+    let kind = stream_kind(named.as_deref(), ty.as_deref().and_then(Object::as_name), embedded);
     if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) }
 }
 
 /// Which crypt filter a stream's data uses: the one it names (`named`), else `/EFF` for an
 /// embedded file, else `/StmF`. An embedded file stream says `/Type /EmbeddedFile`, or leaves it
 /// out (it is optional, ISO 32000-2 Table 44): what makes it one is a file specification's `/EF`
-/// referring to it (§7.11.4), which [`Document::is_embedded_file_stream`] knows for `source`, its
-/// object number in `doc`.
-fn stream_kind<'n>(doc: &Document, named: Option<&'n [u8]>, ty: Option<&[u8]>, source: Option<u32>) -> StreamKind<'n> {
+/// referring to it (§7.11.4): `embedded`, which [`Document::is_embedded_file_stream`] knows for the
+/// file as opened and [`Document::is_written_as_embedded_file`] for the one a save writes.
+fn stream_kind<'n>(named: Option<&'n [u8]>, ty: Option<&[u8]>, embedded: bool) -> StreamKind<'n> {
     match (named, ty) {
         (Some(n), _) => StreamKind::Named(n),
         (None, Some(b"EmbeddedFile")) => StreamKind::EmbeddedFile,
-        _ if source.is_some_and(|n| doc.is_embedded_file_stream(n)) => StreamKind::EmbeddedFile,
+        _ if embedded => StreamKind::EmbeddedFile,
         _ => StreamKind::Normal,
+    }
+}
+
+/// Calls `found` with the `/EF` of every file specification in `object`, which can hold them at any depth. The walk
+/// doesn't recurse, and follows no reference.
+pub(crate) fn each_ef(object: &Object, found: &mut dyn FnMut(&Object)) {
+    each_ef_pending(vec![object], found);
+}
+
+/// [`each_ef`] starting from a dictionary directly, such as a trailer.
+pub(crate) fn each_ef_dict(dict: &Dict, found: &mut dyn FnMut(&Object)) {
+    if let Some(ef) = dict.get(b"EF") {
+        found(ef);
+    }
+    each_ef_pending(dict.iter().map(|(_, v)| v).collect(), found);
+}
+
+fn each_ef_pending(mut pending: Vec<&Object>, found: &mut dyn FnMut(&Object)) {
+    while let Some(o) = pending.pop() {
+        let d = match o {
+            Object::Array(a) => {
+                pending.extend(a);
+                continue;
+            }
+            Object::Dict(d) => d,
+            Object::Stream(s) => &s.dict,
+            _ => continue,
+        };
+        if let Some(ef) = d.get(b"EF") {
+            found(ef);
+        }
+        pending.extend(d.iter().map(|(_, v)| v));
     }
 }
 
@@ -419,7 +451,8 @@ fn stream(
         named = None;
     }
     let dict = walked(dropped.as_ref().unwrap_or(&s.dict));
-    let kind = stream_kind(doc, named.as_deref(), ty, Some(source));
+    let embedded = if decrypt { doc.is_embedded_file_stream(source) } else { doc.is_written_as_embedded_file(source) };
+    let kind = stream_kind(named.as_deref(), ty, embedded);
     let raw = if decrypt { h.decrypt_stream(num, generation, &s.raw, kind) } else { h.encrypt_stream(num, generation, &s.raw, kind) };
     Object::Stream(Stream { dict, raw: raw.into() })
 }

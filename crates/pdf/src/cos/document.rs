@@ -79,6 +79,9 @@ pub struct Document {
     /// The objects of the file a file specification's `/EF` refers to, read only when `/EFF` and
     /// `/StmF` differ (see `Document::embedded_file_streams`).
     embedded_files: Arc<HashSet<u32>>,
+    /// Set only on the private copy a full save writes from: the same of the document as edited, which is what the
+    /// written file says.
+    written_embedded_files: Option<Arc<HashSet<u32>>>,
     /// Set only on the private reader of `Document::embedded_file_streams`: the object streams of
     /// the file, the only streams whose data that scan needs decrypted. A load leaves the data of
     /// every other stream as stored.
