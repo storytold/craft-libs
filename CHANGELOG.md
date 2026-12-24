@@ -4,16 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-media: an AVI with a long zeroed tail opens at once, and one cut off while recording opens
-
-- Zeros after the last frame (space reserved for a recording or a download that never came) cost `avi::open` a read and
-  a table entry per 8 bytes. They are now read in large blocks, at most 64 MiB of them. Frames
-  behind a shorter run of zeros are still found.
-- A recording cut off before its `RIFF`, `movi` and `rec ` sizes were written (they are still 0) opens with every frame
-  it holds. It used to fail with "no hdrl header list" or open without frames. One cut off in a later `RIFF AVIX` also
-  keeps the frames the OpenDML index does not cover yet.
-- Chunk headers close together are read a block at a time.
-
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
@@ -192,6 +182,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
   rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
   field over a tile without a caption.
+
+### craft-media: an AVI with a long zeroed tail opens at once, and one cut off while recording opens
+
+- Zeros after the last frame (space reserved for a recording or a download that never came) cost `avi::open` a read and
+  a table entry per 8 bytes. They are now read in large blocks, at most 64 MiB of them. Frames
+  behind a shorter run of zeros are still found.
+- A recording cut off before its `RIFF`, `movi` and `rec ` sizes were written (they are still 0) opens with every frame
+  it holds. It used to fail with "no hdrl header list" or open without frames. One cut off in a later `RIFF AVIX` also
+  keeps the frames the OpenDML index does not cover yet.
+- Chunk headers close together are read a block at a time.
 
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
