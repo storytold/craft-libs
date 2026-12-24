@@ -764,8 +764,8 @@ pub(crate) struct PopupOpen<'a> {
 
 /// Opens the popup window of a layer opened in the running viewport (its opener) and runs `body` in its pass. The
 /// window is a viewport mount without a container: it opens at `open.rect` and follows it, and the opener gets the OS
-/// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, the app is not away while the
-/// focus is on its way to it.
+/// focus back when it closes ([`close_popup`]). When a window that takes the focus opens, a frame in which no window has
+/// the focus does not make the app away for [`super::FOCUS_HANDOFF_WAIT`].
 pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let viewport = viewports::viewport_id(open.id);
