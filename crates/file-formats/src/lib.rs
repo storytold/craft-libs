@@ -1,6 +1,7 @@
-//! Bounded file kind detection and extension resolution shared by Craft applications.
+//! File kind detection and extension resolution shared by Craft applications.
 //!
-//! This crate identifies a format; it does not parse, validate, or decode the file.
+//! This crate identifies a format; it does not parse, validate, or decode the file. It can look through all the
+//! bytes it is given: the keys of a DesignCraft JSON file can come after its pictures.
 //! Callers remain responsible for choosing which identified formats their product supports.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
