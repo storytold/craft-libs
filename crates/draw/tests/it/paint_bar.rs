@@ -42,7 +42,14 @@ struct Host {
 /// The bar's host, English whatever the machine's locale is: the trials type digits and read the digits the fields
 /// paint, so the number format has to be the one they write.
 fn english_host() -> Arc<craft_host::Host> {
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).build())
+    region_host("en")
+}
+
+/// An English host whose number format is the region `tag`'s, whatever the machine's region is.
+fn region_host(tag: &str) -> Arc<craft_host::Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
@@ -92,12 +99,6 @@ fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: 
     // The options bar spans an application window; its members still run past it, and the bar scrolls.
     fixture.in_room(Room::Window).settle();
     (fixture, host)
-}
-
-/// `number` with the system's decimal mark, which the fields read.
-fn local(number: &str) -> String {
-    let mark = craft_i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-    number.replace('.', &mark.to_string())
 }
 
 /// Pages the options bar to its end, so its last members are in view where a click reaches them.
@@ -848,7 +849,7 @@ fn the_eraser_has_an_angle_field_before_erase_to_history() {
     assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
 
     for mode in [EraserMode::Brush, EraserMode::Pencil] {
-        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (local("45.5"), 45.0, 0, 1)] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), ("45.5".to_owned(), 45.0, 0, 1)] {
             let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
             page_to_end(&mut fixture);
             type_into(&mut fixture, "Angle", &typed);
@@ -974,9 +975,9 @@ fn the_brush_has_an_angle_field_that_takes_whole_degrees() {
         (12.0, String::new(), 12.0, 1, 0),
         (12.0, "abc".into(), 12.0, 0, 1),
         (12.0, "a3b".into(), 12.0, 0, 1),
-        (45.0, local("45.5"), 45.0, 0, 1),
-        (45.0, local("12.5"), 12.0, 0, 1),
-        (45.0, local("-12.5"), -12.0, 0, 1),
+        (45.0, "45.5".to_owned(), 45.0, 0, 1),
+        (45.0, "12.5".to_owned(), 12.0, 0, 1),
+        (45.0, "-12.5".to_owned(), -12.0, 0, 1),
         (-180.0, "90".into(), 90.0, 0, 0),
     ];
     for (start, typed, kept, alerts, invalid) in cases {
@@ -1077,33 +1078,26 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
             alerts.extend(out.out_of_range);
         });
     });
-    fixture.host(format_host("en"));
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
-}
-
-/// An English host that writes numbers as `tag` does, not as the machine's region does.
-fn format_host(tag: &str) -> Arc<craft_host::Host> {
-    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
-    i18n.set_format(craft_i18n::Format::from_tag(tag));
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 /// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
 /// one rounds to a whole percent (5.5 to 6), the other never reaches the text (55), both without an alert.
 #[trial]
 fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
-    for (comma, own, other) in [(false, "5.5", "5,5"), (true, "5,5", "5.5")] {
+    for (region, own, other) in [("en", "5.5", "5,5"), ("de", "5,5", "5.5")] {
         for label in ["Opacity", "Flow"] {
             for (typed, kept) in [(own, 0.06), (other, 0.55)] {
                 let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
-                fixture.host(format_host(if comma { "de" } else { "en" }));
+                fixture.host(region_host(region));
                 fixture.settle();
                 type_into(&mut fixture, label, typed);
                 let host = host.borrow();
                 let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
-                assert!((value - kept).abs() < 1e-9, "{label} {typed}, decimal comma {comma}: {value} != {kept}");
-                assert!(host.alerts.is_empty(), "{label} {typed}, decimal comma {comma}: no alert");
+                assert!((value - kept).abs() < 1e-9, "{label} {typed}, region {region}: {value} != {kept}");
+                assert!(host.alerts.is_empty(), "{label} {typed}, region {region}: no alert");
             }
         }
     }
@@ -1188,7 +1182,7 @@ fn whole_percent_typing_filters_smoothing_but_not_the_mixer_brushs() {
     let typed_value = |tool: PaintTool, whole: bool, comma: bool, typed: &str| {
         let (mut fixture, host) = whole_typing_harness(tool, whole, 0.5);
         host.borrow_mut().values.smoothing.amount = 0.5;
-        fixture.host(format_host(if comma { "de" } else { "en" }));
+        fixture.host(region_host(if comma { "de" } else { "en" }));
         fixture.settle();
         page_to_end(&mut fixture);
         type_into(&mut fixture, "Smoothing", typed);
@@ -1477,7 +1471,7 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
 
     // (typed, kept, range alerts, invalid-entry alerts)
     let cases: [(String, f64, usize, usize); 4] =
-        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), ("45.5".to_owned(), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
     for (typed, kept, alerts, invalid) in cases {
         let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
         page_to_end(&mut fixture);
