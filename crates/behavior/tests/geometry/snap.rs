@@ -198,6 +198,34 @@ fn the_moved_object_first_marks_both_gaps() {
 }
 
 #[test]
+fn every_gap_of_a_longer_equal_run_is_marked() {
+    // 20 wide objects with gaps of 20, then one 30 further on: along x, and turned along y.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let turned = |r: Rect| Rect::new(r.y0, r.x0, r.y1, r.x1);
+    let row = [0.0, 40.0, 80.0, 120.0, 170.0].map(at);
+    for (along, objects) in [(Axis::X, row), (Axis::Y, row.map(turned))] {
+        // Each object of the run in turn is the moved one: first, in between and last.
+        for moved in 0..4 {
+            let others: Vec<Rect> = objects.iter().enumerate().filter(|&(i, _)| i != moved).map(|(_, r)| *r).collect();
+            let gaps = layers(&others).equal_gaps(objects[moved]);
+            let spans: Vec<_> = gaps.iter().map(|g| (g.along, g.span)).collect();
+            let run = [(along, (20.0, 40.0)), (along, (60.0, 80.0)), (along, (100.0, 120.0))];
+            assert_eq!(spans, run, "object {moved} moved: the equal run whole, not the gap of 30");
+        }
+    }
+}
+
+#[test]
+fn a_run_through_the_moved_object_does_not_drift() {
+    // Gaps of 19.6 and 20, the moved box, then 20.4 and 20.8: each neighbouring pair is equal, the two ends are not.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
+    assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
+    let mean = (20.0 + 20.4) / 2.0;
+    assert!(gaps.iter().all(|g| (g.len() - mean).abs() < 0.5), "each gap equals the mean of those two: {gaps:?}");
+}
+
+#[test]
 fn equal_gaps_ignore_other_kinds_of_rect() {
     let mut targets = SnapTargets::new();
     targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::Selection, SnapKind::Selection);

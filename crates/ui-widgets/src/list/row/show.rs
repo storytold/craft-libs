@@ -2,9 +2,9 @@
 
 use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
-use super::paint::draw_clip_arrow;
+use super::paint::{draw_clip_arrow, part_face};
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
-use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
+use super::style::{FillKey, ListRowStyle, RowForm, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, ThumbTarget, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
@@ -147,6 +147,7 @@ impl Component for ListRow<'_> {
                 },
             ),
             part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
+            fill_ink: fill_ink_of(cx, form),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
@@ -676,7 +677,7 @@ impl Component for ListRow<'_> {
         }
         let style = cx.style;
         let sizes = &style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         self.paint_status_tone(ui, cx);
         if self.rule_head {
@@ -727,10 +728,9 @@ impl Component for ListRow<'_> {
             && placed.disclosure.is_some()
             && !self.disclosure_by_host
         {
-            ui.face(
-                DISCLOSURE,
-                Disclosure::new(Bind::given(open)).node(false).label(self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned())),
-            );
+            let name = self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned());
+            let face = Disclosure::new(Bind::given(open)).node(false).label(name);
+            part_face(ui, DISCLOSURE.into(), face, self.on_fill_ink(cx).as_ref());
         }
         {
             let draw = ui.draw();
@@ -921,7 +921,7 @@ impl ListRow<'_> {
 
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         let body = self.lead_body(rect, &cx.style.sizes);
         let gap_row = cx.style.sizes.gap_row;
