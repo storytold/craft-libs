@@ -7,8 +7,8 @@
 //! each with the clip it was drawn under, in a picture frame with y down. Nothing in the model
 //! belongs to an application: mapping it onto a document (or drawing it) is the caller's.
 //! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_pict`]
-//! reads QuickDraw pictures and [`parse_cgm`] binary Computer Graphics Metafiles into the same
-//! model.
+//! reads QuickDraw pictures ([`parse_pict_blended`] with the blends their transfer modes need) and
+//! [`parse_cgm`] binary Computer Graphics Metafiles into the same model.
 //!
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
@@ -57,7 +57,7 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
-pub use pict::{TruncationReason, is_pict, parse as parse_pict};
+pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
 pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window, pull_in_boxes};
 pub use size::size;
 pub use text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
@@ -116,7 +116,9 @@ pub struct Picture {
     /// Raster operations that need the pixels already drawn, which a picture does not hold: those
     /// that invert some of them, such as `DSTINVERT`, or `PATINVERT` with a brush that is not black.
     /// The bits an operation takes from the source and the brush are drawn. An operation that reads
-    /// the brush when none is selected draws its source as copied and is counted as well.
+    /// the brush when none is selected draws its source as copied and is counted as well. In a
+    /// QuickDraw picture, the drawing whose transfer mode the reader does not know, or whose result
+    /// can differ from QuickDraw's (see the README).
     pub unplayed_raster_ops: u32,
 }
 
@@ -354,6 +356,11 @@ pub fn sniff(bytes: &[u8]) -> Option<Kind> {
 /// Maps device-space output into the picture frame. Without a usable frame the frame is the bounding
 /// box of the drawing, so the origin is still the top-left of what was drawn.
 pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
+    build_kept(raw, frame, |_| ())
+}
+
+/// [`build`], calling `kept` with the index in `raw` of every item the picture gets, in order.
+pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnMut(usize)) -> Picture {
     let frame = frame.filter(|f| f.rect.iter().all(|v| v.is_finite()) && f.rect[2] > 0.0 && f.rect[3] > 0.0);
     let (rect, size) = match frame {
         Some(f) => (f.rect, f.size.unwrap_or((f.rect[2], f.rect[3]))),
@@ -402,7 +409,7 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
         }
         Some((map_region(region.rects.as_deref(), &tf)?, paths))
     };
-    let items = raw.into_iter().filter_map(|r| match r {
+    let mut item = |r: Raw| match r {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
             let segs = ops.iter().map(|op| seg(op, tf)).collect::<Option<Vec<Seg>>>()?;
             if segs.len() < 2 {
@@ -464,8 +471,8 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             (text.region, text.clips) = clip(region)?;
             Some(Item::Text(text))
         }
-    });
-    let items = items.collect();
+    };
+    let items = raw.into_iter().enumerate().filter_map(|(i, r)| item(r).inspect(|_| kept(i))).collect();
     Picture { width: f(size.0).unwrap_or(0.0), height: f(size.1).unwrap_or(0.0), items, ..Picture::default() }
 }
 

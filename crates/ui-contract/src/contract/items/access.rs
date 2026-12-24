@@ -1,5 +1,6 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
+use super::lead::PickBy;
 use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
@@ -159,7 +160,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         if self.source.section_stop(at) && !self.source.selectable_section(at) {
                             self.events.push(CollectionEvent::Activate(key));
                         } else {
-                            self.click_pick(comp, at, false, false, craft_keymap::Mods::NONE);
+                            self.plain_pick(comp, at, PickBy::Keys);
                             if props.activate == ActivateOn::Click {
                                 self.activation_clicks = 1;
                                 self.events.push(CollectionEvent::Activate(key));
