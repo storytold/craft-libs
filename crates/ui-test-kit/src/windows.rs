@@ -243,8 +243,9 @@ fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
 
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
-/// opens where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+/// opens where the builder puts it, with focus unless the builder opens it inactive. Returns the moves among the commands,
+/// which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -270,12 +271,18 @@ fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuild
         }
     });
     os_stacks(commands.iter().map(|command| (id, command)));
+    let mut moves = Vec::new();
     COMMANDS.with(|kept| {
         for command in commands {
-            os_applies(id, &command);
+            if matches!(command, ViewportCommand::OuterPosition(_)) {
+                moves.push(command.clone());
+            } else {
+                os_applies(id, &command);
+            }
             kept.borrow_mut().push((id, command));
         }
     });
+    moves
 }
 
 /// The window OS files hover over and drop on in [`Windows::frame_with_files`].
@@ -327,7 +334,7 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         });
         return;
     }
-    patch_window(ctx, viewport.ids, viewport.builder);
+    let moves = patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -370,6 +377,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     input.viewports.insert(viewport.ids.this, info);
     let mut output = ctx.run_ui(input, |ui| callback(ui));
     paint_textures(viewport.ids.this, &mut output.textures_delta);
+    for command in &moves {
+        os_applies(this, command);
+    }
     keep_commands(&output);
     keep_tree(&mut output, viewport.ids.this);
 }

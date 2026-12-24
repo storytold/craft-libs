@@ -68,7 +68,11 @@ impl Component for Modal {
     }
 }
 
-impl Container for Modal {}
+impl Container for Modal {
+    fn header(&mut self, ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        ui.label("Title");
+    }
+}
 
 /// H4: where the OS resizes undecorated windows, such a window never gets the button release, so the input hook
 /// releases the press when the window's size changes under it. A decorated window keeps its press through the same
@@ -2474,6 +2478,48 @@ fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus() {
     }
 }
 
+/// Opens `overlay` from a palette on `os`, gives its new popup window the focus for a frame, then runs `away` frames in
+/// which no window of the app has the focus. Returns the bed with the focus still away.
+fn opened_then_without_focus(os: Os, overlay: Overlay, away: usize) -> PaletteLayer {
+    let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+    bed.open.set(true);
+    bed.popup = popup_window(&bed.frame(vec![]), bed.palette).expect("the layer opened in the palette shows in a popup window");
+    bed.focus(bed.popup);
+    bed.frame(vec![]);
+    bed.leave_the_app();
+    bed.frames(away);
+    bed
+}
+
+/// A menu or a list of choices whose new window has the focus, loses it for a moment and gets it back, or gives it back
+/// to the palette, stays open: the focus settles among the app's windows, and the user went nowhere.
+#[trial]
+fn a_menu_of_a_palette_stays_open_while_the_focus_settles_after_it_opens() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+            let keys = overlay.keys;
+            for to_the_palette in [false, true] {
+                let bed = opened_then_without_focus(os, overlay.clone(), 2);
+                bed.focus(if to_the_palette { bed.palette } else { bed.popup });
+                let out = bed.frames(PAST_THE_WAIT);
+                assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}, to the palette: {to_the_palette}: no rule closes the layer");
+                assert_eq!(popup_window(&out, bed.palette), Some(bed.popup), "{os:?} {keys:?}: its window shows");
+            }
+        }
+    }
+}
+
+/// A menu or a list of choices closes when the user switches to another app right after it opened: the focus that stays
+/// away past the wait closes it.
+#[trial]
+fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus_right_after_it_opens() {
+    for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+        let keys = overlay.keys;
+        let bed = opened_then_without_focus(Os::Windows, overlay, PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [CloseReason::Outside], "{keys:?}: the app losing the focus closes the layer");
+    }
+}
+
 /// A menu opened from inside a palette's popover closes with the app's focus and leaves the popover open.
 #[trial]
 fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
@@ -3138,8 +3184,9 @@ fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
 /// On Windows a tool palette's window is owned by the main window it was opened from, which Windows keeps it above, so
 /// it stands as an ordinary window whether the app is active or not: at the bottom of the stack it would go behind the
 /// main window while the user works in another app on another monitor. A palette with a taskbar entry has no owner
-/// and still goes to the bottom, as does a palette-level document window, which is never owned. On Linux, where the owner
-/// does nothing, the tool palette goes to the bottom too.
+/// and still goes to the bottom. A palette-level document window that asks for an owner has one, with a taskbar entry too,
+/// and keeps its place above the main window while the app is inactive (photocraft#27049). On Linux, where the owner does
+/// nothing for it, the tool palette goes to the bottom.
 #[trial]
 fn an_owned_palette_stays_ordinary_on_windows_while_the_app_is_inactive() {
     let level_and_owner = |os: Os, spec: WindowSpec| {
@@ -3174,9 +3221,9 @@ fn an_owned_palette_stays_ordinary_on_windows_while_the_app_is_inactive() {
     assert_eq!(active, (on_top, None), "a palette with a taskbar entry has no owner and stands on top");
     assert_eq!(away, (bottom, None), "an unowned palette goes to the bottom once the app is inactive");
 
-    let document = WindowSpec::document().level(WindowLevel::Palette).taskbar(false).owned(true);
+    let document = WindowSpec::document().level(WindowLevel::Palette).owned(true);
     let (active, away) = level_and_owner(Os::Windows, document);
-    assert_eq!((active.1, away), (None, (bottom, None)), "a palette-level document window is never owned, so a modal can cover it");
+    assert_eq!((active, away), ((normal, root), (normal, root)), "the main window keeps its floating document above it in every state");
 
     let (active, away) = level_and_owner(Os::Linux, WindowSpec::tool());
     assert_eq!((active.0, away.0), (on_top, bottom), "on Linux the tool palette still leaves the top once the app is inactive");
@@ -4000,6 +4047,426 @@ fn a_main_window_menu_returns_inline_when_a_palette_level_modal_overlaps_it() {
     check(Os::Linux);
 }
 
+/// A main window with a floating document window over its middle, and app-modal dialogs in the main window.
+struct DialogUnderDocument {
+    windows: Windows,
+    /// The window over the middle, a document unless a trial puts a tool palette there.
+    floating: WindowSpec,
+    system: Arc<FakeSystem>,
+    /// Whether the main window has the focus; the document's never does unless the kit gives it the focus.
+    focused: Cell<bool>,
+    dialogs: Cell<usize>,
+    opacity: Cell<f32>,
+    /// Whether a tooltip of the main window shows after the dialogs.
+    tooltip: Cell<bool>,
+    /// Whether the body of the dialog opened last runs first.
+    top_first: Cell<bool>,
+    /// How far to the right of the middle the document stands.
+    aside: Cell<f32>,
+    /// Whether a tool palette stands over the middle too.
+    tools: Cell<bool>,
+    /// Whether the dialogs fill the main window.
+    full_window: Cell<bool>,
+    /// Whether the main window is full screen.
+    fullscreen: Cell<bool>,
+}
+
+impl DialogUnderDocument {
+    const TITLES: [&str; 2] = ["Levels", "Alert"];
+
+    fn on(os: Os) -> Self {
+        Self::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true))
+    }
+
+    fn with(os: Os, floating: WindowSpec) -> Self {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let bed = DialogUnderDocument {
+            windows,
+            floating,
+            system,
+            focused: Cell::new(true),
+            dialogs: Cell::new(0),
+            opacity: Cell::new(1.0),
+            tooltip: Cell::new(false),
+            top_first: Cell::new(false),
+            aside: Cell::new(0.0),
+            tools: Cell::new(false),
+            full_window: Cell::new(false),
+            fullscreen: Cell::new(false),
+        };
+        after_frames(4, || bed.frame());
+        bed
+    }
+
+    fn frame(&self) -> Out {
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        self.windows.root_info(ViewportInfo {
+            focused: Some(self.focused.get()),
+            fullscreen: Some(self.fullscreen.get()),
+            inner_rect: Some(desktop),
+            ..ViewportInfo::default()
+        });
+        let place = Rect::from_center_size(desktop.center(), Vec2::splat(500.0));
+        // The passes of the windows shown next report this place.
+        let stands_at = |place: Rect| {
+            self.windows.child_info(ViewportInfo {
+                focused: Some(false),
+                inner_rect: Some(place),
+                outer_rect: Some(place),
+                ..ViewportInfo::default()
+            });
+        };
+        let document = place.translate(Vec2::new(self.aside.get(), 0.0));
+        // The root's input lists every window at the one place given before the frame.
+        stands_at(if self.tools.get() { place } else { document });
+        self.windows.frame(vec![], vec![], |ui| {
+            stands_at(document);
+            Palette::new("document", Some(self.floating.clone())).show(ui, |_, _| {});
+            stands_at(place);
+            if self.tools.get() {
+                Palette::new("tools", Some(WindowSpec::tool().owned(true))).show(ui, |_, _| {});
+            }
+            let mut titles = Self::TITLES[..self.dialogs.get()].to_vec();
+            if self.top_first.get() {
+                titles.reverse();
+            }
+            for title in &titles {
+                let overlay = if self.full_window.get() { Overlay::full_window(FocusPolicy::DIALOG) } else { Overlay::modal().movable(true) };
+                let overlay = overlay.opacity(self.opacity.get());
+                let props = ContainerProps::new().mount(Mount::Layer(overlay)).header(craft_ui::contract::HeaderRegion::new());
+                Modal { common: Common::new(), props }.id_salt(title).show(ui, |ui, _| {
+                    ui.label(*title);
+                });
+            }
+            if self.tooltip.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::tooltip())));
+                Modal { common: Common::new(), props }.id_salt("tooltip").show(ui, |ui, _| {
+                    ui.label("tooltip");
+                });
+            }
+        })
+    }
+
+    /// The user clicks the document window, which comes in front of the dialogs' windows.
+    fn click_document(&self) {
+        let document = builder_titled(&self.frame(), "document").0;
+        self.windows.focus(document);
+    }
+
+    /// Checks that the next frames bring the upper dialog in front in a later frame than the lower one, which stands above
+    /// the document.
+    fn raises_in_order(&self, when: &str) {
+        let frames: Vec<Out> = (0..8).map(|_| self.frame()).collect();
+        let last = frames.last().expect("the dialogs had time to settle");
+        let document = builder_titled(last, "document").0;
+        let [lower, upper] =
+            Self::TITLES.map(|title| Self::lifted(last, title).unwrap_or_else(|| panic!("{when}: {title} shows in a window of its own")));
+        let raised = |window: ViewportId| {
+            let raises = |out: &Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
+            frames.iter().rposition(raises)
+        };
+        assert!(raised(upper) > raised(lower), "{when}: the lower dialog comes in frame {:?}, the upper in {:?}", raised(lower), raised(upper));
+        assert!(self.windows.in_front(lower, document) && self.windows.in_front(upper, lower), "{when}: they stand in the dialogs' order");
+    }
+
+    /// The window above the document that paints the dialog `title`.
+    fn lifted(out: &Out, title: &str) -> Option<ViewportId> {
+        let document = builder_titled(out, "document").0;
+        let others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
+        others.into_iter().find(|id| texts_of(out, *id).iter().any(|(text, _)| text == title))
+    }
+}
+
+/// A dialog of the main window shows above a floating document window, which keeps its place in front of the main window:
+/// the document is neither lowered, hidden nor covered by a raised main window. A second dialog shows above the first,
+/// and a click that brings the document forward brings the dialogs in front of it again (photocraft#27049).
+#[trial]
+fn a_dialog_shows_above_a_floating_document_that_stays_in_front_of_the_main_window() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        let (document, before) = builder_titled(&bed.frame(), "document").clone_level();
+        bed.dialogs.set(1);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        for out in &frames {
+            assert_eq!(builder_titled(out, "document").1.window_level, before, "{os:?}: the document keeps its level under the dialog");
+            assert!(visibility_commands(out, document).all(|shown| shown), "{os:?}: the document stays shown under the dialog");
+            assert!(
+                !out.commands.iter().any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(_))),
+                "{os:?}: the main window is not raised over the document"
+            );
+        }
+        let last = frames.last().expect("the dialog had time to settle");
+        let levels = DialogUnderDocument::lifted(last, "Levels").unwrap_or_else(|| panic!("{os:?}: the dialog shows in a window of its own"));
+        assert!(bed.windows.in_front(levels, document), "{os:?}: the dialog is in front of the document");
+
+        bed.dialogs.set(2);
+        let last = after_frames(8, || bed.frame());
+        let alert = DialogUnderDocument::lifted(&last, "Alert").unwrap_or_else(|| panic!("{os:?}: the second dialog shows in a window of its own"));
+        assert_eq!(DialogUnderDocument::lifted(&last, "Levels"), Some(levels), "{os:?}: the first dialog stays above the document");
+        assert!(bed.windows.in_front(alert, levels), "{os:?}: the second dialog is in front of the first");
+
+        bed.windows.focus(document);
+        after_frames(8, || bed.frame());
+        assert!(bed.windows.in_front(levels, document), "{os:?}: a click on the document leaves the dialog in front of it");
+        assert!(bed.windows.in_front(alert, levels), "{os:?}: and the second dialog in front of the first");
+    }
+}
+
+/// Off Windows a tool palette hides under a dialog of the main window, so the dialog over it opens no window of its own,
+/// not even for the frame before the palette hides.
+#[trial]
+fn a_dialog_over_a_tool_palette_opens_no_window_of_its_own() {
+    for os in [Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::with(os, WindowSpec::tool());
+        let palette = builder_titled(&bed.frame(), "document").0;
+        bed.dialogs.set(1);
+        for at in 0..8 {
+            let out = bed.frame();
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Levels"), "{os:?}: the dialog shows in frame {at}");
+            assert!(out.builders.iter().all(|(id, _)| [ViewportId::ROOT, palette].contains(id)), "{os:?}: only in the main window in frame {at}");
+        }
+    }
+}
+
+/// A document window without an owner that keeps it above the main window, which stands on top of the ordinary windows,
+/// does not cover the main window's dialog either: the dialog's window is topmost too.
+#[trial]
+fn a_dialog_shows_above_a_floating_document_without_an_owner() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::with(os, WindowSpec::document().level(WindowLevel::Palette));
+        bed.dialogs.set(1);
+        let last = after_frames(8, || bed.frame());
+        let document = builder_titled(&last, "document").0;
+        let dialog = DialogUnderDocument::lifted(&last, "Levels").unwrap_or_else(|| panic!("{os:?}: the dialog shows in a window of its own"));
+        assert!(bed.windows.in_front(dialog, document), "{os:?}: the dialog is in front of the document");
+        bed.click_document();
+        after_frames(8, || bed.frame());
+        assert!(bed.windows.in_front(dialog, document), "{os:?}: also after a click on the document");
+    }
+}
+
+/// Of two dialogs that open in one frame, the upper one comes in front in a later frame than the lower one, both when they
+/// open and when a click brings the document forward: a window system gets one frame's raises in no set order.
+#[trial]
+fn dialogs_opened_together_come_in_front_of_a_floating_document_one_after_the_other() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(2);
+        bed.raises_in_order("opened");
+        bed.click_document();
+        bed.raises_in_order("after a click on the document");
+    }
+}
+
+/// The same holds where the app shows the upper dialog's body before the lower one's.
+#[trial]
+fn a_dialog_shown_before_the_one_beneath_it_still_comes_in_front_after_it() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.top_first.set(true);
+        bed.dialogs.set(1);
+        after_frames(8, || bed.frame());
+        bed.dialogs.set(2);
+        after_frames(8, || bed.frame());
+        bed.click_document();
+        bed.raises_in_order("after a click on the document");
+    }
+}
+
+/// On Windows the document and the dialog above it keep their level and owner while another app is active, so neither
+/// goes behind the main window or in front of that app (photocraft#27049).
+#[trial]
+fn a_dialog_and_its_document_keep_their_places_while_the_app_is_inactive() {
+    let bed = DialogUnderDocument::on(Os::Windows);
+    bed.dialogs.set(1);
+    let active = after_frames(8, || bed.frame());
+    let dialog = DialogUnderDocument::lifted(&active, "Levels").expect("the dialog shows above the document");
+    bed.system.set_app_active(Some(false));
+    bed.focused.set(false);
+    for _ in 0..8 {
+        let away = bed.frame();
+        for title in ["document", "Levels"] {
+            let id = if title == "document" { builder_titled(&away, title).0 } else { dialog };
+            let builder = &away.builders.iter().find(|(shown, _)| *shown == id).unwrap_or_else(|| panic!("{title} stays shown")).1;
+            assert_eq!((builder.window_level, builder.owner), (Some(egui::WindowLevel::Normal), Some(ViewportId::ROOT)), "{title}");
+            assert!(
+                !away.commands.iter().any(|(to, command)| *to == id && matches!(command, ViewportCommand::WindowLevel(_))),
+                "{title} is not moved"
+            );
+        }
+    }
+}
+
+/// A dialog over a tool palette alone, which cannot show above that palette while another app is active or while it is
+/// translucent, leaves a floating document beside it shown.
+#[trial]
+fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
+    let inactive = |bed: &DialogUnderDocument| {
+        bed.system.set_app_active(Some(false));
+        bed.focused.set(false);
+    };
+    let translucent = |bed: &DialogUnderDocument| bed.opacity.set(0.6);
+    type Change<'a> = &'a dyn Fn(&DialogUnderDocument);
+    let cases: [(&str, Change); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
+    for (case, change) in cases {
+        let bed = DialogUnderDocument::on(Os::Windows);
+        bed.aside.set(1000.0);
+        bed.tools.set(true);
+        after_frames(4, || bed.frame());
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        assert!(DialogUnderDocument::lifted(&opened, "Levels").is_some(), "{case}: the dialog showed above the palette before");
+        let document = builder_titled(&opened, "document").0;
+        change(&bed);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog stays in the main window");
+        assert!(frames.iter().flat_map(|out| visibility_commands(out, document)).all(|shown| shown), "{case}: the document stays shown");
+    }
+}
+
+/// A dialog that shows only in the main window, because it fills that window or the window is full screen, makes a floating
+/// document over it make way and leaves one beside it as it is. One that fills the window is under a document over any part
+/// of the window.
+#[trial]
+fn only_a_document_over_a_dialog_of_the_main_window_makes_way_for_it() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        // At 500 points aside the document is over the main window's edge, clear of what the dialog shows in the middle.
+        let cases = [(true, 0.0, true), (true, 500.0, true), (true, 1000.0, false), (false, 0.0, true), (false, 500.0, false)];
+        for (full_window, aside, makes_way) in cases {
+            let case = format!("{os:?}, full-window dialog: {full_window}, document {aside} points aside");
+            let bed = DialogUnderDocument::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true).over_full_screen(true));
+            bed.full_window.set(full_window);
+            bed.fullscreen.set(!full_window);
+            bed.aside.set(aside);
+            let (document, before) = builder_titled(&after_frames(4, || bed.frame()), "document").clone_level();
+            bed.dialogs.set(1);
+            let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+            let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
+            let lowered = frames.iter().any(|out| builder_titled(out, "document").1.window_level != before);
+            assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog shows only in the main window");
+            assert_eq!(hidden || lowered, makes_way, "{case}: the document makes way only over the dialog");
+        }
+    }
+}
+
+/// A dialog dragged over a floating document follows the pointer: its window lags the pointer by at most the steps of the
+/// last frames and never swings past it, and it ends with the pressed point under the pointer (photocraft#27049).
+#[trial]
+fn a_dialog_dragged_over_a_floating_document_follows_the_pointer() {
+    for os in [Os::Windows, Os::Linux] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let dialog = DialogUnderDocument::lifted(&opened, "Levels").expect("the dialog shows above the document");
+        let place = || bed.windows.facts(dialog).inner_rect.expect("the dialog's window has a place").min;
+        let (start, grab) = (place(), Vec2::new(40.0, 10.0));
+        let step = Vec2::new(-6.0, 4.0);
+        // The window system reports the pointer in the window it is over, wherever that window is by then.
+        let send = |event: fn(Pos2) -> Event, pointer: Pos2| bed.windows.send(dialog, vec![event((pointer - place()).to_pos2())]);
+        send(moved, start + grab);
+        bed.frame();
+        send(press, start + grab);
+        bed.frame();
+        for at in 1..=24 {
+            let pointer = start + grab + step * at as f32;
+            send(moved, pointer);
+            bed.frame();
+            let lag = (pointer - grab - place()).dot(step.normalized()) / step.length();
+            assert!((-0.5..=4.5).contains(&lag), "{os:?}: {lag} steps behind the pointer after {at} steps");
+        }
+        let end = start + grab + step * 24.0;
+        // The window catches up under a pointer that stands still, and the release repeats the pointer's last move in it.
+        let last = (end - place()).to_pos2();
+        bed.windows.send(dialog, vec![moved(last)]);
+        after_frames(4, || bed.frame());
+        bed.windows.send(dialog, vec![release(last)]);
+        after_frames(3, || bed.frame());
+        assert!((place() + grab - end).length() < 1.0, "{os:?}: the pressed point ends under the pointer");
+    }
+}
+
+/// A dialog whose own window cannot open stays reachable: the floating document makes way for it, hidden where its owner
+/// keeps it above the main window and lowered elsewhere, and returns once the dialog closes.
+#[trial]
+fn a_floating_document_makes_way_for_a_dialog_that_cannot_show_above_it() {
+    for os in [Os::Windows, Os::Linux] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let dialog = DialogUnderDocument::lifted(&opened, "Levels").expect("the dialog shows above the document");
+        let (document, before) = builder_titled(&opened, "document").clone_level();
+        bed.dialogs.set(0);
+        after_frames(4, || bed.frame());
+        bed.windows.refuse(dialog);
+        bed.dialogs.set(1);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
+        let level = builder_titled(frames.last().expect("the dialog had time to settle"), "document").1.window_level;
+        assert!(hidden || level != before, "{os:?}: the document makes way for the dialog");
+        let built = |out: &Out| out.builders.iter().any(|(id, _)| *id == dialog);
+        let opening = frames.iter().rposition(built).expect("the dialog's window was asked for");
+        let next = &frames[opening + 1];
+        let made_way = visibility_commands(next, document).last() == Some(false) || builder_titled(next, "document").1.window_level != before;
+        assert!(made_way, "{os:?}: at once in the frame after the window failed to open");
+        bed.dialogs.set(0);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        let shown = frames.iter().flat_map(|out| visibility_commands(out, document)).last();
+        let level = builder_titled(frames.last().expect("the document had time to return"), "document").1.window_level;
+        assert_eq!((shown.unwrap_or(true), level), (true, before), "{os:?}: the document returns to its place");
+    }
+}
+
+/// A translucent dialog stays in the main window on Windows, so the floating document makes way for it, and returns once
+/// the dialog closes.
+#[trial]
+fn a_floating_document_makes_way_for_a_translucent_dialog_on_windows() {
+    let bed = DialogUnderDocument::on(Os::Windows);
+    let document = builder_titled(&bed.frame(), "document").0;
+    let shown = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, document)).collect::<Vec<bool>>();
+    bed.opacity.set(0.6);
+    bed.dialogs.set(1);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    let last = frames.last().expect("the dialog had time to settle");
+    assert_eq!(DialogUnderDocument::lifted(last, "Levels"), None, "the dialog has no window of its own");
+    assert_eq!(shown(&frames), [false], "the document hides once and stays so, so it does not cover the dialog");
+    bed.dialogs.set(0);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    assert_eq!(shown(&frames), [true], "the document returns");
+}
+
+/// Another layer that shows after the dialog in the main window leaves the document and the dialog above it as they are.
+#[trial]
+fn a_tooltip_shown_after_a_dialog_keeps_the_document_in_place() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let (document, before) = builder_titled(&opened, "document").clone_level();
+        bed.tooltip.set(true);
+        for out in (0..6).map(|_| bed.frame()) {
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "tooltip"), "{os:?}: the tooltip shows");
+            assert!(visibility_commands(&out, document).all(|shown| shown), "{os:?}: the document stays shown");
+            assert_eq!(builder_titled(&out, "document").1.window_level, before, "{os:?}: the document keeps its level");
+            assert!(DialogUnderDocument::lifted(&out, "Levels").is_some(), "{os:?}: the dialog stays above the document");
+        }
+    }
+}
+
+/// A window and the level it was built at.
+trait CloneLevel {
+    fn clone_level(self) -> (ViewportId, Option<egui::WindowLevel>);
+}
+
+impl CloneLevel for (ViewportId, &ViewportBuilder) {
+    fn clone_level(self) -> (ViewportId, Option<egui::WindowLevel>) {
+        (self.0, self.1.window_level)
+    }
+}
+
 /// A main-window menu lifted over a palette-level document loses its topmost level under an inline modal.
 #[trial]
 fn a_lifted_main_window_menu_lowers_under_an_inline_modal() {
@@ -4044,8 +4511,8 @@ fn a_lifted_main_window_menu_lowers_under_an_inline_modal() {
         let last = frames.last().expect("the inline modal had time to settle");
         assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the modal shows in the main window");
         assert!(
-            last.builders.iter().all(|(id, builder)| !is_menu_window(*id) || builder.window_level != on_top),
-            "{os:?}: no menu window stays topmost under the inline modal"
+            last.builders.iter().all(|(id, builder)| id != lift || builder.window_level != on_top),
+            "{os:?}: the menu window does not stay topmost under the inline modal"
         );
         let normal = Some(egui::WindowLevel::Normal);
         let lowered = frames
@@ -10128,8 +10595,8 @@ fn a_palette_stays_shown_under_a_menu_and_the_submenus_it_opens() {
 }
 
 /// A palette-level document window (a floating document kept above the main window) stays shown while the root window
-/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it stands as an
-/// ordinary window under the modal, which is raised in front of it, and above the main window again once each closed.
+/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it keeps its place
+/// above the main window, which is not raised in front of it, while each is open and once each closed.
 #[trial]
 fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root() {
     let windows = Windows::new();
@@ -10162,13 +10629,13 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
     }
     let under_modal: Vec<Out> = (0..4).map(|_| frame(true, false)).collect();
     assert!(!under_modal.iter().any(hidden), "the document window stays shown under the modal");
-    assert_eq!(under_modal.last().and_then(level), Some(egui::WindowLevel::Normal), "under the modal it is an ordinary window");
+    assert!(under_modal.iter().all(|out| level(out) == on_top), "it stands above the main window under the modal");
     assert!(
-        under_modal
+        !under_modal
             .iter()
             .flat_map(|out| &out.commands)
             .any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))),
-        "the main window, which holds the dialog, is raised above the document window"
+        "the main window is not raised above the document window"
     );
     let after: Vec<Out> = (0..3).map(|_| frame(false, false)).collect();
     assert!(!after.iter().any(hidden), "the document window does not hide as the modal closes");
@@ -10179,7 +10646,8 @@ fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root
 }
 
 /// A palette-level document window opened while the main window's modal is already up, after the modal's window was
-/// raised above the palettes it lowered, gets the modal's window raised above it too, once.
+/// raised above the palettes it lowered, gets the modal's window raised above it too, once. The modal covers its whole
+/// window, so it has no window of its own above the documents.
 #[trial]
 fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_raised_above_it() {
     let windows = Windows::new();
@@ -10196,7 +10664,7 @@ fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_rais
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
         })
     };
@@ -10310,7 +10778,7 @@ fn a_modal_raise_waits_for_the_app_to_return_to_the_foreground() {
     assert!(resumed > 0, "when the app regains focus the modal still raises above the palettes");
 }
 
-/// Open a second palette-level document under a settled modal and count the raises in the
+/// Open a second palette-level document under a settled modal that covers its window, and count the raises in the
 /// scheduling frame or while the app is away, then after normal painting resumes.
 fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
     let windows = Windows::new();
@@ -10330,7 +10798,7 @@ fn raise_after_another_palette(extra_pass: bool) -> (usize, usize) {
             if second {
                 Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
             }
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::full_window(FocusPolicy::DIALOG)));
             Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
             if discard.replace(false) {
                 ui.ctx().request_discard("relayout within the same root frame");

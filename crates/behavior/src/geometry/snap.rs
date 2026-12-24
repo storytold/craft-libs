@@ -111,7 +111,17 @@ impl SnapTarget {
     /// A full-height line of `kind` running `along` an axis, at `position` across it: a line along `Axis::Y`
     /// snaps x, a line along `Axis::X` snaps y.
     pub const fn new(along: Axis, position: f64, kind: SnapKind) -> Self {
-        SnapTarget { along, position, kind, span: None, except: None }
+        SnapTarget { along, position, kind, span: None, except: None, pull_extent: None }
+    }
+
+    /// This target pulling only what lies at least partly within `extent` along its line, or touches its end: a guide
+    /// drawn across one page or board only. Unlike [`span`](Self::span) it also holds with
+    /// [`SnapTargets::reach_past_spans`] and shapes no smart guide. A query that gives no extent (a dragged guide) is
+    /// not limited. The ends of `extent` may be given in either order.
+    #[must_use]
+    pub const fn pulls_within(mut self, extent: (f64, f64)) -> Self {
+        self.pull_extent = Some((extent.0.min(extent.1), extent.0.max(extent.1)));
+        self
     }
 
     /// This target without `anchor` of a moved box: that part neither snaps to it nor draws its line. A box dragged
@@ -122,9 +132,9 @@ impl SnapTarget {
         self
     }
 
-    /// Whether `anchor` of a moved box may meet this target; a query without one (a point, a guide) always may.
-    fn takes(&self, anchor: Option<SnapAnchor>) -> bool {
-        anchor.is_none() || self.except != anchor
+    /// Whether `anchor` of a moved box may meet this target.
+    fn takes(&self, anchor: SnapAnchor) -> bool {
+        self.except != Some(anchor)
     }
 }
 
@@ -156,6 +166,9 @@ pub struct SnapTarget {
     pub span: Option<(f64, f64)>,
     /// The part of a moved box this target leaves alone ([`except`](Self::except)); `None` takes every part.
     pub except: Option<SnapAnchor>,
+    /// The extent along its line this target pulls in ([`pulls_within`](Self::pulls_within)); `None` pulls anywhere
+    /// [`span`](Self::span) lets it.
+    pub pull_extent: Option<(f64, f64)>,
 }
 
 /// The line the UI draws for a snap that happened.
@@ -281,8 +294,8 @@ const TIE: f64 = 1e-9;
 /// Gaps closer than this are equal: objects sit on whole pixels, so two gaps are equal to the pixel or a pixel apart.
 const EQUAL_GAP: f64 = 0.5;
 
-/// A gap between two neighbouring objects that equals the next gap of a run of three, the object being moved one of
-/// them: Smart Guides' equal spacing ([`SnapTargets::equal_gaps`]). The app draws a line across the gap with its
+/// A gap between two neighbouring objects that equals the next gap of a run of three or more, the object being moved one
+/// of them: Smart Guides' equal spacing ([`SnapTargets::equal_gaps`]). The app draws a line across the gap with its
 /// length beside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -322,12 +335,11 @@ fn extents(r: &Rect, along: Axis) -> ((f64, f64), (f64, f64)) {
 
 /// Whether `target` reaches a point or box spanning `across` on the other axis: a target with a span (a layer's
 /// edge on its page) only where the two overlap, unless `past_spans`; a target without a span, or a query without an
-/// extent, always.
+/// extent, always. The target's own [`pull_extent`](SnapTarget::pull_extent) limits it also with `past_spans`.
 fn reaches(target: &SnapTarget, across: Option<(f64, f64)>, past_spans: bool) -> bool {
-    match (target.span, across) {
-        (Some((a, b)), Some((lo, hi))) if !past_spans => lo <= b && a <= hi,
-        _ => true,
-    }
+    let Some((lo, hi)) = across else { return true };
+    let overlaps = |extent: Option<(f64, f64)>| extent.is_none_or(|(a, b)| lo <= b && a <= hi);
+    overlaps(target.pull_extent) && (past_spans || overlaps(target.span))
 }
 
 /// The line through `target` reaching the snapped object at `a..b` along the line; a target
@@ -405,7 +417,7 @@ impl SnapTargets {
             (Axis::X, r.y1, edge, ys),
             (Axis::X, (r.y0 + r.y1) / 2.0, center, ys),
         ] {
-            self.add(SnapTarget { along, position, kind, span: Some(span), except: None });
+            self.add(SnapTarget { along, position, kind, span: Some(span), except: None, pull_extent: None });
         }
     }
 
@@ -472,43 +484,68 @@ impl SnapTargets {
 
     /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges and
     /// [`add_object`](Self::add_object)), as Smart Guides mark them: in a row (along `Axis::X`) and in a column (along
-    /// `Axis::Y`), three objects where each neighbouring pair overlaps across the run and the two gaps between them are
-    /// equal to the pixel, `moved` first, last or in the middle. Object sizes do not matter. Both gaps of each such run,
-    /// none when the gaps differ or touch.
+    /// `Axis::Y`), three or more objects where each neighbouring pair overlaps across the run and the gaps between them
+    /// are equal to the pixel, `moved` first, last or in between. Object sizes do not matter. Every gap of each such run,
+    /// which ends at the first gap that differs or touches. The two sides of `moved` count on their own: a run on one
+    /// side is marked also where the gap on the other side differs. Where the gaps beside `moved` are equal, both sides
+    /// are one run, and every gap of it equals the mean of those two.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
+        let mut out = self.equal_gaps_along(moved, Axis::X, usize::MAX);
+        out.extend(self.equal_gaps_along(moved, Axis::Y, usize::MAX));
+        out
+    }
+
+    /// Whether [`equal_gaps`](Self::equal_gaps) marks a run along `along`: two gaps on each side tell, so a long run is
+    /// not walked to its end.
+    fn makes_equal_gaps(&self, moved: Rect, along: Axis) -> bool {
+        !self.equal_gaps_along(moved, along, 2).is_empty()
+    }
+
+    /// [`equal_gaps`](Self::equal_gaps) along one axis, at most `most` gaps on each side of `moved`.
+    fn equal_gaps_along(&self, moved: Rect, along: Axis, most: usize) -> Vec<EqualGap> {
         let moved = moved.abs();
-        let mut out = Vec::new();
-        for along in [Axis::X, Axis::Y] {
-            let gap = |a: &Rect, b: &Rect| {
-                let ((_, a_end), a_across) = extents(a, along);
-                let ((b_start, _), b_across) = extents(b, along);
-                let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
-                EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
-            };
-            let mut push = |first: EqualGap, second: EqualGap| {
-                if first.len() > 0.0 && second.len() > 0.0 && (first.len() - second.len()).abs() < EQUAL_GAP {
-                    for g in [first, second] {
-                        if !out.contains(&g) {
-                            out.push(g);
-                        }
-                    }
-                }
-            };
-            let before = self.neighbour(&moved, along, false);
-            let after = self.neighbour(&moved, along, true);
-            if let Some(p) = before {
-                if let Some(q) = self.neighbour(&p, along, false) {
-                    push(gap(&q, &p), gap(&p, &moved));
-                }
-                if let Some(n) = after {
-                    push(gap(&p, &moved), gap(&moved, &n));
-                }
-            }
-            if let Some(n) = after
-                && let Some(m) = self.neighbour(&n, along, true)
+        let gap = |a: &Rect, b: &Rect| {
+            let ((_, a_end), a_across) = extents(a, along);
+            let ((b_start, _), b_across) = extents(b, along);
+            let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
+            EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
+        };
+        let equal = |a: &EqualGap, b: &EqualGap| (a.len() - b.len()).abs() < EQUAL_GAP;
+        // The gaps outwards from `moved` on one side, nearest first, while they equal the nearest one.
+        let run = |after: bool| {
+            let mut gaps: Vec<EqualGap> = Vec::new();
+            let mut from = moved;
+            while gaps.len() < most
+                && let Some(next) = self.neighbour(&from, along, after)
             {
-                push(gap(&moved, &n), gap(&n, &m));
+                let g = if after { gap(&from, &next) } else { gap(&next, &from) };
+                // A gap longer than nothing also moves the walk on, so it ends.
+                if g.len() <= 0.0 || gaps.first().is_some_and(|nearest| !equal(nearest, &g)) {
+                    break;
+                }
+                gaps.push(g);
+                from = next;
             }
+            gaps
+        };
+        let (mut before, mut after) = (run(false), run(true));
+        // Equal gaps on both sides of `moved` make one run, measured against one length, their mean: each side against
+        // its own nearest gap alone would let the run's ends differ by more.
+        let shared = before.first().zip(after.first()).filter(|(b, a)| equal(b, a)).map(|(b, a)| b.len().midpoint(a.len()));
+        if let Some(length) = shared {
+            for side in [&mut before, &mut after] {
+                let kept = side.iter().take_while(|g| (g.len() - length).abs() < EQUAL_GAP).count();
+                side.truncate(kept);
+            }
+        }
+        // One gap alone on a side counts only where it equals the gap on the other side of `moved`.
+        let between = shared.is_some();
+        let mut out = Vec::new();
+        if between || before.len() > 1 {
+            out.extend(before.into_iter().rev());
+        }
+        if between || after.len() > 1 {
+            out.extend(after);
         }
         out
     }
@@ -542,7 +579,7 @@ impl SnapTargets {
                 Axis::X => Vec2::new(d, 0.0),
                 Axis::Y => Vec2::new(0.0, d),
             };
-            self.equal_gaps(*rect + offset).iter().any(|g| g.along == along)
+            self.makes_equal_gaps(*rect + offset, along)
         });
         out
     }
@@ -575,24 +612,23 @@ impl SnapTargets {
     }
 
     /// [`nearest_of`](Self::nearest_of) that also takes the query's extent `across` the other axis: a target with a
-    /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
-    /// span, it is `nearest_of`.
+    /// span catches only a point or box overlapping that span there, and a target with a
+    /// [`pull_extent`](SnapTarget::pull_extent) only one inside that extent (with or without a span); without
+    /// `across`, or for a target with neither, it is `nearest_of`.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
-        self.nearest_for(None, along, value, across, tolerance, kinds)
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, across, self.past_spans))
     }
 
-    /// [`nearest_within`](Self::nearest_within) for `anchor` of a moved box: only the targets that take it.
-    fn nearest_for(
-        &self,
-        anchor: Option<SnapAnchor>,
-        along: Axis,
-        value: f64,
-        across: Option<(f64, f64)>,
-        tolerance: f64,
-        kinds: SnapKinds,
-    ) -> Option<SnapTarget> {
+    /// [`nearest_of`](Self::nearest_of) for a point or box at `across` on the other axis: a target's span does not limit
+    /// it, as in `nearest_of`, but its [`pull_extent`](SnapTarget::pull_extent) does.
+    pub fn nearest_at(&self, along: Axis, value: f64, across: (f64, f64), tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, Some(across), true))
+    }
+
+    /// The nearest target [`nearest_of`](Self::nearest_of) finds among those `catches` accepts.
+    fn nearest_where(&self, along: Axis, value: f64, tolerance: f64, kinds: SnapKinds, catches: impl Fn(&SnapTarget) -> bool) -> Option<SnapTarget> {
         let mut best: Option<(f64, SnapTarget)> = None;
-        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && t.takes(anchor) && reaches(t, across, self.past_spans);
+        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && catches(t);
         for target in self.targets.iter().filter(caught) {
             let distance = (target.position - value).abs();
             if distance > tolerance {
@@ -702,7 +738,8 @@ impl SnapTargets {
             let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
             for (anchor, at) in anchors_of(along) {
-                if let Some(t) = self.nearest_for(Some(anchor), along, at, Some(other), tolerance, kinds) {
+                let catches = |t: &SnapTarget| t.takes(anchor) && reaches(t, Some(other), self.past_spans);
+                if let Some(t) = self.nearest_where(along, at, tolerance, kinds, catches) {
                     let d = t.position - at;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
                         best = Some(d);
@@ -761,10 +798,9 @@ impl SnapTargets {
                 break;
             }
             let landed = rect + delta_of(&picks);
-            let gaps = self.equal_gaps(landed);
             let mut changed = false;
             for pick in &mut picks {
-                if pick.2.is_some() && !gaps.iter().any(|g| g.along == across_axis(pick.0)) {
+                if pick.2.is_some() && !self.makes_equal_gaps(landed, across_axis(pick.0)) {
                     pick.2 = None;
                     changed = true;
                 }
@@ -788,7 +824,7 @@ impl SnapTargets {
                     .filter(|t| {
                         t.along == along
                             && kinds.contains(t.kind)
-                            && t.takes(Some(anchor))
+                            && t.takes(anchor)
                             && reaches(t, Some(other), self.past_spans)
                             && (t.position - moved).abs() < 1e-6
                     })
