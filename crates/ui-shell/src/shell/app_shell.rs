@@ -379,13 +379,13 @@ impl Component for ShellRegion {
     }
 
     /// Takes the files dropped on the window that no other target took: a window target lies below every target over a
-    /// component, which takes the drop wherever it accepts, and a positional one waits for the pointer, so the target at
-    /// the drop's position takes the files first. No veil shows.
+    /// component, which takes the drop wherever it accepts, and a fallback one below every other window target, such as
+    /// a veil around the shell. It is positional too, so it waits for the pointer. No veil shows.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if !self.window_files {
             return;
         }
-        let target = WholeWindow::new(cx.rect).positional().unmarked();
+        let target = WholeWindow::new(cx.rect).positional().unmarked().fallback();
         if let Some(dropped) = cx.window_drop_target::<OsFiles, _>(&target) {
             self.dropped = dropped.files;
         }

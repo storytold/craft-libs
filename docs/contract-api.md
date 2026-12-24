@@ -4404,6 +4404,7 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::WindowDropTarget`: `pub trait WindowDropTarget<P>`. What a component registers with `Pointer::window_drop_target`: a target over the whole window, optionally waiting for a pointer position before it accepts.
   - `type Drop`. What a drop on this target carries to the component's caller.
   - `fn requires_pointer(&self) -> bool`. Whether this target waits for a pointer position before taking a drop.
+  - `fn fallback(&self) -> bool`. Whether this target only takes what no other target took: it ranks below every other window target, whatever their layer or order.
   - `fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse.
   - `fn mark(&self, drop: &Self::Drop) -> DropMark`. Where `drop` would land, a value the ghost layer paints.
   - `fn under_modal(&self) -> bool`. Whether the target takes OS file drops (`OsFiles`) while a modal layer holds input, as [`DropTarget::under_modal`] says.

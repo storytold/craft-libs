@@ -19,6 +19,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-ui-shell, craft-ui-contract, craft-ui-widgets: a window drop target around `AppShell` gets the dropped files
+
+- An app that put a `DropVeil`, or a window drop target of its own, around `AppShell` lost the files dropped on the
+  window: the shell's own target won, the files went to `AppShellOutput::dropped_files` and no veil showed. The shell's
+  target now ranks below every other window target.
+- Added `WindowDropTarget::fallback` (`false` by default) and `WholeWindow::fallback` for a target that takes only what
+  no other target took.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

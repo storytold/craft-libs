@@ -343,6 +343,12 @@ pub trait WindowDropTarget<P> {
         false
     }
 
+    /// Whether this target only takes what no other target took: it ranks below every other window target, whatever
+    /// their layer or order.
+    fn fallback(&self) -> bool {
+        false
+    }
+
     /// `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse.
     fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>;
 
@@ -542,6 +548,8 @@ struct Registration {
 pub(crate) struct TargetReach {
     /// The target covers the whole window: any target over a component beats it.
     pub(crate) window: bool,
+    /// A window target that any other window target beats (`WindowDropTarget::fallback`).
+    pub(crate) fallback: bool,
     /// The target takes OS files under a modal layer (`DropTarget::under_modal`).
     pub(crate) under_modal: bool,
 }
@@ -1372,7 +1380,7 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
         }
         return None;
     };
-    let reach = TargetReach { window: false, under_modal: target.under_modal() };
+    let reach = TargetReach { window: false, fallback: false, under_modal: target.under_modal() };
     register(ctx, (owner, ordinal), zone.layer, Marked::of(target, &drop), op, tokens, reach);
     take_drop(ctx, owner, ordinal, op, payload_type).then_some(drop)
 }
@@ -1607,14 +1615,17 @@ pub(crate) fn end_pass(ctx: &Context) {
         .max_by_key(|(at, (position, _, _))| (*position, *at))
         .map(|(_, (position, _, refused))| (position, refused));
     let winner = PerViewport::<Targets>::with(ctx, viewport, |targets| {
-        // The topmost layer in the order the overlay host handed egui wins, then the target registered last: a target
-        // shown later lies over an enclosing one.
+        // A component's target beats a window's, and a fallback target loses to every other. Then the topmost layer in the
+        // order the overlay host handed egui wins, then the target registered last: a target shown later lies over an
+        // enclosing one.
         let best = targets
             .this
             .iter()
             .enumerate()
             .filter(|(at, _)| open[*at])
-            .max_by_key(|(at, registration)| (!registration.reach.window, areas::layer_position(ctx, registration.layer), *at))
+            .max_by_key(|(at, registration)| {
+                (!registration.reach.window, !registration.reach.fallback, areas::layer_position(ctx, registration.layer), *at)
+            })
             .map(|(_, registration)| registration);
         targets.component = best.is_some_and(|registration| !registration.reach.window);
         targets.winner_window = best.is_some_and(|registration| registration.reach.window);

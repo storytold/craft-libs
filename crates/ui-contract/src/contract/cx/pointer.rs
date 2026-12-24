@@ -255,7 +255,7 @@ impl Pointer for CxCore<'_> {
             .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
+        let reach = drag::TargetReach { window: true, fallback: target.fallback(), under_modal: target.under_modal() };
         let shown = drag::Marked { mark: target.mark(&drop), beside: None };
         drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
