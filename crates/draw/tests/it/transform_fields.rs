@@ -1288,8 +1288,10 @@ fn a_box_made_flat_again_by_an_undo_opens_again() {
         h.type_into("Width", "1");
         // A wheel run that passes through 0 does not take the place of the committed flat box.
         h.type_into("X position", "130");
-        let over = h.target("Width").center();
-        h.fixture.frame(vec![moved(over)]);
+        // The focused field takes the wheel wherever the pointer is, so W takes the focus from X first.
+        let field = h.target("Width");
+        h.fixture.click(&field);
+        h.fixture.frame(vec![moved(field.center())]);
         h.fixture.frame(vec![wheel_lines(-1.0)]);
         h.fixture.frame(vec![wheel_lines(-1.0)]).idle(1);
         h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
@@ -1352,11 +1354,12 @@ fn a_linked_side_next_to_zero_keeps_its_sign() {
     }
 }
 
-/// Turns the wheel over W by `notches`, checks that W reads `left`, and has the app end the turn, which restores no row:
-/// the app then holds `undone`, or without it the row the turn left.
+/// Focuses W, which then takes the wheel, turns the wheel by `notches`, checks that W reads `left`, and has the app end
+/// the turn, which restores no row: the app then holds `undone`, or without it the row the turn left.
 fn wheel_ended_by_the_app(h: &mut Harness, notches: &[f32], left: f64, undone: Option<TransformRow>) {
-    let over = h.target("Width").center();
-    h.fixture.frame(vec![moved(over)]);
+    let field = h.target("Width");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![moved(field.center())]);
     for notch in notches {
         h.fixture.frame(vec![wheel_lines(*notch)]);
     }
