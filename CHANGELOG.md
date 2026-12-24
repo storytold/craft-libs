@@ -920,6 +920,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   large to write to three decimals (about 1.8e305 mm/min and up). It used to be accepted and written
   as `Finf`, which is not a valid program.
 
+### craft-draw, craft-text: a bar's stroke width and type size keep the decimals they show
+
+- `StrokeCells::bar_field` (the Shape bar's stroke width) rounds a width in pixels to two decimals, and `TypeBar`'s size
+  field a size in points: 12.345 is stored as 12.35. The size is rounded before its range is checked, so 0.006 pt gives
+  the 0.01 pt minimum without `TypeBarOutput::size_out_of_range`. Other units, the panels, Radius and Weight keep every
+  decimal typed (storytold/photocraft#28398).
+
 ### craft-font-manager: the font list takes the room of the hidden class column
 
 - In `FontPicker`'s `Toolbar` layout, hiding the class column with its toolbar toggle widens the list's name column by
