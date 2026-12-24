@@ -195,6 +195,31 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     assert!(hidden.image.is_none() && hidden.shapes == 0 && hidden.icon == egui::CursorIcon::None);
 }
 
+/// The crosshair leaves room between its arms, so its badge sits closer to the hotspot than the arrow's, clear of both
+/// arms, and every selection badge takes the same place.
+#[trial]
+fn a_badge_sits_closer_to_the_crosshair_than_to_the_arrow_and_clear_of_its_arms() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut bounds = |base, badge| {
+            frames.frame(vec![moved(AT)], |ui| {
+                cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::badged(base, badge)), CursorPriority::Tool);
+            });
+            let mut paint = frames.take_paint().expect("the frames record their paint");
+            paint.textures_delta.clear();
+            let marks = paint.shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| r.is_positive());
+            marks.reduce(Rect::union).expect("the badge is painted").translate(-AT.to_vec2())
+        };
+        let plus = bounds(CursorIcon::Crosshair, CursorBadge::Add);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract, CursorBadge::Intersect] {
+            let (cross, arrow) = (bounds(CursorIcon::Crosshair, badge), bounds(CursorIcon::Default, badge));
+            assert!(cross.center().x < arrow.center().x && cross.center().y < arrow.center().y, "{scale} {badge:?}: {cross:?} {arrow:?}");
+            assert!(cross.min.x > 1.0 && cross.min.y > 1.0, "{scale} {badge:?}: {cross:?} is clear of the arms through the hotspot");
+            assert!(cross.center().distance(plus.center()) < 0.1, "{scale} {badge:?}: {cross:?} sits where the plus does");
+        }
+    }
+}
+
 /// Selecting an anchor fills its square without filling the Direct Selection arrow.
 #[trial]
 fn anchor_selection_fills_only_the_selected_square() {
@@ -455,6 +480,38 @@ fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
                 });
                 assert!(inked, "{pack} {icon} at {scale}: the drawing touches the hotspot");
             }
+        }
+    }
+}
+
+/// A sampler pointer puts the centre of every icon set's target on the hotspot, whatever corner the tool names: the
+/// colour comes from under the target's centre, not from a pipette's tip (photocraft#22807).
+#[trial]
+fn a_sampler_pointer_puts_the_centre_of_every_icon_sets_target_on_the_hotspot() {
+    // The pipette's corner, as the eyedropper names it.
+    let corner = Vec2::new(2.0, 22.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            let image = painted(&mut frames, PaintedCursor::tool(IconId::new("sampler"), corner, None)).image.unwrap();
+            let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
+            for y in 0..i32::from(image.size[1]) {
+                for x in 0..i32::from(image.size[0]) {
+                    if pixel(&image, x, y)[3] > 0 {
+                        (min, max) = ([min[0].min(x), min[1].min(y)], [max[0].max(x), max[1].max(y)]);
+                    }
+                }
+            }
+            let centre = [f64::from(min[0] + max[0]) / 2.0, f64::from(min[1] + max[1]) / 2.0];
+            let [hx, hy] = image.hotspot.map(f64::from);
+            // Within a device pixel and a half, for the halo and the odd-sized image.
+            let reach = 1.5 * f64::from(scale);
+            assert!(
+                (hx - centre[0]).abs() <= reach && (hy - centre[1]).abs() <= reach,
+                "{pack} at {scale}: hotspot {:?} is not the drawing's centre {centre:?}",
+                image.hotspot
+            );
         }
     }
 }

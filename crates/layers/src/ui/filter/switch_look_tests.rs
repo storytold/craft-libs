@@ -4,8 +4,8 @@
 use craft_behavior::Mixed;
 use craft_layers::ui::filter::{FilterBy, FilterKind, FilterState, LayerFilter, LayerFilterBar};
 use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, relative_luminance};
-use craft_ui::contract::{Bind, Role, Validity};
-use craft_ui::runtime::env::Env;
+use craft_ui::contract::{Bind, Entry, Role, Validity};
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape};
@@ -79,6 +79,40 @@ fn switch_is_a_tall_pill_with_a_round_knob_right_of_the_kind_buttons() {
     let end = egui::pos2(track.center().x, track.bottom() - 1.0);
     fixture.frame(vec![moved(end)]).frame(vec![press(end)]).frame(vec![release(end)]).settle();
     assert!(!*on.borrow(), "a click on the pill turns filtering off");
+}
+
+/// storytold/photocraft#28120.
+#[trial]
+fn switch_keeps_its_place_for_every_filter_type() {
+    // A dock column at its usual width, and a wide panel.
+    for width in [262.0, 480.0] {
+        let filter = Rc::new(RefCell::new(LayerFilter::default()));
+        let shown = Rc::clone(&filter);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(width);
+            let modes = [Entry::new(String::from("normal"), Label::from("Normal"))];
+            let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).blend_modes(&modes).switch(Bind::given(true)).show(ui);
+        });
+        fixture.settle();
+        let place = fixture.by_label(SWITCH).expect("the switch").rect;
+        let kinds = fixture.by_label(PIXEL).expect("the first kind button").rect.left();
+        for by in FilterBy::ALL.into_iter().filter(|by| *by != FilterBy::Objects) {
+            filter.borrow_mut().by = by;
+            fixture.settle();
+            let now = fixture.by_label(SWITCH).expect("the switch").rect;
+            assert!((now.left() - place.left()).abs() < 0.5, "{by:?} at {width}: the switch at {now:?}, for Kind at {place:?}");
+            let second = match by {
+                FilterBy::Name => "Search layers",
+                FilterBy::Effect => "Filter effect",
+                FilterBy::Mode => "Filter blend mode",
+                FilterBy::Attribute => "Filter attribute",
+                FilterBy::Color => "Filter color",
+                _ => continue,
+            };
+            let second = fixture.by_label(second).unwrap_or_else(|| panic!("{by:?}: its control")).rect;
+            assert!(second.left() >= kinds - 0.5 && second.right() <= now.left(), "{by:?} at {width}: {second:?} stands before the switch");
+        }
+    }
 }
 
 #[trial]

@@ -2041,9 +2041,9 @@ pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
 }
 
 /// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
-/// keyboard layout and the window facts, which stay for the frame.
+/// keyboard layout, the caret blink and the window facts, which stay for the frame.
 pub(crate) fn senses(input: Input) -> bool {
-    !matches!(input, Input::Keymap | Input::Keyboard | Input::Shell)
+    !matches!(input, Input::Keymap | Input::Keyboard | Input::Caret | Input::Shell)
 }
 
 /// Notes that the running code read the framework input `input`: when it [`senses`] it, a rerun measures every body
