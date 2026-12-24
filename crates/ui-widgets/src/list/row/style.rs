@@ -67,9 +67,6 @@ pub struct ListRowStyle {
     pub toggle_box_fill: StyleColor,
     /// The dash inside an enabled lamp toggle when off, made to stand out on `toggle_box_fill`: change the two together.
     pub lamp_mark: StyleColor,
-    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
-    /// time value reads.
-    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.

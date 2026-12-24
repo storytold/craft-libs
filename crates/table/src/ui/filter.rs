@@ -145,7 +145,7 @@ impl Component for FilterButton {
         let (side, rtl) = (cx.style.glyph.side, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
         let draw = ui.draw();
-        let inner = cx.rect.shrink(cx.style.inset);
+        let inner = cx.content_rect.shrink(cx.style.inset);
         // The chevron or funnel sits at the reading end; the sort arrow beside it, at the reading start.
         let (base_x, arrow_x) = if rtl { (inner.left(), inner.right() - side) } else { (inner.right() - side, inner.left()) };
         let slot = |x: f32| Rect::from_min_size(pos2(x, inner.center().y - side / 2.0), Vec2::splat(side));

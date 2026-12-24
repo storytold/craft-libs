@@ -6,7 +6,7 @@ use super::thumb::{Thumb, ThumbAspect, ThumbSize, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
 use super::{LabelLeast, LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
-use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
+use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _, style_of};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::list::toggle::ToggleState;
 use crate::list::words::ListWords;
@@ -16,6 +16,7 @@ use crate::style::{StyleCx, TextLook, UiTokens};
 use craft_behavior::{ColumnKey, Flow};
 use craft_theme::{ControlSize, StrokeTokens, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
+use std::borrow::Cow;
 
 /// The label's least width, in control heights, before the indent and the optional items give way.
 const MIN_LABEL_HEIGHTS: f32 = 3.0;
@@ -64,6 +65,8 @@ pub struct Sizes {
     /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
     /// `space.gap.item`.
     pub card_gap: f32,
+    /// The type roles of the label and the detail that `label_line` and `detail_line` are for.
+    roles: (TypeRole, TypeRole),
     /// The height of the label's line, from the role of `ListRowStyle::text` (`laid_out`).
     pub(super) label_line: f32,
     /// The height of the detail line under the label, from the role of `ListRowStyle::detail` (`laid_out`).
@@ -85,17 +88,58 @@ pub struct Sizes {
     pub(super) stroke: StrokeTokens,
 }
 
+impl ListRowStyle {
+    /// `sizes` with the slot of an icon at least as wide as the icon in it.
+    fn slotted(&self) -> Sizes {
+        Sizes { icon: self.sizes.icon.max(self.sizes.mark), ..self.sizes }
+    }
+
+    /// The sizes the row lays out by: `slotted`, with its lines as high as the type roles of `text` and `detail`, whose
+    /// line heights `line` gives. They are the style's own unless an app changed a role or the mark.
+    pub(super) fn laid_out(&self, line: impl Fn(TypeRole) -> f32) -> Cow<'_, Sizes> {
+        let sizes = &self.sizes;
+        if (self.text.role, self.detail.role) == sizes.roles && sizes.mark <= sizes.icon {
+            return Cow::Borrowed(sizes);
+        }
+        Cow::Owned(Sizes { label_line: line(self.text.role), detail_line: line(self.detail.role), ..self.slotted() })
+    }
+}
+
+/// The sizes of the plain rows shown in the scope of `cx`, with the app's adjustments of `ListRowStyle`.
+fn plain_sizes(cx: &StyleCx<'_>) -> Sizes {
+    style_of(cx, &ListRow::new(Label::default())).slotted()
+}
+
 /// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
 pub(crate) fn chip_column_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
+    let sizes = plain_sizes(cx);
     sizes.icon + sizes.gap
 }
 
 /// The width of a table's chip strip (`ListRow::chip_strip`): the chip's slot with the row's padding at each side, so
 /// the chip stands centred in it.
 pub(crate) fn chip_strip_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
+    let sizes = plain_sizes(cx);
     sizes.icon + 2.0 * sizes.pad
+}
+
+/// A level of indent by the tokens and the values a host set (`TreeIndent`, `ThumbRows`), without an adjustment.
+fn own_indent(cx: &StyleCx<'_>) -> f32 {
+    let set = cx.env::<TreeIndent>().step();
+    // A host's step must be a real length: `+inf` would make a depth-0 row's `0 * step` a NaN and fail every fit. 0, or no
+    // value, keeps the size set's.
+    match () {
+        _ if set.is_finite() && set > 0.0 => set,
+        _ if cx.env::<ThumbRows>() == ThumbRows::Tight => cx.control_of(ControlSize::Sm).icon + cx.tokens.space.gap.tight,
+        _ => cx.control().icon,
+    }
+}
+
+/// The indent of one level of a sub-row by which its toggles take presses (`Collection::sub_row_indent`): the one an app
+/// gave the rows, else a control's icon, whatever step a host set.
+pub(in crate::list) fn sub_row_indent(cx: &StyleCx<'_>) -> f32 {
+    let indent = plain_sizes(cx).indent;
+    if indent == own_indent(cx) { cx.control().icon } else { indent }
 }
 
 impl Sizes {
@@ -114,14 +158,10 @@ impl Sizes {
             _ => rows.of(cx),
         };
         let icon = if place { control.icon.max(tokens.size.icon.lg) } else { control.icon };
-        let own_indent = if tight { small.icon + tokens.space.gap.tight } else { control.icon };
-        // A host's own step (`TreeIndent`) wins over the size set's; 0, or no value, keeps the size set's.
-        let set_indent = cx.env::<TreeIndent>().step();
         Sizes {
             row,
             icon,
-            // (a host's step must be a real length: `+inf` would make a depth-0 row's `0 * step` a NaN and fail every fit)
-            indent: if set_indent.is_finite() && set_indent > 0.0 { set_indent } else { own_indent },
+            indent: own_indent(cx),
             mark: if sub_row { small.icon } else { icon },
             pad: if place { tokens.space.pad.roomy } else { control.pad_x },
             gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
@@ -140,6 +180,7 @@ impl Sizes {
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
             card_gap: tokens.space.gap.item,
+            roles: (role, TypeRole::Caption),
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
@@ -243,14 +284,17 @@ impl ListRow<'_> {
     /// The height of a tree's row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item layout of a
     /// tree of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false, LabelLeast::Standard).height(thumb, 1.0, detail)
+        let mut row = ListRow::new(Label::default());
+        (row.rows, row.role) = (RowHeight::Tree, Some(TypeRole::Body));
+        style_of(cx, &row).laid_out(|role| cx.tokens.typography.get(role).line_height).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
     /// which a host that owns the disclosure part (`disclosure_by_host`) declares it. `None` for a row without one.
     pub fn disclosure_at(&self, style: &ListRowStyle, rect: Rect, rtl: bool, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Option<Rect> {
-        let widths = self.widths(&style.sizes, text_width);
-        self.place(&style.sizes, &widths, rect, rtl).disclosure
+        let sizes = style.slotted();
+        let widths = self.widths(&sizes, text_width);
+        self.place(&sizes, &widths, rect, rtl).disclosure
     }
 }
 
@@ -984,6 +1028,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         tight: 2.0,
         gap_row: 0.0,
         card_gap: 0.0,
+        roles: (TypeRole::Body, TypeRole::Caption),
         label_line: 16.0,
         detail_line: 12.0,
         cell_inset: 6.0,

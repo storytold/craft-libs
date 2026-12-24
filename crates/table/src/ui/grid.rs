@@ -129,8 +129,12 @@ pub struct CellGridStyle {
     metrics: Metrics,
     /// The sizes of the row and column headers at 100 % zoom.
     pub sheet: SheetMetrics,
-    pub(crate) bands: Vec2,
-    pub(crate) background: StyleColor,
+    /// The room the outline bands take before the row headers (x) and above the column headers (y), in points at the shown zoom.
+    #[style(closed = "the outline bands stand in this room; an `Adjust` of `OutlineBandStyle` changes both")]
+    bands: Vec2,
+    /// The fill of a merged cell: `GridRowStyle::background`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    background: StyleColor,
     /// The fill of the row and column headers and their corner: `surface.chrome`, `state.selected` over a selection.
     pub header: Stateful<StyleColor>,
     /// The letters and numbers in the headers and the corner's mark: `text.muted`, `text.on_selected` over a selection.
@@ -144,8 +148,9 @@ pub struct CellGridStyle {
     pub accent_bar: f32,
     /// The dashed outline of where a fill or a move of cells would land: `text.muted`.
     pub preview: StyleColor,
-    /// The tint of a merged cell by its flags, the look a row tints its cells with.
-    pub(crate) tint: Stateful<StyleColor>,
+    /// The tint of a merged cell by its flags: `GridRowStyle::tint`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    tint: Stateful<StyleColor>,
     /// The fill handle at the selection's corner: `accent.indicator`.
     pub handle_fill: StyleColor,
     /// The hairline around the fill handle: `surface.background`.
@@ -301,6 +306,13 @@ impl craft_ui::contract::Component for CellGrid<'_> {
     /// The headers and bands before the cells, the row headers wide enough for the last row a view of `rect` shows.
     fn padding(&self, rect: Rect, style: &CellGridStyle) -> Insets {
         header_insets(style.sheet, self.headings, self.zoom, self.digits_at(rect), style.bands)
+    }
+
+    /// What an adjusted `sheet` adds to the headers the style's padding holds.
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        let (style, held) = (cx.style, cx.style.metrics.padding);
+        let headers = header_insets(style.sheet, self.headings, f32::from(self.percent) / 100.0, digits_of(0), style.bands);
+        Vec2::new(headers.start - held.start, headers.top - held.top)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {

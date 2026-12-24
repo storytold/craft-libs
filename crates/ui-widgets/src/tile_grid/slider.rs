@@ -191,7 +191,8 @@ impl Component for ThumbnailSlider<'_> {
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), height)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         if self.ends == Ends::Bare {
             self.placed = Some(Placed { buttons: None, track: rect });
             return;

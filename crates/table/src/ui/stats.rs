@@ -294,10 +294,10 @@ impl Component for SelectionStatsReadout<'_> {
         Some(self.shown.reborrow())
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let words = cx.words::<StatsWords>();
         self.rects.clear();
-        let mut flow = Flow::new(rect, cx.flow.is_rtl());
+        let mut flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         // The statistic that reaches the end edge takes the room left and elides; the ones after it take none, so
         // they are not painted, though each keeps its part and access node.
         for (at, part) in self.parts.iter().enumerate() {

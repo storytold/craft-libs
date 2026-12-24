@@ -19,7 +19,7 @@ use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
     Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
-    ToggleColumn, section_part,
+    ToggleColumn, section_part, style_of,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
@@ -197,7 +197,7 @@ impl<K> Outcome for TileGridOutput<K> {
     }
 }
 
-/// The look of the pinned group headers and of the headers themselves, which are heading rows.
+/// The look of the pinned group headers and of the insert gaps. The headers themselves are heading rows (`ListRowStyle`).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TileGridStyle {
@@ -534,9 +534,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         Some(crate::contract::ReorderMove::new(movement.key.clone(), movement.keys.clone(), to, movement.copy).in_group(movement.parent.clone()))
     }
 
-    /// Queries the grid arrangement in the supplied room through the same style and column rule.
+    /// Queries the grid arrangement in the supplied room, the grid's own padding (`TileGridStyle::metrics`) taken off
+    /// it, through the same style and column rule.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
-        self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
+        let cx = StyleCx::of_env(ctx, env);
+        self.laid_out(source, room - self.padding_room(&cx), None, &cx)
+    }
+
+    /// What the padding of the grid's style takes of its width and height.
+    fn padding_room(&self, cx: &StyleCx<'_>) -> Vec2 {
+        let padding = style_of(cx, self).metrics.padding;
+        vec2(padding.start + padding.end, padding.top + padding.bottom)
     }
 
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
@@ -605,13 +613,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
     }
 
-    /// The width the grid takes to show one column of its cards at their size, from its style in the env of `ui`: the
-    /// least width of a pane that holds the grid, under which its cards shrink.
+    /// The width the grid takes to show one column of its cards at their size, its padding included, from its style in the
+    /// env of `ui`: the least width of a pane that holds the grid, under which its cards shrink.
     pub fn column_width(&self, ui: &Ui) -> f32 {
-        let style = self.sizes_in(ui);
+        let env = crate::runtime::env::Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let style = GridSizes::of(&cx, self);
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let around = style.around.get(self.caption, self.detail_line);
-        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset
+        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset + self.padding_room(&cx).x
     }
 
     /// The grid's sizes in the env of `ui`.
@@ -941,7 +951,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             pinned: cx.color(cx.tokens.color.surface.panel),
-            header: ListRow::style(cx, ListRow::new(Label::default()).heading().style_key()),
+            header: cx.adjusted_style(ListRow::style(cx, ListRow::new(Label::default()).heading().style_key())),
             insert: cx.color(cx.tokens.color.accent.indicator),
             insert_idle: cx.color(cx.tokens.color.text.muted),
             insert_width: cx.tokens.size.icon.lg,

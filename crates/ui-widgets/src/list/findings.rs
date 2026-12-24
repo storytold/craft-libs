@@ -264,8 +264,9 @@ impl<'a> FindingsSummary<'a> {
         summary_text(words, format, self.findings)
     }
 
-    fn has_errors(&self) -> bool {
-        self.findings.iter().any(|finding| finding.severity == Severity::Error)
+    /// The dot's look: `bad` with an error among the findings, else `good`.
+    fn dot<'s>(&self, style: &'s FindingsSummaryStyle) -> &'s IconLook {
+        if self.findings.iter().any(|finding| finding.severity == Severity::Error) { &style.bad } else { &style.good }
     }
 }
 
@@ -288,8 +289,9 @@ impl Component for FindingsSummary<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<FindingsWords>();
-        let text = cx.layout(&TextRun::new(self.text(&words, cx.format()))).size();
-        Vec2::new(text.x + cx.icon() + cx.gap(), text.y.max(cx.icon()))
+        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).role(cx.style.text.role)).size();
+        let dot = self.dot(cx.style).side;
+        Vec2::new(text.x + dot + cx.gap(), text.y.max(dot))
     }
 
     fn sense(&self) -> Sense {
@@ -297,13 +299,15 @@ impl Component for FindingsSummary<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (mark, rest) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_start(cx.style.good.side);
+        let rtl = cx.flow.is_rtl();
+        let look = self.dot(cx.style);
+        let (mark, rest) = Flow::new(cx.content_rect, rtl).take_start(look.side);
         let (_, rest) = rest.take_start(cx.style.metrics.gap);
         let draw = ui.draw();
-        let look = if self.has_errors() { &cx.style.bad } else { &cx.style.good };
         draw.fill(&glyph::dot(mark.center(), look.side), cx.resolve(&look.color));
         let words = cx.words::<FindingsWords>();
-        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).color(cx.resolve(&cx.style.text.color)).elide());
+        let look = &cx.style.text;
+        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).role(look.role).color(cx.resolve(&look.color)).elide());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
