@@ -1205,6 +1205,25 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
+
+- A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
+  is drawn as a neutral ring with its mixed mark in the open middle. It used to be drawn as a filled well, so a mixed
+  Stroke looked the same as a mixed Fill.
+- `paint_mixed_ring` paints that ring for a host that paints its own wells.
+- The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
+  caption takes the ink that reads on the surface behind the open middle, the ring widens to hold it there, and a mixed
+  ring shows it in place of its mark. The parts of a caption that cross the band, as in a ring of a fixed size, take the
+  ink that stands out from the band where the surface's ink does not read on it. The open middle ends at its rounded
+  corners.
+- The caption and corner marks of a `Swatch` with `stroke()` take the ink that reads on a translucent color over the
+  surface behind the well, and on the white of `MixedMark::QuestionOnWhite`.
+- On a `Swatch` with `CellMarks::transparent`, the caption, the mark of a mixed ring and the global, spot and inverted
+  marks take the ink that reads on the checker in its half, and in the other half the ink that reads there. They used to
+  take one ink for the whole well.
+- A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
+- A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
+
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
 - The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
