@@ -367,6 +367,7 @@ fn unit_bar(radius: f64, stroke_width: f64) -> (Fixture, Rc<RefCell<UnitHost>>) 
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
         let UnitHost { settings, look, units } = &mut *held;
+        note_mark(ui);
         let bar = |ui: &mut egui::Ui| ShapeBar::new(ShapeKind::Rectangle, settings, look, 300.0).length_units(units.0, units.1).show(ui);
         let Some(out) = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| bar(ui)).inner else { return };
         for event in &out.events {
@@ -451,6 +452,20 @@ fn the_stroke_width_and_radius_units_menus_convert_one_field_and_keep_the_length
     assert_eq!(host.borrow().units, (UnitKind::Inches, UnitKind::Pixels), "the stroke width takes the typed unit, the Radius keeps its own");
     let width = shown_value(&fixture, "Stroke width");
     assert!(width.starts_with("0.5"), "the width shows in inches: {width:?}");
+}
+
+/// photocraft#28398: the bar's stroke width in pixels is stored with the two decimals it shows; a width that rounds to
+/// the one held is no edit. The Radius keeps every decimal typed, and so does a width in another unit.
+#[trial]
+fn the_bar_s_stroke_width_in_pixels_is_stored_with_two_decimals() {
+    let (mut fixture, host) = unit_bar(10.0, 6.0);
+    type_into(&mut fixture, "Stroke width", &local("2.345"));
+    assert_eq!(host.borrow().look.stroke_width, 2.35, "the width takes the two decimals shown");
+    type_into(&mut fixture, "Radius", &local("2.3456"));
+    assert_eq!(host.borrow().settings.corner_radius, 2.3456, "the radius keeps the typed value");
+    type_into(&mut fixture, "Stroke width", &local("0.12345 in"));
+    let width = host.borrow().look.stroke_width;
+    assert!((width - 0.12345 * 300.0).abs() < 1e-9, "a width in inches keeps its length: {width}");
 }
 
 /// storytold/photocraft#16814: over a Shape bar field the pointer is the text cursor and a drag selects, never
@@ -694,6 +709,24 @@ fn the_line_weight_takes_0_to_1000_px_with_decimals_and_reports_a_value_past_100
     type_into(&mut fixture, "Weight", "1001");
     assert_eq!(host.borrow().shape, LiveShape::line(1000.0), "panel: 1001 keeps 1000");
     assert_eq!(host.borrow().alerts.len(), 1, "panel: 1001 is reported once");
+}
+
+/// storytold/photocraft#28399: the Rectangle's Radius and the Line's Weight show a pixel length to three decimals, the
+/// stroke width beside them to two; each keeps the whole value it was given.
+#[trial]
+fn the_radius_and_the_line_weight_show_a_decimal_more_than_the_stroke_width() {
+    let (mut fixture, host) = unit_bar(5.0, 5.0);
+    type_into(&mut fixture, "Radius", &local("2.3456"));
+    assert_eq!(host.borrow().settings.corner_radius, 2.3456, "the radius is kept as typed");
+    assert_eq!(shown(&fixture, "Radius"), 2.346, "the radius shows three decimals");
+    host.borrow_mut().look.stroke_width = 2.3456;
+    fixture.settle();
+    assert_eq!(shown(&fixture, "Stroke width"), 2.35, "the stroke width shows two decimals");
+
+    let (mut fixture, host) = line_bar(3.0);
+    type_into(&mut fixture, "Weight", &local("2.3456"));
+    assert_eq!(host.borrow().weight, 2.3456, "the weight is kept as typed");
+    assert_eq!(shown(&fixture, "Weight"), 2.346, "the weight shows three decimals");
 }
 
 /// Types each of `cases` into the field named `label` of the open arrowhead popover: the text typed, the value the
