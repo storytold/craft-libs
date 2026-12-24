@@ -1000,6 +1000,66 @@ fn migration_keeps_the_file_while_the_listed_account_does_not_match_its_handle()
 }
 
 #[test]
+fn a_refresh_stores_nothing_for_a_listed_account_that_does_not_match_its_handle() {
+    let suite = tempfile::tempdir().unwrap();
+    let store = Store::at(Some(suite.path().to_path_buf()), Memory::new());
+    let account = store.sign_in(&new_account(), &Secret::new("earlier-token"), NOW).unwrap();
+    let mut list = store.accounts().unwrap();
+    list.accounts[0].service = "https://elsewhere.example.com".to_owned();
+    accounts::write(&store.path().unwrap(), &list).unwrap();
+
+    let refused = store.update_token(&account.id, account.generation, &Secret::new("new-token"), NOW + 1).unwrap_err();
+    assert!(matches!(refused, Error::InvalidAccount(_)), "{refused:?}");
+    assert_eq!(store.accounts().unwrap(), list);
+    assert_eq!(store.tokens.get(&account.id).unwrap(), Some(Secret::new("earlier-token")));
+}
+
+/// A keychain during whose read something edits the service of the listed account.
+struct EditsListOnRead {
+    tokens: Memory,
+    list: PathBuf,
+}
+
+impl TokenStore for EditsListOnRead {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        let mut list = accounts::read(&self.list).unwrap();
+        list.accounts[0].service = "https://elsewhere.example.com".to_owned();
+        accounts::write(&self.list, &list).unwrap();
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn migration_keeps_the_file_when_the_listed_account_changes_while_the_keychain_is_read() {
+    for held in [false, true] {
+        let suite = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let tokens = Memory::new();
+        let before = Store::at(Some(suite.path().to_path_buf()), tokens.clone());
+        let account = before.sign_in(&new_account(), &Secret::new("earlier-token"), NOW).unwrap();
+        if !held {
+            tokens.remove(&account.id).unwrap();
+        }
+        let store = Store::at(Some(suite.path().to_path_buf()), EditsListOnRead { tokens: tokens.clone(), list: before.path().unwrap() });
+        let path = legacy_file(app.path());
+
+        let kept = crate::migrate::adopt(&store, &path, NOW + 1).unwrap();
+        assert!(matches!(kept, Adopted::Kept { .. }), "held: {held}, got {kept:?}");
+        assert!(path.exists(), "held: {held}");
+        assert_eq!(tokens.has(&account.id), held);
+    }
+}
+
+#[test]
 fn migration_leaves_a_legacy_file_alone_once_it_changed_after_being_read() {
     let suite = tempfile::tempdir().unwrap();
     let app = tempfile::tempdir().unwrap();

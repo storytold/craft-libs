@@ -167,11 +167,109 @@ fn a_keychain_entry_that_is_not_a_session_is_damaged_and_can_be_removed() {
     assert_eq!(store.get().unwrap(), Some(saved("a", "second")));
 }
 
+/// A keychain that is asked for an entry: `true` refuses, `false` holds none. Without answers left
+/// it refuses.
+struct Answers {
+    tokens: Memory,
+    refuses: std::sync::Mutex<Vec<bool>>,
+}
+
+impl TokenStore for Answers {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, String> {
+        let refuses = self.refuses.lock().unwrap().pop().unwrap_or(true);
+        if refuses { Err("the keychain is locked".to_owned()) } else { Ok(None) }
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn a_sign_in_another_app_changes_after_a_refused_read_is_not_damaged() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    store(dir.path(), &tokens).set(&saved("a", "first")).unwrap();
+    let locked = |mut refuses: Vec<bool>| {
+        refuses.reverse();
+        let keychain = Answers { tokens: tokens.clone(), refuses: std::sync::Mutex::new(refuses) };
+        SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain)).get()
+    };
+    // Removed.
+    assert_eq!(locked(vec![true, false, false]).unwrap(), None);
+    // Removed and saved again, in a keychain that is still locked.
+    assert_eq!(locked(vec![true, false, true, true]).unwrap_err().kind, ErrorKind::Storage);
+}
+
+/// A keychain that stores a session and says that it did not.
+struct StoresAndFails(Memory);
+
+impl TokenStore for StoresAndFails {
+    fn available(&self) -> Result<(), String> {
+        self.0.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.0.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.0.put(handle, token)?;
+        Err("the answer was lost".to_owned())
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.0.remove(handle)
+    }
+}
+
+#[test]
+fn a_session_the_keychain_took_and_reported_as_failed_does_not_stay() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), StoresAndFails(tokens.clone())));
+    assert_eq!(failing.set(&saved("a", "first")).unwrap_err().kind, ErrorKind::Storage);
+    assert!(!tokens.has(&accounts::handle(SERVICE, "a")));
+}
+
+/// A keychain that is locked for this app, while another program signs the same person in.
+struct SignedInMeanwhile {
+    tokens: Memory,
+    dir: std::path::PathBuf,
+}
+
+impl TokenStore for SignedInMeanwhile {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, String> {
+        store(&self.dir, &self.tokens).set(&saved("a", "other")).unwrap();
+        Err("the keychain is locked".to_owned())
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn a_save_the_keychain_refuses_keeps_the_session_another_program_saved_meanwhile() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let keychain = SignedInMeanwhile { tokens: tokens.clone(), dir: dir.path().to_owned() };
+    let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+    assert_eq!(failing.set(&saved("a", "second")).unwrap_err().kind, ErrorKind::Storage);
+    assert_eq!(store(dir.path(), &tokens).get().unwrap(), Some(saved("a", "other")));
+}
+
 /// A keychain that stores a session and then puts a folder where the account list was, so the list
 /// cannot be written.
 struct ThenNoList {
     tokens: Memory,
     list: std::path::PathBuf,
+    /// Refuses to remove an entry.
+    keeps: bool,
 }
 
 impl TokenStore for ThenNoList {
@@ -186,7 +284,7 @@ impl TokenStore for ThenNoList {
         std::fs::remove_file(&self.list).and_then(|()| std::fs::create_dir(&self.list)).map_err(|error| error.to_string())
     }
     fn remove(&self, handle: &str) -> Result<(), String> {
-        self.tokens.remove(handle)
+        if self.keeps { Err("the keychain is locked".to_owned()) } else { self.tokens.remove(handle) }
     }
 }
 
@@ -196,7 +294,7 @@ fn a_session_whose_account_cannot_be_listed_does_not_stay_in_the_keychain() {
         let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
         let earlier = store(dir.path(), &tokens);
         earlier.set(&saved("a", "first")).unwrap();
-        let keychain = ThenNoList { tokens: tokens.clone(), list: earlier.accounts.path().unwrap() };
+        let keychain = ThenNoList { tokens: tokens.clone(), list: earlier.accounts.path().unwrap(), keeps: false };
         let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
         assert_eq!(failing.set(&saved(user, "second")).unwrap_err().kind, ErrorKind::Storage);
         // An account that is on the list keeps its entry, which `delete` can find.
@@ -204,6 +302,25 @@ fn a_session_whose_account_cannot_be_listed_does_not_stay_in_the_keychain() {
         assert_eq!(held.as_ref().map(Secret::expose), left, "{user}");
         assert!(tokens.has(&accounts::handle(SERVICE, "a")));
     }
+}
+
+#[test]
+fn a_session_that_stays_in_the_keychain_after_a_failed_save_is_reported() {
+    let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+    let earlier = store(dir.path(), &tokens);
+    earlier.set(&saved("a", "first")).unwrap();
+    let keychain = ThenNoList { tokens: tokens.clone(), list: earlier.accounts.path().unwrap(), keeps: true };
+    let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+    let error = failing.set(&saved("b", "needle")).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Storage);
+    assert!(error.message.contains("may still be in the keychain (the keychain refused: the keychain is locked)"), "{error:?}");
+    assert!(!error.message.contains("needle"));
+    assert!(tokens.has(&accounts::handle(SERVICE, "b")));
+
+    // A keychain that never took the session has nothing left in it.
+    let empty = tempfile::tempdir().unwrap();
+    let error = store(empty.path(), &Memory::refusing("the keychain is locked")).set(&saved("b", "needle")).unwrap_err();
+    assert_eq!(error.message, "the keychain refused: the keychain is locked");
 }
 
 #[test]

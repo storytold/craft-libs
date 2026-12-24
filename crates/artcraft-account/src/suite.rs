@@ -94,15 +94,20 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
     /// Also an error on a computer that cannot keep a sign-in: see [`SuiteStore::usable`].
     fn get(&self) -> Result<Option<SavedSignIn>, Error> {
         self.usable()?;
-        match self.accounts.shared_for_service(SERVICE).map_err(refused)? {
-            Shared::Session { account, token } => Ok(Some(SavedSignIn::new(Account::new(account.user, account.display), token))),
-            Shared::None => Ok(None),
-            Shared::Unreadable { account, why } => {
-                // The entry on the list is wrong for good, or what the keychain holds is not a session.
-                // Otherwise the keychain refused for now, and it can ask the person a second time here.
-                let damaged = accounts::validate_target(&account).is_err() || matches!(self.accounts.has_token(&account.id), Ok(false));
-                Err(Error::new(if damaged { ErrorKind::Damaged } else { ErrorKind::Storage }, why))
-            }
+        let read = || self.accounts.shared_for_service(SERVICE).map_err(refused);
+        // The entry on the list is wrong for good, or what the keychain holds is not a session.
+        // Otherwise the keychain refused for now, and it can ask the person a second time here.
+        let damaged =
+            |account: &accounts::Account| accounts::validate_target(account).is_err() || matches!(self.accounts.has_token(&account.id), Ok(false));
+        match read()? {
+            Shared::Unreadable { account, why } if !damaged(&account) => Err(Error::new(ErrorKind::Storage, why)),
+            // Another app may have removed or replaced the session after the read was refused, and
+            // that looks the same. Only damage is still there when it is read again.
+            Shared::Unreadable { .. } => match read()? {
+                Shared::Unreadable { account, why } => Err(Error::new(if damaged(&account) { ErrorKind::Damaged } else { ErrorKind::Storage }, why)),
+                now => Ok(signed_in(now)),
+            },
+            now => Ok(signed_in(now)),
         }
     }
 
@@ -117,9 +122,18 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
         let listed = self.accounts.accounts().map_err(refused)?.get(&id).is_some();
         if let Err(error) = self.accounts.sign_in_for_service(&new, &saved.session, now()) {
             // The session goes into the keychain before the list is written. With no entry on the
-            // list, no later call would find the session to remove it.
-            if !listed {
-                let _ = self.accounts.forget(&id);
+            // list, no later call would find the session to remove it. After a refusal of the
+            // keychain the list was not written, so an entry that is there by now comes from a
+            // program that does not take this store's lock, and it keeps its session.
+            let refused_it = matches!(error, craft_suite_account::Error::Keychain(_));
+            let others = refused_it && self.accounts.accounts().is_ok_and(|list| list.get(&id).is_some());
+            if !listed
+                && !others
+                && let Err(left) = self.accounts.forget(&id)
+                && !refused_it
+            {
+                let message = format!("{error}; the session may still be in the keychain ({left})");
+                return Err(Error::new(ErrorKind::Storage, message));
             }
             return Err(refused(error));
         }
@@ -137,6 +151,13 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
         // Closing the file releases it too, also after a panic.
         let _ = lock.unlock();
         Ok(())
+    }
+}
+
+fn signed_in(read: Shared) -> Option<SavedSignIn> {
+    match read {
+        Shared::Session { account, token } => Some(SavedSignIn::new(Account::new(account.user, account.display), token)),
+        Shared::None | Shared::Unreadable { .. } => None,
     }
 }
 
