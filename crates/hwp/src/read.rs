@@ -1749,9 +1749,12 @@ impl Body<'_, '_> {
             // Text box margins follow the 8-byte list header (left, right, top, bottom).
             push(&mut dt, el!("hp:textMargin", "left" => u16_(ld, 8), "right" => u16_(ld, 10), "top" => u16_(ld, 12), "bottom" => u16_(ld, 14)));
             let mut sub = el!("hp:subList", "vertAlign" => pick(VALIGNS, (u32_(ld, 4) >> 5) & 3, "TOP"));
+            // a text box is a story of its own, as in `sub_list`: its fields don't pair with the body's
+            let outer_fields = std::mem::take(&mut self.field_ids);
             for q in paras {
                 self.paragraph(&mut sub, q, depth + 1);
             }
+            self.field_ids = outer_fields;
             push(&mut dt, sub);
             push(&mut obj, dt);
         }
