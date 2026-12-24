@@ -1155,8 +1155,9 @@ Breaking (migrate as shown):
 
 - New `Chrome`, read from `?chrome=none|notitlebar|nofiletab` on the frame's URL or `data-chrome` on the canvas
   (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`). An app
-  that draws its frame by it keeps its own Open and Save As away from a host that owns the files. Unknown query values
-  are skipped, then the canvas attribute is read; with no known value in either, the app keeps its whole frame.
+  that draws its frame by it keeps its own Open and Save As away from a host that owns the files. The first known
+  query value wins, and the canvas attribute is read only when the query has none; with no known value in either, the
+  app keeps its whole frame.
   New `Host::post_ready_honouring_chrome` sends `ready` with `chrome`, the values the app names, so the host knows
   whether it still has to cover the app's frame (storytold/craft-libs#610).
 
