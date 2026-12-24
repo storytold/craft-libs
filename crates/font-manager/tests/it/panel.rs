@@ -1390,7 +1390,7 @@ fn a_new_font_list_clears_the_selection_and_the_details() {
     rig.fx.room(PANE_ROOM).settle();
     rig.select("Hack");
     assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"));
-    rig.panel.borrow_mut().set_index(Ok(variable_index("Varia")));
+    rig.panel.borrow_mut().set_index(Ok(two_source_index(index())));
     rig.fx.settle();
     assert_eq!(rig.panel.borrow().details_family(), None);
     assert!(rig.present("Select a font to see its styles."));

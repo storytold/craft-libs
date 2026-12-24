@@ -365,7 +365,9 @@ fn a_service_marked_down_gets_no_requests() {
     assert!(matches!(got.first().map(|p| p.font.clone()), Some(Err(PreviewError::Failed(_)))));
     assert!(service.requests().is_empty());
 
-    // The user asks again.
+    // The user asks again, before the panel took in another failure: that one is not the new request's.
+    previews.request(key.clone(), 1);
+    service.reports.wait_until(|| previews.pending() == 0);
     previews.retry_service();
     previews.request(key, 1);
     assert!(service.wait_for(&previews, 1).first().is_some_and(|p| p.font.is_ok()));

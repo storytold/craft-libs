@@ -31,7 +31,7 @@ pub(crate) struct SampleWell<'a> {
     common: Common,
     name: String,
     text: String,
-    /// `None` draws the letters in the interface font.
+    /// `None` leaves the well empty, as while a face loads.
     face: Option<&'a HeldFace>,
     points: f32,
     sample: Vec2,

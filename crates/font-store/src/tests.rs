@@ -1263,9 +1263,10 @@ mod store {
     }
 
     /// A request fails on the network after the user asked again: it started before that, so the service is not down.
+    /// Asking another service again has no part in it.
     #[test]
     fn a_request_from_before_a_retry_does_not_mark_the_service_down() {
-        for retried in [false, true] {
+        for (retried, other) in [(false, false), (true, false), (false, true)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/v1/x", listener.local_addr().unwrap());
             let client = Client::default();
@@ -1274,6 +1275,9 @@ mod store {
                 let (request, _) = listener.accept().unwrap();
                 if retried {
                     retry.clear_service_down(&service);
+                }
+                if other {
+                    retry.clear_service_down("https://other.example.com");
                 }
                 // Closes both without an answer.
                 drop((request, listener));

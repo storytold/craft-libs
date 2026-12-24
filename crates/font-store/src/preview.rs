@@ -533,9 +533,12 @@ impl Previews {
         self.installer.preview_service().is_some() && self.installer.previews_enabled()
     }
 
-    /// Ends the pause of the service's requests after a network failure, for a user who asks again: the next request
-    /// reaches the service. Requests in the queue and running ones stay.
+    /// Starts afresh for a user who asks again: cancels every request, drops the results not polled yet and ends the
+    /// pause of the service's requests after a network failure. The next request reaches the service.
     pub fn retry_service(&self) {
+        self.retain(|_| false);
+        // Nothing is sent for a cancelled request, so what is here is all there is from before.
+        self.rx.try_iter().for_each(drop);
         if let Some(service) = self.installer.preview_service() {
             self.fetcher.retry_service(&service);
         }

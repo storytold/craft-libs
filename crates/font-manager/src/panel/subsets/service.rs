@@ -220,7 +220,6 @@ impl Subsets {
         self.forget_failures();
         self.asked.clear();
         if let Some(pool) = &self.pool {
-            pool.retain(|_| false);
             pool.retry_service();
         }
     }
