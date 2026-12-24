@@ -2,7 +2,6 @@
 //! `PaintUi::labelled`'s, or the one `show` runs for a labelled instance); the control draws only the box.
 
 use crate::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, PaintUi, Pointer as _, Role, Styled as _};
-use crate::primitives::{StrokeWidth, glyph};
 use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{Metrics, Sense};
@@ -110,9 +109,9 @@ impl Component for Checkbox<'_> {
         let draw = ui.draw();
         draw.surface_look(square, &cx.style.well, cx.state());
         if cx.mixed {
-            draw.stroke(&glyph::dash(square), StrokeWidth::Medium, cx.resolve(&cx.style.mark));
+            draw.mixed_mark(square, cx.resolve(&cx.style.mark));
         } else if cx.value().copied().unwrap_or(false) {
-            draw.stroke(&glyph::check(square), StrokeWidth::Medium, cx.resolve(&cx.style.mark));
+            draw.check_mark(square, cx.resolve(&cx.style.mark));
         }
     }
 

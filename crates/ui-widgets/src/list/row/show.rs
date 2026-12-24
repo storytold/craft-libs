@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, TextRun, Wrap};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens, grown};
@@ -744,15 +744,13 @@ impl Component for ListRow<'_> {
             }
             if let (Some(slot), Some(on)) = (placed.check, self.check) {
                 let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
-                // A radio list (`ChosenOption::Radio`) marks every option, the chosen one's ring filled, as a menu's
-                // radio rows do; else the chosen option alone shows the check.
-                if cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio {
-                    if on {
-                        draw.fill(&glyph::ring(square.center(), sizes.icon), ink);
-                    }
-                    draw.stroke(&glyph::ring(square.center(), sizes.icon), StrokeWidth::Thin, ink);
-                } else if on {
-                    draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink);
+                // A radio list (`ChosenOption::Radio`) marks every option, as a menu's radio rows do; else the chosen
+                // option alone shows the check.
+                match (cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio, on) {
+                    (true, true) => draw.filled_radio_mark(square.center(), sizes.icon, ink),
+                    (true, false) => draw.empty_radio_mark(square.center(), sizes.icon, ink),
+                    (false, true) => draw.check_mark(square, ink),
+                    (false, false) => {}
                 }
             }
             if let Some(slot) = placed.icon

@@ -1,7 +1,7 @@
 //! `Looks`: the app-wide changes an app makes to component styles (4.4).
 
 use super::Component;
-use crate::style::{AnyAdjust, StyleCx, StyleReplacements};
+use crate::style::{AnyAdjust, OwnIcons, StyleCx, StyleReplacements};
 
 /// Only apps write `Looks`: adjustments of component styles, and replacements of a type's style function, keyed by its
 /// `StyleKey`. An adjustment starts from the shared style; a replacement does not follow later changes to it.
@@ -27,6 +27,13 @@ impl Looks {
     /// in the order added.
     pub fn adjust(&mut self, adjust: &'static dyn AnyAdjust) -> &mut Self {
         self.replacements.adjust(adjust);
+        self
+    }
+
+    /// Draws the app's own icons of `list` app-wide, in place of shared icons and marks. A scope's list
+    /// (`Overrides::own_icons`) goes over it.
+    pub fn own_icons(&mut self, list: &'static OwnIcons) -> &mut Self {
+        self.replacements.own_icons(list);
         self
     }
 }

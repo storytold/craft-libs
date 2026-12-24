@@ -26,10 +26,10 @@ pub(crate) fn log_once(key: String, log: impl FnOnce()) {
 fn theme_icons(pack: Option<&IconPackId>, packs: &IconPacks) -> Icons {
     let Some(pack) = pack else { return Icons::default() };
     if let Some(set) = IconSet::of_pack(pack) {
-        return Icons { set, pack: None };
+        return Icons { set, ..Icons::default() };
     }
     match packs.get(pack) {
-        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)) },
+        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)), ..Icons::default() },
         None => {
             log_once(format!("pack:{pack}"), || log::warn!("icon pack {pack:?} is not installed; the default icons are drawn"));
             Icons::default()
@@ -113,6 +113,12 @@ impl UiTokens {
             change.run(&mut tokens);
         }
         Self::with_icons(Arc::new(tokens), self.mode, self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
+    }
+
+    /// This set drawing the app's own icons of `lists`, outermost first.
+    pub(crate) fn with_own_icons(&self, lists: &[&'static super::OwnIcons]) -> Self {
+        let icons = Icons { own: lists.to_vec(), ..self.icons.clone() };
+        Self::with_icons(self.tokens.clone(), self.mode, self.contrast, self.density, icons, self.app_icons.clone())
     }
 
     /// What SVG icons are drawn from.
@@ -225,6 +231,9 @@ fn content_key(
     icons.set.hash(&mut hasher);
     icons.pack.as_ref().map(|pack| pack.key()).hash(&mut hasher);
     app_icons.map(AppIconSet::key).hash(&mut hasher);
+    for list in &icons.own {
+        list.key().hash(&mut hasher);
+    }
     hasher.finish()
 }
 

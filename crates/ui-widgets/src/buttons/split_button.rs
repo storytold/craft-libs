@@ -226,11 +226,10 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
 
 /// The chevron the arrow part shows.
 fn chevron(look: &FaceLook) -> IconSpec<'static> {
-    if look.arrow.is_some() { IconSpec::glyph(&RIBBON_ARROW) } else { crate::controls::disclosure::DisclosureGlyph::menu_button() }
+    use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
+    // The ribbon's menu arrow where it sets one (`RibbonLook::arrow`) is the small filled triangle.
+    if look.arrow.is_some() { DisclosureGlyph::dropdown_of(DropdownArrow::Triangle) } else { DisclosureGlyph::menu_button() }
 }
-
-/// The ribbon's menu arrow where it sets one (`RibbonLook::arrow`): the small filled triangle, pointing down.
-const RIBBON_ARROW: crate::controls::disclosure::DisclosureGlyph = crate::controls::disclosure::DisclosureGlyph::new(1.0);
 
 impl<T: Value + 'static> Component for SplitButton<'_, T> {
     const ROLE: Role = Role::BUTTON;

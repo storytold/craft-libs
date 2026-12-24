@@ -28,6 +28,7 @@ pub struct ThemeScope {
     density: Option<Size>,
     message: bool,
     adjustments: Vec<&'static crate::style::TokenAdjust>,
+    own_icons: Vec<&'static crate::style::OwnIcons>,
 }
 
 impl ThemeScope {
@@ -81,6 +82,12 @@ impl ThemeScope {
         self
     }
 
+    /// Draws the app's own icons of `list` in the scope, over those of the scopes around it.
+    pub fn own_icons(mut self, list: &'static crate::style::OwnIcons) -> Self {
+        self.own_icons.push(list);
+        self
+    }
+
     /// Puts the scope's tokens into `scoped`.
     pub(crate) fn apply(&self, ctx: &Context, scoped: &mut Scoped) {
         let mut inputs = (*scoped.token_inputs).clone();
@@ -104,6 +111,7 @@ impl ThemeScope {
             inputs.changes.push(TokenChange::MessageBox);
         }
         inputs.changes.extend(self.adjustments.iter().copied().map(TokenChange::Adjust));
+        inputs.own_icons.extend(&self.own_icons);
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -119,6 +127,7 @@ impl PartialEq for ThemeScope {
             && self.density == other.density
             && self.message == other.message
             && self.adjustments == other.adjustments
+            && self.own_icons == other.own_icons
     }
 }
 
@@ -132,6 +141,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("density", &self.density)
             .field("message", &self.message)
             .field("adjustments", &self.adjustments)
+            .field("own_icons", &self.own_icons)
             .finish()
     }
 }
@@ -224,6 +234,12 @@ impl Overrides {
     /// Changes the resolved tokens of the scope with `adjust`, after those of the scopes around this one.
     pub fn adjust_tokens(&mut self, adjust: &'static crate::style::TokenAdjust) -> &mut Self {
         self.token_adjustments.push(adjust);
+        self
+    }
+
+    /// Draws the app's own icons of `list` in the scope: `ThemeScope::own_icons` on `theme`.
+    pub fn own_icons(&mut self, list: &'static crate::style::OwnIcons) -> &mut Self {
+        self.theme = Some(self.theme.take().unwrap_or_default().own_icons(list));
         self
     }
 

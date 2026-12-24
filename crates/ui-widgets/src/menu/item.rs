@@ -7,7 +7,7 @@ use crate::contract::{
 };
 use crate::display::{Kbd, KbdStyle};
 use crate::list::RowStyleCx as _;
-use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
@@ -1115,16 +1115,11 @@ impl Component for MenuItem<'_> {
             // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
             // uses draws otherwise.
             match (mark, self.swatch) {
-                // A menu's radio pair is ● and ○: the chosen row's disc fills the ring the others show, so the two are
-                // one size and the mark column stays even.
-                (Some(Mark::Radio(true)), _) => {
-                    draw.fill(&glyph::ring(square.center(), side), ink);
-                    draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink);
-                }
-                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
-                (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Radio(true)), _) => draw.filled_radio_mark(square.center(), side, ink),
+                (Some(Mark::Check(MarkState::On)), _) => draw.check_mark(square, ink),
+                (Some(Mark::Check(MarkState::Mixed)), _) => draw.mixed_mark(square, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
-                (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
+                (Some(Mark::Radio(false)), None) => draw.empty_radio_mark(square.center(), side, ink),
                 _ => {}
             }
         }

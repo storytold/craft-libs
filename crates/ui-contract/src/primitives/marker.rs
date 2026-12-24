@@ -60,6 +60,19 @@ impl Marker {
         self.fill
     }
 
+    pub(crate) const fn at(&self) -> Pos2 {
+        self.at
+    }
+
+    pub(crate) const fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    /// How far this marker reaches from its centre, halo included.
+    pub(crate) fn outer_radius(&self, look: &MarkerLook) -> f32 {
+        self.radius.unwrap_or_else(|| Self::size_radius(look, self.size)) + look.ring_width + look.halo_width
+    }
+
     /// The same marker filled with `color`.
     pub(crate) const fn with_fill(mut self, color: Color32) -> Self {
         self.fill = Some(color);

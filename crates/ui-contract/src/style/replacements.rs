@@ -17,12 +17,13 @@ type Replacement<K, S> = for<'a> fn(&StyleCx<'a>, K) -> S;
 pub struct StyleReplacements {
     entries: Vec<(TypeId, &'static str, Arc<dyn Any + Send + Sync>)>,
     adjustments: Vec<&'static dyn AnyAdjust>,
+    own_icons: Vec<&'static super::OwnIcons>,
 }
 
 impl StyleReplacements {
     /// No replacements.
     pub const fn new() -> Self {
-        StyleReplacements { entries: Vec::new(), adjustments: Vec::new() }
+        StyleReplacements { entries: Vec::new(), adjustments: Vec::new(), own_icons: Vec::new() }
     }
 
     /// Replaces the style function of the component whose style key is `K`. Two replacements for one key are an
@@ -38,6 +39,12 @@ impl StyleReplacements {
         self
     }
 
+    /// Draws the app's own icons of `list` everywhere.
+    pub fn own_icons(&mut self, list: &'static super::OwnIcons) -> &mut Self {
+        self.own_icons.push(list);
+        self
+    }
+
     /// The map `install` stores in context data.
     pub(crate) fn freeze(self) -> Result<Frozen, DuplicateStyle> {
         let mut map = HashMap::new();
@@ -46,7 +53,7 @@ impl StyleReplacements {
                 return Err(DuplicateStyle(name));
             }
         }
-        Ok(Frozen { map, adjustments: self.adjustments.into() })
+        Ok(Frozen { map, adjustments: self.adjustments.into(), own_icons: self.own_icons.into() })
     }
 }
 
@@ -60,6 +67,7 @@ pub struct DuplicateStyle(pub &'static str);
 pub(crate) struct Frozen {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     adjustments: Arc<[&'static dyn AnyAdjust]>,
+    own_icons: Arc<[&'static super::OwnIcons]>,
 }
 
 impl Frozen {
@@ -76,6 +84,11 @@ impl Frozen {
     /// The replacement for `K` in `ctx`.
     pub(crate) fn of<K: StyleKey, S: ComponentStyle>(ctx: &egui::Context) -> Option<Replacement<K, S>> {
         Service::<Frozen>::run(ctx, |frozen| frozen.get::<K, S>())
+    }
+
+    /// The app-wide icon lists of `ctx`.
+    pub(crate) fn own_icons(ctx: &egui::Context) -> Arc<[&'static super::OwnIcons]> {
+        Service::<Frozen>::run(ctx, |frozen| Arc::clone(&frozen.own_icons))
     }
 
     /// The app-wide adjustments of `ctx`.

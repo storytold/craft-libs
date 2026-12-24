@@ -8,6 +8,7 @@ pub(crate) mod cx;
 mod icon_packs;
 mod key;
 mod look;
+mod own_icons;
 mod paint;
 mod replacements;
 mod span;
@@ -39,11 +40,13 @@ pub use look::{
     ZoomEnds,
 };
 pub(crate) use look::{StyleView, usable_factor};
+pub use own_icons::{OwnIcons, marks};
 pub use paint::{
     AutoScrollMarkLook, HandleLook, HandleShape, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind,
     ScrollBarLook, resize_line_look,
 };
 pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
+pub(crate) use replacements::Frozen;
 pub use replacements::{DuplicateStyle, StyleReplacements};
 pub use span::Span;
 pub use state::StateSet;

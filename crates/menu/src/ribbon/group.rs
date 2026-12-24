@@ -27,9 +27,6 @@ craft_ui::words! {
     }
 }
 
-/// The arrow of a collapsed group's button where the look sets menu arrows: the small filled triangle.
-const COLLAPSED_ARROW: craft_ui::controls::disclosure::DisclosureGlyph = craft_ui::controls::disclosure::DisclosureGlyph::new(1.0);
-
 /// The levels a group shows at, widest first: the order the row's levelled units report their widths in.
 pub(super) const LEVELS: [GroupLevel; 3] = [GroupLevel::Full, GroupLevel::Compact, GroupLevel::Collapsed];
 
@@ -130,7 +127,11 @@ impl<'a> RibbonGroup<'a> {
     fn collapsed(&self, ui: &mut Ui, add: &mut dyn FnMut(&mut Ui), icons: RibbonLook) {
         let face = Button::new(self.title.clone()).icon(self.icon.clone()).arrangement(Arrangement::Stacked);
         // A look that sets menu arrows (`RibbonLook::arrow`) marks the collapsed group's button as the menu it opens.
-        let face = if icons.arrow > 0 { face.trailing_icon(IconSpec::glyph(&COLLAPSED_ARROW)) } else { face };
+        let face = if icons.arrow > 0 {
+            face.trailing_icon(craft_ui::controls::disclosure::DisclosureGlyph::dropdown_of(craft_ui::controls::disclosure::DropdownArrow::Triangle))
+        } else {
+            face
+        };
         let button = face.show(ui);
         Popover::new(self.title.clone(), Bind::kept()).overlay(|overlay| overlay.opened_by(&button.response, Trigger::Click)).show(ui, |ui, _| {
             with_env(

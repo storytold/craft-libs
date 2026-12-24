@@ -433,7 +433,12 @@ impl BodyHooks<'_> {
             let max = self.max_offset(self.seen_view(scroll, at).size()).y;
             let (live, dead) = (crate::style::rgba_color(tokens.color.text.normal), crate::style::rgba_color(tokens.color.text.disabled));
             for (strip, back, moves) in [(strips.0, true, self.offset.y > 0.5), (strips.1, false, self.offset.y < max - 0.5)] {
-                ui.painter().add(ScrollBar::strip_arrow(strip, back, if moves { live } else { dead }));
+                let color = if moves { live } else { dead };
+                let mark = if back { crate::style::marks::SCROLL_UP } else { crate::style::marks::SCROLL_DOWN };
+                let square = egui::Rect::from_center_size(strip.center(), egui::Vec2::splat(strip.height()));
+                if !crate::primitives::paint_own_mark(ui.painter(), tokens, square, mark, color, false) {
+                    ui.painter().add(ScrollBar::strip_arrow(strip, back, color));
+                }
             }
         } else if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)

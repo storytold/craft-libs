@@ -35,6 +35,7 @@ use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
+use crate::style::marks;
 use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
@@ -266,6 +267,15 @@ fn paint_arrow(draw: &Draw<'_>, rect: Rect, axis: Axis, after: bool, color: Styl
         let along = along * sign;
         rect.center() + if axis == Axis::X { vec2(along, across) } else { vec2(across, along) }
     };
+    let mark = match (axis == Axis::X, after) {
+        (true, false) => marks::SCROLL_LEFT,
+        (true, true) => marks::SCROLL_RIGHT,
+        (false, false) => marks::SCROLL_UP,
+        (false, true) => marks::SCROLL_DOWN,
+    };
+    if draw.own_mark(mark, rect, color) {
+        return;
+    }
     let path = PaintShape::Path(vec![point(-size * 0.5, -size), point(size * 0.5, 0.0), point(-size * 0.5, size)]);
     draw.stroke(&path, StrokeWidth::Thin, color);
 }

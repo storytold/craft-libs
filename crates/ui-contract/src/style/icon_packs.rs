@@ -112,4 +112,13 @@ pub struct Icons {
     pub set: IconSet,
     /// The library pack drawn over the set.
     pub pack: Option<Arc<IconPack>>,
+    /// The app's own icons in place of shared ones, outermost first.
+    pub(crate) own: Vec<&'static super::OwnIcons>,
+}
+
+impl Icons {
+    /// The app's icon in place of the icon or mark `name`, from the innermost list that names it.
+    pub(crate) fn own_icon(&self, name: &str) -> Option<&'static str> {
+        self.own.iter().rev().find_map(|list| list.of(name))
+    }
 }

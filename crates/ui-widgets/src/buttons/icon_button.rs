@@ -7,6 +7,7 @@ use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
+use crate::style::marks;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
@@ -48,6 +49,9 @@ impl MarkerStyle {
 
 /// Paints the marker dot centred on `center`.
 pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
+    if draw.own_mark(marks::DOT, egui::Rect::from_center_size(center, Vec2::splat(style.side)), style.color) {
+        return;
+    }
     let dot = PaintShape::Circle(center, style.side / 2.0);
     draw.fill(&dot, style.color);
     draw.stroke(&dot, StrokeWidth::Thin, style.edge);
@@ -376,6 +380,7 @@ impl Component for IconButton<'_> {
             glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));
             let arrow_rect = egui::Rect::from_center_size(arrow_center, Vec2::splat(arrow * fit));
             match cx.env.get::<DropdownArrow>() {
+                _ if draw.own_mark(marks::DROPDOWN, arrow_rect, ink) => {}
                 DropdownArrow::Chevron => {
                     let points = DisclosureGlyph::dropdown_form().path(arrow_rect, cx.env.direction());
                     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, ink);
@@ -397,8 +402,11 @@ impl Component for IconButton<'_> {
                     if rtl { (cx.rect.left() + inset, cx.rect.bottom() - inset) } else { (cx.rect.right() - inset, cx.rect.bottom() - inset) };
                 let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
-                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
-                draw.fill(&triangle, cx.resolve(&cx.style.group_mark_color));
+                let color = cx.resolve(&cx.style.group_mark_color);
+                if !draw.own_mark(marks::TOOL_GROUP, egui::Rect::from_two_pos(corner, Pos2::new(end + reach, bottom - side)), color) {
+                    let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
+                    draw.fill(&triangle, color);
+                }
             }
             Some(PopupMark::Menu) => {
                 // The arrow hangs from the glyph's bottom edge, centred on its end edge, so it never covers the glyph.
@@ -408,7 +416,10 @@ impl Component for IconButton<'_> {
                 let points = arrow.path(square, if rtl { Direction::Rtl } else { Direction::Ltr });
                 let top = points.iter().map(|point| point.y).fold(f32::INFINITY, f32::min);
                 let points = points.into_iter().map(|point| point + Vec2::new(0.0, glyph.bottom() - top)).collect();
-                draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.style.mark_color);
+                let hung = square.translate(Vec2::new(0.0, glyph.bottom() - top));
+                if !draw.own_mark(marks::MENU_BUTTON, hung, cx.style.mark_color) {
+                    draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.style.mark_color);
+                }
             }
             _ => {}
         }

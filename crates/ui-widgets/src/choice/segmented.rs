@@ -19,6 +19,7 @@ use crate::contract::{
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
+use crate::style::marks;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, grown};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States, Variant};
@@ -684,7 +685,10 @@ impl Component for Segment {
             if self.marked {
                 let side = cx.style.mark.min(dot.height());
                 let center = Flow::new(dot, cx.flow.is_rtl()).take_end(side).0.center();
-                ui.draw().fill(&PaintShape::Circle(center, side / 2.0), cx.resolve(color));
+                let draw = ui.draw();
+                if !draw.own_mark(marks::DOT, egui::Rect::from_center_size(center, Vec2::splat(side)), cx.resolve(color)) {
+                    draw.fill(&PaintShape::Circle(center, side / 2.0), cx.resolve(color));
+                }
             }
         };
         // The hue is no style key (it has no `Eq` or `Hash`), so its ink is read here, against the surface the
