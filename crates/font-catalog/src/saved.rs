@@ -49,11 +49,14 @@ const fn digest(bytes: &[u8], mut hash: u64) -> u64 {
     hash
 }
 
-/// The build of the program: [`SCAN_CODE`] with the size and modification time of the program's file. The crates that
-/// parse the tables have versions the app picks, which this crate can't see, so another build of the app reads every
-/// file again. Looked at once, before an update can replace the file of a running program. `None` when that file can't
-/// be looked at: no list is used or made then. Where a package gives every file one modification time, the size alone
-/// tells two builds with the same [`SCAN_CODE`] apart.
+/// How much of the program's file tells its build: the headers, where the sizes of its parts are and where linkers put a
+/// build id (the note of ELF, the UUID of Mach-O, the time stamp of PE).
+const PROGRAM_START: u64 = 64 << 10;
+
+/// The build of the program: [`SCAN_CODE`] with the size, modification time and [start](PROGRAM_START) of the program's
+/// file. The crates that parse the tables have versions the app picks, which this crate can't see, so another build of
+/// the app reads every file again. Looked at once, before an update can replace the file of a running program. `None`
+/// when that file can't be read: no list is used or made then.
 fn build() -> Option<u64> {
     static BUILD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| build_of(&std::env::current_exe().ok()?))
@@ -61,9 +64,13 @@ fn build() -> Option<u64> {
 
 /// [`build`] of the program in the file at `path`.
 fn build_of(path: &Path) -> Option<u64> {
-    let program = std::fs::metadata(path).ok()?;
-    let modified = nanos(program.modified().ok()?);
-    Some(digest(&modified.to_le_bytes(), digest(&program.len().to_le_bytes(), SCAN_CODE)))
+    use std::io::Read as _;
+    let program = std::fs::File::open(path).ok()?;
+    let meta = program.metadata().ok()?;
+    let mut start = Vec::new();
+    program.take(PROGRAM_START).read_to_end(&mut start).ok()?;
+    let modified = nanos(meta.modified().ok()?);
+    Some(digest(&start, digest(&modified.to_le_bytes(), digest(&meta.len().to_le_bytes(), SCAN_CODE))))
 }
 
 /// A time in nanoseconds since 1970, negative before.
@@ -233,13 +240,35 @@ pub(crate) fn encode<'a>(files: impl IntoIterator<Item = (&'a Path, &'a Identity
     Some((out.0, digest))
 }
 
-/// The bytes of the list in `dir`; `None` when there is none, or one larger than [`MAX_LIST`].
+/// Whether other users have access to a file by its mode; never on Windows, where a file has its folder's permissions.
+fn is_open_to_others(meta: &Metadata) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0;
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
-    let file = crate::catalog::open_font_file(&dir.join(LIST_FILE)).ok()?;
-    let limit = MAX_LIST as u64;
-    if file.metadata().ok()?.len() > limit {
+    let path = dir.join(LIST_FILE);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
+    }
+    let file = crate::catalog::open_font_file(&path).ok()?;
+    let limit = MAX_LIST as u64;
+    let meta = file.metadata().ok()?;
+    if meta.len() > limit {
+        return None;
+    }
+    // A copy or a restored backup can be readable by others. The list is still good where this fails, as on a drive
+    // that keeps no permissions.
+    #[cfg(unix)]
+    if is_open_to_others(&meta) {
+        let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
     }
     let mut bytes = Vec::new();
     // The file can grow after its size was looked at.
@@ -259,12 +288,8 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     // What an app that ended during a write left behind.
     let _ = craft_atomic::sweep_temp_files(dir, ABANDONED);
     // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place.
-    #[cfg(unix)]
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        use std::os::unix::fs::PermissionsExt as _;
-        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-            std::fs::remove_file(&path)?;
-        }
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file() || is_open_to_others(&meta)) {
+        std::fs::remove_file(&path)?;
     }
     craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private).atomic_write(&path, bytes)
 }
@@ -570,9 +595,17 @@ mod tests {
         let set = |time| std::fs::File::options().write(true).open(&program).unwrap().set_modified(time).unwrap();
         set(modified + std::time::Duration::from_secs(2));
         assert_ne!(build_of(&program), first);
-        std::fs::write(&program, b"three").unwrap();
+        // A package can give every build the same time.
+        for update in [&b"three"[..], b"two"] {
+            std::fs::write(&program, update).unwrap();
+            set(modified);
+            assert_ne!(build_of(&program), first);
+        }
+        // Another copy, or the program unpacked again.
+        std::fs::remove_file(&program).unwrap();
+        std::fs::write(&program, b"one").unwrap();
         set(modified);
-        assert_ne!(build_of(&program), first);
+        assert_eq!(build_of(&program), first);
     }
 
     #[test]

@@ -1080,8 +1080,8 @@ impl Catalog {
     /// the file has the same size, modification time, change time where the file system keeps one (on Windows with the
     /// `system` feature), and file number (creation time on Windows); otherwise the file is read. The faces of a
     /// removed file go, and the checks of confined folders ([`Catalog::set_confined_dirs`]) are the same as for a file
-    /// that is read. A list that is damaged, too large or from another build of the app is not used, and one that
-    /// can't be written is left out: the scan then reads every file.
+    /// that is read. A list that is damaged, too large or from another build of the app is not used: the scan then
+    /// reads every file and replaces it. When a list can't be written, the one before it stays.
     ///
     /// The list has the paths and names of the installed fonts, and paths can hold the user's name. Give a folder of
     /// the app's own data on this computer (the app's data folder in a portable copy). On Unix only the user can read

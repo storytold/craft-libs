@@ -341,11 +341,19 @@ fn only_the_user_can_read_the_list() {
     launch(plain(&root), &root);
     assert_eq!((others(&list_dir(&root)), others(&list_file(&root))), (0, 0));
 
-    // A list others could read, and a link in its place, are not written through.
+    // A list others could read is made private, also when the fonts are the same, and still used.
+    files_read(&root);
+    std::fs::set_permissions(list_file(&root), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let catalog = launch(plain(&root), &root);
+    assert_eq!(others(&list_file(&root)), 0);
+    assert!(files_read(&root).is_empty());
+    // One whose permissions change while the app runs is replaced by the next write.
     std::fs::set_permissions(list_file(&root), std::fs::Permissions::from_mode(0o644)).unwrap();
     write(&fonts.join("Two.ttf"), font(&spec("Two", "Regular", 400)));
-    launch(plain(&root), &root);
+    catalog.rescan();
     assert_eq!(others(&list_file(&root)), 0);
+
+    // A link in its place is replaced and not written through.
     let shared = root.join("shared.bin");
     std::fs::write(&shared, b"theirs").unwrap();
     std::fs::remove_file(list_file(&root)).unwrap();
