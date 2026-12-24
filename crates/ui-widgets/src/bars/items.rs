@@ -356,6 +356,11 @@ pub struct BarItems {
     /// What the "More" menu lists.
     #[prop]
     more: MoreMenu,
+    /// Makes "More" open a compact panel of these groups, each a heading over a row of icons, in place of the menu.
+    /// "More" then always shows. An item the strip has no room for that is in no group follows them in a row of its
+    /// own. The panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving
+    /// closes it.
+    #[prop]
     panel: Vec<PanelGroup>,
     laid: Option<Laid>,
 }
@@ -364,15 +369,6 @@ impl BarItems {
     /// A strip of `items`, in the order given, running along the horizontal axis.
     pub fn new(items: Vec<BarItem>) -> Self {
         BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), laid: None }
-    }
-
-    /// Makes "More" open a compact panel of `groups`, each a heading over a row of icons, in place of the menu. "More"
-    /// then always shows. An item the strip has no room for that is in no group follows them in a row of its own. The
-    /// panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving closes it.
-    #[must_use]
-    pub fn panel(mut self, groups: Vec<PanelGroup>) -> Self {
-        self.panel = groups;
-        self
     }
 
     /// The items whose command the registry knows.
