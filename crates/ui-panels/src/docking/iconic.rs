@@ -14,8 +14,8 @@ use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::{Anchor, PlacementKind};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
-    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, SizeLimits,
-    Sizing, WordSetCx as _,
+    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
+    WordSetCx as _,
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
@@ -956,10 +956,13 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
         // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
-        // limits hold in its own flyout (`flyout_plan`).
+        // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
         let others = |panel: &P| {
-            let spec = (self.spec)(panel);
-            if spec.flyout_width.is_some() { spec.limits(SizeLimits::default()) } else { spec }
+            let mut spec = (self.spec)(panel);
+            if spec.flyout_width.is_some() {
+                spec.limits.min.x = 0.0;
+            }
+            spec
         };
         let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
