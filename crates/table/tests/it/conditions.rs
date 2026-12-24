@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_table::ui::{
     Condition, ConditionBuilder, ConditionFields, ConditionGroup, ConditionItem, ConditionKind, ConditionLayout, ConditionValue, Join, Match,
 };
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
 
 /// One text field with one operator.
@@ -47,7 +47,7 @@ fn rule_texts(group: &ConditionGroup) -> Vec<String> {
 
 fn joins_shown(fixture: &Fixture) -> usize {
     let tree = fixture.tree();
-    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Join")).count()
+    tree.with_role(Role::COMBO_BOX).into_iter().filter(|key| tree.name_of(*key) == Some("Join")).count()
 }
 
 /// The first row shows no join, also after the first rule is removed; picking Or sets that rule's `join`; a nested

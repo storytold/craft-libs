@@ -17,7 +17,7 @@ use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
-use craft_theme::{ControlSize, Stateful, States, Variant};
+use craft_theme::{Contrast, ControlSize, Rgba, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
 
 #[cfg(feature = "suite")]
@@ -45,6 +45,9 @@ pub enum HeaderStrength {
     Quiet,
     /// A window's drag bar: one text row high (`size.row.text`), with label text; its action parts shrink to the row.
     Bar,
+    /// A window's drag bar that names the window: one text row high (`size.row.text`), as [`Bar`](Self::Bar), with its
+    /// title in emphasised body text.
+    TitledBar,
     /// A small overline over a group of controls: the caption role, faint, in capitals, with no rule. A document
     /// dialog's group names ("PAGES TO PRINT").
     Overline,
@@ -117,7 +120,7 @@ pub enum TitleActionLook {
     /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`),
     /// `size.bar.dialog_title` high: the title stands the dialog's padding less a tight gap in from the start edge,
     /// and the actions are unframed squares of the row's height flush with the end edge. The close square draws its
-    /// x in two `stroke.medium` strokes across a `size.icon.glyph_sm` square and takes `caption.dialog_close` under
+    /// x in two `stroke.medium` strokes across a `size.icon.glyph_sm` square and takes the dialog close red under
     /// the pointer, rounded at the surface's corner.
     Corner,
 }
@@ -187,10 +190,11 @@ impl<'a> MenuRows<'a> {
 
     /// Hangs the menu `name` from the header row `shown`. It opens from the row's Menu action, under that action's
     /// part, and from the context request (right click, Menu key, Shift+F10). Returns the row's id when the Menu action
-    /// was taken this pass: the container toggles the popup of that opener in its `finish`.
+    /// was taken this pass: the container toggles the popup of that opener in its `finish`. Its keyed rows are keyed
+    /// under `rows_key` (`<key>.<row key>`), as a docked group keys its panel menu's (`Menu::rows_key`).
     #[doc(hidden)]
-    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>) -> Option<Id> {
-        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual);
+    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>, rows_key: Option<std::sync::Arc<str>>) -> Option<Id> {
+        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual).rows_key(rows_key);
         if let Some(button) = shown.menu_rect {
             menu = menu.anchor(Anchor::Rect(button));
         }
@@ -240,6 +244,15 @@ const COMMAND: PartKey = PartKey::new("command");
 /// The title band: a click on it toggles a disclosure lead, and it carries the tooltip of an elided title.
 const TITLE: PartKey = PartKey::new("title");
 
+/// The close square of a flat dialog title under the pointer: a clear red in every theme, lighter than the window
+/// caption's close red (PhotoCraft's).
+const DIALOG_CLOSE: Rgba = Rgba::rgb(0xe7, 0x3b, 0x3b);
+/// The alpha (0..=255) of the close square while pressed, on [`DIALOG_CLOSE`]: 90 %, as the window's close button.
+const DIALOG_CLOSE_PRESSED_ALPHA: u8 = 0xe6;
+/// The x on the close red, at standard and at high contrast: white reaches the non-text minimum (3:1) on
+/// [`DIALOG_CLOSE`]; high contrast's 4.5:1 takes a near black.
+const DIALOG_CLOSE_INK: (Rgba, Rgba) = (Rgba::rgb(0xff, 0xff, 0xff), Rgba::rgb(0x13, 0x13, 0x13));
+
 /// The style of a title row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -283,11 +296,11 @@ struct CornerLook {
     ink: StyleColor,
     /// The glyph of a disabled row.
     disabled: StyleColor,
-    /// The close square's fill under the pointer (`caption.dialog_close`).
+    /// The close square's fill under the pointer ([`DIALOG_CLOSE`]).
     fill: StyleColor,
-    /// The close red while pressed (`caption.dialog_close_pressed`).
+    /// The close red while pressed.
     pressed: StyleColor,
-    /// The glyph on the close red (`caption.dialog_close_text`).
+    /// The glyph on the close red ([`DIALOG_CLOSE_INK`]).
     on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
@@ -341,6 +354,10 @@ pub struct TitleRow<'a> {
     /// (a section's own key).
     #[prop(into)]
     lead_key: Option<std::sync::Arc<str>>,
+    /// Names the Menu action's part ([`HeaderAction::Menu`]) for automation with `key`, a whole key the host supplies
+    /// (a dock panel's menu key).
+    #[prop(optional)]
+    menu_key: Option<std::sync::Arc<str>>,
     /// Whether the title band is the grab handle of a reorderable container: it shows the grab cursor and, under
     /// the pointer, a handle mark at its end.
     #[prop]
@@ -425,6 +442,7 @@ impl<'a> TitleRow<'a> {
             fill: true,
             lead_name: None,
             lead_key: None,
+            menu_key: None,
             handle: false,
             open: None,
             gate: None,
@@ -631,6 +649,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Subheading => (quiet, TypeRole::Label, text.normal),
             HeaderStrength::Quiet => (quiet, TypeRole::Caption, text.muted),
             HeaderStrength::Bar => (cx.tokens.size.row.text, TypeRole::Label, text.normal),
+            HeaderStrength::TitledBar => (cx.tokens.size.row.text, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
@@ -659,9 +678,9 @@ impl Component for TitleRow<'_> {
                 cross: cx.tokens.size.icon.glyph_sm,
                 ink: cx.color(text.normal),
                 disabled: cx.color(text.disabled),
-                fill: cx.color(cx.tokens.color.caption.dialog_close),
-                pressed: cx.color(cx.tokens.color.caption.dialog_close_pressed),
-                on_fill: cx.color(cx.tokens.color.caption.dialog_close_text),
+                fill: cx.color(DIALOG_CLOSE),
+                pressed: cx.color(DIALOG_CLOSE.with_alpha(DIALOG_CLOSE_PRESSED_ALPHA)),
+                on_fill: cx.color(if cx.contrast() == Contrast::High { DIALOG_CLOSE_INK.1 } else { DIALOG_CLOSE_INK.0 }),
                 radius: cx.tokens.shape.radius.surface,
                 edge: cx.tokens.stroke.thin,
             },
@@ -749,13 +768,15 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            // A corner row paints its action squares itself, with no face to report them: the part names its node.
-            let name = (corner && at >= commands + gates)
-                .then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
+            let name =
+                (at >= commands + gates).then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
             if enabled {
                 let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+                // An action shows its glyph alone: its name is its hint. A corner row paints its action squares itself,
+                // with no face to report them: the part names its node.
                 if let Some(name) = name {
-                    part.node(Role::BUTTON, name.as_str());
+                    let part = if corner { part.node(Role::BUTTON, name.as_str()) } else { part };
+                    let _ = part.tooltip(name);
                 }
             } else {
                 cx.part(key, rect).sense(Sense::HOVER);
@@ -911,6 +932,9 @@ impl Component for TitleRow<'_> {
         access.level(self.level);
         if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
+        }
+        if let (Some(at), Some(key)) = (self.actions.iter().position(|action| *action == HeaderAction::Menu), &self.menu_key) {
+            access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
         }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));

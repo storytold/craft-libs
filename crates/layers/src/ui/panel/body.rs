@@ -24,7 +24,7 @@ use egui::Ui;
 use super::Session;
 use super::context::PanelContext;
 use super::drag::{
-    LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask, reorderable,
+    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, own_mask,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
@@ -75,11 +75,16 @@ pub(super) fn show_body<T: LayerTree>(
     let list_id = cx.list;
     let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
+    // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
+    // neighbouring listed layers wherever their groups are.
+    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
-        .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
+        .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
+        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
+        .select_all(false)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
@@ -172,14 +177,11 @@ pub(super) fn show_body<T: LayerTree>(
     }
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
-    let reorders = reorderable(tree);
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => {
-            match layer_drop(mv, order, &parent_of, &reorders, relaxed) {
-                Some(LayerDrop::Layers(layers)) => Some(layers),
-                _ => None,
-            }
-        }
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match accepted_layer_drop(tree, mv, order, relaxed) {
+            Some(LayerDrop::Layers(layers)) => Some(layers),
+            _ => None,
+        },
         _ => None,
     };
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));

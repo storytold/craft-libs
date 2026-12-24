@@ -248,6 +248,27 @@ pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
     Some(crate::WindowsPaperCatalog { default_key: default_media_key(&device), papers })
 }
 
+/// The sizes the queue `name`'s driver lists ([`ticket::paper_sizes::paper_sizes`]): one query of
+/// its capabilities, and one of the user's default settings when it has a custom size.
+pub(crate) fn paper_sizes(name: &str) -> Option<Vec<crate::WindowsPaperSize>> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(name), None).ok()?;
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(&device, None).ok()?
+    };
+    ticket::paper_sizes::paper_sizes(std::str::from_utf8(&xml).ok()?, || {
+        let ticket = {
+            let _provider = print_ticket_provider();
+            // This user's Printing Preferences, or the printer's defaults when Windows gives none for
+            // the user (winprint makes that choice). An error here is the driver not answering for
+            // those settings. The custom size is then left out: `default_for` could give the size
+            // of other settings.
+            PrintTicket::user_default(&device).ok()?
+        };
+        String::from_utf8(ticket.get_xml().to_vec()).ok()
+    })
+}
+
 fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool) -> crate::WindowsPaper {
     let size = media.size();
     let (width, height) = (size.width_in_micron(), size.height_in_micron());

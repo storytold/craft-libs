@@ -8,6 +8,10 @@ use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
 use skrifa::string::{LocalizedString, StringId};
 
+use crate::FontFileError;
+use crate::confined::{self, Confinement, FoundIn};
+use crate::saved::Identity;
+
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -34,7 +38,7 @@ pub struct LocalizedName {
     pub name: String,
 }
 
-/// The kind of outlines a face draws: the first of its outline tables found.
+/// The face's glyph representation, preferring the first of its outline tables found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Outlines {
@@ -46,12 +50,14 @@ pub enum Outlines {
     Cff2,
     /// `VARC` table (composite variable glyphs).
     Composite,
+    /// A face without outlines that provides color bitmap strikes for an app that supports them.
+    ColorBitmap,
 }
 
 impl Outlines {
     /// The outlines of a face that has the tables `has` reports, in the order of the outline
-    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. `None` when it has none: a face with none (outlines
-    /// in Apple's `hvgl` table, bitmaps only) draws nothing and is left out.
+    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. Returns `None` when it has none. Default catalog
+    /// discovery only includes faces with outlines in these tables.
     pub(crate) fn of(has: impl Fn(&[u8; 4]) -> bool) -> Option<Self> {
         [(b"glyf", Self::TrueType), (b"CFF ", Self::Cff), (b"CFF2", Self::Cff2), (b"VARC", Self::Composite)]
             .into_iter()
@@ -92,7 +98,7 @@ pub struct FaceInfo {
     pub variations: Vec<([u8; 4], f32)>,
     /// The face has variation axes.
     pub variable: bool,
-    /// The kind of outlines the face draws.
+    /// The kind of glyphs the face draws.
     pub outlines: Outlines,
     /// The OS/2 `fsType` embedding permissions (0 without an OS/2 table).
     pub fs_type: u16,
@@ -121,6 +127,8 @@ pub struct FaceInfo {
     pub(crate) indexed_stamp: IndexedStamp,
     /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
     pub(crate) hidden: bool,
+    /// The confined folders its file was found in, which it is read from.
+    pub(crate) found_in: FoundIn,
 }
 
 impl FaceInfo {
@@ -135,6 +143,34 @@ impl FaceInfo {
     /// last read the file; `None` for a face added as bytes or one whose file the catalog has no record of.
     pub fn file_revision(&self) -> Option<u64> {
         self.indexed_stamp.observed()
+    }
+
+    /// Opens the face's file, for a caller that reads it itself in place of [`crate::Catalog::load`]. Opening
+    /// [`FaceInfo::path`] again can give another file than the scan found. This gives the file only when what was opened
+    /// is a regular file and, for a face found in a confined folder ([`crate::Catalog::set_confined_dirs`]), one inside a
+    /// confined folder. It doesn't wait for a writer when the path names a FIFO. A Mac suitcase font's own data is empty:
+    /// its fonts are in the resource fork, which [`crate::Catalog::load`] reads.
+    ///
+    /// # Errors
+    ///
+    /// [`FontFileError::Gone`] for a face added as bytes, [`FontFileError::NotAFont`] when the path names something
+    /// other than a regular file, and [`FontFileError::Io`] when the file can't be opened, or is outside the confined
+    /// folders (`PermissionDenied`).
+    pub fn open_file(&self) -> Result<std::fs::File, FontFileError> {
+        let path = self.path.as_deref().filter(|_| self.blob.is_none()).ok_or(FontFileError::Gone)?;
+        confined::open_font(path, self.confinement())
+    }
+
+    pub(crate) fn confinement(&self) -> Option<&Confinement> {
+        self.found_in.0.as_ref()
+    }
+
+    /// Whether the face's file is still the one the catalog read the face from (its size and modification time), so
+    /// what a caller has just read from the file belongs to this face. Looks at the file's metadata. True for a face
+    /// added as bytes; false when the file is gone, or when it changed while the catalog read it.
+    pub fn is_file_current(&self) -> bool {
+        let Some(path) = &self.path else { return true };
+        self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
     }
 }
 
@@ -174,6 +210,12 @@ impl PartialEq for IndexedStamp {
 pub(crate) struct Face {
     pub info: FaceInfo,
     pub keys: Keys,
+    /// Whether it is in a font store file that the store's manifest doesn't list, such as an
+    /// earlier build of a font that another program held open during the update.
+    pub unlisted: bool,
+    /// Whether the system failed to read a part of its file, which can hold more faces then. Such a file isn't in the
+    /// saved font list.
+    pub partly_read: bool,
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
@@ -573,10 +615,11 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         blob: None,
         indexed_stamp: IndexedStamp::default(),
         hidden: false,
+        found_in: FoundIn::default(),
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys }).chain(instances).collect()
+    std::iter::once(Face { info, keys, unlisted: false, partly_read: false }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -640,7 +683,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys });
+        out.push(Face { info, keys, unlisted: false, partly_read: false });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);
@@ -658,9 +701,28 @@ pub(crate) fn face_count(data: &[u8]) -> u32 {
 
 /// The faces of every font in `data`, at most `max_faces` font faces read.
 pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
+    data_faces_with_color_bitmaps(data, max_faces, path, source, false)
+}
+
+/// Read byte-backed faces for an app that explicitly supports color bitmap glyphs.
+pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source, color_bitmaps: bool) -> Vec<Face> {
+    use skrifa::bitmap::{BitmapFormat, BitmapStrikes};
+
     (0..face_count(data).min(max_faces))
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
-        .filter_map(|(i, f)| Some((i, Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some())?, f)))
+        .filter_map(|(i, f)| {
+            let kind = Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some()).or_else(|| {
+                if !color_bitmaps {
+                    return None;
+                }
+                [BitmapFormat::Sbix, BitmapFormat::Cbdt]
+                    .into_iter()
+                    .filter_map(|format| BitmapStrikes::with_format(&f, format))
+                    .find(|strikes| !strikes.is_empty())
+                    .map(|_| Outlines::ColorBitmap)
+            })?;
+            Some((i, kind, f))
+        })
         .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
         .collect()
 }
@@ -669,81 +731,71 @@ pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, sourc
 /// and `OS/2` tables, at most `max_read` bytes in all: a scan opens thousands of files, many of
 /// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead.
 pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face> {
+    confined_faces(path, max_read, source, None, false).unwrap_or_default().0
+}
+
+/// Every font file the tests' catalogs read, on any thread, in order. A test counts the ones in its own folder.
+#[cfg(test)]
+pub(crate) static FILES_READ: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// [`file_faces`] of a file found under `confinement`, and with `identify` which file was opened and its state after it
+/// was read (`path` can lead to another one before and later), where the system tells. An error when the file can't be
+/// opened or is outside its folders.
+pub(crate) fn confined_faces(
+    path: &Path,
+    max_read: u64,
+    source: Source,
+    confinement: Option<&Confinement>,
+    identify: bool,
+) -> Result<(Vec<Face>, Option<Identity>), FontFileError> {
+    #[cfg(test)]
+    FILES_READ.lock().unwrap().push(path.to_path_buf());
     if crate::suitcase::is_suitcase(path) {
-        if crate::suitcase::fork_len(path) > max_read {
-            return vec![];
+        let size = crate::suitcase::fork_size(path)?;
+        if size > max_read {
+            return Ok((vec![], None));
         }
         let mut faces = Vec::new();
-        let file_bytes = Some(crate::suitcase::fork_len(path));
-        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
+        let (fonts, opened) = crate::suitcase::scan_fonts(path, confinement)?;
+        for (resource, font) in (0u32..).zip(fonts) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
-                face.info.file_bytes = file_bytes;
+                face.info.file_bytes = Some(size);
                 faces.push(face);
             }
         }
-        return faces;
+        return Ok((faces, opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork))));
     }
-    // A path that names something other than a regular file now (a FIFO swapped in after the caller's check) is read
-    // as no font.
-    match open_nonblocking(path) {
-        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => reader_faces(file, MAX_FACES, max_read, path, source),
-        _ => vec![],
-    }
+    let file = confined::open_font(path, confinement)?;
+    let faces = reader_faces(&file, MAX_FACES, max_read, path, source);
+    let opened = identify.then(|| file.metadata().ok()).flatten();
+    Ok((faces, opened.map(|meta| Identity::of(path, &meta))))
 }
 
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
-/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS
-/// and on Haiku, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
 pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
-        ))]
-        o.custom_flags(0x80);
-        #[cfg(target_os = "haiku")]
-        o.custom_flags(0x80);
-        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
-        o.custom_flags(0x4000);
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            not(any(
-                target_arch = "mips",
-                target_arch = "mips32r6",
-                target_arch = "mips64",
-                target_arch = "mips64r6",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            ))
-        ))]
-        o.custom_flags(0o4000);
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        o.custom_flags(0x4);
+        o.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
     }
     o.open(path)
 }
 
-fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
+pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
     use std::io::SeekFrom;
     let mut read = 0u64;
-    let file_len = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    let end = file.seek(SeekFrom::End(0));
+    // The system failed to read a part that is in the file; reading past a damaged file's end is no such failure.
+    let failed = std::cell::Cell::new(end.is_err());
+    let file_len = end.unwrap_or(0);
     let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
         read = read.checked_add(u64::try_from(len).ok()?).filter(|r| *r <= max_read)?;
         let mut buf = vec![0; len];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut buf).ok()?;
+        let done = file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf));
+        done.inspect_err(|e| failed.set(failed.get() || e.kind() != std::io::ErrorKind::UnexpectedEof)).ok()?;
         Some(buf)
     };
     let be32 = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
@@ -756,7 +808,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
     } else {
         vec![0]
     };
-    (0u32..)
+    let mut faces: Vec<Face> = (0u32..)
         .zip(starts)
         .filter_map(|(index, start)| {
             let dir = read_at(start.into(), 12)?;
@@ -788,7 +840,11 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             face.info.file_bytes = Some(file_len);
             face
         })
-        .collect()
+        .collect();
+    for face in &mut faces {
+        face.partly_read = failed.get();
+    }
+    faces
 }
 
 /// A font file holding `tables` (tag, data), sorted by tag as table directories are.

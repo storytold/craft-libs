@@ -23,7 +23,7 @@ pub use dialog::{
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};
 pub use host_requests::{HostRequests, PreviewRequest};
-pub use path_row::{BrowseLook, PathEntry, PathRow, PathRowOutput, PathRowWords};
+pub use path_row::{BrowseLook, PathAction, PathEntry, PathRow, PathRowLook, PathRowOutput, PathRowWords};
 pub use preview::{
     PagerStep, PagerUnit, PaneOverlay, PanePager, PreviewOutput, PreviewPane, PreviewPaneStyle, PreviewState, PreviewView, PreviewWords, PreviewZoom,
     PreviewZoomOutput,
@@ -74,8 +74,8 @@ pub use new_document::{
 pub(crate) mod about;
 
 pub use about::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords,
-    CommitShare, Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutPages, AboutTab,
+    AboutWords, CommitShare, Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
 };
 
 mod color_choice;
@@ -99,11 +99,11 @@ pub use navigator_options::{NAVIGATOR_PROXY_COLOR_KEY, NavigatorOptionsDialog, N
 pub(crate) mod export;
 
 pub use export::{
-    DdsCompression, DdsOptions, ExportAsDialog, ExportAsOutput, ExportAsResult, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults,
-    ExportMetadata, ExportOptions, ExportOptionsKind, ExportOutput, ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions,
-    FormatOptionsDialog, FormatOptionsOutput, FormatOptionsWords, HostedExportAs, HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset,
-    OutputPathOutput, OutputPathRow, OutputPathWords, ScaleRow, ScaleSize, SizeEstimate, TargaOptions, TiffCompression, TiffOptions,
-    jpeg_quality_percent,
+    DdsCompression, DdsOptions, ExportAsAsset, ExportAsDialog, ExportAsOutput, ExportAsResult, ExportAsRow, ExportAsRowEstimate, ExportAsRowResult,
+    ExportAsRows, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportOptionsKind, ExportOutput,
+    ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions, FormatOptionsDialog, FormatOptionsOutput, FormatOptionsWords,
+    HostedExportAs, HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset, OutputPathOutput, OutputPathRow, OutputPathWords, ScaleRow, ScaleSize,
+    SizeEstimate, TargaOptions, TiffCompression, TiffOptions, jpeg_quality_percent,
 };
 
 // Save PDF.

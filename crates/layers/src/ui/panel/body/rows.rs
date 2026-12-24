@@ -153,6 +153,11 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].open
     }
 
+    /// Effects and Smart Filter rows are parts of the layer above them, not layers in it.
+    fn is_part(&self, at: usize) -> bool {
+        matches!(self.model.rows[at].key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..))
+    }
+
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) | LayerRowKey::Mask(id, _) => Some(Cow::Owned(self.tree.info(id).name)),
@@ -247,8 +252,8 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
             }
             continue;
         }
-        let at = out.len();
         if shown {
+            // A group whose layers the filter leaves out keeps its disclosure arrow: it is not empty.
             let mut row = leaf(LayerRowKey::Layer(id.clone()), level);
             row.has_children = !below.is_empty();
             let row_has_children = row.has_children;
@@ -262,11 +267,6 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
             let inner = Level { shown: level.shown + usize::from(shown), true_depth: level.true_depth + 1 };
             push_level(walk, below, inner, out);
             walk.promoted |= !shown && out.len() > after_sub_rows;
-        }
-        if shown && walk.open_all {
-            // A group with no match inside has nothing to open.
-            out[at].has_children = out.len() > after_sub_rows;
-            out[at].open = out[at].has_children;
         }
     }
 }

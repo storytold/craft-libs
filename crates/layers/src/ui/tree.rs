@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::{MenuTarget, RowTransfer};
+use super::panel::{LayerMove, MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -108,18 +108,36 @@ pub trait LayerTree: PlainData {
     }
 
     /// Whether a drag of rows may drop here. A drop the app refuses shows no marker and takes
-    /// nothing (PhotoCraft: nothing goes below the Background; a multi-selection is not copied
-    /// onto one of its own rows; DesignCraft: a locked or hidden layer takes drops only with
-    /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
+    /// nothing (PhotoCraft: a multi-selection is not copied onto one of its own rows;
+    /// DesignCraft: a locked or hidden layer takes drops only with Cmd/Ctrl, read from `mods`).
+    /// `mv` counts positions among the displayed rows, which include the layers of open groups
+    /// and effects rows: a rule about which layer a drop lands beside belongs in
+    /// [`accepts_layer_move`](Self::accepts_layer_move). Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
+        true
+    }
+
+    /// Whether a resolved layer move may land at its target and position.
+    /// Unlike [`accepts_drop`](Self::accepts_drop), this receives the layer destination after
+    /// expanded effect and filter rows have been resolved. The panel applies it consistently to
+    /// the hover marker, preview, reported drop and stacking commands. Accepts every layer move by
+    /// default.
+    ///
+    /// PhotoCraft keeps nothing below the Background by refusing a move `After` it. The gap
+    /// below a layer whose effects or Smart Filter rows show is reported as `After` that layer;
+    /// otherwise the same gap is `Before` the layer under it (see [`LayerMove`] for the
+    /// encoding). A rule that refuses only `Before` one layer therefore stops working when the
+    /// layer above it shows its effects.
+    fn accepts_layer_move(&self, movement: &LayerMove<Self::Id>) -> bool {
+        let _ = movement;
         true
     }
 
     /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
     /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
     /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
-    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// above its first child, unless its effects or Smart Filter rows come first. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
     /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
@@ -246,7 +264,8 @@ pub struct LayerInfo {
     pub smart: Option<SmartSource>,
     /// The layer's masks, pixel mask first, then the vector mask; at most one of each.
     pub masks: Vec<MaskInfo>,
-    /// The layer has effects: the `fx` indicator and the effects triangle.
+    /// The layer has effects: the `fx` indicator and the effects triangle, unless the panel leaves them out
+    /// ([`LayersPanel::effects_parts`](crate::ui::panel::LayersPanel::effects_parts)), and the Effects filter.
     pub has_effects: bool,
     /// The layer is a smart object with Smart Filters: their badge.
     pub has_smart_filters: bool,
@@ -798,6 +817,8 @@ impl LayerProperties {
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
+    /// The New Layer button is enabled.
+    pub new_layer_enabled: bool,
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).
     pub link_enabled: bool,
     /// The mask button's tooltip and name: "Add layer mask" or "Add vector mask"; `None` greys
@@ -818,10 +839,11 @@ pub struct LayersFooterState {
 }
 
 impl LayersFooterState {
-    /// A footer whose Delete button reads `delete_label`: Link Layers disabled, the mask button
+    /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
     /// greyed, Delete disabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
+            new_layer_enabled: true,
             link_enabled: false,
             mask_label: None,
             delete_label: delete_label.into(),

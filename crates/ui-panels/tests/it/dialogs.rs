@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
@@ -12,8 +13,8 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
+use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -1119,6 +1120,24 @@ fn each_open_of_a_dialog_has_its_own_serial() {
 }
 
 #[trial]
+fn a_queued_close_does_not_cancel_a_replacement_opening() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    host.close_by_id(id);
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let replacement = host.open_serial(id).unwrap();
+
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), Some(replacement));
+
+    host.close_by_id(id);
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(replacement), Some(DialogResult::Cancel));
+}
+
+#[trial]
 fn results_belong_to_the_opening_that_reported_them() {
     let frames = Frames::new();
     let mut host = DialogHost::new();
@@ -1237,6 +1256,31 @@ fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
 }
 
+/// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
+/// editor window's own Select All), not the document behind the window.
+#[trial]
+fn a_modeless_windows_own_instance_takes_select_all_from_its_focus() {
+    let taken = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&taken);
+    let mut fixture = Fixture::new(move |ui| {
+        Dialog::new("Editor").modeless().show(ui, |ui, body| {
+            body.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, _)) = body.take_command::<EditCommands>() {
+                if matches!(command, EditCommands::SelectAll) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+            Button::new("Play").show(ui);
+        });
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the button shows");
+    fixture.click(&play).settle();
+    take_output(fixture.ctx());
+    fixture.key(egui::Key::A, Modifiers::COMMAND).settle();
+    assert_eq!(taken.get(), 1, "the window's own instance takes the Select All");
+}
+
 /// A prompt can carry an icon beside its message and a muted note under it: the message starts after the icon, the
 /// note under it at the content's start.
 #[trial]
@@ -1330,6 +1374,68 @@ fn a_footer_cancel_is_a_filled_button_beside_the_accent_answer() {
     assert!(seen.contains(&craft_ui::buttons::FILLED), "Cancel is a filled button: {seen:?}");
     assert!(seen.contains(&Variant::PRIMARY), "Save is the accented button: {seen:?}");
     assert!(!seen.contains(&Variant::SECONDARY), "no outlined button in the footer: {seen:?}");
+}
+
+#[trial]
+fn a_standard_prompt_can_preserve_its_button_order_without_moving_its_default() {
+    let wanted = ["Apply", "Cancel", "Continue Without Applying"];
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start), Some(craft_ui::sections::DialogFooterLook::End)] {
+        for os in [Os::Windows, Os::Linux, Os::Mac] {
+            let answer = Rc::new(Cell::new(None));
+            let received = Rc::clone(&answer);
+            let mut fixture = Fixture::new(move |ui| {
+                let output = StandardPrompt::custom("Apply the pending change?")
+                    .button(PromptChoice::Proceed, wanted[0])
+                    .button(PromptChoice::Cancel, wanted[1])
+                    .button(PromptChoice::Alternate, wanted[2])
+                    .alternate_role(DialogRole::Other)
+                    .preserve_button_order(true)
+                    .show(ui);
+                if let Some(output) = output.answer {
+                    received.set(Some(output.choice));
+                }
+            });
+            fixture.os(os).room(vec2(900.0, 600.0));
+            if let Some(look) = look {
+                fixture.root_value(look);
+            }
+            fixture.settle();
+            assert_eq!(left_to_right(&fixture, &wanted), wanted, "{os:?} {look:?}: the declared order");
+            assert_eq!(fixture.tree().focused_key(), fixture.by_label(wanted[0]).unwrap().node, "{os:?} {look:?}: Apply has default focus");
+            fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+            assert_eq!(answer.get(), Some(PromptChoice::Proceed), "{os:?} {look:?}: Enter still applies");
+        }
+    }
+}
+
+/// A prompt that keeps its button order still answers Cancel to Escape, and in a window too narrow for one row its
+/// wrapped buttons read in the declared order, line by line.
+#[trial]
+fn a_prompt_that_keeps_its_button_order_cancels_on_escape_and_wraps_in_order() {
+    let wanted = ["Apply", "Cancel", "Continue Without Applying"];
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let answer = Rc::new(Cell::new(None));
+        let received = Rc::clone(&answer);
+        let mut fixture = Fixture::new(move |ui| {
+            let output = StandardPrompt::custom("Apply the pending change?")
+                .button(PromptChoice::Proceed, wanted[0])
+                .button(PromptChoice::Cancel, wanted[1])
+                .button(PromptChoice::Alternate, wanted[2])
+                .alternate_role(DialogRole::Other)
+                .preserve_button_order(true)
+                .show(ui);
+            if let Some(output) = output.answer {
+                received.set(Some(output.choice));
+            }
+        });
+        fixture.os(os).window(vec2(360.0, 600.0)).settle();
+        let mut shown = wanted.map(|name| (fixture.by_label(name).expect("the button shows").rect, name));
+        shown.sort_by(|(a, _), (b, _)| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+        assert!(shown[2].0.top() >= shown[0].0.bottom(), "{os:?}: the buttons take more than one line: {shown:?}");
+        assert_eq!(shown.map(|(_, name)| name), wanted, "{os:?}: the declared order, line by line");
+        fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(answer.get(), Some(PromptChoice::Cancel), "{os:?}: Escape still cancels");
+    }
 }
 
 /// The left edges of a Save anyway / Save as… / Cancel prompt's buttons on Linux, with the Alternate's role set to
@@ -2235,6 +2341,40 @@ fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
     assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
 }
 
+/// Escape while the button that pressed a number field is still down cancels that press and the wheel edit under it, and
+/// the dialog stays open, whatever the app lets a drag in the body do.
+#[trial]
+fn escape_under_a_fields_held_press_cancels_its_wheel_edit_and_keeps_the_dialog() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::text::NumberField;
+    for policy in [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        let radius = Rc::new(Cell::new(Some(1.0)));
+        let open = Rc::new(Cell::new(true));
+        let (held, shown) = (Rc::clone(&radius), Rc::clone(&open));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut is_open = shown.get();
+            Dialog::new("Blur")
+                .opened(Bind::bound(&mut is_open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    TextField::new("Name", Bind::bound(&mut String::from("Layer 1"))).show(ui);
+                    let mut value = held.get();
+                    NumberField::new("Radius", Bind::bound(&mut value)).show(ui);
+                    held.set(value);
+                });
+            shown.set(is_open);
+        });
+        fixture.root_value(policy).settle();
+        let at = fixture.by_label("Radius").expect("the number field").center();
+        fixture.frame(vec![pointer::moved(at), pointer::press(at)]).frame(vec![pointer::wheel_lines(1.0)]);
+        assert_eq!(radius.get(), Some(2.0), "{policy:?}: the wheel steps the pressed field");
+        fixture.key(egui::Key::Escape, Modifiers::NONE);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        assert_eq!(radius.get(), Some(1.0), "{policy:?}: Escape puts the value back");
+        assert!(open.get(), "{policy:?}: the dialog stays open");
+    }
+}
+
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes keeps the focus after Enter, as
 /// a plain field does: the dialog keeps today's keys. Enter here is the field's alone (`NumberEnter::Commits`), so the
 /// dialog stays open and the next arrow key steps the same field.
@@ -2596,6 +2736,46 @@ fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answer
     let dont_save = reply(&fixture, |words| &words.unsaved_dont_save);
     fixture.click(&dont_save).idle(4);
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
+}
+
+/// An app's own egui text field in a modeless resizable dialog keeps the focus and takes the typing in a frame that
+/// measures the body again, here because the least size the dialog may be resized to changes for that frame.
+#[trial]
+fn an_app_field_keeps_its_focus_while_the_dialog_measures_its_body() {
+    const LEAST: f32 = 384.0;
+    let least = Rc::new(Cell::new(LEAST));
+    let text = Rc::new(RefCell::new(String::new()));
+    let field = Rc::new(Cell::new(None));
+    let measures = Rc::new(Cell::new(0_usize));
+    let (width, typed, shown, runs) = (Rc::clone(&least), Rc::clone(&text), Rc::clone(&field), Rc::clone(&measures));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let min = vec2(width.get(), 0.0);
+        Dialog::new("Tool options").opened(Bind::bound(&mut open)).modeless().resizable(true).overlay(|overlay| overlay.min_size(min)).show(
+            ui,
+            |ui, _| {
+                let response = ui.add(egui::TextEdit::singleline(&mut *typed.borrow_mut()));
+                if ui.is_sizing_pass() {
+                    runs.set(runs.get() + 1);
+                } else {
+                    shown.set(Some((response.id, response.rect)));
+                }
+            },
+        );
+    });
+    fixture.settle();
+    let Some((id, rect)) = field.get() else { panic!("the body shows the app's field") };
+    fixture.click_at(rect.center()).settle();
+    assert_eq!(fixture.focused(), Some(id), "the click focuses the field");
+    for (now, key) in [(LEAST + 1.0, "a"), (LEAST, "b")] {
+        measures.set(0);
+        least.set(now);
+        fixture.frame(vec![egui::Event::Text(key.into())]);
+        assert!(measures.get() > 0, "the frame measures the body again");
+        assert_eq!(fixture.focused(), Some(id), "the measuring run leaves the field its focus");
+    }
+    fixture.settle();
+    assert_eq!(*text.borrow(), "ab", "the field takes each key once, in the run that shows it");
 }
 
 /// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the
@@ -3198,8 +3378,8 @@ fn a_start_footer_asks_cancel_dont_save_save() {
 }
 
 /// The rects of a dialog's footer content ("Import…") and its Cancel and OK, and the dialog's, with the app's
-/// `DialogFooterLook` when `look` names one.
-fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, Rect, Rect, Rect) {
+/// `DialogFooterLook` when `look` names one, under an interface that reads in `direction`.
+fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>, direction: Direction) -> (Rect, Rect, Rect, Rect) {
     let mut fixture = Fixture::new(|ui| {
         let mut open = true;
         Dialog::new("Preset Manager")
@@ -3215,7 +3395,7 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
     if let Some(look) = look {
         fixture.root_value(look);
     }
-    fixture.os(Os::Linux);
+    fixture.os(Os::Linux).direction(direction);
     fixture.settle();
     let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
     let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
@@ -3226,11 +3406,99 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
 #[trial]
 fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
     for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
-        let (dialog, import, cancel, ok) = leading_footer(look);
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Ltr);
         assert!(import.left() - dialog.left() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
         assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// A push button in a dialog's footer content is as high as the dialog's own buttons and stands on their line, also
+/// under a scope's own button height; its width stays its label's. A button of a popover opened there keeps a control's
+/// height.
+#[trial]
+fn a_button_in_a_dialogs_footer_content_is_as_high_as_the_buttons_beside_it() {
+    for size in [None, Some(craft_ui::buttons::DialogButtonSize::new(120.0, 40.0))] {
+        let mut fixture = Fixture::new(|ui| {
+            let (mut open, mut presets) = (true, true);
+            Dialog::new("Presets")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .footer(|ui, _| {
+                    let opener = craft_ui::buttons::Button::new("In").show(ui);
+                    Popover::new("Presets", Bind::bound(&mut presets)).opened_by(&opener.response).show(ui, |ui, _| {
+                        craft_ui::buttons::Button::new("Popover").show(ui);
+                    });
+                })
+                .show(ui, |ui, _| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                });
+        });
+        if let Some(size) = size {
+            fixture.root_value(size);
+        }
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+        let (content, ok, body, popover) = (rect("In"), rect("OK"), rect("Body"), rect("Popover"));
+        assert!((content.top() - ok.top()).abs() < 0.5 && (content.bottom() - ok.bottom()).abs() < 0.5, "{size:?}: {content:?} beside {ok:?}");
+        assert!(content.width() < ok.width(), "{size:?}: {content:?} beside {ok:?}");
+        if size.is_some() {
+            assert!(body.height() < ok.height(), "a button of the body keeps a control's height: {body:?}");
+            assert!(popover.height() < ok.height(), "and so does one of the popover: {popover:?}");
+        }
+    }
+}
+
+/// Under a right-to-left interface the footer content stands at the right, its start edge, and the buttons at the left.
+#[trial]
+fn a_dialogs_footer_content_and_buttons_change_edges_under_a_right_to_left_interface() {
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Rtl);
+        assert!(dialog.right() - import.right() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
+        assert!(cancel.left().min(ok.left()) - dialog.left() < 20.0, "{look:?}: the buttons at the end edge: {cancel:?} {ok:?} in {dialog:?}");
+        assert!(import.left() - cancel.right().max(ok.right()) > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?} {ok:?}");
+    }
+}
+
+/// A dialog that gains and loses a footer button beside its footer content keeps every button inside it, and comes to
+/// rest: the room held between the two groups follows what the buttons need now, not the width they had before.
+#[trial]
+fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_buttons_inside() {
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        let more = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&more);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let buttons = [
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Refresh Items", DialogRole::Other),
+            ];
+            let toggle = shown.get().then(|| FooterButton::new("Show Shared Options", DialogRole::Other));
+            Dialog::new("Preset Manager")
+                .opened(Bind::bound(&mut open))
+                .buttons(buttons.into_iter().chain(toggle))
+                .footer(|ui, _| {
+                    craft_ui::buttons::Button::new("Import…").show(ui);
+                })
+                .show(ui, |ui, _| {
+                    Text::new("Presets").show(ui);
+                });
+        });
+        fixture.os(os).room(vec2(900.0, 700.0)).settle();
+        for step in [false, true, false, true] {
+            more.set(step);
+            fixture.settle();
+            let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+            let labels = ["OK", "Cancel", "Refresh Items"].into_iter().chain(step.then_some("Show Shared Options"));
+            for label in labels {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect;
+                assert!(dialog.contains_rect(button), "{os:?}, a button more {step}: {label} at {button:?} lies outside the dialog {dialog:?}");
+            }
+            assert_eq!(fixture.passes(), 1, "{os:?}, a button more {step}: the footer comes to rest");
+            assert!(!fixture.repaint_requested(), "{os:?}, a button more {step}: the footer at rest asks for no repaint");
+        }
     }
 }
 
@@ -3275,6 +3543,191 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     let ok = fixture.by_label("OK").expect("the OK button").rect;
     assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
+}
+
+/// The content of the dialogs in their own windows below: wider than a dialog's least width, so the window's width is
+/// the content's.
+const WINDOW_CONTENT: Vec2 = Vec2::new(480.0, 120.0);
+
+/// A frame of `windows` that shows an "Options" dialog in a window of its own from a flow with no room left, resizable
+/// when `resizable`.
+fn options_window_frame(windows: &craft_ui_test_kit::windows::Windows, resizable: bool) -> craft_ui_test_kit::windows::Out {
+    options_window_frame_with(windows, resizable, vec![])
+}
+
+/// [`options_window_frame`] with `events` for the dialog's window.
+fn options_window_frame_with(
+    windows: &craft_ui_test_kit::windows::Windows,
+    resizable: bool,
+    events: Vec<egui::Event>,
+) -> craft_ui_test_kit::windows::Out {
+    windows.frame(vec![], events, |ui| {
+        let full = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
+            let mut open = true;
+            Dialog::new("Options")
+                .resizable(resizable)
+                .viewport()
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+                });
+        });
+    })
+}
+
+/// The window facts of a child window at `rect`.
+fn window_at(rect: Rect) -> egui::ViewportInfo {
+    egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..Default::default() }
+}
+
+/// Whether `size` holds the window content with a footer of one line of buttons and the padding around them, and is
+/// about as wide as the content: no wider than a quarter again.
+fn holds_the_content(size: Vec2) -> bool {
+    size.x > WINDOW_CONTENT.x && size.y > WINDOW_CONTENT.y + 24.0 && size.x < WINDOW_CONTENT.x * 1.25
+}
+
+/// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
+/// flow with no room left. Measured in that flow, its footer buttons stacked and the window lost the difference to
+/// the footer it showed in every frame; the window was also as wide as the room it was first given.
+#[trial]
+fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let (window, opening) = (*window, builder.inner_size);
+    let size = || windows.facts(window).inner_rect.expect("the window has a place").size();
+    for _ in 0..6 {
+        options_window_frame(&windows, false);
+    }
+    let settled = size();
+    assert!(holds_the_content(settled), "the window holds the content and the footer: {settled:?}");
+    assert!(opening.is_some_and(|opening| (settled - opening).abs().max_elem() < 0.5), "the window opens at that size: {opening:?}, {settled:?}");
+    for _ in 0..6 {
+        options_window_frame(&windows, false);
+    }
+    assert_eq!(size(), settled, "the window keeps its size from frame to frame");
+}
+
+/// A dialog in a window of its own that is not resizable is fixed at its content's size: the least and the largest
+/// size the window is sent are that size, from the frame it opens on. With the overlay's limits, the window system
+/// offered resizing and maximizing, and an open window was sent an unbounded largest size.
+#[trial]
+fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    assert_eq!(builder.resizable, Some(false), "the user does not resize the window");
+    assert_eq!((builder.min_inner_size, builder.max_inner_size), (Some(opening), Some(opening)), "the window is fixed at its size");
+    assert_eq!(builder.maximize_button, Some(false), "the window offers no maximize");
+    for _ in 0..12 {
+        let out = options_window_frame(&windows, false);
+        for (_, command) in out.commands.iter().filter(|(id, _)| *id == window) {
+            if let egui::ViewportCommand::MinInnerSize(size) | egui::ViewportCommand::MaxInnerSize(size) = command {
+                assert_eq!(*size, opening, "the window stays fixed at its size: {command:?}");
+            }
+        }
+    }
+}
+
+/// On Linux with no frame decision installed, a dialog in a window of its own shows one title row, its own: the window
+/// has no system decorations, a drag beside the dialog's title moves the window, and a drag of its right edge resizes
+/// the window only when the dialog is resizable.
+#[trial]
+fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
+    for resizable in [true, false] {
+        // The rule is Linux's: the shell runs on Linux whatever the OS the trial runs on.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Linux).caps(craft_host::target::Caps::native(Os::Linux));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+        let first = options_window_frame(&windows, resizable);
+        let (window, builder) =
+            first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+        let window = *window;
+        assert_eq!(builder.decorations, Some(false), "resizable {resizable}: the window has no system title bar");
+        let size = builder.inner_size.expect("the window opens at a size");
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), size)));
+        let mut title = None;
+        for _ in 0..4 {
+            let out = options_window_frame(&windows, resizable);
+            title = out
+                .texts
+                .iter()
+                .find(|(id, _)| *id == window)
+                .and_then(|(_, texts)| texts.iter().find(|text| text.text == "Options"))
+                .map(|text| text.visible_bounds);
+        }
+        let title = title.expect("the dialog painted its title");
+        let drag = |at: Pos2, by: Vec2| {
+            let mut steps = vec![vec![pointer::moved(at)], vec![pointer::press(at)]];
+            steps.extend((1..=4).map(|step| vec![pointer::moved(at + by * (step as f32 / 4.0))]));
+            steps.push(vec![pointer::release(at + by)]);
+            steps.push(vec![]);
+            steps
+                .into_iter()
+                .flat_map(|events| options_window_frame_with(&windows, resizable, events).commands)
+                .filter(|(id, _)| *id == window)
+                .map(|(_, command)| command)
+                .collect::<Vec<_>>()
+        };
+        let sent = drag(Pos2::new(title.max.x + 16.0, title.center().y), vec2(40.0, 20.0));
+        assert!(sent.contains(&egui::ViewportCommand::StartDrag), "resizable {resizable}: a drag beside the title moves the window: {sent:?}");
+        let sent = drag(Pos2::new(size.x - 1.0, size.y / 2.0), vec2(30.0, 0.0));
+        let resized = sent.iter().any(|command| matches!(command, egui::ViewportCommand::BeginResize(_)));
+        assert_eq!(resized, resizable, "resizable {resizable}: a drag of the right edge resizes the window: {sent:?}");
+    }
+}
+
+/// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
+/// resized to; the user enlarges it, the dialog fills it, and the window keeps the user's size.
+#[trial]
+fn a_resizable_dialog_in_its_own_window_opens_at_its_content_size_and_takes_the_users() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, true);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    assert!(holds_the_content(opening), "the window opens at the content's size: {opening:?}");
+    assert_eq!(builder.resizable, Some(true), "the user resizes the window");
+    let least = builder.min_inner_size.expect("the window has a least size");
+    assert!(least.x >= opening.x - 0.5 && least.y >= opening.y - 0.5, "the window is never smaller than its content: {least:?}, {opening:?}");
+    // The OS opened the window at the size the builder asked for.
+    let natural = Rect::from_min_size(Pos2::new(100.0, 100.0), opening);
+    windows.child_info(window_at(natural));
+    let ok_bottom = |out: &craft_ui_test_kit::windows::Out| {
+        let (_, texts) = out.texts.iter().find(|(id, _)| *id == window).expect("the window painted");
+        texts.iter().find(|text| text.text == "OK").expect("the OK button is painted").visible_bounds.max.y
+    };
+    let resized = |out: &craft_ui_test_kit::windows::Out| {
+        out.commands.iter().any(|(id, command)| *id == window && matches!(command, egui::ViewportCommand::InnerSize(_)))
+    };
+    let mut at_natural = options_window_frame(&windows, true);
+    for _ in 0..6 {
+        at_natural = options_window_frame(&windows, true);
+        assert!(!resized(&at_natural), "the window keeps the size it opened at");
+    }
+    // The user enlarges the window.
+    let grown = Rect::from_min_size(natural.min, opening + vec2(200.0, 150.0));
+    windows.child_info(window_at(grown));
+    let mut at_grown = options_window_frame(&windows, true);
+    for _ in 0..6 {
+        at_grown = options_window_frame(&windows, true);
+        assert!(!resized(&at_grown), "the window keeps the user's size");
+    }
+    assert_eq!(windows.facts(window).inner_rect, Some(grown), "the window keeps the user's size");
+    assert!(ok_bottom(&at_grown) > ok_bottom(&at_natural) + 100.0, "the dialog fills the larger window, its footer at its foot");
 }
 
 /// A dialog opened at the start of a pass, as a command fired by a key or a menu opens it, holds the window from that

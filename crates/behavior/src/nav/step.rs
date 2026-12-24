@@ -73,6 +73,10 @@ pub trait NavOutline {
     }
     /// Whether the position's children show.
     fn open(&self, at: usize) -> bool;
+    /// Whether the position is a part of the row above it that holds it (a layer's effects), not one of its children.
+    fn is_part(&self, _at: usize) -> bool {
+        false
+    }
     /// Whether the position is a section header, which a move skips.
     fn is_section(&self, at: usize) -> bool;
     /// Whether the position can take the lead.

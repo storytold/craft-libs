@@ -91,11 +91,11 @@ craft_ui::words! {
         locked: "layersPanel.locked" = "locked";
         fully_locked: "layersPanel.fullyLocked" = "fully locked";
         partly_locked: "layersPanel.partlyLocked" = "partly locked";
-        linked: "layersPanel.linked" = "linked";
+        linked: "layersPanel.linked" = "Linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
         disabled_mask: "layersPanel.disabledMask" = "disabled mask";
-        has_effects: "layersPanel.hasEffects" = "effects";
+        has_effects: "layersPanel.hasEffects" = "Effects";
         has_smart_filters: "layersPanel.hasSmartFilters" = "Smart Filters";
         font_missing: "layersPanel.fontMissing" = "font missing";
         hidden: "layersPanel.hidden" = "hidden";
@@ -282,6 +282,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     row_menu: Option<Box<RowMenu<'a, T::Id>>>,
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
     trailing_fit: TrailingFit,
+    effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
     label_colors: Option<&'a [LabelColor]>,
@@ -296,6 +297,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     footer: LayersFooter<'a>,
     deletable: bool,
     focus_rows_on_press: bool,
+    reselect_on_click: bool,
 }
 
 /// How a layer row is drawn.
@@ -383,6 +385,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu: None,
             trailing: None,
             trailing_fit: TrailingFit::default(),
+            effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
             label_colors: None,
@@ -397,6 +400,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             footer: LayersFooter::default(),
             deletable: false,
             focus_rows_on_press: true,
+            reselect_on_click: false,
         }
     }
 
@@ -451,6 +455,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// can still enter the rows and use their navigation keys.
     pub fn focus_rows_on_press(mut self, on: bool) -> Self {
         self.focus_rows_on_press = on;
+        self
+    }
+
+    /// Whether a click without Shift or Cmd/Ctrl on the only selected row is reported (default off): as a
+    /// [`LayersEvent::Select`] that sets that row again, with the modifiers held and [`LayerSelect::click`] on, for a
+    /// host whose row click does more than select, such as an Alt+click. The second click of a double click, an access
+    /// action on the row and an Alt+click on its effects badge, which selects no row, report none.
+    pub fn reselect_on_click(mut self, on: bool) -> Self {
+        self.reselect_on_click = on;
         self
     }
 
@@ -571,6 +584,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Shows the `fx` badge and the effects disclosure on the row of a layer with effects, and lets the effects keys
+    /// ([`LayersPanelKeys`]) act on it (default on). An app that lists no effects rows under its layers turns it off:
+    /// the row still names the effects in its description, and the filter bar still finds the layer by them. A layer with
+    /// Smart Filters keeps their badge, the disclosure and the keys.
+    pub fn effects_parts(mut self, on: bool) -> Self {
+        self.effects_parts = on;
+        self
+    }
+
     /// What Alt and Alt+Shift on an eye do: show only that layer, the default, or report a
     /// [`LayersEvent::CellClick`] for the host's own rule.
     pub fn eye_alt(mut self, alt: EyeAlt) -> Self {
@@ -675,6 +697,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             row_menu,
             trailing,
             trailing_fit,
+            effects_parts,
             eye_alt,
             rename_on,
             label_colors,
@@ -689,6 +712,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             mut footer,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -713,6 +737,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             trailing: trailing.as_deref(),
             trailing_fit,
+            effects_parts,
             eye_alt,
             rename_on,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
@@ -722,6 +747,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             selected_tint,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
@@ -869,7 +895,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             let mut reported = body.events;
             reported.extend(menus.events);
             while let Some((key, _)) = stack.take_command::<LayersPanelKeys>() {
-                reported.extend(key.event(tree));
+                reported.extend(key.event(tree, cx.effects_parts));
             }
             (reported, body.drop_preview, body.hovered, focused, menus.anchor)
         });

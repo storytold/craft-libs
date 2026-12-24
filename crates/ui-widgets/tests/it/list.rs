@@ -701,17 +701,13 @@ fn the_row_menu_button_shows_on_the_hovered_and_selected_rows_and_asks_for_the_r
     });
     fixture.room(Vec2::new(300.0, 200.0));
     fixture.settle();
-    // A button is exposed only while its row shows it (L-252): the hidden ones are found from the shown one, a row apart.
+    // Every row exposes its button, shown or not (L-200): a reader that cannot hover still reaches it.
     let button = |fixture: &Fixture, row: usize| fixture.by_label(&format!("More ({})", NAMES[row])).map(|node| node.center());
-    let row = |fixture: &Fixture, row: usize| fixture.by_label(NAMES[row]).expect("each row shows").rect.center();
-    let second = button(&fixture, 1).expect("the selected row exposes its menu button");
-    let (first, third) = (second + (row(&fixture, 0) - row(&fixture, 1)), second + (row(&fixture, 2) - row(&fixture, 1)));
-    assert!(button(&fixture, 0).is_none(), "a row neither hovered nor selected exposes no button");
+    let [first, second, third] = [0, 1, 2].map(|row| button(&fixture, row).expect("each row exposes its menu button"));
     let rest = fixture.frame_shapes();
     assert!(drawn_at(&rest, second) > 0, "the selected row shows its button");
     assert_eq!(drawn_at(&rest, first), 0, "a row neither hovered nor selected shows none");
     fixture.frame(vec![craft_ui::testing::pointer::moved(third)]);
-    assert!(button(&fixture, 2).is_some(), "the hovered row exposes its button");
     let hovered = fixture.frame_shapes();
     assert!(drawn_at(&hovered, third) > 0, "the hovered row shows its button");
     assert_eq!(drawn_at(&hovered, first), 0, "another row still shows none");
@@ -1659,6 +1655,150 @@ fn the_row_menu_reads_its_row_from_the_list_while_open_and_renames_it() {
     assert_eq!(*reported.borrow(), None, "a closed menu has no request");
 }
 
+/// Under `menu_on_click` a plain click on a row opens the host's context menu at the pointer, and the list reports
+/// that row's request while the menu is open; without it the same click opens no menu.
+#[trial]
+fn a_plain_click_opens_the_row_menu_at_the_pointer_under_menu_on_click() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    let opened = |on_click: bool| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let menu_of = reported.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+            let out = List::new("Slots").menu_on_click(on_click).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        let row = fixture.by_label(NAMES[1]).expect("the second row shows").rect;
+        let at = row.center();
+        fixture.click_at(at).settle();
+        let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect);
+        let key = *reported.borrow();
+        (row, at, menu, key)
+    };
+    let (row, at, menu, key) = opened(true);
+    let menu = menu.expect("a plain click opens the host's menu");
+    assert_eq!(key, Some(1), "the list reports the clicked row's request while the menu is open");
+    assert!(
+        menu.left() > row.left() + (at.x - row.left()) / 2.0,
+        "the menu hangs at the pointer, not at the row's start: {menu:?} from a click at {at:?} on {row:?}"
+    );
+    let (_, _, menu, key) = opened(false);
+    assert!(menu.is_none() && key.is_none(), "without the option a plain click opens no menu: {menu:?} {key:?}");
+}
+
+/// Under `menu_on_click` a source that turns the option off for some rows (`ItemSource::menu_on_click`) keeps their
+/// plain click to activating: only the last row's click opens the host's menu, as a rack's empty effect slot does. An
+/// AccessKit Click on a row does the same as the pointer's, so an agent can open the slot's menu.
+#[trial]
+fn a_plain_click_opens_the_menu_only_on_the_rows_the_source_allows() {
+    for by_access in [false, true] {
+        a_plain_click_opens_the_menu_only_on_allowed_rows(by_access);
+    }
+}
+
+fn a_plain_click_opens_the_menu_only_on_allowed_rows(by_access: bool) {
+    use craft_ui::contract::{ActivateOn, Entry, Role};
+    use craft_ui::menu::Menu;
+    use craft_ui::testing::focus::AccessActionKind;
+    let clicked = |row: usize| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (menu_of, events) = (reported.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key)
+                .with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]))
+                .with_menu_on_click(|at| at + 1 == keys.len());
+            let out =
+                List::new("Slots").activate(ActivateOn::Click).menu_on_click(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            events.borrow_mut().extend(out.events);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        let target = fixture.by_label(NAMES[row]).expect("the row shows");
+        if by_access {
+            fixture.access(AccessActionKind::Click, &target).settle();
+        } else {
+            fixture.click_at(target.rect.center()).settle();
+        }
+        let menu = !fixture.by_role(Role::MENU).is_empty();
+        let key = *reported.borrow();
+        let activated = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == row));
+        (menu, key, activated)
+    };
+    let (menu, key, _) = clicked(2);
+    assert!(menu && key == Some(2), "the allowed row's click (by access: {by_access}) opens its menu: {menu} {key:?}");
+    for row in [0, 1] {
+        let (menu, key, activated) = clicked(row);
+        assert!(!menu && key.is_none(), "row {row}'s click (by access: {by_access}) opens no menu: {menu} {key:?}");
+        assert!(activated, "row {row}'s click (by access: {by_access}) still activates it");
+    }
+}
+
+/// Under `menu_on_click` Enter on the lead row does what a plain click does: on a row the source allows
+/// (`ItemSource::menu_on_click`) it opens the host's menu at the row, as the menu key does, and the list reports that
+/// row's request; on the rows it turns off Enter only activates, as a rack's loaded effect slots do.
+#[trial]
+fn enter_opens_the_row_menu_only_on_the_rows_the_source_allows() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    use egui::{Key, Modifiers};
+    let entered = |row: usize| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (menu_of, events) = (reported.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key)
+                .with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]))
+                .with_menu_on_click(|at| at + 1 == keys.len());
+            let out = List::new("Slots").menu_on_click(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            events.borrow_mut().extend(out.events);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE).settle();
+        for _ in 0..row {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        }
+        let rect = fixture.by_label(NAMES[row]).expect("the row shows").rect;
+        seen.borrow_mut().clear();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect);
+        let key = *reported.borrow();
+        let activated = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == row));
+        (rect, menu, key, activated)
+    };
+    let (row, menu, key, activated) = entered(2);
+    let menu = menu.expect("Enter on the allowed row opens the host's menu");
+    assert_eq!(key, Some(2), "the list reports the entered row's request while the menu is open");
+    assert!(activated, "Enter still activates the row");
+    assert!(menu.left() < row.center().x && menu.top() >= row.center().y, "the menu hangs at the row's start, below it: {menu:?} for {row:?}");
+    for at in [0, 1] {
+        let (_, menu, key, activated) = entered(at);
+        assert!(menu.is_none() && key.is_none(), "Enter on row {at} opens no menu: {menu:?} {key:?}");
+        assert!(activated, "Enter on row {at} activates it");
+    }
+}
+
 /// A cell field shows in its column's cell in place of the cell's text, and in the label's column in the label's place
 /// with the label still the row's name; a click on it takes the focus and its edit reaches the output.
 #[trial]
@@ -1953,6 +2093,38 @@ fn each_cell_node_of_a_row_takes_its_columns_bounds() {
             node.rect
         );
     }
+}
+
+/// A row of read-outs tells its caption and its cells, in column order, as its value, so an agent reading the keyed row
+/// alone gets what the line says (L-200); a row with no text cells tells no value.
+#[trial]
+fn a_rows_value_tells_its_caption_and_its_cells_in_column_order() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    const CAPTION: ColumnKey = ColumnKey::new("caption");
+    const VALUE: ColumnKey = ColumnKey::new("value");
+    const UNIT: ColumnKey = ColumnKey::new("unit");
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::new(CAPTION, "", ColumnWidth::fill(0.5)),
+            ColumnSpec::new(VALUE, "", ColumnWidth::fill(0.25)),
+            ColumnSpec::new(UNIT, "", ColumnWidth::fill(0.25)),
+        ];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Read-outs").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(NAMES[*key]).automation_key(format!("readout.{key}")).cells(icx.cells());
+            // Given out of column order: the value follows the columns.
+            if *key == 0 { row.cell(UNIT, "percent").cell(VALUE, "37") } else { row }
+        });
+    });
+    fixture.room(Vec2::new(500.0, 200.0)).settle();
+    let tree = fixture.tree();
+    let value_of = |key: &str| tree.find_key(key).first().and_then(|node| tree.value_of(*node)).map(str::to_owned);
+    let value = value_of("readout.0").expect("a row with text cells tells a value");
+    let at = |text: &str| value.find(text).unwrap_or_else(|| panic!("{value:?} tells {text:?}"));
+    assert!(at(NAMES[0]) < at("37") && at("37") < at("percent"), "the caption, then the cells in column order: {value:?}");
+    assert_eq!(value_of("readout.1"), None, "a row with no text cells tells none");
 }
 
 /// Each toggle cell of a row has one node, under its cell node and inside the cell: a leading eye reads as a switch
@@ -2404,6 +2576,225 @@ fn ink_of(shapes: &[egui::Shape], label: &str) -> egui::Color32 {
         .unwrap_or_else(|| panic!("{label} paints no text"))
 }
 
+/// A selected row's trailing captions use the ink paired with its selection, also while hovered.
+#[trial]
+fn a_selected_rows_trailing_text_uses_the_selection_ink() {
+    let mut fixture = Fixture::new(|ui| {
+        let row = ListRow::new("Layer").selected(true).trailing_named("Photo", "Photo").trailing_strong("fx", "Effects");
+        craft_ui::testing::show_as_only_item(ui, row);
+    });
+    fixture.settle();
+    let check = |shapes: &[egui::Shape]| {
+        let label = ink_of(shapes, "Layer");
+        assert_eq!(ink_of(shapes, "Photo"), label);
+        assert_eq!(ink_of(shapes, "fx"), label);
+    };
+    check(&fixture.frame_shapes());
+    let at = fixture.by_label("Layer").expect("the selected row").center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).settle();
+    check(&fixture.frame_shapes());
+}
+
+/// The fill of the plate `shapes` paint in `part` (none when it is clear) and the colours of the glyph there.
+fn part_look(shapes: &[egui::Shape], part: egui::Rect) -> (Option<egui::Color32>, Vec<egui::Color32>) {
+    let (mut plate, mut glyph) = (None, Vec::new());
+    for shape in shapes {
+        match shape {
+            egui::Shape::Rect(rect) if part.expand(0.5).contains_rect(rect.rect) && rect.fill.a() > 0 => plate = Some(rect.fill),
+            egui::Shape::Mesh(mesh) if part.contains(mesh.calc_bounds().center()) => {
+                glyph.extend(mesh.vertices.iter().map(|vertex| vertex.color).filter(|color| color.a() > 0));
+            }
+            egui::Shape::Path(path) if part.contains(path.visual_bounding_rect().center()) && path.fill.a() > 0 => glyph.push(path.fill),
+            _ => {}
+        }
+    }
+    glyph.dedup();
+    (plate, glyph)
+}
+
+/// The buttons at the end of a selected row (vectorcraft#14243): under the pointer and while pressed their plate is a
+/// translucent tint, so the selection's fill shows through it, and their glyph reads in the selection's ink, at rest
+/// too. A disabled one keeps the disabled ink and shows no plate.
+#[trial]
+fn a_selected_rows_part_buttons_tint_the_selection_and_read_in_its_ink() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut fixture = Fixture::new(|ui| {
+            let row = ListRow::new("Layer")
+                .selected(true)
+                .trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options")
+                .trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), false), "Solo")
+                .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Effects")
+                .trailing_part(TrailingPart::new(3), TrailingFace::Icon(part_icon()), "Bake")
+                .part_enabled(TrailingPart::new(3), false);
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let rest = fixture.frame_shapes();
+        let ink = ink_of(&rest, "Layer");
+        for name in ["Options", "Solo", "Effects"] {
+            let part = fixture.by_label(name).expect("the part shows").rect;
+            assert_eq!(part_look(&rest, part), (None, vec![ink]), "{name} rests in the selection's ink with no plate in {mode:?}");
+            fixture.frame(vec![pointer::moved(part.center())]).settle();
+            let (hover, glyph) = part_look(&fixture.frame_shapes(), part);
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink under the pointer in {mode:?}");
+            if name == "Effects" {
+                assert_eq!(hover, None, "a disclosure has no plate in {mode:?}");
+                continue;
+            }
+            let hover = hover.expect("a button shows its plate under the pointer");
+            assert!(hover.a() < u8::MAX, "the selection's fill shows through the plate of {name} in {mode:?}: {hover:?}");
+            fixture.frame(vec![pointer::press(part.center())]).settle();
+            let (pressed, glyph) = part_look(&fixture.frame_shapes(), part);
+            fixture.frame(vec![pointer::release(part.center())]).settle();
+            assert_eq!(glyph, [ink], "{name} keeps the selection's ink while pressed in {mode:?}");
+            let pressed = pressed.expect("a button shows its plate while pressed");
+            assert!(pressed.a() > hover.a() && pressed.a() < u8::MAX, "the press tints {name} more than the pointer in {mode:?}: {pressed:?}");
+        }
+        let off = fixture.by_label("Bake").expect("the disabled part shows").rect;
+        fixture.frame(vec![pointer::moved(off.center())]).settle();
+        let (plate, glyph) = part_look(&fixture.frame_shapes(), off);
+        assert_eq!(plate, None, "a disabled part shows no plate in {mode:?}");
+        assert!(!glyph.is_empty() && !glyph.contains(&ink), "a disabled part reads in the disabled ink in {mode:?}: {glyph:?}");
+    }
+}
+
+/// The disclosure of a selected group row, before its label, reads in the selection's ink. Under a status tone, whose
+/// fill covers the selection, it looks as it does on the same row while it is not selected.
+#[trial]
+fn a_selected_group_rows_disclosure_reads_in_the_selection_ink() {
+    let look = |selected: bool, tone: Option<craft_theme::variant::Tone>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Group").depth(0).group(false).selected(selected);
+            let row = if let Some(tone) = tone { row.status_tone(tone) } else { row };
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let row = fixture.by_label("Group").expect("the group row").node;
+        let part = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.into(), craft_behavior::PartKey::new("disclosure"));
+        let shapes = fixture.frame_shapes();
+        (part_look(&shapes, part.expect("the disclosure")).1, ink_of(&shapes, "Group"))
+    };
+    let (glyph, ink) = look(true, None);
+    assert_eq!(glyph, [ink], "the disclosure reads in the selection's ink");
+    let toned = |selected: bool| look(selected, Some(craft_theme::variant::Tone::Bad)).0;
+    assert!(!toned(true).is_empty(), "CONTROL: the disclosure shows under a tone");
+    assert_eq!(toned(true), toned(false), "the selection under the tone does not change the disclosure");
+}
+
+/// A toggle that is on at the end of a selected row shows an off toggle's look inverted: a plate in the selection's ink,
+/// with a glyph that reads on it, also under the pointer, and dimmed while disabled. That holds too in an app whose toggles light only their glyph
+/// in the accent, which may be the selection's own color.
+#[trial]
+fn a_selected_rows_on_toggle_stands_out_from_an_off_one() {
+    use craft_ui::buttons::ActiveLook;
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    for active in [ActiveLook::Accent, ActiveLook::Ink] {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(active);
+                },
+                |ui| {
+                    let row = ListRow::new("Track").selected(true);
+                    let row = row.trailing_part(TrailingPart::new(0), TrailingFace::toggle(part_icon(), true), "Solo");
+                    let row = row.trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), true), "Arm");
+                    let row = row.part_enabled(TrailingPart::new(1), false);
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let on = fixture.by_label("Solo").expect("the on toggle").rect;
+        let disabled = fixture.by_label("Arm").expect("the disabled on toggle").rect;
+        let rest = fixture.frame_shapes();
+        let (plate, _) = part_look(&rest, disabled);
+        assert!(plate.is_some() && plate != part_look(&rest, on).0, "{active:?}: a disabled on toggle's plate is dimmed: {plate:?}");
+        fixture.frame(vec![craft_ui::testing::pointer::moved(on.center())]).settle();
+        for (state, shapes) in [("at rest", rest), ("under the pointer", fixture.frame_shapes())] {
+            let (plate, glyph) = part_look(&shapes, on);
+            let plate = plate.expect("the on toggle's plate");
+            assert_eq!(plate, ink_of(&shapes, "Track"), "{active:?}: the plate is in the selection's ink {state}");
+            let [glyph] = glyph[..] else { panic!("{active:?}: the glyph has one color {state}: {glyph:?}") };
+            let contrast = craft_theme::contrast_ratio(glyph.into(), plate.into());
+            let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+            assert!(contrast >= least, "{active:?}: the glyph {glyph:?} reads on the plate {plate:?} {state}: {contrast}");
+        }
+    }
+}
+
+/// A status tone fills its row over the selection, so a part's button there looks as it does on the same row while it
+/// is not selected.
+#[trial]
+fn a_status_row_keeps_its_part_buttons_look_when_it_is_selected() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let look = |selected: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Brush").status_tone(craft_theme::variant::Tone::Bad).selected(selected);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options");
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let part = fixture.by_label("Options").expect("the part shows").rect;
+        fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+        part_look(&fixture.frame_shapes(), part)
+    };
+    let selected = look(true);
+    assert!(selected.0.is_some() && !selected.1.is_empty(), "CONTROL: the button shows its plate and glyph: {selected:?}");
+    assert_eq!(selected, look(false), "the selection under the tone does not change the button");
+}
+
+/// A part's button on the highlighted row of a command list tints the highlight and reads in its ink.
+#[trial]
+fn a_part_button_tints_the_highlight_of_a_command_row() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::options("Commands").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]).option().command_row();
+            row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), format!("Pin {key}"))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let part = fixture.by_label("Pin 0").expect("the part shows").rect;
+    fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
+    let shapes = fixture.frame_shapes();
+    let (plate, glyph) = part_look(&shapes, part);
+    assert!(plate.is_some_and(|plate| plate.a() < u8::MAX), "the highlight shows through the plate: {plate:?}");
+    assert_eq!(glyph, [ink_of(&shapes, NAMES[0])], "the glyph reads in the highlight's ink");
+}
+
+/// The chosen row of a radio list has no fill of its own, so a part's button there looks as on a row that is not chosen.
+#[trial]
+fn a_radio_lists_chosen_row_keeps_its_part_buttons_look() {
+    use craft_ui::list::{ChosenOption, TrailingFace, TrailingPart};
+    let look = |chosen: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Option").option().selected(chosen);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Pin");
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ChosenOption::Radio);
+                },
+                |ui| {
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let part = fixture.by_label("Pin").expect("the part shows").rect;
+        part_look(&fixture.frame_shapes(), part).1
+    };
+    let chosen = look(true);
+    assert!(!chosen.is_empty(), "CONTROL: the button shows its glyph");
+    assert_eq!(chosen, look(false), "the choice does not change the button");
+}
+
 /// A disabled row's text takes the disabled ink, in a list row and an option row alike.
 #[trial]
 fn a_disabled_row_paints_its_text_in_the_disabled_ink() {
@@ -2606,6 +2997,22 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     reveal.set(Some(0));
     fixture.idle(1);
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
+}
+
+/// A search result opened in its long folder shows the files both before and after it.
+#[trial]
+fn a_centered_reveal_shows_both_neighbours() {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..80).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Files").reveal(60).center_reveal(true).show_items(ui, &source, &mut |key, _| ListRow::new(format!("File {key}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = fixture.by_label("Files").expect("the list's node").rect;
+    for key in 59..=61 {
+        assert!(fixture.by_label(&format!("File {key}")).is_some_and(|row| view.contains_rect(row.rect)), "file {key} fully in view");
+    }
 }
 
 /// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
@@ -2965,6 +3372,37 @@ fn a_double_click_selects_the_row_activates_it_once_and_changes_nothing_after() 
         let last_change = events.iter().rposition(|event| matches!(event, CollectionEvent::Selection { .. }));
         assert!(last_change.is_some_and(|at| at < activations[0]), "{select:?}: selected before the activation, not after: {events:?}");
     }
+}
+
+/// An injected click of count 2 (an agent's double click) activates the row it lands on, as a real double click does,
+/// even when the client paces its steps a quarter second apart, as the apps' automation rigs do.
+#[trial]
+fn an_injected_double_click_paced_by_its_client_activates_the_row() {
+    use craft_ui::runtime::windows::WindowHost;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        seen.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let at = fixture.by_label(NAMES[1]).expect("the second row").rect.center();
+    events.borrow_mut().clear();
+    let host = WindowHost::of(fixture.ctx());
+    host.inject_click(egui::ViewportId::ROOT, at, craft_behavior::PointerButton::Primary, 2, craft_keymap::Mods::NONE, false);
+    for _ in 0..16 {
+        if host.injected_idle() {
+            break;
+        }
+        fixture.advance(0.25).frame(Vec::new());
+    }
+    assert!(host.injected_idle(), "the injected click ran");
+    fixture.settle();
+    let activations = events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Activate(1))).count();
+    assert_eq!(activations, 1, "the double click activates the row once: {:?}", events.borrow());
 }
 
 /// A reorder drag held in the bottom edge band scrolls the rows on every frame, and a frame egui runs twice scrolls
@@ -3478,27 +3916,135 @@ fn a_rename_editor_can_select_the_name_without_its_extension() {
     assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
 }
 
+/// The names a list rig's renames committed, in order.
+fn renamed(seen: &Events) -> Vec<String> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Shift+Enter in a rename field commits the name and selects it again in the field, which keeps the focus: what is
+/// typed next, composed text included, replaces the name. The selection is made once, so a caret moved after it stays.
+#[trial]
+fn typing_after_shift_enter_in_a_rename_replaces_the_committed_name() {
+    use craft_ui::testing::input::key_press;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First");
+    // The next text is in the frame right after the Enter's, the one that selects the name.
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("Second".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen), ["First", "Second"], "the text typed after Shift+Enter replaces the name");
+
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "Drei".to_owned(), active_range_chars: None })]);
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("Drei".to_owned()))]).settle();
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(renamed(&seen).last().map(String::as_str), Some("Drei"), "composed text replaces the name");
+
+    fixture.key(Key::Home, Modifiers::NONE).idle(3);
+    fixture.type_text("Page ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "Second", "Drei", "Page Drei"], "a caret moved in the selected name stays where it was put");
+}
+
+/// Shift+Enter on a name nobody typed in commits nothing and selects the name again; Enter then ends the rename.
+#[trial]
+fn shift_enter_on_an_untouched_name_selects_it_again() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::SHIFT).settle();
+    assert!(renamed(&seen).is_empty(), "the name is the item's own: {:?}", seen.borrow());
+    fixture.type_text("Cover").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
+}
+
+/// With `rename_selects_name`, Shift+Enter selects the committed name without its extension, as the opening field does.
+#[trial]
+fn shift_enter_in_a_file_rename_keeps_the_extension() {
+    use egui::{Key, Modifiers};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key).with_text(|_| "Area.js".into());
+        let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(true);
+        held.borrow_mut().extend(list.show_items(ui, &source, &mut |_, _| ListRow::new("Area.js")).events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text("Region").key(Key::Enter, Modifiers::SHIFT).settle();
+    fixture.type_text("Zone").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Region.js", "Zone.js"], "typing replaces the name and keeps its extension");
+}
+
+/// A selection a screen reader makes in the frame after Shift+Enter stands: it is newer than the name's.
+#[trial]
+fn a_screen_readers_selection_right_after_shift_enter_stands() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::{run_node, text_selection_request};
+    use egui::{Event, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    let editor = fixture.focused_stop().map(|(owner, _)| owner).expect("the rename field has the focus");
+    let start = (run_node(editor, 0, 0), 0);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT)]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE), text_selection_request(editor, start, start)]).settle();
+    fixture.type_text("The ").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "The First"], "the text goes in at the screen reader's caret");
+}
+
+/// A composition that begins in the frame of the Shift+Enter goes on at the end of the committed name, which is not
+/// selected under it, and what is typed next goes after the composed text.
+#[trial]
+fn a_composition_begun_with_shift_enter_goes_on_in_the_name() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::text::ime_preedit;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle().type_text("First").settle();
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), key_press(Key::Enter, Modifiers::SHIFT), ime_preedit("X")]);
+    fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))]).settle();
+    fixture.type_text("Y").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["First", "FirstXY"], "the composed and the typed text follow the name");
+}
+
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]
-fn a_revealed_part_is_exposed_only_while_its_row_shows_it() {
+fn a_revealed_part_keeps_its_node_and_key_while_its_row_hides_it() {
     use craft_ui::list::{TrailingFace, TrailingPart};
     use craft_ui::primitives::IconSpec;
-    use craft_ui::testing::pointer;
+    use craft_ui::testing::focus::AccessActionKind;
     const MOVES: [&str; 3] = ["Move 1", "Move 2", "Move 3"];
     let row = |key: usize| {
-        ListRow::new(NAMES[key]).trailing_part_revealed(
-            TrailingPart::new(0),
-            TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))),
-            MOVES[key],
-        )
+        ListRow::new(NAMES[key])
+            .trailing_part_revealed(TrailingPart::new(0), TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))), MOVES[key])
+            .trailing_key(format!("move.{key}"))
     };
-    let (mut fixture, _) = rows_rig(Vec2::new(320.0, 200.0), row);
-    assert!(MOVES.iter().all(|name| fixture.by_label(name).is_none()), "no row shows its part, so none is exposed");
-    let over = fixture.by_label(NAMES[1]).expect("the row's node").rect.center();
-    fixture.frame(vec![pointer::moved(over)]).settle();
-    assert!(fixture.by_label(MOVES[1]).is_some(), "the hovered row's part is exposed");
-    assert!(fixture.by_label(MOVES[0]).is_none() && fixture.by_label(MOVES[2]).is_none(), "the other rows' parts stay hidden");
+    let (mut fixture, events) = rows_rig(Vec2::new(320.0, 200.0), row);
+    let shapes = fixture.frame_shapes();
+    let node = fixture.by_label(MOVES[1]).expect("a row no pointer is over keeps its part's node");
+    assert_eq!(drawn_at(&shapes, node.center()), 0, "the part is hidden while its node stays");
+    let keyed = fixture.tree().find_key("move.1");
+    let [key] = keyed.as_slice() else { panic!("the part's key names one node, not {}", keyed.len()) };
+    let target = fixture.target(*key).expect("the hidden part has a place");
+    fixture.access(AccessActionKind::Click, &target).settle();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, CollectionEvent::Item(1, RowEvent::Trailing { part, .. }) if *part == TrailingPart::new(0))),
+        "an access click on the hidden part acts on it"
+    );
 }
 
 /// Auto rows place by their measure in the first frame. In a column sized from its content along the height, where
@@ -4040,7 +4586,13 @@ fn a_revealed_trailing_toggle_stays_shown_while_on() {
     let on = fixture.by_label(AUTO[0]).expect("the toggle that is on shows on a row neither hovered nor selected");
     assert_eq!(fixture.tree().role_of(on.node), Some(Role::SWITCH), "the part reads as a toggle");
     assert_eq!(fixture.tree().toggled_of(on.node), Some(Mixed::Same(true)), "the part carries its state");
-    assert!(fixture.by_label(AUTO[1]).is_none() && fixture.by_label(AUTO[2]).is_none(), "an off revealed toggle stays hidden");
+    // A hidden revealed part keeps its node (L-200), so "hidden" is what the frame draws there.
+    let shapes = fixture.frame_shapes();
+    assert!(drawn_at(&shapes, on.center()) > 0, "the toggle that is on draws its face");
+    for name in [AUTO[1], AUTO[2]] {
+        let off = fixture.by_label(name).expect("an off revealed toggle keeps its node (L-200)");
+        assert_eq!(drawn_at(&shapes, off.center()), 0, "an off revealed toggle stays hidden");
+    }
     let pressed = |seen: &Events, row: usize| {
         seen.borrow()
             .iter()
@@ -4342,6 +4894,33 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// A row representing a slot is the whole target. The midpoint of the preceding row used
+/// to choose the gap after that row, leaving the dragged slot at its original position.
+#[trial]
+fn moving_onto_a_slot_takes_its_position_from_either_direction() {
+    use craft_ui::contract::ReorderRule;
+    for from in [2, 0] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let held = events.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Slots").reorder(ReorderRule::new().onto_row()).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let start = fixture.by_label(NAMES[from]).expect("source").rect.center();
+        let end = fixture.by_label(NAMES[1]).expect("target").rect.center();
+        fixture.drag_hold_at(start, end - start).release_at(end).settle();
+        let moved = events.borrow().iter().any(|event| {
+            matches!(event,
+            CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. })
+                if after.key == from && after.to == 1)
+        });
+        assert!(moved, "the source moves to the middle row: {:?}", events.borrow());
+    }
 }
 
 /// A list of the three rows with grips that reorders, and every event it reported.
@@ -4912,4 +5491,27 @@ fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
     let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
     assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
     assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
+}
+
+/// A heading in a list with a row menu takes no menu button: hovered at the end where a row's button shows, it paints
+/// none and exposes none, as it declares none.
+#[trial]
+fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
+    const ROWS: [&str; 3] = ["Built-in", "Studio Light", "Studio Dark"];
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(ROWS[*key]));
+        let list = List::new("Themes").row_menu();
+        list.show_items(ui, &source, &mut |key, _| match key {
+            0 => ListRow::new(ROWS[0]).caption_head(),
+            _ => ListRow::new(ROWS[*key]),
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let heading = fixture.by_label(ROWS[0]).expect("the heading shows").rect;
+    let end = heading.right_center() - Vec2::new(12.0, 0.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
+    assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
+    assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
 }

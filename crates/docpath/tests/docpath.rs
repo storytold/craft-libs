@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use craft_docpath::{PathKind, Refused, classify, is_local, resolve};
+use craft_docpath::{PathKind, Refused, classify, is_local, read_file_url, resolve};
 
 fn check(kind: PathKind, cases: &[&str]) {
     for raw in cases {
@@ -139,4 +139,41 @@ fn a_non_unicode_document_path_keeps_the_namespace_rules() {
     // A `..` that climbs out of a name holding a `\` on Unix does not leave the share unnoticed.
     let climb = Path::new(OsStr::from_bytes(b"//server/share/a\\b/../../\xff/a.doc"));
     assert_eq!(resolve("x.png", Some(climb)), Err(Refused::Invalid));
+}
+
+#[test]
+fn file_url_preserves_network_and_verbatim_paths() {
+    assert_eq!(read_file_url("file://host/share/Some%20File").unwrap(), r"\\host\share\Some File");
+    assert_eq!(read_file_url("file:////%3F/C:/x.").unwrap(), r"\\?\C:\x.");
+    assert_eq!(read_file_url("file:////%3F/UNC/host/share/x.").unwrap(), r"\\?\UNC\host\share\x.");
+    assert_eq!(read_file_url("file:///%3F/images/a.png").unwrap(), "/?/images/a.png");
+    assert_eq!(read_file_url("file:///tmp/%E9"), Err(Refused::Invalid));
+}
+
+#[test]
+fn file_url_rejects_missing_unc_bodies_and_ambiguous_separators() {
+    for input in ["file:////", "file://///", "file://localhost//", "file:///%2Ftmp", "file:///%5Ctmp"] {
+        assert_eq!(read_file_url(input), Err(Refused::Invalid), "{input}");
+    }
+    assert_eq!(read_file_url("file:///tmp/a%2Fb").unwrap(), "/tmp/a/b");
+}
+
+#[test]
+fn file_url_requires_valid_escapes_and_network_components() {
+    let invalid = [
+        "file:///tmp/report%2G.pdf",
+        "file://host:445/share/x",
+        "file://host/.",
+        "file://./share/x",
+        "file://%3F/share/x",
+        "file:////host/",
+        "file:////host/..",
+        "file:////host%2Fshare",
+        "file:////%3F/UNC/host/",
+        "file:////%3F/UNC/host:445/share/x",
+    ];
+    for input in invalid {
+        assert_eq!(read_file_url(input), Err(Refused::Invalid), "{input}");
+    }
+    assert_eq!(read_file_url("file:///tmp/100%25").unwrap(), "/tmp/100%");
 }

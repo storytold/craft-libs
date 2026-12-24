@@ -204,6 +204,7 @@ const COLLECTION: &[Forwarded] = &[
     ("activate", "$ui::contract::ActivateOn", "Which gesture activates a row."),
     ("striped", "bool", "Odd rows are tinted: the item reads `ItemCx::row.striped`."),
     ("allow_empty", "bool", "A press on the empty space below the rows empties the selection."),
+    ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
     ("arrows_select", "bool", "The arrow keys select the row they move the lead to; off, they move the lead only."),
@@ -220,7 +221,11 @@ const COLLECTION: &[Forwarded] = &[
     ("header", "bool", "The header row over the columns is shown."),
     ("digit_keys", "bool", "Digit keys arrive as digit intents instead of type-ahead."),
     ("menu_on_click", "bool", "A plain click on a row asks for its menu, as a secondary click does."),
-    ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead) or the component around it."),
+    (
+        "item_keys",
+        "$ui::contract::ItemKeys",
+        "Who takes the arrow keys: the collection (moves the lead), the component around it, or a cursor of the collection's own.",
+    ),
     ("marquee", "bool", "A drag on the background selects the rows it covers."),
     ("deletable", "bool", "Delete and Backspace at the lead report the items to delete."),
     ("hover_keys", "$ui::contract::HoverKeys", "The item keys the collection also takes while the pointer is over it."),
@@ -267,6 +272,7 @@ const COLLECTION: &[Forwarded] = &[
 const CONTAINER: &[Forwarded] = &[
     ("command_scope", "$ui::runtime::commands::CommandScope", "Commands of `scope` reach the component while focus is in it."),
     ("surface", "$ui::style::SurfaceKind", "The surface painted behind the body."),
+    ("framed_surface", "$ui::style::SurfaceKind", "The surface's fill and ink inside the theme's frame, without changing the body's layout."),
     ("pad", "$ui::contract::Pad", "The padding tier between the edge and the content."),
     ("live", "$ui::contract::Politeness", "The body is a live region announced with this politeness."),
     ("end", "$ui::contract::EndRegion", "The region at the line's end edge, outside the body scroll."),

@@ -1,6 +1,8 @@
 //! What every section reader shares: the cursor, the schema, the authoring version, and the
 //! base fields every PRC entity starts with [WD 7.2.3, 7.4.3, 8.6].
 
+use std::sync::Arc;
+
 use crate::PrcError;
 use crate::bits::BitReader;
 use crate::schema::Schema;
@@ -20,17 +22,20 @@ pub(crate) struct Ctx<'a, 's> {
     /// The file structure's authoring version; gates version-added fields.
     pub(crate) version: u32,
     /// The current name: what a `same_name` entity reuses; every entity's own name replaces
-    /// it [WD 7.2.3.4]. Each section starts with none.
-    pub(crate) name: Option<String>,
+    /// it [WD 7.2.3.4]. Each section starts with none. Shared, so entities reusing one long
+    /// name do not each hold a copy.
+    pub(crate) name: Option<Arc<str>>,
     /// The PRC unique id of the last `ContentPRCRefBase` read [WD 7.2.3.2].
     pub(crate) uid: u32,
     /// The current graphics: what a `same_graphics` entity reuses [WD 7.2.4].
     pub(crate) graphics: Graphics,
+    /// How many more lights may be kept; `None` reads past them all.
+    pub(crate) light_room: Option<usize>,
 }
 
 impl<'a, 's> Ctx<'a, 's> {
     pub(crate) fn new(r: BitReader<'a>, schema: &'s Schema, version: u32) -> Self {
-        Ctx { r, schema, version, name: None, uid: 0, graphics: Graphics::default() }
+        Ctx { r, schema, version, name: None, uid: 0, graphics: Graphics::default(), light_room: None }
     }
 
     /// Reads an entity type code; any value but `want` is malformed.
@@ -100,7 +105,7 @@ impl<'a, 's> Ctx<'a, 's> {
 
     /// `ContentPRCBase` [WD 7.2.3]: attributes, then the name; returns the entity's name,
     /// which is also the current name afterwards.
-    pub(crate) fn content_prc_base(&mut self) -> Result<Option<String>, PrcError> {
+    pub(crate) fn content_prc_base(&mut self) -> Result<Option<Arc<str>>, PrcError> {
         let n = self.count(1, "attributes")?;
         for _ in 0..n {
             self.expect_type(ATTRIBUTE)?;
@@ -114,7 +119,7 @@ impl<'a, 's> Ctx<'a, 's> {
         }
         // `same_name` TRUE reuses the current name [WD 7.2.3.4].
         if !self.r.bit()? {
-            self.name = self.r.string()?;
+            self.name = self.r.string()?.map(Arc::from);
         }
         Ok(self.name.clone())
     }

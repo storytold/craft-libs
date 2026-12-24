@@ -8,6 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# The facade tests read the manifest of every crate under `crates/`.
+[package.metadata.craft]
+reads-every-member = true
+
 [lints]
 workspace = true
 
@@ -34,7 +38,10 @@ craft-draw = { workspace = true, optional = true }
 craft-ecproj-format = { workspace = true, optional = true }
 craft-font-catalog = { workspace = true, optional = true }
 craft-font-manager = { workspace = true, optional = true }
+craft-font-metrics = { workspace = true, optional = true }
+craft-font-os-fontconfig = { workspace = true, optional = true }
 craft-font-os-windows = { workspace = true, optional = true }
+craft-font-source = { workspace = true, optional = true }
 craft-font-store = { workspace = true, optional = true }
 craft-font-subset = { workspace = true, optional = true }
 craft-imaging = { workspace = true, optional = true }
@@ -56,6 +63,7 @@ craft-review = { workspace = true, optional = true }
 craft-table = { workspace = true, optional = true }
 craft-text = { workspace = true, optional = true }
 craft-timeline = { workspace = true, optional = true }
+craft-theme-automation = { workspace = true, optional = true }
 craft-theme-editor = { workspace = true, optional = true }
 craft-theme-store = { workspace = true, optional = true }
 craft-update = { workspace = true, optional = true }
@@ -112,6 +120,7 @@ craft-latex = { workspace = true, optional = true }
 craft-lottie = { workspace = true, optional = true }
 craft-markdown = { workspace = true, optional = true }
 craft-material-graph = { workspace = true, optional = true }
+craft-material-source = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
 craft-mesh = { workspace = true, optional = true }
@@ -255,12 +264,25 @@ craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
+craft-objects = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
+craft-publish = { workspace = true, optional = true }
+craft-machine = { workspace = true, optional = true }
+craft-agent = { workspace = true, optional = true }
+craft-font-cff2 = { workspace = true, optional = true }
+craft-font-cmap = { workspace = true, optional = true }
+craft-font-color = { workspace = true, optional = true }
+craft-font-instructions = { workspace = true, optional = true }
+craft-font-marks = { workspace = true, optional = true }
+craft-artcraft-account = { workspace = true, optional = true }
+craft-artcraft-ui = { workspace = true, optional = true }
+craft-haptics = { workspace = true, optional = true }
 
 [features]
 ui = [
     "dep:craft-ui",
     "dep:egui",
+    "craft-agent?/ui",
     "craft-audio?/ui",
     "craft-automation?/ui",
     "craft-browse?/ui",
@@ -284,6 +306,7 @@ ui = [
 screen-testing = [
     "ui",
     "craft-ui/testing",
+    "craft-artcraft-ui?/screen-testing",
     "craft-audio?/screen-testing",
     "craft-automation?/screen-testing",
     "craft-browse?/screen-testing",
@@ -299,7 +322,6 @@ screen-testing = [
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
     "craft-text?/screen-testing",
-    "craft-theme-editor?/screen-testing",
     "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
     "craft-update?/screen-testing",
@@ -307,6 +329,7 @@ screen-testing = [
 suite = [
     "screen-testing",
     "craft-ui/suite",
+    "craft-artcraft-ui?/suite",
     "craft-audio?/suite",
     "craft-automation?/suite",
     "craft-browse?/suite",
@@ -322,7 +345,6 @@ suite = [
     "craft-review?/suite",
     "craft-table?/suite",
     "craft-text?/suite",
-    "craft-theme-editor?/suite",
     "craft-theme-store?/suite",
     "craft-timeline?/suite",
     "craft-update?/suite",
@@ -335,6 +357,8 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
+agent = ["dep:craft-agent"]
+
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
 
@@ -344,6 +368,10 @@ android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
 
+artcraft-account = ["dep:craft-artcraft-account"] # native only: HTTPS through ring, the keychain and a lock file
+
+artcraft-ui = ["dep:craft-artcraft-ui"]
+
 asr = ["dep:craft-asr"]
 asr-candle = ["asr", "craft-asr/candle"]
 asr-download = ["asr", "craft-asr/download"]
@@ -352,7 +380,7 @@ assuan = ["dep:craft-assuan"]
 
 atomic = ["dep:craft-atomic"]
 
-audio = ["dep:craft-audio"]
+audio = ["dep:craft-audio", "keymap", "timeline"]
 audio-aac-decode = ["audio", "craft-audio/aac-decode"]
 audio-aac-encode = ["audio", "craft-audio/aac-encode"]
 audio-ac3-decode = ["audio", "craft-audio/ac3-decode"]
@@ -551,14 +579,32 @@ flow = ["dep:craft-flow"]
 font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
+font-cff2 = ["dep:craft-font-cff2"]
+
+font-cmap = ["dep:craft-font-cmap"]
+
+font-color = ["dep:craft-font-color"]
+
 font-features = ["dep:craft-font-features"]
 
 font-info = ["dep:craft-font-info"]
 
-font-manager = ["dep:craft-font-manager"]
+font-instructions = ["dep:craft-font-instructions"]
+font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
+
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
+font-manager-subset = ["font-manager", "craft-font-manager/subset"]
+
+font-marks = ["dep:craft-font-marks"]
+
+font-metrics = ["dep:craft-font-metrics"]
+
+font-os-fontconfig = ["dep:craft-font-os-fontconfig"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
 font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
+
+font-source = ["dep:craft-font-source"]
 
 font-store = ["dep:craft-font-store"]
 font-store-bundled-index = ["font-store", "craft-font-store/bundled-index"]
@@ -606,6 +652,8 @@ gpu-yuv = ["dep:craft-gpu-yuv"]
 gridcraft-format = ["dep:craft-gridcraft-format"]
 
 gzip = ["dep:craft-gzip"]
+
+haptics = ["dep:craft-haptics"]
 
 har = ["dep:craft-har"]
 
@@ -699,12 +747,22 @@ layers = ["dep:craft-layers"]
 
 lottie = ["dep:craft-lottie"]
 
+machine = ["dep:craft-machine"]
+machine-bluetooth = ["machine", "craft-machine/bluetooth"]
+machine-serial = ["machine", "craft-machine/serial"]
+machine-usb = ["machine", "craft-machine/usb"]
+machine-web-bluetooth = ["machine", "craft-machine/web-bluetooth"]
+machine-webusb = ["machine", "craft-machine/webusb"]
+
 macho = ["dep:craft-macho"]
 macho-serde = ["macho", "craft-macho/serde"]
 
 markdown = ["dep:craft-markdown"]
 
 material-graph = ["dep:craft-material-graph"]
+
+material-source = ["dep:craft-material-source"]
+material-source-net = ["material-source", "craft-material-source/net"]
 
 materialx = ["dep:craft-materialx"]
 
@@ -750,6 +808,7 @@ mesh-ops = ["dep:craft-mesh-ops"]
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
+metafile-clip-ops = ["metafile", "craft-metafile/clip-ops"]
 metafile-write = ["metafile", "craft-metafile/write"]
 
 midi = ["dep:craft-midi"]
@@ -764,6 +823,8 @@ nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
 
 nightly = ["dep:craft-nightly"]
+
+objects = ["dep:craft-objects"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
@@ -830,6 +891,8 @@ platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
+platform-drag-out = ["platform", "craft-platform/drag-out"]
+platform-drag-out-system = ["platform", "craft-platform/drag-out-system"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]
@@ -877,6 +940,9 @@ psd-testgen = ["psd", "craft-psd/testgen"]
 pst = ["dep:craft-pst"]
 pst-test-support = ["pst", "craft-pst/test-support"]
 pst-test-writer = ["pst", "craft-pst/test-writer"]
+
+publish = ["dep:craft-publish"]
+publish-net = ["publish", "craft-publish/net"]
 
 quit = ["dep:craft-quit"]
 
@@ -1006,7 +1072,12 @@ texture-tiff = ["texture", "craft-texture/tiff"]
 
 tga = ["dep:craft-tga"]
 
+theme-automation = ["dep:craft-theme-automation"]
+theme-automation-mcp = ["theme-automation", "craft-theme-automation/mcp"]
+
 theme-editor = ["dep:craft-theme-editor"]
+theme-editor-drafts = ["theme-editor", "craft-theme-editor/drafts"]
+theme-editor-testing = ["theme-editor", "craft-theme-editor/testing"]
 
 theme-store = ["dep:craft-theme-store"]
 
@@ -1104,6 +1175,7 @@ webp-vp8 = ["webp", "craft-webp/vp8"]
 
 window = ["dep:craft-window"]
 window-appkit = ["window", "craft-window/appkit"]
+window-wayland = ["window", "craft-window/wayland"]
 
 wordmodel = ["dep:craft-wordmodel"]
 wordmodel-test-support = ["wordmodel", "craft-wordmodel/test-support"]

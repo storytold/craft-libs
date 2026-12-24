@@ -3,14 +3,15 @@
 use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_keymap::Mods;
+use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
-use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
+use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::access::focused_key;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::RefCell;
@@ -237,6 +238,27 @@ fn drop_zones_into_before_and_after_the_last_row() {
     let last = row(&fixture, "Background");
     let below = Pos2::new(last.rect.center().x, last.rect.bottom() + 20.0);
     assert_eq!(dropped(&mut fixture, &app, from, below), Some((vec![8], 9, LayerPosition::After, false)), "the space below the last row");
+}
+
+/// The empty space below the rows is the bottom of the top level, at any indent, even when an open group ends the list;
+/// only the lower part of the group's last row lands inside the group (the reference application does both).
+#[trial]
+fn a_drop_below_the_rows_lands_at_the_bottom_of_the_top_level() {
+    let mut tree = FakeLayers::default();
+    let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    let inner = tree.add(Some(group), LayerInfo::new("Inner", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Top").center();
+    let last = row(&fixture, "Inner").rect;
+    for x in [last.left() + 2.0, last.center().x, last.right() - 2.0] {
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, Pos2::new(x, last.bottom() + 20.0));
+        let Some(DropMark::Line { from: start, .. }) = mark else { panic!("a line below the rows at {x}: {mark:?}") };
+        assert!(start.x < last.left() + 1.0, "the line at {x} spans the top level's indent, from {start:?}");
+        assert_eq!(landed, Some((vec![top], group, LayerPosition::After, false)), "below the rows at {x}");
+    }
+    let to = Pos2::new(last.center().x, last.bottom() - 2.0);
+    assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![top], inner, LayerPosition::After, false)), "the lower edge of Inner");
 }
 
 #[trial]
@@ -526,6 +548,105 @@ fn pointer_selection_can_leave_keyboard_focus_outside_the_layers_rows() {
     }
 }
 
+/// The sample tree's panel with only the layer Styled selected and `reselect_on_click` as `on` says, not set for `None`.
+fn styled_rig(on: Option<bool>) -> (Fixture, Shared) {
+    let mut tree = FakeLayers::sample();
+    tree.selection = LayerSelection::new(vec![7], Some(7), LayerPart::Pixels);
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let App { tree, events } = &mut *shared.borrow_mut();
+        let panel = LayersPanel::new(tree);
+        let panel = if let Some(on) = on { panel.reselect_on_click(on) } else { panel };
+        let out = panel.show(ui);
+        for event in &out.events {
+            apply(tree, event);
+        }
+        events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    (fixture, app)
+}
+
+/// The selects the panel has reported since the last call.
+fn take_selects(app: &Shared) -> Vec<LayerSelect<u32>> {
+    take(app).into_iter().filter_map(|event| if let LayersEvent::Select(select) = event { Some(select) } else { None }).collect()
+}
+
+/// An access click on `target` in the frame the primary button goes down beside the panel, then the button's release.
+fn access_click_with_a_press_elsewhere(fixture: &mut Fixture, target: &Target) {
+    let beside = Pos2::new(700.0, 300.0);
+    fixture.frame(vec![pointer::moved(beside)]);
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, target), pointer::press(beside)]);
+    fixture.frame(vec![pointer::release(beside)]).idle(2);
+}
+
+/// The selects the panel of `styled_rig` reports while Styled is clicked, tapped (pressed and released in one frame),
+/// Alt+clicked, double clicked, given an access click, given one in the frame the primary button goes down elsewhere,
+/// clicked with Shift held from after the press, Alt+clicked on its effects badge and clicked on its thumbnail, in that
+/// order.
+fn reselects(on: Option<bool>) -> [Vec<LayerSelect<u32>>; 9] {
+    let (mut fixture, app) = styled_rig(on);
+    let styled = row(&fixture, "Styled");
+    let selects = || take_selects(&app);
+    // Long enough that the next press is not the second one of a double click.
+    let apart = 60;
+    fixture.click(&styled).idle(apart);
+    let click = selects();
+    fixture.frame(vec![pointer::press(styled.center()), pointer::release(styled.center())]).idle(apart);
+    let tap = selects();
+    fixture.hold(Modifiers::ALT).click(&styled).hold(Modifiers::NONE).idle(apart);
+    let alt = selects();
+    fixture.click(&styled).click(&styled).idle(apart);
+    let double = selects();
+    fixture.access(AccessActionKind::Click, &styled).idle(2);
+    let access = selects();
+    access_click_with_a_press_elsewhere(&mut fixture, &styled);
+    let overlapped = selects();
+    fixture.idle(apart).press(&styled).hold(Modifiers::SHIFT);
+    fixture.frame_held(vec![pointer::release(styled.center())]).hold(Modifiers::NONE).idle(apart);
+    let shift = selects();
+    let badge = testing::fx_badge_rect(fixture.ctx(), styled.node.into()).expect("the layer's effects badge");
+    fixture.hold(Modifiers::ALT).click_at(badge.center()).hold(Modifiers::NONE).idle(apart);
+    let on_badge = selects();
+    let info = app.borrow().tree.info(&7);
+    let thumb = testing::thumb_rect(fixture.ctx(), styled.node.into(), &info, LayerPart::Pixels).expect("the layer's thumbnail");
+    fixture.click_at(thumb.center()).idle(2);
+    [click, tap, alt, double, access, overlapped, shift, on_badge, selects()]
+}
+
+/// `reselect_on_click` reports each click on the only selected row with its modifiers, a double click once, and
+/// nothing for an access click, also with a press elsewhere in its frame, for a click that ends with Shift held or for an
+/// Alt+click on the effects badge; without it none of them reports a select. A thumbnail click reports one either way.
+#[trial]
+fn a_click_on_the_only_selected_row_is_a_select_only_with_reselect_on_click() {
+    let styled = |mods| {
+        let mut select = LayerSelect::new(SelectionChange::Set(vec![7]), None).by_click();
+        select.mods = mods;
+        select
+    };
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let thumb = LayerSelect::new(SelectionChange::Set(vec![7]), Some(LayerPart::Pixels)).by_click();
+    let plain = || vec![styled(Mods::NONE)];
+    let none = Vec::new;
+    let on = [plain(), plain(), vec![styled(alt)], plain(), none(), none(), none(), none(), vec![thumb.clone()]];
+    assert_eq!(reselects(Some(true)), on, "on");
+    for off in [None, Some(false)] {
+        assert_eq!(reselects(off), [none(), none(), none(), none(), none(), none(), none(), none(), vec![thumb.clone()]], "{off:?}");
+    }
+}
+
+/// An access click that selects another row is no row click, also when the primary button goes down elsewhere in its
+/// frame.
+#[trial]
+fn an_access_click_that_selects_a_row_is_no_row_click_beside_a_press_elsewhere() {
+    let (mut fixture, app) = styled_rig(None);
+    let title = row(&fixture, "Title");
+    access_click_with_a_press_elsewhere(&mut fixture, &title);
+    assert_eq!(take_selects(&app), [LayerSelect::new(SelectionChange::Set(vec![4]), None)]);
+}
+
 /// A memoized view of the panel over the app's model; it applies what the panel reports to the model and sends it on.
 #[derive(MemoProps)]
 struct PanelView<'a> {
@@ -610,6 +731,21 @@ fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
         assert!(matches!(mark, Some(DropMark::Into(_))), "the group row is marked as the target at {share}: {mark:?}");
         assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "Group at {share}");
     }
+}
+
+/// The lower edge of an open group whose effects show under its row marks the group row, not a line between the group
+/// and its effects, and the release lands first inside the group. (storytold/photocraft#21376)
+#[trial]
+fn the_lower_edge_of_an_open_group_with_effects_marks_the_group() {
+    let (tree, group, source) = styled_group(true);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    let group_row = row(&fixture, "Group");
+    let to = at(&group_row, 0.9);
+    let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+    let Some(DropMark::Into(marked)) = mark else { panic!("the group row is marked as the target: {mark:?}") };
+    assert_eq!(marked, group_row.rect, "the mark is on the group row");
+    assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "the drop lands first inside the group");
 }
 
 /// A sublayer with no children takes a drop into itself, also over its lower edge when its effects show under its row:

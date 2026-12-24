@@ -229,6 +229,42 @@ fn a_press_state_reader_runs_on_a_press_or_release_and_replays_on_a_move() {
     assert!(held_ran(&frames), "a release runs the reader");
 }
 
+/// Asking about context releases should let an unrelated drag pass without redrawing the opener.
+/// A secondary release over it still reaches it once, even if another button comes up elsewhere.
+#[trial]
+fn a_context_release_reader_replays_during_a_distant_drag_and_reports_the_release_once() {
+    fn read(_: &mut (), ui: &mut Ui) -> (Pos2, Option<Pos2>) {
+        let anchor = ui.label("Context target");
+        (anchor.rect.center(), craft_ui::contract::overlay::Opener::context_release_at(&anchor))
+    }
+
+    let mut frames = Frames::new();
+    let show = |frames: &mut Frames, events| {
+        let mut at = Pos2::ZERO;
+        let mut hits = Vec::new();
+        frames.frame(events, |ui| {
+            let (center, hit) = MemoView::new("context reader", (), read).show(ui).expect("the target is visible");
+            at = center;
+            hits.extend(hit);
+        });
+        (at, hits)
+    };
+    let away = Pos2::new(300.0, 300.0);
+    let moved = away + Vec2::new(20.0, 0.0);
+    for events in [vec![pointer::moved(away)], vec![pointer::press(away)], vec![]] {
+        assert!(show(&mut frames, events).1.is_empty());
+    }
+    let (target, hits) = show(&mut frames, vec![pointer::moved(moved)]);
+    assert!(hits.is_empty());
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(!runs.is_empty() && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the distant drag replays the reader: {runs:?}");
+
+    assert!(show(&mut frames, vec![pointer::secondary(moved, true)]).1.is_empty());
+    let releases = vec![pointer::secondary(target, false), pointer::release(moved)];
+    assert_eq!(show(&mut frames, releases).1, [target]);
+    assert!(show(&mut frames, vec![]).1.is_empty(), "a release cannot replay on an idle pass");
+}
+
 /// A hover-revealed part must remain identifiable when a drag leaves its shape.
 #[trial]
 fn active_part_survives_a_drag_outside_its_shape() {
@@ -303,6 +339,35 @@ fn a_press_whose_root_was_not_shown_ends_with_one_removed_cancel() {
     assert!(!captured);
     assert!(phases.is_empty(), "the root back after the release reads nothing of the press: {phases:?}");
     assert_eq!(activations, 0);
+}
+
+/// An idle arena has no reason to find each member in the previous list. When the
+/// pointer enters and presses in one frame the part under it must still receive the click.
+#[trial]
+fn idle_members_skip_previous_list_searches_and_the_first_press_finds_its_part() {
+    use craft_ui::testing::known_member_lookups;
+
+    let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
+    let tile = |index: usize| rect(20.0 + 32.0 * index as f32, 40.0, 30.0, 30.0);
+    let id = ProbeRoot::id("tiles");
+    let mut root = ProbeRoot::new("tiles", rect(10.0, 20.0, 540.0, 80.0), Sense::empty()).arena();
+    for (index, name) in names.into_iter().enumerate() {
+        let area = tile(index);
+        root = root.member(ProbeMember::new(name, area, Sense::empty()).part(ProbePart::new(BACKGROUND, area, Sense::CLICK)));
+    }
+    let (mut show, log) = scene(vec![root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let before = known_member_lookups(&frames.ctx, id);
+    frames.idle(3, &mut show);
+    assert_eq!(known_member_lookups(&frames.ctx, id), before, "no previous member searches while idle");
+    enter_and_click(&mut frames, tile(names.len() - 1).center(), &mut show);
+    let searches = known_member_lookups(&frames.ctx, id) - before;
+    assert!(searches < names.len() as u64, "one hit caused {searches} previous member searches");
+    let log = log.borrow();
+    let hits: Vec<_> = names.into_iter().filter(|name| downs(&log.member_phases(0, name, Some(BACKGROUND))) != 0).collect();
+    assert_eq!(hits, ["P"]);
+    assert!(log.member_phases(0, "P", Some(BACKGROUND)).iter().any(PressPhase::is_click));
 }
 
 /// A root with many parts reads them without searching its last-pass parts for each one: only a part that a hit of
@@ -1558,4 +1623,30 @@ fn mixed_button_arrivals_keep_primary_focus_and_later_held_modifiers_separate() 
         Some(PressFocus::Keep),
         "a later event-free prediction uses held modifiers instead of the retained Alt snapshot"
     );
+}
+
+/// A middle press goes past a part that senses `PASSES_MIDDLE`, to the shape below that drags; a primary press there
+/// stays the part's own, also when the pointer rested on the part before either press.
+#[trial]
+fn a_middle_press_passes_a_part_that_leaves_it_to_the_shape_below() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let area = rect(150.0, 150.0, 60.0, 40.0);
+    let surface = ProbePart::new(SURFACE, page, Sense::CLICK | Sense::DRAG).level(HitLevel::Background, 0);
+    let control = ProbePart::new(LINK, area, Sense::CLICK | Sense::DRAG | Sense::PASSES_MIDDLE);
+    let page_root = ProbeRoot::new("page", page, Sense::empty()).part(surface);
+    let control_root = ProbeRoot::new("control", area, Sense::empty()).part(control);
+    let (mut show_frame, log) = scene(vec![page_root, control_root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    for (button, on_page, on_control) in [(egui::PointerButton::Middle, 1, 0), (egui::PointerButton::Primary, 0, 1)] {
+        log.borrow_mut().clear();
+        let (from, to) = (area.center(), area.center() + Vec2::new(40.0, 30.0));
+        let change = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        for event in [pointer::moved(from), change(from, true), pointer::moved(to), change(to, false)] {
+            frames.frame(vec![event], &mut show_frame);
+        }
+        let log = log.borrow();
+        assert_eq!(drags(&log.root_phases(0, Some(SURFACE))), on_page, "{button:?}: the page's drags");
+        assert_eq!(drags(&log.root_phases(1, Some(LINK))), on_control, "{button:?}: the control's drags");
+    }
 }

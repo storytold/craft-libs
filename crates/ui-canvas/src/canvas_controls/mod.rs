@@ -8,7 +8,7 @@ pub(crate) mod guides;
 pub(crate) mod smart_guides;
 pub(crate) use smart_guides::{paint_lines, paint_measures};
 
-pub use guides::{GuideCommands, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
+pub use guides::{GuideCommands, GuideDragLine, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
 pub use smart_guides::{Measure, SmartGuides, SmartGuidesStyle, SmartLine};
 pub use words::CanvasControlWords;
 

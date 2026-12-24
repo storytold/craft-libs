@@ -12,6 +12,7 @@ const SHARED: &[&str] = &["ui", "screen-testing", "suite", "js"];
 
 /// Facade features that do not build for `wasm32-unknown-unknown`, noted on their line.
 const NATIVE_ONLY: &[(&str, &str)] = &[
+    ("artcraft-account", "native only: HTTPS through ring, the keychain and a lock file"),
     ("dialogs", "native only: rfd's folder picker and file paths"),
     ("font-subset", "native only: HarfBuzz's C++ builds with the target's C++ compiler"),
     ("update", "native only: downloads and installs through getrandom without wasm support"),
@@ -177,7 +178,7 @@ fn add_missing_members(members: &[Member], manifest_path: &std::path::Path) {
 fn features_table_matches_member_manifests() {
     let members = members();
     let want = expected(&members);
-    let path = common::workspace_root().join("crates/craft/Cargo.toml");
+    let path = common::crates_dir().join("craft/Cargo.toml");
     let manifest = std::fs::read_to_string(&path).unwrap();
     let (start, end) = checked_in(&manifest);
     if std::env::var_os("UPDATE_FACADE").is_some() {

@@ -1,9 +1,12 @@
 //! Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 
+pub(crate) mod app_icon_art;
+pub use app_icon_art::{AppIconSlot, check_app_icon_drawing};
 mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;
 mod content;
+mod disabled_outline;
 mod draw;
 mod face;
 mod faces;
@@ -50,11 +53,11 @@ pub use host::HostStyle;
 #[cfg(feature = "suite")]
 pub(crate) use icon::LayerInks;
 pub(crate) use icon::SvgIcon;
-pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, paint_icon};
+pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon};
 pub use ime_surface::ImeSurface;
 pub use kit::{
     Checker, CheckerArea, GridAxis, GridCrowding, GridInk, GridLines, GridLook, GridStroke, MAX_LINES, RulerFace, Tick, TickEdge, TickRank, dashed,
-    drop_mark, ellipse, fill_polygon, grid_lines, grid_lines_with, marching_ants, outline, outline_with, ramp, swath, ticks,
+    drop_mark, ellipse, fill_polygon, fill_swept_disc, grid_lines, grid_lines_with, marching_ants, outline, outline_with, ramp, swath, ticks,
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;
@@ -73,7 +76,7 @@ pub use surround::paint_surround;
 pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Layer;
-pub use svg_set::{AppIcons, register_app_icons};
+pub use svg_set::{AppIconNames, AppIcons, CatalogDrawing, app_icon_names, check_icon_svg, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
     Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
@@ -91,6 +94,7 @@ pub use textures::{
     texture_side, thumb_image,
 };
 
+pub(crate) use disabled_outline::DisabledOutline;
 pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
