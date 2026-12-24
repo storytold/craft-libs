@@ -3,18 +3,18 @@
 
 use super::words::SectionWords;
 use crate::buttons::{IconButton, IconButtonShape};
-use crate::choice::{Checkbox, Switch};
+use crate::choice::{Checkbox, CheckboxStyle, Switch, SwitchStyle};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, ShowContainer as _, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Outcome, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _, style_of,
 };
-use crate::controls::disclosure::Disclosure;
+use crate::controls::disclosure::{Disclosure, DisclosureStyle};
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole, grown, within};
 use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{Contrast, ControlSize, Rgba, Stateful, States, Variant};
@@ -285,6 +285,44 @@ pub struct TitleRowStyle {
     pub line: f32,
     /// The look of the action squares under [`TitleActionLook::Corner`].
     pub corner: CornerLook,
+    /// The padding above and below by the tokens.
+    #[style(closed = "it is what `metrics.padding` starts from, which tells a padding an adjustment enlarged")]
+    own_pad: f32,
+    /// What the row grows by for the parts it shows.
+    #[style(closed = "it follows `DisclosureStyle`, `CheckboxStyle` and `SwitchStyle`, which an app adjusts")]
+    faces: GrownFaces,
+}
+
+/// The sizes of the disclosure, the check box and the switch a row shows, each side 0 where no adjustment made it larger
+/// than the tokens do ([`grown`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GrownFaces {
+    disclosure: Vec2,
+    check: Vec2,
+    switch: Vec2,
+}
+
+impl GrownFaces {
+    fn of(cx: &StyleCx<'_>) -> GrownFaces {
+        let whole = |metrics: &Metrics, content: Vec2| {
+            let padding = metrics.padding;
+            (content + Vec2::new(padding.start + padding.end, padding.top + padding.bottom)).max(metrics.min_size)
+        };
+        let disclosure = |style: &DisclosureStyle| whole(&style.metrics, Vec2::splat(style.glyph.side));
+        let check = |style: &CheckboxStyle| whole(&style.metrics, Vec2::splat(style.side));
+        let switch = |style: &SwitchStyle| whole(&style.metrics, Vec2::new(style.width.max(style.height), style.height));
+        GrownFaces {
+            disclosure: Self::grown(cx, Disclosure::style(cx, Disclosure::new(Bind::given(false)).style_key()), disclosure),
+            check: Self::grown(cx, Checkbox::style(cx, Checkbox::new(Bind::given(false)).style_key()), check),
+            switch: Self::grown(cx, Switch::style(cx, Switch::new(Bind::given(false)).style_key()), switch),
+        }
+    }
+
+    fn grown<S: ComponentStyle>(cx: &StyleCx<'_>, own: S, size: impl Fn(&S) -> Vec2) -> Vec2 {
+        let token = size(&own);
+        let shown = size(&cx.adjusted_style(own));
+        Vec2::new(grown(shown.x, token.x), grown(shown.y, token.y))
+    }
 }
 
 /// How a corner row ([`TitleActionLook::Corner`]) sets its title in and paints its action squares.
@@ -308,9 +346,9 @@ pub struct CornerLook {
     pub pressed: StyleColor,
     /// The glyph on the close red ([`DIALOG_CLOSE_INK`]).
     pub on_fill: StyleColor,
-    /// The surface's corner radius.
+    /// The dialog surface's corner radius, which the square in the corner follows: the tokens set both.
     radius: f32,
-    /// The surface's edge: a square this near the end edge stands in the corner.
+    /// The dialog surface's edge: a square this near the end edge stands in the corner.
     edge: f32,
 }
 
@@ -512,9 +550,20 @@ impl<'a> TitleRow<'a> {
         self.lead() != Lead::None
     }
 
-    /// The width of the lead's slot: a disclosure's glyph takes the icon side, a check the row's height.
-    fn lead_side(&self, row: f32, icon: f32) -> f32 {
-        if self.lead() == Lead::Disclosure { icon } else { row }
+    /// The width of the lead's slot: a disclosure's glyph takes the icon side, a check the row's height, and one an app
+    /// enlarged its own.
+    fn lead_side(&self, row: f32, style: &TitleRowStyle) -> f32 {
+        if self.lead() == Lead::Disclosure { style.icon.side.max(style.faces.disclosure.x) } else { row.max(style.faces.check.x) }
+    }
+
+    /// The height the lead and the end switch need where an app enlarged them, else 0.
+    fn faces_height(&self, style: &TitleRowStyle) -> f32 {
+        let lead = match self.lead() {
+            Lead::None => 0.0,
+            Lead::Disclosure => style.faces.disclosure.y,
+            Lead::Check => style.faces.check.y,
+        };
+        if self.gate_switch() { lead.max(style.faces.switch.y) } else { lead }
     }
 
     /// The width of the end switch's part, `None` when the gate is not the end switch: the switch face's own measure.
@@ -561,7 +610,7 @@ impl<'a> TitleRow<'a> {
             // Centred on the whole row, so the actions at one edge do not pull it aside, and kept in the band.
             let room = band.rect();
             let width = title.min(room.width());
-            let x = (row.center().x - width / 2.0).clamp(room.left(), room.right() - width);
+            let x = within(row.center().x - width / 2.0, room.left(), room.right() - width);
             let title = Rect::from_min_size(egui::pos2(x, room.top()), Vec2::new(width, room.height()));
             return Placed { icon, handle, title, note: None, subtitle, drop: 0.0 };
         }
@@ -622,6 +671,16 @@ impl<'a> TitleRow<'a> {
         let side = look.glyph.min(part.rect.height());
         ui.draw().icon(Rect::from_center_size(part.rect.center(), Vec2::splat(side)), &glyph);
     }
+}
+
+/// The height of a row of `strength` in the style context `cx`, for a window sized before it shows its row.
+pub(crate) fn bar_height(cx: &StyleCx<'_>, strength: HeaderStrength) -> f32 {
+    let row = TitleRow::new("").strength(strength);
+    let (style, own) = (style_of(cx, &row), TitleRow::style(cx, row.style_key()));
+    let metrics = &style.metrics;
+    // A title in a larger role makes the row as high as its line.
+    let line = |style: &TitleRowStyle| cx.tokens.typography.get(style.text.role).line_height;
+    metrics.min_size.y.max(style.line).max(grown(line(&style), line(&own))) + metrics.padding.top + metrics.padding.bottom
 }
 
 /// The glyph and the accessible name of a header action in the row titled `title`.
@@ -690,6 +749,8 @@ impl Component for TitleRow<'_> {
                 radius: cx.tokens.shape.radius.surface,
                 edge: cx.tokens.stroke.thin,
             },
+            own_pad: room,
+            faces: GrownFaces::of(cx),
         }
     }
 
@@ -702,11 +763,13 @@ impl Component for TitleRow<'_> {
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
         let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
-        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line).max(cx.style.metrics.min_size.y);
+        let glyph = if glyphs > 0 { grown(cx.style.icon.side, cx.tokens.size.icon.sm) } else { 0.0 };
+        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(glyph).max(cx.style.line).max(cx.style.metrics.min_size.y);
+        let height = height.max(self.faces_height(cx.style));
         let corner = self.action_look == TitleActionLook::Corner;
         let side = if corner { height } else { cx.style.action.min(height) };
         let text = title.x + note + subtitle;
-        let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
+        let lead = if self.has_lead() { self.lead_side(height, cx.style) - side } else { 0.0 };
         let switch = self.switch_width(cx).map_or(0.0, |width| width + cx.gap());
         let indent = if corner { self.corner_indent(cx) } else { 0.0 };
         let room = if self.end_room > 0.0 { self.end_room + cx.gap() } else { 0.0 };
@@ -722,14 +785,18 @@ impl Component for TitleRow<'_> {
 
     /// Lead and actions are focusable parts of one roving group.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let (rtl, padding) = (cx.flow.is_rtl(), cx.style.metrics.padding);
+        // The parts stand in the middle of the height the row has by its tokens: what an app adds above or below stays free.
+        let (whole, own) = (rect.y_range(), cx.style.own_pad);
+        let rect = Flow::new(rect, rtl).inset(Insets::new(0.0, 0.0, (padding.top - own).max(0.0), (padding.bottom - own).max(0.0)));
         let side = rect.height();
-        let mut flow = Flow::new(rect, cx.flow.is_rtl());
+        let mut flow = Flow::new(Flow::new(rect, rtl).inset(Insets::new(padding.start, padding.end, 0.0, 0.0)), rtl);
         let corner = self.action_look == TitleActionLook::Corner;
         if corner {
             flow = flow.take_start(self.corner_indent(cx)).1;
         }
         if self.has_lead() {
-            let (lead, rest) = flow.take_start(self.lead_side(side, cx.style.icon.side));
+            let (lead, rest) = flow.take_start(self.lead_side(side, cx.style));
             cx.part(LEAD, lead).sense(Sense::CLICK | Sense::FOCUS).focusable();
             flow = rest;
         }
@@ -797,16 +864,16 @@ impl Component for TitleRow<'_> {
             self.room = Some(room);
             flow = rest;
         }
-        let band = flow.rect();
+        let reach = Rect::from_x_y_ranges(flow.rect().x_range(), whole);
         let mut placed = self.place(rect, flow, cx);
         placed.drop = capitals_drop(cx, cx.style.text.role);
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
         let part = if self.lead() == Lead::Disclosure {
-            cx.part(TITLE, band).sense(Sense::CLICK).keyboard_via(LEAD)
+            cx.part(TITLE, reach).sense(Sense::CLICK).keyboard_via(LEAD)
         } else {
-            cx.part(TITLE, band).sense(Sense::HOVER)
+            cx.part(TITLE, reach).sense(Sense::HOVER)
         };
         let part = if self.handle { part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing) } else { part };
         if elided {

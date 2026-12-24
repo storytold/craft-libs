@@ -27,7 +27,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleAlign, TitleRow};
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{GesturePhase, IconId, Metrics, Proposal, Sense};
 use craft_ui_widgets::popover::WholeWindow;
@@ -38,9 +38,10 @@ use std::hash::Hash;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The height of a floating group's title row: a `TitleRow` of the `Bar` strength, one text row high.
-pub(crate) fn title_row(tokens: &UiTokens) -> f32 {
-    tokens.size.row.text
+/// The height of a floating group's title row: a `TitleRow` of the `Bar` strength, or of the `TitledBar` strength in a
+/// `titled` window, one text row high.
+pub(crate) fn title_row(cx: &StyleCx<'_>, titled: bool) -> f32 {
+    crate::sections::title_row::bar_height(cx, if titled { HeaderStrength::TitledBar } else { HeaderStrength::Bar })
 }
 
 /// The actions a floating group's title row shows unless `actions` says otherwise: Close alone, as a floating panel's
@@ -518,7 +519,7 @@ impl<'a> FloatingGroup<'a> {
     pub fn compact_band_holds_grip(ui: &Ui, width: f32, actions: usize, arrow: bool) -> bool {
         let env = Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        let (row, control) = (title_row(cx.tokens), cx.control());
+        let (row, control) = (title_row(&cx, false), cx.control());
         let end = if arrow { row + cx.tokens.space.gap.tight } else { 0.0 };
         end + actions as f32 * control.height.min(row) + control.gap + control.icon <= width + 0.5
     }
@@ -529,7 +530,7 @@ impl<'a> FloatingGroup<'a> {
         // A window in the app window keeps the band over its title row that a layer the user moves keeps for its top
         // grip; an OS window's grips lie over its title row. The rule under the title row takes a band of its own.
         let sizes = DockSizes::style(&StyleCx::of_env(ui.ctx(), &env));
-        let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale));
+        let sizes = self.scale.map_or(sizes, |scale| sizes.at_scale(scale)).titled(self.titled && !self.grip);
         // A grip title row and a compact one have no rule under them, so the chrome keeps no band for one.
         let ruled = !(self.grip || self.compact);
         (self.header, self.chrome, self.rtl) = (sizes.title_row, sizes.window_chrome_ruled(self.native.is_none(), ruled), env.direction.is_rtl());

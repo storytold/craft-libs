@@ -18,6 +18,9 @@ pub use craft_behavior::dock::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION};
 
 /// The sizes of a dock's drop bands and zones and of the windows it floats, resolved from the theme's tokens.
 /// A dock's component style calls [`Self::style`] from `Component::style`, so the sizes are cached with it.
+/// They follow the tokens: an `Adjust` of a tab or a button leaves the dock's headers and rail columns as they are, and a
+/// `TokenAdjust` changes the dock and what it holds. Only [`title_row`](Self::title_row) and
+/// [`titled_row`](Self::titled_row) also follow an `Adjust` of the title row's style ([`TitleRowStyle`](crate::sections::TitleRowStyle)).
 #[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DockSizes {
@@ -58,6 +61,8 @@ pub struct DockSizes {
     pub bar: f32,
     /// The height of a floating window's title row, which is the bar of the column the window holds.
     pub title_row: f32,
+    /// [`title_row`](Self::title_row) of a window that names itself ([`FloatingGroup::titled`](super::FloatingGroup::titled)).
+    pub titled_row: f32,
     /// The divider rule a floating window draws under its title row, which the container lays out in a band of its
     /// own: the rule's width in whole physical pixels on the window's display ([`Self::pixels_per_point`]).
     pub title_rule: RuleWidth,
@@ -171,7 +176,8 @@ impl DockSizes {
             least_pane: size.pane.least,
             strip: size.panel_header,
             bar: size.bar.column,
-            title_row: super::floating::title_row(cx.tokens),
+            title_row: super::floating::title_row(cx, false),
+            titled_row: super::floating::title_row(cx, true),
             title_rule: cx.rule(RuleKind::Divider).width,
             pixels_per_point: cx.frame_ctx().pixels_per_point(),
             top_band: crate::contract::grip_band(cx.tokens),
@@ -211,6 +217,15 @@ impl DockSizes {
     #[must_use]
     pub fn at_scale(mut self, pixels_per_point: f32) -> Self {
         self.pixels_per_point = pixels_per_point;
+        self
+    }
+
+    /// The sizes for a window that names itself (`on`), whose title row is [`titled_row`](Self::titled_row) high.
+    #[must_use]
+    pub fn titled(mut self, on: bool) -> Self {
+        if on {
+            self.title_row = self.titled_row;
+        }
         self
     }
 

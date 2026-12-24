@@ -35,7 +35,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 
-/// The style of a group grip: its size comes from the tokens.
+/// The style of a group grip: it covers the strip the dock shows it in.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupGripStyle {
