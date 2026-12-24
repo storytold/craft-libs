@@ -370,6 +370,25 @@ fn a_box_folded_until_its_opposite_corners_meet_scales_along_its_line() {
 }
 
 #[test]
+fn a_box_skewed_onto_a_line_scales_about_its_reference_point_whatever_its_rounding() {
+    // Rounding leaves the map of some of these lines an inverse.
+    for (width, height) in [(100.0, 200.0), (200.0, 100.0), (300.0, 300.0), (70.3, 191.7)] {
+        for degrees in [0.0f64, 33.0, 180.0] {
+            for x in [0.0, 1234.5] {
+                let rect = Rect::new(x, 0.0, x + width, height);
+                let start = BoxState::from_rect(rect).turned_about_pivot(degrees.to_radians());
+                let mut to = start.parts(rect, 0.0);
+                (to.skew_h, to.skew_v) = (45.0, 45.0);
+                let line = start.with_parts(rect, 0.0, to);
+                let got = line.scaled_about_pivot(0.5, 0.5);
+                let want = line.quad.map(|q| line.pivot + (q - line.pivot) * 0.5);
+                assert!(got.quad.iter().zip(&want).all(|(g, w)| near(*g, *w)), "{rect:?} turned by {degrees}: {line:?} gives {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_straight_line_reads_its_length_and_angle_against_its_start_box() {
     for (rect, upright) in [(Rect::new(20.0, 40.0, 220.0, 40.0), false), (Rect::new(20.0, 40.0, 20.0, 240.0), true)] {
         let start = BoxState::from_rect(rect);

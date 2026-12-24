@@ -1156,8 +1156,20 @@ impl BoxState {
         BoxState { quad: self.quad.map(scaled), pivot: self.pivot }
     }
 
-    /// The map from the unit square to the box and its inverse; `None` for a box that has collapsed.
+    /// Whether the corners lie on one line, or on one point, up to the rounding of their coordinates.
+    fn is_rounded_line(&self) -> bool {
+        let q = &self.quad;
+        let run = q.iter().map(|c| *c - q[0]).fold(Vec2::ZERO, |a, b| if b.hypot2() > a.hypot2() { b } else { a });
+        let across = run.hypot() * self.rounding();
+        q.iter().all(|c| run.cross(*c - q[0]).abs() <= across)
+    }
+
+    /// The map from the unit square to the box and its inverse; `None` for a box that has collapsed. Rounding can leave
+    /// the map of a collapsed box an inverse, which places points nowhere near where they are.
     fn frame_maps(&self) -> Option<(Homography, Homography)> {
+        if self.is_rounded_line() {
+            return None;
+        }
         let h = Homography::unit_to_quad(self.quad)?;
         Some((h, h.inverse()?))
     }

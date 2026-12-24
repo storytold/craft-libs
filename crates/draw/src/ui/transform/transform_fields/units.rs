@@ -2,7 +2,7 @@
 
 use super::{OpenRow, TransformField, TransformRow};
 use craft_behavior::geometry::quad::{BoxState, Homography, SKEW_LIMIT};
-use craft_behavior::kurbo::{Rect, Size, Vec2};
+use craft_behavior::kurbo::{Affine, Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::runtime::env::{UnitKind, Units};
@@ -112,10 +112,15 @@ impl Conversion {
         edges.into_iter().any(|(from, to)| q[from].distance(q[to]) >= NO_SCALE)
     }
 
-    /// Whether the side across from `axis` follows an edit of the side along it: with the link, and in a box whose skews
-    /// lay both sides along one line, which has one length for both fields.
-    fn both_follow(&self, state: &BoxState, skew_v: f64, axis: usize) -> bool {
-        self.linked || (on_one_line(state) && self.has_length(state, skew_v, 1 - axis))
+    /// Whether both sides of `state`, read with the V skew `skew_v`, have a length and run along one line, as in a box that
+    /// its skews fold: such a box has one length for both fields.
+    fn one_length(&self, state: &BoxState, skew_v: f64) -> bool {
+        on_one_line(state) && (0..2).all(|axis| self.has_length(state, skew_v, axis))
+    }
+
+    /// Whether an edit of W or H scales both sides: with the link, and in a box with one length for both.
+    fn both_follow(&self, state: &BoxState, skew_v: f64) -> bool {
+        self.linked || self.one_length(state, skew_v)
     }
 
     /// The reference point's coordinate along `axis` (0: x, 1: y) in document units: its position, or while
@@ -220,13 +225,15 @@ impl Conversion {
 
     /// The box and V skew after `field` is set to `value`: X and Y move the box with its reference point; the others
     /// scale, turn and skew it about the reference point. Linked, or with both sides along one line, the other side of W
-    /// or H follows by the same factor, each kept within its limit.
+    /// or H follows by the same factor, each kept within its limit. With both sides along one line, a length of the other
+    /// sign in either field mirrors the line along itself.
     fn edit(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField, value: f64) -> (BoxState, f64) {
         if half_turn_scales && value == self.shown_parts(state, skew_v, true, field) {
             return (*state, skew_v);
         }
         let now = self.parts(state, skew_v, half_turn_scales);
         let mut to = now;
+        let mut mirrored = false;
         match field {
             TransformField::X => return (state.moved(Vec2::new(value / self.rulers.x.units.per_doc - self.position(state, 0), 0.0)), skew_v),
             TransformField::Y => return (state.moved(Vec2::new(0.0, value / self.rulers.y.units.per_doc - self.position(state, 1))), skew_v),
@@ -238,8 +245,12 @@ impl Conversion {
                     return (*state, skew_v);
                 }
                 let factor = value / self.per_factor(axis);
-                if self.both_follow(state, skew_v, axis) {
-                    let k = factor / nonzero(side);
+                if self.both_follow(state, skew_v) {
+                    let mut k = factor / nonzero(side);
+                    // A sign on one of two sides along the line would leave the direction to whichever is the longer one.
+                    if k < 0.0 && self.one_length(state, skew_v) {
+                        (k, mirrored) = (-k, true);
+                    }
                     // A side the start box lacks reads 1 whatever the box does, so it sets no limit.
                     let other_cap = if self.side(1 - axis) < NO_SCALE { f64::INFINITY } else { self.limit(1 - axis) / nonzero(other.abs()) };
                     let cap = (self.limit(axis) / nonzero(side.abs())).min(other_cap);
@@ -255,11 +266,11 @@ impl Conversion {
             TransformField::SkewH => to.skew_h = value,
             TransformField::SkewV => to.skew_v = value,
         }
-        if half_turn_scales {
+        let edited = if half_turn_scales {
             // with_parts intentionally re-decomposes between operations. An alternate readout's
             // signed axes must instead apply this one field relative to the displayed basis,
             // or a sign edit can acquire an unintended half turn during re-decomposition.
-            let edited = match field {
+            match field {
                 TransformField::W | TransformField::H => state.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h)),
                 TransformField::Angle => state.turned_about_pivot((to.angle - now.angle).to_radians()),
                 TransformField::SkewH | TransformField::SkewV => {
@@ -271,10 +282,11 @@ impl Conversion {
                     state.with_parts(self.rect, skew_v, canonical)
                 }
                 _ => *state, // X and Y returned their translation above.
-            };
-            return (edited, to.skew_v);
-        }
-        (state.with_parts(self.rect, skew_v, to), to.skew_v)
+            }
+        } else {
+            state.with_parts(self.rect, skew_v, to)
+        };
+        (if mirrored { mirrored_along(&edited, longest_run(state)) } else { edited }, to.skew_v)
     }
 
     /// The row after `field` is set to `value` in `row`.
@@ -289,9 +301,11 @@ impl Conversion {
             TransformField::H => (desired.w, value / self.per_factor(1)),
             _ => (desired.w, desired.h),
         };
-        // A side the start box lacks reads 1 whatever the box does, so its sign tells nothing unless it was typed.
+        // A side the start box lacks reads 1 whatever the box does, so its sign tells nothing unless it was typed. With both
+        // sides along one line, a typed sign changes both readings, so only the typed side tells.
         let typed = field.axis().filter(|axis| self.has_side(&row.state, row.skew_v, *axis));
-        let tells = |axis: usize| self.side(axis) >= NO_SCALE || typed == Some(axis);
+        let one_length = typed.is_some() && self.one_length(&row.state, row.skew_v);
+        let tells = |axis: usize| typed == Some(axis) || (self.side(axis) >= NO_SCALE && !one_length);
         let half_turn_scales = row.half_turn_scales
             && if tells(0) && wanted_w != 0.0 && raw.w != 0.0 {
                 wanted_w.is_sign_negative() != raw.w.is_sign_negative()
@@ -326,7 +340,7 @@ impl Conversion {
             let mirrored = row.flat[other].is_some_and(f64::is_sign_negative);
             let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
             let has_side = self.has_side(&row.open.state, row.open.skew_v, axis);
-            let both = self.both_follow(&row.open.state, row.open.skew_v, axis);
+            let both = self.both_follow(&row.open.state, row.open.skew_v);
             let scales = has_side && (sized || is_line_along(&row.open.state, axis, both));
             if scales && (value / self.per_factor(axis)).abs() < NO_SCALE {
                 let share = value / self.shown_row(&row.open, field) + 0.0;
@@ -426,14 +440,30 @@ pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> Siz
 }
 
 /// Whether the corners of `state` lie on one line, or on one point, up to rounding. The inverse of the box's map does not
-/// tell: rounding leaves some skewed lines one.
+/// tell: rounding leaves some skewed lines one. Each side is held to its own length, so that the short sides of a long
+/// thin box, which stand across it, do not pass for rounding.
 fn on_one_line(state: &BoxState) -> bool {
     let q = &state.quad;
-    let longest = q.iter().map(|c| *c - q[0]).fold(Vec2::ZERO, |a, b| if b.hypot2() > a.hypot2() { b } else { a });
-    let length = longest.hypot();
+    let run = longest_run(state);
+    let length = run.hypot();
     let reach = q.iter().flat_map(|c| [c.x.abs(), c.y.abs()]).fold(0.0, f64::max);
-    let tolerance = length.max(1.0) * 1e-9 + reach * 16.0 * f64::EPSILON;
-    q.iter().all(|c| longest.cross(*c - q[0]).abs() <= length * tolerance)
+    (0..4).all(|i| {
+        let side = q[(i + 1) % 4] - q[i];
+        let tolerance = side.hypot().max(1.0) * 1e-9 + reach * 16.0 * f64::EPSILON;
+        run.cross(side).abs() <= length * tolerance
+    })
+}
+
+/// The way from the first corner of `state` to the corner farthest from it: along the line for a box on one line.
+fn longest_run(state: &BoxState) -> Vec2 {
+    let q = &state.quad;
+    q.iter().map(|c| *c - q[0]).fold(Vec2::ZERO, |a, b| if b.hypot2() > a.hypot2() { b } else { a })
+}
+
+/// `state` mirrored along `run` about its reference point: what lies across `run` stays.
+fn mirrored_along(state: &BoxState, run: Vec2) -> BoxState {
+    let mirror = Affine::reflect(state.pivot, Vec2::new(-run.y, run.x));
+    BoxState::new(state.quad.map(|q| mirror * q), state.pivot)
 }
 
 /// Whether a scale of 0 along `axis`, along both when `linked`, changes `state`, a box with a length there: a straight

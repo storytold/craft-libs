@@ -631,7 +631,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A W or H whose side has no length changes nothing, the linked side included. A turned box set to a width of 0
   keeps its direction, and its H and angle read the side it has left. A line set to a length of 0 takes the next one
   typed.
-- W and H of a box that its skews fold onto one line both scale the line, with the link off too.
+- W and H of a box that its skews fold onto one line both scale the line, with the link off too, and a negative length in
+  either field mirrors it along itself. `BoxState` treats a box as collapsed when its corners are on one line up to
+  rounding; scaling some of those boxes used to move them off their reference point.
 
 ### craft-behavior, craft-draw: a distorted transform box reads its longer sides
 

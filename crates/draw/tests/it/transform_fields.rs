@@ -284,6 +284,60 @@ fn a_box_skewed_onto_a_line_scales_and_comes_back_from_either_field() {
     }
 }
 
+/// A negative W or H of a box that its skews fold onto one line mirrors the line along itself, whichever side is the
+/// longer one, with the link on or off. The line then reads the length typed, turned by a half turn.
+#[trial]
+fn a_negative_length_mirrors_a_box_skewed_onto_a_line_from_either_field() {
+    for (width, height) in [(100.0, 200.0), (200.0, 100.0), (300.0, 300.0)] {
+        for (linked, label) in [(true, "Width"), (true, "Height"), (false, "Width"), (false, "Height")] {
+            let case = format!("{width} x {height}, linked {linked}, {label}");
+            let start = Rect::new(0.0, 0.0, width, height);
+            let mut h = harness_of(TransformRow::new(BoxState::from_rect(start), 0.0), Config { start, linked, ..plain() });
+            h.type_into("Horizontal skew", "45");
+            h.type_into("Vertical skew", "45");
+            let line = h.row().state;
+            h.type_into(label, "-50");
+            let got = h.row().state;
+            let mirrored = |q: Point| line.pivot + (q - line.pivot) * -0.5;
+            assert!(got.quad.iter().zip(&line.quad).all(|(g, q)| g.distance(mirrored(*q)) < 1e-6), "{case}: {got:?}");
+            assert!(close(h.number(label), 50.0) && close(h.number("Angle").abs(), 180.0), "{case}: {} at {}", h.number(label), h.number("Angle"));
+        }
+    }
+}
+
+/// About a reference point off the line, a negative length mirrors the line along itself and does not move it across to
+/// the other side of the point, as for a straight line.
+#[trial]
+fn a_box_folded_onto_a_line_is_mirrored_on_its_own_side_of_the_reference_point() {
+    let start = Rect::new(0.0, 0.0, 100.0, 200.0);
+    let quad = [Point::new(0.0, 0.0), Point::new(100.0, 100.0), Point::new(300.0, 300.0), Point::new(200.0, 200.0)];
+    for (linked, label) in [(true, "Width"), (true, "Height"), (false, "Width"), (false, "Height")] {
+        let state = BoxState::new(quad, Point::new(200.0, 0.0));
+        let mut h = harness_of(TransformRow::new(state, 45.0), Config { start, linked, ..plain() });
+        h.type_into(label, "-50");
+        // The point of the line next to the reference point is (100, 100), which comes half as near to it.
+        let want = quad.map(|q| Point::new(150.0, 50.0) + (q - Point::new(100.0, 100.0)) * -0.5);
+        let got = h.row().state;
+        assert!(got.quad.iter().zip(&want).all(|(g, w)| g.distance(*w) < 1e-6), "linked {linked}, {label}: {got:?}");
+    }
+}
+
+/// The short sides of a long thin box stand across it, upright or leaned, so with the link off H leaves its width alone.
+#[trial]
+fn a_height_typed_for_a_long_thin_box_leaves_its_width_alone() {
+    let start = Rect::new(0.0, 0.0, 100_000.0, 0.000_05);
+    for lean in [None, Some("60")] {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(start), 0.0), Config { start, linked: false, ..plain() });
+        if let Some(degrees) = lean {
+            h.type_into("Horizontal skew", degrees);
+        }
+        h.type_into("Height", "50");
+        assert!(close(h.number("Height"), 50.0) && close(h.number("Width"), 100.0), "leaned {lean:?}: {:?}", h.row());
+        let [left, right, ..] = h.row().state.quad;
+        assert!((left.distance(right) - 100_000.0).abs() < 1e-3, "leaned {lean:?}: {:?}", h.row());
+    }
+}
+
 /// H scales a side that has a length only as the V skew reads it: the two skews lay the box's sides next to each other,
 /// a rounding error apart.
 #[trial]
