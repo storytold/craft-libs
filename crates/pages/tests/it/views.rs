@@ -3452,3 +3452,24 @@ fn a_restored_right_to_left_view_keeps_offset_zero() {
     let Rig { state, .. } = rig(6, restored);
     assert!(state.borrow().offset.0 <= 0.0, "the restored view stays at the left edge: {:?}", state.borrow().offset);
 }
+
+/// A restored view keeps its place while its document loads: the passes with no pages do not make it a new view.
+#[trial]
+fn a_restored_right_to_left_view_keeps_offset_zero_while_its_pages_load() {
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, state, .. } = rig(6, start);
+    state.borrow_mut().offset.0 = 0.0;
+    fixture.settle();
+    let saved = serde_json::to_string(&*state.borrow()).expect("the state serialises");
+    let restored: PageViewState = serde_json::from_str(&saved).expect("the state restores");
+    let count = Rc::new(Cell::new(0));
+    let Rig { mut fixture, state, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), restored, NavigationOptions::default(), true);
+    count.set(6);
+    fixture.settle();
+    assert!(state.borrow().offset.0 <= 0.0, "the restored view stays at the left edge: {:?}", state.borrow().offset);
+}

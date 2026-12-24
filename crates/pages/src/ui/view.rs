@@ -1579,13 +1579,18 @@ impl Pending {
 
         let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
         let offset = (want.0.clamp(xs.0, xs.1), want.1.clamp(ys.0, ys.1));
+        // A pass with no pages places nothing: the pages that arrive later still open where reading begins. A place the
+        // state already carries (a restored one) stays while the pass leaves the offset where it is.
+        if count > 0 {
+            state.placed = true;
+        } else if offset != state.offset {
+            state.placed = false;
+        }
         state.offset = offset;
         if state.continuous && count > 0 && !went && mem.offset.is_some_and(|last| last != offset) {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }
-        // A pass with no pages places nothing: the pages that arrive later still open where reading begins.
-        state.placed = count > 0;
-        mem.offset = state.placed.then_some(offset);
+        mem.offset = (count > 0).then_some(offset);
         mem.layout = build.cache.borrow().clone();
         seen.current_changed = state.current != started_on;
         seen.next = Some(Next { started, state, mem, edit });
