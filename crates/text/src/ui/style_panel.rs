@@ -238,6 +238,13 @@ impl Facts {
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
 
+/// The list's keyboard row with [`TextStylesPanel::one_highlight`], and the lead of the selection it last followed.
+#[derive(Clone, Debug, Default)]
+struct KeyRow {
+    row: Option<u64>,
+    followed: Option<u64>,
+}
+
 /// The footer's buttons: the start group from the start edge, the rest from the end edge.
 const FOOTER: [TextStyleCommand; 6] = [
     TextStyleCommand::ClearOverride,
@@ -289,7 +296,8 @@ pub struct TextStylesPanel<'a> {
     #[prop]
     target: bool,
     /// The style at the type target has no look of its own while a row is selected, so the panel never marks two styles.
-    /// The app keeps the selection on that style as the target changes. "+" still marks an overridden style.
+    /// The app keeps the selection on that style as the target changes, and the row the keys start from moves along.
+    /// "+" still marks an overridden style.
     #[prop]
     one_highlight: bool,
     /// Whether the type target has text selected; at a bare caret a click on a character style sets
@@ -476,6 +484,11 @@ impl<'a> TextStylesPanel<'a> {
                     Some(id) => list.reveal(id),
                     None => list,
                 };
+                let mut key_row = cx.memory::<KeyRow>().clone();
+                if key_row.followed != held.lead {
+                    key_row = KeyRow { row: held.lead, followed: held.lead };
+                }
+                let list = if one_highlight { list.keyboard_lead(Bind::bound(&mut key_row.row)) } else { list };
                 let list = match &empty {
                     Some(text) => list.empty(text.clone()),
                     None => list,
@@ -492,6 +505,7 @@ impl<'a> TextStylesPanel<'a> {
                     let styled = ListRow::new(name).accessible_name(spoken).description(description).highlight(is_current);
                     if none { styled.ink(RowInk::Dimmed) } else { styled }
                 });
+                *cx.memory::<KeyRow>() = key_row;
                 let (events, second) = (shown_rows.events, shown_rows.activation_clicks >= 2);
                 if let Some(row) = events.iter().rev().find_map(|event| match event {
                     CollectionEvent::ContextMenu(request) => Some(request.key),

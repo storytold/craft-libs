@@ -86,6 +86,29 @@ fn one_highlight_marks_the_selected_row_and_not_the_style_in_use_beside_it() {
     }
 }
 
+/// With `one_highlight`, an app that moves the selection off the row clicked last takes the keyboard's row along: the
+/// clicked row keeps no mark while the list holds the focus, and the arrows start from the selected row.
+#[trial]
+fn one_highlight_moves_the_keyboard_row_with_the_selection() {
+    let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut())).one_highlight(true).show(ui);
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(4);
+    assert_eq!(state.borrow().items, [3], "a click selects the row");
+    // Off the row, so it has no hover look either.
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(-50.0, -50.0))]);
+    *state.borrow_mut() = Selection::single(1);
+    fixture.idle(10);
+    assert_eq!(surfaces(&mut fixture, "Plain"), surfaces(&mut fixture, "Quiet"), "the row clicked last has no mark");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().items, [2], "the arrow starts from the selected row");
+}
+
 #[trial]
 fn alt_on_new_asks_for_a_name() {
     let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
