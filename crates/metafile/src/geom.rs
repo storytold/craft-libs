@@ -40,6 +40,17 @@ pub(crate) fn encloses_area(ops: &[Op]) -> bool {
     false
 }
 
+/// `op` moved by `d`.
+pub(crate) fn offset(op: Op, d: P) -> Op {
+    let by = |p: P| (p.0 + d.0, p.1 + d.1);
+    match op {
+        Op::M(p) => Op::M(by(p)),
+        Op::L(p) => Op::L(by(p)),
+        Op::C(a, b, c) => Op::C(by(a), by(b), by(c)),
+        Op::Z => Op::Z,
+    }
+}
+
 pub(crate) fn rect(l: f64, t: f64, r: f64, b: f64) -> Vec<Op> {
     vec![Op::M((l, t)), Op::L((r, t)), Op::L((r, b)), Op::L((l, b)), Op::Z]
 }
