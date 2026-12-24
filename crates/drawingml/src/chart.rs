@@ -1828,5 +1828,6 @@ mod chartex_tests {
 }
 
 pub mod chartex;
+pub mod patch;
 pub mod read;
 pub mod write;

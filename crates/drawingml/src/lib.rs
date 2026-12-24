@@ -15,10 +15,11 @@
 //!   [`MediaId`]; the bytes stay with the caller.
 //! - Readers and writers: [`read`] and [`write`](mod@write) (`a:` fills, lines, effects, `a:xfrm`, text
 //!   bodies), [`chart::read`], [`chart::chartex`] and [`chart::write`] (`c:chartSpace`,
-//!   `cx:chartSpace`), [`theme::read_theme`] and [`theme::theme_xml`], [`table::styles`]
-//!   (`a:tblStyleLst`) and [`diagram::parts`] (`dgm:` data, layout, style and colour parts).
-//!   What they need from the package is the caller's [`part::Source`] or [`part::Sink`];
-//!   [`xmlx`] holds the parser settings and markup-compatibility handling they share.
+//!   `cx:chartSpace`), [`chart::patch`] (new data in a kept part's caches), [`theme::read_theme`]
+//!   and [`theme::theme_xml`], [`table::styles`] (`a:tblStyleLst`) and [`diagram::parts`] (`dgm:`
+//!   data, layout, style and colour parts). What they need from the package is the caller's
+//!   [`part::Source`] or [`part::Sink`]; [`xmlx`] holds the parser settings and
+//!   markup-compatibility handling they share.
 //!
 //! Nothing here opens a package: readers take a [`craft_xml::El`] and writers a
 //! [`craft_xml::Writer`], so the same code serves a slide, a document or a worksheet drawing.
