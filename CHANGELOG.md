@@ -219,7 +219,7 @@ default, and without them everything is drawn as before.
 - **Rules and bands.** `ContainerStyle` holds how a container draws and spaces its regions: the colour and width of the
   rules, whether each is drawn where the container asks for one, a band behind the header with its corners and inset, and
   the room around the header's rule, the footer and the end region. `ContainerStyle::is_of` tells which containers it is
-  for (`SectionStyle`, `DialogStyle`). `TabStripStyle::rule` draws a rule under the tabs, `DockGroupStyle::rule` one
+  for (`SectionStyle`, `DialogStyle`, and `DialogFrameStyle` for a `DialogFrame`). `TabStripStyle::rule` draws a rule under the tabs, `DockGroupStyle::rule` one
   between a dock group's tabs and its body, and `RibbonRowStyle::rule` those of a ribbon's group row.
 - **Scroll bars.** `ScrollStyle` is the look of every scroll bar and of the marks at scrolled edges, of scroll areas,
   lists, tables, grids, canvases and timelines: a bar's colours, width, thumb width and shortest thumb (a bar with no

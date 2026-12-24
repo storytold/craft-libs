@@ -103,8 +103,9 @@ fn container_style(cx: &StyleCx<'_>, ContainerStyleKey(of): ContainerStyleKey) -
 }
 
 impl ContainerStyle {
-    /// Whether this is the style of the containers whose own style is `S`: `SectionStyle` for sections, `DialogStyle`
-    /// for dialogs, `PanelStyle` for panels.
+    /// Whether this is the style of the containers whose own style is `S`, the `Style` of their component: `SectionStyle`
+    /// for a `Section`, `PanelStyle` for a `Panel`, `DialogStyle` for a `Dialog`. A `DialogFrame`, the same chrome in the
+    /// flow of its parent, has a style of its own, `DialogFrameStyle`: a change for every dialog asks for both.
     pub fn is_of<S: ComponentStyle>(&self) -> bool {
         self.of == TypeId::of::<S>()
     }
