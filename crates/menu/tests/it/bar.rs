@@ -1,6 +1,7 @@
 //! The in-window bar's own rules over the model.
 
 use craft_host::target::Os;
+use craft_i18n::Direction;
 use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, trial};
@@ -272,4 +273,30 @@ fn a_rows_detail_is_a_line_under_the_label_and_its_description() {
     assert!(missing.rect.height() > plain.rect.height(), "the detail adds a line");
     assert_eq!(fixture.tree().description_of(missing.node), Some("Missing"), "the detail is the row's description");
     assert_ne!(fixture.tree().description_of(plain.node), Some("Missing"));
+}
+
+/// photocraft#26021: a system set to right-handed menus opens each menu to the left of its title's right edge. In a
+/// right-to-left bar the menus hang there either way.
+#[trial]
+fn right_aligned_menus_end_at_their_titles_right_edge() {
+    let titles = ["File", "Edit", "Image", "Layer", "Type"];
+    let menus = titles.map(|title| Menu::new(title, vec![Item::new(format!("{title}.row").as_str(), "A row wider than its title").into()]));
+    let bar = Tracked::new(MenuBar::new(menus.into()));
+    for (direction, right_aligned) in [(Direction::Ltr, false), (Direction::Ltr, true), (Direction::Rtl, false), (Direction::Rtl, true)] {
+        let bar = bar.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            MenuBarUi::new(&bar).right_aligned(right_aligned).show(ui);
+        });
+        fixture.os(Os::Windows).direction(direction).settle();
+        // The middle title has room for its menu on both sides.
+        let image = fixture.by_label("Image").expect("Image title");
+        fixture.click(&image).settle();
+        let popups = craft_ui::runtime::overlay::open_popups(fixture.ctx());
+        let [(_, title, menu)] = popups[..] else { panic!("one open menu: {popups:?}") };
+        let case = format!("{direction:?}, right_aligned {right_aligned}: title {title:?}, menu {menu:?}");
+        assert!(menu.width() > title.width() + 8.0, "the menu is wider than its title, {case}");
+        let from_right = right_aligned || direction == Direction::Rtl;
+        assert_eq!((menu.right() - title.right()).abs() < 1.0, from_right, "{case}");
+        assert_eq!((menu.left() - title.left()).abs() < 1.0, !from_right, "{case}");
+    }
 }
