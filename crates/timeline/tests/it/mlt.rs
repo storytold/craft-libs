@@ -404,16 +404,17 @@ fn the_timeline_of_a_plain_document() {
 </mlt>"#
         )
     };
-    let video = |doc: &str| {
+    let video = |doc: &str, lost: Option<&str>| {
         let (imp, report) = import_mlt(doc);
-        assert!(!report.has_warnings(), "{report}");
+        assert_eq!(report.has_warnings(), lost.is_some(), "{report}");
+        assert!(lost.is_none_or(|l| report.mentions(l)), "{report}");
         only_sequence(&imp).video_tracks.iter().map(|t| clips(&t.items, FrameRate::FPS_25)).collect::<Vec<_>>()
     };
     let over = vec![c("a.mp4", 0, 5, 0)];
-    assert_eq!(video(&doc("under", "")), [vec![c("Color", 0, 10, 0)], over.clone()]);
-    assert_eq!(video(&doc("background", "")), [over]);
+    assert_eq!(video(&doc("under", ""), None), [vec![c("Color", 0, 10, 0)], over.clone()]);
+    assert_eq!(video(&doc("background", ""), None), [over]);
     let last = r#"<playlist id="last"><entry producer="a" in="0" out="7"/></playlist>"#;
-    assert_eq!(video(&doc("under", last)), [vec![c("a.mp4", 0, 8, 0)]]);
+    assert_eq!(video(&doc("under", last), Some("sequence \"t\" was not imported")), [vec![c("a.mp4", 0, 8, 0)]]);
 }
 
 /// What a wrapper hides stays hidden on the tracks inside it, and what one playlist of a track
@@ -443,6 +444,60 @@ fn hidden_by_a_wrapper_or_by_one_playlist() {
     let (video, audio) = shown(&doc(r#" hide="audio""#));
     assert_eq!(video, [vec![true, false], vec![false]]);
     assert!(audio.iter().flatten().all(|on| !on), "{audio:?}");
+}
+
+/// Edit points on a producer inside an entry or a playlist are that entry's: another entry that
+/// names the producer has its own, or plays all of the media. The bin takes producers written in
+/// place too.
+#[trial]
+fn producers_written_in_place() {
+    let doc = r#"<mlt producer="main_bin">
+ <playlist id="main_bin">
+  <entry><producer id="b0"><property name="resource">/m/entry.mp4</property></producer></entry>
+  <producer id="b1"><property name="resource">/m/place.mp4</property></producer>
+ </playlist>
+ <playlist id="p0">
+  <entry><producer id="a" in="100" out="149"><property name="resource">/m/a.mp4</property><property name="length">200</property></producer></entry>
+  <entry producer="a" out="99"/>
+  <producer id="b" in="25" out="78"><property name="resource">/m/b.mp4</property><property name="length">300</property></producer>
+  <entry producer="b"/>
+ </playlist>
+ <tractor id="t"><track producer="p0"/></tractor>
+</mlt>"#;
+    let (imp, report) = import_mlt(doc);
+    assert_eq!(
+        clips(&only_sequence(&imp).video_tracks[0].items, FrameRate::FPS_25),
+        vec![c("a.mp4", 0, 50, 100), c("a.mp4", 50, 100, 0), c("b.mp4", 150, 54, 25), c("b.mp4", 204, 300, 0)],
+        "{report}"
+    );
+    let mut media: Vec<&str> = imp.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.name.as_str()).collect();
+    media.sort_unstable();
+    assert_eq!(media, ["a.mp4", "b.mp4", "entry.mp4", "place.mp4"], "{report}");
+}
+
+/// Producers that play another document or draw a title from a file are not that file's media.
+/// Timelines the document has but doesn't play are named in the report, those it plays are not.
+#[trial]
+fn documents_titles_and_timelines_not_played() {
+    let doc = r#"<mlt>
+ <producer id="a"><property name="resource">/m/a.mp4</property></producer>
+ <producer id="doc"><property name="mlt_service">xml</property><property name="resource">/m/nested.mlt</property></producer>
+ <producer id="text"><property name="mlt_service">pango</property><property name="resource">/m/title.txt</property></producer>
+ <playlist id="p0"><entry producer="doc" in="0" out="9"/><entry producer="text" in="0" out="9"/><entry producer="a" in="0" out="9"/></playlist>
+ <playlist id="alone"><entry producer="a" in="0" out="9"/></playlist>
+ <tractor id="first"><track producer="p0"/></tractor>
+ <tractor id="seq"><track producer="p0"/></tractor>
+ <tractor id="project"><track producer="seq"/></tractor>
+</mlt>"#;
+    let (imp, report) = import_mlt(doc);
+    assert_eq!(clips(&only_sequence(&imp).video_tracks[0].items, FrameRate::FPS_25), vec![c("a.mp4", 20, 10, 0)], "{report}");
+    assert!(report.mentions("nested timeline \"nested.mlt\" at frame 0") && report.mentions("title clip \"title.txt\" at frame 10"), "{report}");
+    for id in ["first", "alone"] {
+        assert!(report.mentions(&format!("sequence \"{id}\" was not imported")), "{id}:\n{report}");
+    }
+    for id in ["seq", "project", "p0"] {
+        assert!(!report.mentions(&format!("sequence \"{id}\"")), "{id}:\n{report}");
+    }
 }
 
 /// Media that cannot be found or used leaves a gap and a report entry; the rest of the track
