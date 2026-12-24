@@ -110,7 +110,7 @@ pub(crate) struct LeafLabel<'a> {
 /// child's own (a disabled field's label does not scrub), the size, and the inside label of `side`.
 pub(crate) fn leaf_under<C: Show>(env: &Env, side: &SideLabel, child: &C, (enabled, size): (bool, craft_theme::ControlSize)) -> Under {
     let enabled = enabled && child.common(crate::contract::Internal::new()).enabled.unwrap_or(true);
-    Under { enabled, size, inside: super::props::inside(env.view(), side, enabled) }
+    Under { inside: super::props::inside(env.view(), side, enabled), ..Under::new(enabled, size) }
 }
 
 /// A leaf child's label step that has run: the rect left for the child and the scope the caller closes.

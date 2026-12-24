@@ -12,6 +12,7 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, Window};
 
 use super::x11::{ANSWER_WAIT, Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, reopened};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, Reopen};
+use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG as SVG_NAME, URI_LIST};
 
 /// Atoms past the predefined ones, as the server interns them.
 const NAMES: Names = Names { clipboard: 70, targets: 71, property: 72, incr: 73 };
@@ -1873,6 +1874,81 @@ fn an_expired_ordered_read_does_not_open_a_content_connection() {
     assert!(state.content.opened().is_none());
     state.end_read();
     assert!(state.read_end.is_none());
+}
+
+#[test]
+fn a_captured_read_that_uses_up_its_deadline_is_not_a_changed_offer() {
+    let mut state = super::State::new();
+    let end = Instant::now();
+    let read = Cell::new(false);
+    // As the receipt tracker does, the check after the read refuses a deadline that has passed.
+    let current = |bound: Instant| if !read.get() || bound > end { Ok(true) } else { Err(ClipboardError::TimedOut) };
+    let result = super::read_x11_until(&mut state, end, current, |state| {
+        read.set(true);
+        assert_eq!(state.read_end, Some(end));
+        Ok(7)
+    });
+    assert_eq!(result, Ok(7));
+    assert!(state.read_end.is_none());
+}
+
+#[test]
+fn a_captured_read_fails_when_the_offer_changes_during_it() {
+    let mut state = super::State::new();
+    let read = Cell::new(false);
+    let result = super::read_x11_until(
+        &mut state,
+        Instant::now(),
+        |_| Ok(!read.get()),
+        |_| {
+            read.set(true);
+            Ok(7)
+        },
+    );
+    assert_eq!(result, Err(ClipboardError::Changed));
+}
+
+#[test]
+fn a_captured_read_whose_offer_cannot_be_checked_is_not_a_changed_offer() {
+    let mut state = super::State::new();
+    let unanswered = |_| Err(ClipboardError::TimedOut);
+    let before = super::read_x11_until(&mut state, Instant::now(), unanswered, |_| -> Result<(), _> { panic!("the read ran without a check") });
+    assert_eq!(before, Err(ClipboardError::TimedOut));
+
+    let read = Cell::new(false);
+    let stopped = |_| if read.get() { Err(ClipboardError::Other("stopped".into())) } else { Ok(true) };
+    let mut after = |result| {
+        read.set(false);
+        super::read_x11_until(&mut state, Instant::now(), stopped, |_| {
+            read.set(true);
+            result
+        })
+    };
+    assert_eq!(after(Ok(7)), Err(ClipboardError::Other("stopped".into())));
+    assert_eq!(after(Err(ClipboardError::TimedOut)), Err(ClipboardError::TimedOut), "the read's own error comes first");
+}
+
+#[test]
+fn a_captured_read_without_time_for_an_offered_format_times_out() {
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now());
+    assert_eq!(super::x11_formats(&mut state), Err(ClipboardError::TimedOut), "nothing was listed in time");
+    let formats = [SVG_NAME, URI_LIST, GNOME_COPIED_FILES].map(|name| vec![name.to_owned()]);
+    let [svg, uris, gnome] = &formats;
+    assert_eq!(super::read_x11_format(&mut state, svg, false, SVG_NAME, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::x11_files(&mut state, uris, false, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::x11_files(&mut state, gnome, false, 1), Err(ClipboardError::TimedOut));
+    assert_eq!(super::found_in_time(&state, Some(7)), Ok(Some(7)), "content that arrived is kept");
+}
+
+#[test]
+fn a_captured_read_past_its_deadline_skips_formats_the_offer_does_not_have() {
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now());
+    let formats = ["UTF8_STRING".to_owned()];
+    assert_eq!(super::read_x11_format(&mut state, &formats, false, SVG_NAME, 1), Ok(None));
+    assert_eq!(super::x11_files(&mut state, &formats, false, 1), Ok(None));
+    assert_eq!(super::read_x11_format(&mut state, &formats, true, SVG_NAME, 1), Err(ClipboardError::TimedOut), "a cut list can hide the format");
 }
 
 #[test]
