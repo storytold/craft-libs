@@ -24,12 +24,14 @@ Grouped by gallery level, then shape, then name.
 | `Icon` | Leaf | `craft_ui_widgets::display::icon` | An icon |
 | `InspectOverlay` | Leaf | `craft_ui_widgets::display::inspect_overlay` | The inspector's drawing over an inspected region, shown at the region's rect with `show_at` |
 | `LabelLeaf` | Leaf | `craft_ui_contract::contract::label::leaf` | The side label as a leaf: its own node, press state and reset dot |
+| `Lamp` | Leaf | `craft_ui_widgets::display::lamp` | A passive indicator: a small rounded face in a rim, lighter at the top, between the unlit tone and `tone` by `level` (0 to 1) |
 | `Marquee` | Leaf | `craft_ui_canvas::canvas_controls::marquee` | An outline over the document, shown at the canvas's rect with `show_at` and mapped through the canvas's view |
 | `NavColumn` | Leaf | `craft_ui_canvas::canvas_controls::nav_column` | A token-sized column of press-and-drag buttons: Begin past slop with the movement since the press, Update with the pass delta, Commit at the release, and Cancel on Escape, blur or the dragged button leaving the list |
 | `Navigator` | Leaf | `craft_ui_canvas::canvas::navigator::preview` | The preview box of the Navigator panel with the proxy rectangle of the view |
 | `Pasteboard` | Leaf | `craft_ui_canvas::canvas::pasteboard` | The pasteboard and page frames under a document |
 | `Picture` | Leaf | `craft_ui_widgets::display::picture` | A picture of an image the caller makes (`new`), of what a content painter paints (`painter`) or of an SVG asset (`svg`); all sit in a rect of the same token sizes |
 | `PixelGrid` | Leaf | `craft_ui_canvas::canvas_controls::pixel_grid` | The pixel grid over a raster document |
+| `PlaceholderBlock` | Leaf | `craft_ui_widgets::display::placeholder_block` | A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing moves when it arrives |
 | `RasterDisplay` | Leaf | `craft_ui_canvas::canvas::raster` | The document display of one canvas: the document drawn through the view of the [`Canvas`](super::Canvas) it is shown in, at the canvas rect |
 | `RotateView` | Leaf | `craft_ui_canvas::canvas::rotate` | The compass of a turned view: a dial whose needle points where the document's up lies on screen |
 | `Rulers` | Leaf | `craft_ui_canvas::canvas::rulers` | The rulers of a canvas: ticks and labels counted from a zero point, level whatever the view's rotation, a pointer marker, the guide drag-out and the zero point's corner |
@@ -90,7 +92,7 @@ Grouped by gallery level, then shape, then name.
 | `Spinner` | Leaf | `craft_ui_widgets::display::spinner` | The busy mark |
 | `SplitButton` | Leaf | `craft_ui_widgets::buttons::split_button` | A button whose end opens a menu |
 | `Swatch` | Leaf | `craft_ui_widgets::choice::swatch` | A colour well that shows a colour from data and reports its activation; it edits nothing |
-| `Switch` | Leaf | `craft_ui_widgets::choice::switch` | A switch over a bool; a `Mixed` binding rests the thumb in the middle and a click turns it on |
+| `Switch` | Leaf | `craft_ui_widgets::choice::switch` | A switch over a bool; a `Mixed` binding rests the thumb in the middle (half lights the lamp) and a click turns it on |
 | `TextField` | Leaf | `craft_ui_widgets::text::text_field` | A text field over a codec: plain text by default |
 | `ThumbRow` | Leaf | `craft_ui_widgets::value_drag::thumb_row` | Thumbs on one row, tip up, each a value of its own |
 | `ToggleButton` | Leaf | `craft_ui_widgets::buttons::toggle_button` | A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface draws pressed in |
@@ -98,7 +100,7 @@ Grouped by gallery level, then shape, then name.
 | `UnitSelect` | Leaf | `craft_ui_widgets::pickers::unit_select` | A number field with a select of units after it |
 | `WordRun` | Leaf | `craft_ui_widgets::text::word_run` | A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and End to the first and last, and Space, Enter or a click picks the focused word into `selected` |
 | `CalendarPopover` | Body | `craft_ui_widgets::pickers::date::popover` | A calendar hung from any rect, with `DatePicker`'s calendar body: the precision switch, the page, Today and Clear |
-| `RadioGroup` | Body | `craft_ui_widgets::choice::radio` | A group of radio buttons over one value: one Tab stop, arrows move focus, Space, Enter or a click selects |
+| `RadioGroup` | Body | `craft_ui_widgets::choice::radio` | A group of radio buttons over one value: one Tab stop, arrows move focus, Space or a click selects; Enter reaches the dialog's default button |
 | `SwatchTable` | Items | `craft_ui_widgets::choice::swatch_table` | A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row |
 
 ### Composites
@@ -242,7 +244,7 @@ Grouped by gallery level, then shape, then name.
 | `StatusMessage` | Pattern | `craft_ui_widgets::bars::status` | A message for the status bar and its tone |
 | `StatusProgress` | Pattern | `craft_ui_widgets::bars::status` | A background task's progress, for a status bar's trailing group: the task's name, a progress bar that moves a segment while the extent is unknown, the percentage, the time left when the task estimates it, and an optional cancel button |
 | `StatusReadout` | Pattern | `craft_ui_widgets::bars::status_readout` | The zoom field, the chosen item's text and the menu that chooses it, shown as children of a status `Bar` |
-| `TaskBar` | Pattern | `craft_ui_canvas::canvas_controls::task_bar` | The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of members and a More menu (Hide, Pin, Reset, then the host's rows) |
+| `TaskBar` | Pattern | `craft_ui_canvas::canvas_controls::task_bar` | The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of members and a More menu (Hide, Reset, Pin, then the host's rows) |
 | `ToastStack` | Pattern | `craft_ui_widgets::notices::toasts` | The cards of a window's toast queue |
 | `ToolbarDrawer` | Pattern | `craft_ui_panels::rails::drawer` | The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group |
 | `Tour` | Pattern | `craft_ui_patterns::patterns::panels::tour` | A guided tour of the interface: a card with the step count and a close button, the step's heading and text, Skip, Back and Next (Done on the last step), beside the part the step points at, which a pulsing ring marks |

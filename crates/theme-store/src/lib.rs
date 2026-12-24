@@ -45,6 +45,9 @@
 //! ```
 #![warn(missing_docs)]
 
+#[cfg(any(feature = "ui", test))]
+extern crate craft_ui_widgets as craft_ui;
+
 mod appearance;
 mod backend;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -59,6 +62,8 @@ pub(crate) mod selection;
 mod session_key;
 mod store;
 pub mod testing;
+#[cfg(feature = "ui")]
+pub mod ui;
 pub(crate) mod watch;
 
 pub use appearance::{AppearanceAction, AppearanceDraft, Target};
@@ -86,6 +91,9 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 extern crate self as craft_theme_store;
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "../tests/it/main.rs"]
+pub(crate) mod integration;
 #[cfg(test)]
 #[path = "../tests/two_processes.rs"]
 pub(crate) mod two_processes;
