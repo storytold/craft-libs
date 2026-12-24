@@ -227,7 +227,7 @@ fn tab_in_an_empty_document_area_with_no_stop_toggles_the_panels() {
     let sink = Rc::clone(&reached);
     let mut show = move |ui: &mut Ui| {
         host_empty_canvas(ui.ctx());
-        sink.set(ui.input(|input| input.key_pressed(Key::Tab)));
+        sink.set(ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Tab, pressed: true, .. }))));
     };
     let mut frames = shown(true, &mut show);
     assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
