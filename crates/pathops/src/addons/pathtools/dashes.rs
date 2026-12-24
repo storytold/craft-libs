@@ -73,34 +73,30 @@ pub fn divide_dashes(sp: &SubPath, segments: Option<&BTreeSet<usize>>, spec: Das
             out.extend(from_cubics(&curves).map(|s| (s, Piece::Rest)));
             continue;
         }
-        let measured: Vec<_> = segs
+        let mut measured: Vec<_> = segs
             .iter()
             .map(|&k| {
                 let curve = sp.segment(k);
                 let length = curve.arclen(ACCURACY);
-                (curve, length)
+                (curve, length, 0.0)
             })
             .collect();
-        let len: f64 = measured.iter().map(|(_, length)| length).sum();
+        let len: f64 = measured.iter().map(|(_, length, _)| length).sum();
         if !(len.is_finite() && len > TINY) {
             continue;
         }
         let cuts = spans(len, spec, whole_loop, room.checked_sub(out.len())?)?;
         let mut cursor = 0;
         let mut from = 0.0;
-        let starts: Vec<f64> = measured
-            .iter()
-            .map(|(_, l)| {
-                let s = from;
-                from += l;
-                s
-            })
-            .collect();
+        for (_, length, start) in &mut measured {
+            *start = from;
+            from += *length;
+        }
         for (a, b, kind) in cuts {
             piece.clear();
             let mut j = cursor;
-            while let (Some(&s0), Some((c, l))) = (starts.get(j), measured.get(j)) {
-                let l = *l;
+            while let Some((c, l, s0)) = measured.get(j) {
+                let (l, s0) = (*l, *s0);
                 if s0 >= b - TINY {
                     break;
                 }

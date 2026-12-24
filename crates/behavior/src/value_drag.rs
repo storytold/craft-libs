@@ -110,6 +110,11 @@ impl ValueDrag {
         self
     }
 
+    /// The axis along which pointer travel changes the value.
+    pub const fn travel_axis(&self) -> Axis {
+        self.axis
+    }
+
     /// The factor Alt (Option) applies to travel.
     pub const fn fine(mut self, factor: f64) -> Self {
         self.fine = factor;
@@ -299,6 +304,17 @@ impl Segment {
 pub struct DragSegments {
     segment: Option<Segment>,
     last: f64,
+}
+
+impl DragSegments {
+    /// Continues the drag from `value` at the travel it has reached, for a value another input moved during the drag
+    /// (a wheel notch): the drag's later travel adds to `value`, and none of its travel so far does. Segments with no
+    /// travel yet stay as they are.
+    pub fn rebase(&mut self, value: f64) {
+        if let Some(segment) = &mut self.segment {
+            *segment = Segment { travel: self.last, value, ..*segment };
+        }
+    }
 }
 
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
