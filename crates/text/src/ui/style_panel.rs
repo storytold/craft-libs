@@ -7,8 +7,8 @@ use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, Selection, Selecti
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _,
+    ActivateOn, Bind, BindMut, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Validity,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -268,6 +268,72 @@ fn toggled(held: &Selection<u64>, row: u64, in_use: Option<u64>) -> Selection<u6
     Selection::new(items, lead, lead)
 }
 
+/// The row a Ctrl or Cmd-click (or Ctrl+Space) toggled, with what picked it. A Ctrl or Cmd-click that went down and up in
+/// one pass reports the row it picked, not a toggle; a right-click holding Cmd on an unselected row sets the selection to
+/// it for its menu, and is no toggle.
+fn toggle_event<E>(events: &[CollectionEvent<u64, E>], cmd_held: bool, released: Option<PointerButton>) -> Option<(u64, LeadSource)> {
+    events.iter().rev().find_map(|event| match event {
+        CollectionEvent::Selection { change: SelectionChange::Toggle(row), by, .. } => Some((*row, *by)),
+        CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods: picked }
+            if picked.cmd && !picked.shift && cmd_held && released != Some(PointerButton::Secondary) =>
+        {
+            rows.last().map(|row| (*row, *by))
+        }
+        _ => None,
+    })
+}
+
+/// The selection `held` keeps in the two Shift gestures that would drop its rows. With Shift the list is a single selection
+/// even while several rows are held: a quick Shift-click, whose press pass saw no Shift, ends in a `Clear` where a slower
+/// one picks the row; and a Shift+right-click (`secondary`) picks the row alone, where its menu acts on the selection.
+fn shift_event<E>(events: &[CollectionEvent<u64, E>], held: &Selection<u64>, secondary: bool) -> Option<Selection<u64>> {
+    events.iter().rev().find_map(|event| match event {
+        CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, mods: picked } if picked.shift => {
+            events.iter().find_map(|event| match event {
+                CollectionEvent::Activate(row) => Some(Selection::single(*row)),
+                _ => None,
+            })
+        }
+        CollectionEvent::Selection { change: SelectionChange::Set(rows), by: LeadSource::Pointer, mods: picked }
+            if secondary && picked.shift && rows.last().is_some_and(|row| held.items.contains(row)) =>
+        {
+            Some(held.clone())
+        }
+        _ => None,
+    })
+}
+
+/// Whether the binding's check refuses `after`, the selection a pick of this pass makes. The list wrote its pick without
+/// the check, so a refused one is replaced by the rows that were held.
+fn put_back(mut bind: BindMut<'_, Selection<u64>>, after: &Selection<u64>, held: &Selection<u64>, label: &str) -> bool {
+    if !matches!(bind.validity(after), Validity::Refuse(_)) {
+        return false;
+    }
+    if let Some(written) = bind.get() {
+        bind.apply(&EditEvent::set(written, held.clone(), label.into(), None));
+    }
+    true
+}
+
+/// The selection a pick of this pass leaves of `held` with `pick_several`, and what toggled a row when one did: `gesture` is
+/// `pick_several`, whether Cmd is held, the button the pass released and whether the pass pressed the secondary one.
+fn pick_after<E>(
+    events: &[CollectionEvent<u64, E>],
+    held: &Selection<u64>,
+    gesture: (bool, bool, Option<PointerButton>, bool),
+    in_use: Option<u64>,
+) -> Option<(Selection<u64>, Option<LeadSource>)> {
+    let (pick_several, cmd_held, released, secondary) = gesture;
+    if !pick_several {
+        return None;
+    }
+    if let Some((row, by)) = toggle_event(events, cmd_held, released) {
+        return Some((toggled(held, row, in_use), Some(by)));
+    }
+    let shifted = if held.items.len() > 1 { shift_event(events, held, secondary) } else { None };
+    shifted.map(|after| (after, None))
+}
+
 /// The row whose menu the last context request opened.
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
@@ -486,7 +552,9 @@ impl<'a> TextStylesPanel<'a> {
         let shown =
             Panel::new(label.clone()).pad(Pad::None).collection_body().command_scope(TextStyleCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
                 let before = cx.memory::<Facts>().clone();
+                let mut taken = Vec::new();
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
+                    taken.push(command);
                     if let Some(found) = before.action(command) {
                         action.set(Some(found));
                     }
@@ -562,52 +630,17 @@ impl<'a> TextStylesPanel<'a> {
                 if pointer.press.is_some() || (pointer.release.is_none() && pointer.buttons == Default::default()) {
                     cx.memory::<TogglePress>().0 = false;
                 }
-                // A Ctrl or Cmd-click that went down and up in one pass reports the row it picked, not a toggle.
-                let toggle = if pick_several {
-                    events.iter().rev().find_map(|event| match event {
-                        CollectionEvent::Selection { change: SelectionChange::Toggle(row), by, .. } => Some((*row, *by)),
-                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods: picked }
-                            if picked.cmd && !picked.shift && mods.cmd =>
-                        {
-                            rows.last().map(|row| (*row, *by))
-                        }
-                        _ => None,
-                    })
-                } else {
-                    None
-                };
-                // With Shift the list is a single selection even while several rows are held, so two Shift gestures on a held
-                // row would drop the others: a quick Shift-click, whose press pass saw no Shift, ends in a `Clear` where a
-                // slower one picks the row; and a Shift+right-click picks the row alone, where its menu acts on the selection.
-                let shifted = if pick_several && toggle.is_none() && held.items.len() > 1 {
-                    let secondary = pointer.press.is_some_and(|start| start.button == PointerButton::Secondary);
-                    events.iter().rev().find_map(|event| match event {
-                        CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, mods: picked } if picked.shift => {
-                            events.iter().find_map(|event| match event {
-                                CollectionEvent::Activate(row) => Some(Selection::single(*row)),
-                                _ => None,
-                            })
-                        }
-                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by: LeadSource::Pointer, mods: picked }
-                            if secondary && picked.shift && rows.last().is_some_and(|row| held.items.contains(row)) =>
-                        {
-                            Some(held.clone())
-                        }
-                        _ => None,
-                    })
-                } else {
-                    None
-                };
-                if let Some((row, by)) = toggle {
+                let in_use = current.filter(|id| target && (*id != 0 || base));
+                let secondary = pointer.press.is_some_and(|start| start.button == PointerButton::Secondary);
+                let picks = pick_after(&events, &held, (pick_several, mods.cmd, pointer.release, secondary), in_use);
+                if let Some((_, Some(by))) = picks {
                     cx.memory::<TogglePress>().0 = matches!(by, LeadSource::Pointer);
-                    let in_use = current.filter(|id| target && (*id != 0 || base));
-                    let after = toggled(&held, row, in_use);
-                    let set = EditEvent::set(Mixed::Same(held.clone()), after, label.as_str().into(), None);
-                    selection.reborrow().write(cx, &set);
-                    ui.ctx().request_repaint();
-                } else if let Some(after) = shifted {
-                    let set = EditEvent::set(Mixed::Same(held.clone()), after, label.as_str().into(), None);
-                    selection.reborrow().write(cx, &set);
+                }
+                if let Some((after, _)) = picks {
+                    if !put_back(selection.reborrow(), &after, &held, label.as_str()) {
+                        let set = EditEvent::set(Mixed::Same(held.clone()), after, label.as_str().into(), None);
+                        selection.reborrow().write(cx, &set);
+                    }
                     ui.ctx().request_repaint();
                 }
                 // The selection as this pass leaves it: the keys act on it, not on the list's lead, which a Cmd-click that took
@@ -619,10 +652,16 @@ impl<'a> TextStylesPanel<'a> {
                     _ => now.lead.or(current),
                 };
                 let now_facts = Facts { picked: picked_now, selected: now.items.clone(), ..cx.memory::<Facts>().clone() };
-                if pick_several && now != held {
-                    // The footer of this pass and the commands taken in the next one read the facts of the selection as it is now.
-                    shown_facts.replace(now_facts.clone());
-                    *cx.memory::<Facts>() = now_facts.clone();
+                if pick_several {
+                    // The commands taken above were decided on the facts of the pass before, which a host that replaced the
+                    // selection, or a pick of this pass, may have made stale: they ask again of the selection as it is now.
+                    action.set(taken.iter().rev().find_map(|command| now_facts.action(*command)));
+                    if now != held {
+                        // The footer of this pass and the commands taken in the next one read the facts of the selection as it
+                        // is now.
+                        shown_facts.replace(now_facts.clone());
+                        *cx.memory::<Facts>() = now_facts.clone();
+                    }
                 }
                 let keys_act = pick_several && !now.items.is_empty();
                 // A keyed activation of a row outside the one selected row applies that selected row's style.

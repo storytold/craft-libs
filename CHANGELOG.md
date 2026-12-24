@@ -889,7 +889,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
   panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default. It
   does nothing while `highlighting` is on, which keeps its ranges and row drags, nor with a `Bind::kept` or `Bind::given`
-  selection, which cannot hold the toggled rows.
+  selection, which cannot hold the toggled rows. A check on the selection binding that refuses a pick keeps the rows
+  that were selected, and a right-click holding Cmd on an unselected style picks it alone for its menu. A command that
+  reaches the panel in a pass that changes the selection is decided on the selection that pass leaves.
 
 ### craft-text
 

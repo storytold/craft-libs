@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use craft_behavior::Selection;
 use craft_text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, Validity};
+use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 
@@ -435,7 +436,7 @@ fn several_picked_rows_leave_only_delete() {
 #[trial]
 fn delete_and_enter_act_on_what_a_cmd_click_left_selected() {
     let (mut fixture, state) = picking_panel();
-    click_row(&mut fixture, &state, "Emphasis", Modifiers::NONE);
+    click_row(&mut fixture, &state, "Emphasis, overridden", Modifiers::NONE);
     click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
     click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
     assert_eq!(picked(&state), [1, 2, 3]);
@@ -481,4 +482,58 @@ fn shift_gestures_on_one_of_several_selected_styles_keep_the_selection_they_act_
         rows.iter().find(|target| fixture.tree().name_of(target.node) == Some("Delete Style")).copied().expect("the row menu has Delete Style");
     fixture.click(&delete).idle(4);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "the row menu deletes all of them");
+}
+
+/// A right-click that holds Cmd on a style that is not selected picks that style for its menu, as a right-click does in a
+/// single selection: the menu's Delete takes that style alone, not that style and the ones selected before.
+#[trial]
+fn a_cmd_right_click_on_an_unselected_style_picks_it_alone_for_its_menu() {
+    let (mut fixture, state) = picking_panel();
+    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+    assert_eq!(picked(&state), [2]);
+    let at = fixture.by_label("Code").expect("the row is shown").center();
+    fixture.advance(1.0).hold(Modifiers::COMMAND);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.hold(Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(picked(&state), [3], "the right-click picked the row alone");
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let delete =
+        rows.iter().find(|target| fixture.tree().name_of(target.node) == Some("Delete Style")).copied().expect("the row menu has Delete Style");
+    fixture.click(&delete).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(3)], "the row menu deletes that style alone");
+}
+
+/// A check on the bound selection that refuses a pick leaves the selection as it was: the list wrote the pick without the
+/// check, so the panel puts the held rows back and Delete still acts on them.
+#[trial]
+fn a_check_that_refuses_a_picked_batch_keeps_the_selection() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Code")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let check = |held: &Selection<u64>| {
+            if held.items.contains(&2) && held.items.contains(&3) {
+                Validity::Refuse(Message::new("Strong and Code cannot be deleted together".to_owned()))
+            } else {
+                Validity::Ok
+            }
+        };
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection).check(check))
+            .current(Some(1), true)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [2], "the refused batch is not selected");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(2)], "Delete acts on the style still selected");
 }
