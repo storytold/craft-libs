@@ -4548,6 +4548,12 @@ The plugin impl, its registration and hook order, and the plugin lock.
   - `pub fn of_pass(ctx: &Context) -> Self`. A waker of the viewport the running pass belongs to.
   - `pub fn wake(&self)`. Asks for a pass of the waker's viewport at once.
 
+## `craft_ui::runtime::egui::scale`
+
+Pixels per point, read into `Scale`, and how shapes become triangles at that density.
+
+- `craft_ui::runtime::egui::scale::tessellation_options`: `pub fn tessellation_options(ctx: &Context) -> TessellationOptions`. How egui tessellates the shapes it paints, for code that needs the triangles of a painted shape itself.
+
 ## `craft_ui::runtime::egui::screenshot`
 
 One-shot screenshot slots and the facts a screenshot is measured against.
