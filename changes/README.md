@@ -57,7 +57,7 @@ Literal HTML comment delimiters in inline code are also unsupported outside
 fences. Preview and apply recheck the complete resulting release layout and
 fragment receipts before changing files. The second inserts the fragments sorted by
 category, area and ID into that existing entry, then consumes the inputs.
-Existing notes are preserved. Run `--apply` only in an exclusive release-prep
+Existing notes are preserved. Applying requires a platform with directory sync (POSIX); it fails closed before consuming fragments where that is unsupported. Run `--apply` only in an exclusive release-prep
 worktree: close editors and stop other writers. The collector lock serializes
 collector invocations; editors do not honor it. Byte comparisons before
 replacement and deletion reject detected intervening edits but cannot replace

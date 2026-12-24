@@ -235,6 +235,16 @@ def collect(root, release, apply):
         print("\n".join(blocks), end="")
         print(f"\n{len(notes)} fragment(s), {len(blocks)} new; no files changed.")
         return
+    def sync_durable():
+        # Receipt-only retry: an earlier replace may not be durable yet.
+        with open(changelog, "rb") as handle:
+            os.fsync(handle.fileno())
+        dir_fd = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
     if blocks:
         temp_name = None
         try:
@@ -248,14 +258,12 @@ def collect(root, release, apply):
             for *_, path, raw in notes:
                 unchanged(path, raw)
             os.replace(temp_name, changelog)
-            dir_fd = os.open(root, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            sync_durable()
         finally:
             if temp_name is not None:
                 temp_name.unlink(missing_ok=True)
+    if notes:
+        sync_durable()
     for *_, path, raw in notes:
         unchanged(changelog, expected_log)
         unchanged(path, raw)

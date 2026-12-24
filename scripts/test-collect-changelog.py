@@ -365,5 +365,27 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("setext", result.stderr)
 
 
+    def test_receipt_only_retry_syncs_before_consuming(self):
+        fragment = self.write("1-a", note())
+        real_fsync = os.fsync
+        calls = {"n": 0}
+        def flaky(fd):
+            calls["n"] += 1
+            if calls["n"] == 3:  # temp file, changelog, then directory fails
+                raise OSError("directory sync failed")
+            return real_fsync(fd)
+        with patch.object(collector.os, "fsync", side_effect=flaky):
+            with self.assertRaises(OSError):
+                collector.collect(self.root, RELEASE, True)
+        self.assertTrue(fragment.exists())
+        # Retry is receipt-only (no new blocks) and must sync before unlink.
+        with patch.object(collector.os, "fsync", side_effect=OSError("still failing")):
+            with self.assertRaises(OSError):
+                collector.collect(self.root, RELEASE, True)
+        self.assertTrue(fragment.exists())
+        collector.collect(self.root, RELEASE, True)
+        self.assertFalse(fragment.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
