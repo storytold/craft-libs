@@ -17,6 +17,16 @@ use std::sync::Arc;
 /// The translated texts of the pages and rows, built from the draft's keys, the rules and the catalogs.
 pub(super) struct Texts {
     pub(super) pages: Vec<PageText>,
+    /// The settings the custom pages draw themselves.
+    pub(super) settings: Vec<SettingText>,
+}
+
+/// A setting of a custom page, translated.
+pub(super) struct SettingText {
+    pub(super) page: String,
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) description: Option<String>,
 }
 
 pub(super) struct PageText {
@@ -141,6 +151,27 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         }
     }
 
+    /// The settings of the custom pages, in the pages' order.
+    fn setting_texts(&self, words: Option<&Words>) -> Vec<SettingText> {
+        let custom = self.pages.iter().filter(|page| self.custom_pages.contains(&page.id));
+        custom
+            .flat_map(|page| page.settings.iter().map(move |setting| (page, setting)))
+            .map(|(page, setting)| {
+                let text = |word: craft_i18n::Word| {
+                    let translated = words.and_then(|words| words.translated_label(word));
+                    let text = translated.as_deref().unwrap_or(word.english);
+                    setting.app.as_ref().map_or_else(|| text.to_owned(), |app| text.replace("{app}", app))
+                };
+                SettingText {
+                    page: page.id.clone(),
+                    key: setting.key.clone(),
+                    label: text(setting.label),
+                    description: setting.description.map(text),
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn texts(&self) -> &Texts {
         self.texts.get_or_init(|| self.build_texts())
     }
@@ -181,7 +212,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
                 page
             })
             .collect();
-        Texts { pages }
+        Texts { pages, settings: self.setting_texts(words.as_ref()) }
     }
 
     fn build_rows(&self, page: &mut PageText, words: Option<&Words>) {
