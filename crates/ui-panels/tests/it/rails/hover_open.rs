@@ -1,0 +1,175 @@
+//! Flyouts that open under the pointer (photocraft#28430): what opens, replaces, keeps and closes one.
+
+use super::{CUT, HELD, REDO, UNDO, tools};
+use craft_ui::contract::{Role, Tracked};
+use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Longer than a flyout the pointer has left stays open.
+const LEFT: f64 = 0.2;
+/// A point in the room beside the rail, clear of every flyout.
+const ASIDE: Pos2 = Pos2::new(480.0, 580.0);
+
+struct Rig {
+    fixture: Fixture,
+    selected: Rc<RefCell<Vec<u8>>>,
+}
+
+/// A rail of a two-tool slot (Undo, Redo) and a one-tool slot (Cut) over the Edit Toolbar button.
+fn rig(on: bool) -> Rig {
+    let selected = Rc::<RefCell<Vec<u8>>>::default();
+    let seen = Rc::clone(&selected);
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let rail = ToolRail::new("Tools", &slots, &UNDO, &last).edit_toolbar("Edit Toolbar…");
+        let rail = if on { rail.hover_flyouts() } else { rail };
+        seen.borrow_mut().extend(rail.show_column(ui, |_, _| {}).select);
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    Rig { fixture, selected }
+}
+
+impl Rig {
+    fn button(&self, at: usize) -> Rect {
+        self.fixture.by_role(Role::BUTTON)[at].rect
+    }
+
+    /// Moves the pointer and shows the two frames a flyout may take to open or be replaced.
+    fn to(&mut self, at: Pos2) -> &mut Self {
+        self.fixture.frame(vec![moved(at)]).idle(2);
+        self
+    }
+
+    fn wait(&mut self, seconds: f64) -> &mut Self {
+        self.fixture.advance(seconds).idle(3);
+        self
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.fixture.frame(vec![press(at)]).frame(vec![release(at)]).idle(3);
+    }
+
+    /// The names of the open flyouts' rows.
+    fn rows(&self) -> Vec<String> {
+        let menus = self.fixture.by_role(Role::MENU).len();
+        assert!(menus <= 1, "one flyout at a time");
+        let rows = self.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+        rows.iter().filter_map(|row| self.fixture.tree().name_of(row.node)).map(str::to_owned).collect()
+    }
+
+    fn row(&self, name: &str) -> Pos2 {
+        let rows = self.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+        rows.iter().find(|row| self.fixture.tree().name_of(row.node) == Some(name)).expect("the flyout lists the tool").center()
+    }
+}
+
+#[trial]
+fn the_pointer_opens_replaces_and_leaves_flyouts() {
+    let mut rig = rig(true);
+    let [group, single, more] = [0, 1, 2].map(|at| rig.button(at).center());
+    assert_eq!(rig.to(group).rows(), ["Undo", "Redo"], "no wait and no press");
+    assert_eq!(rig.to(single).rows(), ["Cut"], "a one-tool slot opens one row in place of the last flyout");
+    assert_eq!(rig.to(more).rows(), ["Edit Toolbar…"], "so does the Edit Toolbar button");
+    rig.to(group);
+    let redo = rig.row("Redo");
+    assert_eq!(rig.to(redo).wait(1.0).rows().len(), 2, "the flyout keeps itself open");
+    assert_eq!(rig.to(ASIDE).wait(0.05).rows().len(), 2, "a short slip off it keeps it");
+    assert_eq!(rig.to(redo).wait(LEFT).rows().len(), 2, "back in time");
+    assert!(rig.to(ASIDE).wait(LEFT).rows().is_empty(), "leaving both closes it");
+    rig.to(group);
+    rig.fixture.frame(vec![gone()]);
+    assert!(rig.wait(LEFT).rows().is_empty(), "so does leaving the window");
+    assert!(rig.selected.borrow().is_empty(), "hovering selects nothing");
+    rig.to(group);
+    rig.to(redo).click(redo);
+    assert_eq!(*rig.selected.borrow(), [REDO], "a row still picks its tool");
+}
+
+#[trial]
+fn escape_and_a_short_click_keep_the_flyout_closed_until_the_pointer_leaves_the_slot() {
+    for escape in [true, false] {
+        let mut rig = rig(true);
+        let (slot, other) = (rig.button(0), rig.button(1).center());
+        rig.to(slot.center());
+        if escape {
+            rig.fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+        } else {
+            rig.click(slot.center());
+        }
+        assert!(rig.rows().is_empty(), "escape={escape}: it closes");
+        assert!(rig.to(slot.center() + Vec2::splat(2.0)).wait(1.0).rows().is_empty(), "escape={escape}: it stays closed over the slot");
+        assert_eq!(rig.selected.borrow().len(), usize::from(!escape), "only the click selects the slot's tool");
+        rig.to(other);
+        assert_eq!(rig.to(slot.center()).rows().len(), 2, "escape={escape}: coming back opens it");
+    }
+}
+
+#[trial]
+fn a_hold_and_a_right_click_open_a_flyout_that_ignores_the_pointer_leaving() {
+    for hold in [true, false] {
+        let mut rig = rig(true);
+        let slot = rig.button(0).center();
+        rig.to(slot);
+        if hold {
+            rig.fixture.frame(vec![press(slot)]).idle(1);
+            assert!(rig.rows().is_empty(), "the press closes the hover's flyout");
+            rig.wait(HELD);
+            rig.fixture.frame(vec![release(slot)]).idle(2);
+        } else {
+            rig.fixture.frame(vec![secondary(slot, true)]).frame(vec![secondary(slot, false)]).idle(2);
+        }
+        assert_eq!(rig.rows().len(), 2, "hold={hold}: it opens");
+        assert_eq!(rig.to(ASIDE).wait(1.0).rows().len(), 2, "hold={hold}: it stays");
+        let other = rig.button(1).center();
+        assert_eq!(rig.to(other).rows(), ["Cut"], "hold={hold}: another slot replaces it");
+    }
+}
+
+#[trial]
+fn down_moves_into_a_flyout_the_pointer_opened() {
+    let mut rig = rig(true);
+    let slot = rig.button(0).center();
+    rig.to(slot);
+    let in_rows = |rig: &Rig| rig.fixture.by_role(Role::MENU_ITEM_CHECK_BOX).iter().any(|row| rig.fixture.tree().focused_key() == row.node);
+    assert!(!in_rows(&rig), "opening takes no focus");
+    rig.fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    assert!(in_rows(&rig), "Down moves into the rows");
+    assert_eq!(rig.to(ASIDE).wait(1.0).rows().len(), 2, "and the keyboard keeps it open");
+    rig.fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+    assert_eq!(rig.selected.borrow().len(), 1, "Enter picks the focused row");
+}
+
+#[trial]
+fn a_press_beside_a_hover_flyout_reaches_what_it_lands_on() {
+    let hits = Rc::new(std::cell::Cell::new(0));
+    let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]), Tracked::new(LastUsed::default()));
+    let count = Rc::clone(&hits);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &UNDO, &last).hover_flyouts().show_column(ui, |_, _| {});
+        let beside = Rect::from_center_size(ASIDE, Vec2::splat(20.0));
+        if ui.interact(beside, ui.id().with("beside"), egui::Sense::click()).clicked() {
+            count.set(count.get() + 1);
+        }
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    let slot = fixture.by_role(Role::BUTTON)[0].center();
+    fixture.frame(vec![moved(slot)]).idle(2);
+    assert_eq!(fixture.by_role(Role::MENU).len(), 1);
+    fixture.frame(vec![moved(ASIDE)]).frame(vec![press(ASIDE)]).frame(vec![release(ASIDE)]).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the press closes it");
+    assert_eq!(hits.get(), 1, "and is a press beside it all the same");
+}
+
+#[trial]
+fn without_the_option_the_pointer_opens_nothing() {
+    let mut rig = rig(false);
+    for at in 0..3 {
+        let slot = rig.button(at).center();
+        assert!(rig.to(slot).wait(1.0).rows().is_empty());
+    }
+}

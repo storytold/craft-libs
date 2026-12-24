@@ -11,6 +11,7 @@ pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups,
 pub(crate) mod container_open;
 mod dismissal;
 mod host;
+mod hover_open;
 mod opener;
 mod place;
 mod placement;
@@ -36,3 +37,5 @@ pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, Placem
 pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes};
 pub(crate) use ui::OverlayOwner;
 pub use ui::OverlayUi;
+
+pub use hover_open::{HoverOpen, HoverOpener, HoverStep};

@@ -17,6 +17,7 @@ pub(crate) mod stories;
 #[derive(crate::contract::Pattern)]
 pub struct ScreenModeButton {
     mode: ScreenMode,
+    hover_opens: bool,
 }
 
 /// What a [`ScreenModeButton`] reports.
@@ -38,7 +39,13 @@ impl Outcome for ScreenModeButtonOutput {
 impl ScreenModeButton {
     /// A button showing `mode` as the current one.
     pub fn new(mode: ScreenMode) -> Self {
-        ScreenModeButton { mode }
+        ScreenModeButton { mode, hover_opens: false }
+    }
+
+    /// The modes list as soon as the pointer is over the button (`FlyoutButton::hover_opens`).
+    pub fn hover_opens(mut self, on: bool) -> Self {
+        self.hover_opens = on;
+        self
     }
 
     /// Shows the button in `ui`. The rows are the radio commands of the modes of the shell's [`ScreenModeSet`], which
@@ -53,6 +60,7 @@ impl ScreenModeButton {
         let out = FlyoutButton::new(&tools, &self.mode)
             .label(name)
             .hold_selects(false)
+            .hover_opens(self.hover_opens)
             .click(ScreenModeCommands::Cycle)
             .shift_click(ScreenModeCommands::CycleBack)
             .show(ui);

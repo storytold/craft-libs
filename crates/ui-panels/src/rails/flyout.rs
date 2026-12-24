@@ -3,7 +3,7 @@
 use super::tool::{RailDensity, RailTool, SlotDrop, SlotId, ToolDrag, ToolDropped, ToolTips, show_tooltip};
 use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
-use crate::contract::overlay::{Anchor, Place};
+use crate::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
@@ -191,6 +191,10 @@ struct Laid {
 /// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
 /// click.
 ///
+/// With `hover_opens` the flyout opens as soon as the pointer is over the button and closes once the pointer has left
+/// both. A press on the button closes such a flyout, and so does Escape; it then stays closed until the pointer has left
+/// the button. A flyout opened any other way ignores the pointer leaving.
+///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
 /// reports the pointer in `torn_off`, once per press. The bar is the pointer's: the rows are the keyboard's way to the
@@ -211,6 +215,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// Off by default; click, hold, context and double-click output are unchanged.
     #[prop]
     double_click_opens: bool,
+    /// The flyout opens as soon as the pointer is over the button, a one-row flyout on a one-tool button, and closes once
+    /// the pointer has left both ([`HoverOpen`]). Off by default; click, hold, context and drag-away are unchanged.
+    #[prop]
+    hover_opens: bool,
     /// Whether holding the press also selects the shown tool.
     #[prop]
     hold_selects: bool,
@@ -272,6 +280,8 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     double: bool,
     /// The press of this pass opened the flyout (`Held`): its release over the bar tears the group off.
     held: bool,
+    /// Up or Down moves the focus into the flyout this pass.
+    enter: bool,
     dropped: Option<ToolDropped>,
     torn_off: Option<Pos2>,
     lead_ran: bool,
@@ -286,6 +296,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             tools,
             shown,
             double_click_opens: false,
+            hover_opens: false,
             hold_selects: true,
             opens: Side::End,
             edit: None,
@@ -306,6 +317,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             open: false,
             double: false,
             held: false,
+            enter: false,
             dropped: None,
             torn_off: None,
             lead_ran: false,
@@ -318,10 +330,10 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         self.edit.is_none() && (self.lead_row.is_some() || self.tools.len() > 1)
     }
 
-    /// Whether the flyout can show: the button has one, or it is a one-tool button whose double-click opens a one-row
-    /// flyout, as the reference application's Zoom tool does. Only the double-click opens that one.
+    /// Whether the flyout can show: the button has one, or it is a one-tool button whose double-click or hover opens a
+    /// one-row flyout, as the reference application's Zoom tool does. Only those two open that one.
     fn can_open(&self) -> bool {
-        self.has_flyout() || (self.double_click_opens && self.edit.is_none() && !self.tools.is_empty())
+        self.has_flyout() || ((self.double_click_opens || self.hover_opens) && self.edit.is_none() && !self.tools.is_empty())
     }
 
     /// The icon of the lead row, of the idle face, and of the selected face of a button with no tools.
@@ -510,6 +522,22 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             if (away || reveal || double_open) && !menu.is_open(cx) {
                 menu.open(cx);
             }
+            if self.hover_opens {
+                let seen = HoverOpener {
+                    id: cx.id,
+                    popup: Some(menu.id()),
+                    over: cx.response.hovered(),
+                    pressed: cx.press().phase.is_press() || cx.part(MARK).press.phase.is_press(),
+                    open: menu.is_open(cx),
+                };
+                let ctx = cx.ctx.clone();
+                match cx.memory::<HoverOpen>().follow(&ctx, &seen) {
+                    Some(HoverStep::Open) => menu.open(cx),
+                    Some(HoverStep::Close) => menu.close_and_refresh(cx),
+                    Some(HoverStep::Enter) => self.enter = true,
+                    None => {}
+                }
+            }
             open = menu.is_open(cx);
         }
         if self.reveal_row.is_some() {
@@ -582,6 +610,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         // An idle button stands for none of its tools, so no row is checked.
         let idle = self.idle(cx.resolved.selected == Some(true));
         let popup = cx.popup("menu");
+        let hover = if self.hover_opens { *cx.memory::<HoverOpen>() } else { HoverOpen::default() };
+        let enter = self.enter;
         let (tools, shown, tips, marked, tear_off) = (self.tools, self.shown, self.tips, self.marked_row, self.tear_off);
         let row_keys = self.row_keys.clone();
         let lead = self.lead_row.clone().map(|label| (label, self.idle_glyph()));
@@ -592,7 +622,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         // PLAN: dp.T2 asks the flyout to bring `reveal_row` into view, but a menu row has no reveal request of its own
         // (`MenuItem` calls no `Focus::reveal`); the rows show from the top, which holds a tool group in every window
         // the rail fits. Owner of the menu rows: ui-widgets.
-        let shown_rows = ui.show(popup, layer, |ui, _| {
+        let mut list = |ui: &mut egui::Ui| {
             let row = Row::new().show(ui, |ui, _| {
                 let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
                     let mut ran = None;
@@ -630,6 +660,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             });
             let flyout = row.output.rect;
             row.inner.map(|(ran, bar)| (ran, bar, flyout))
+        };
+        let shown_rows = ui.show(popup, hover.layer(layer), |ui, _| {
+            let ctx = ui.ctx().clone();
+            if enter { crate::runtime::focus::request_first_in(&ctx, || list(ui)).0 } else { list(ui) }
         });
         let Some((ran, bar, flyout)) = shown_rows.flatten() else { return };
         // The release of the press that opened the flyout tears it off over the bar, as a click on the bar does.

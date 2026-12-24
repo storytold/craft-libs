@@ -81,6 +81,8 @@ pub(crate) struct Popups {
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
     visits: Visits,
+    /// The popup shown last by an opener that opens it under the pointer (`HoverOpen`).
+    pub(super) hover_shown: Option<Id>,
 }
 
 /// How many registry entries the bookkeeping has looked at; counted with the `testing` feature only.
