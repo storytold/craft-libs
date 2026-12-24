@@ -133,6 +133,79 @@ fn an_entry_that_does_not_match_its_account_is_damaged_and_can_be_removed() {
     assert_eq!(tokens.count(), 0);
 }
 
+/// A keychain whose entries hold bytes that are not text, until a sign-in writes one.
+struct NotText(Memory);
+
+impl TokenStore for NotText {
+    fn available(&self) -> Result<(), String> {
+        self.0.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.0.get(handle)?.map(Some).ok_or_else(|| "the entry is not text".to_owned())
+    }
+    fn holds_token(&self, handle: &str) -> Result<bool, String> {
+        Ok(self.0.get(handle)?.is_some())
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.0.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.0.remove(handle)
+    }
+}
+
+#[test]
+fn a_keychain_entry_that_is_not_a_session_is_damaged_and_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path(), &Memory::new()).set(&saved("a", "first")).unwrap();
+    let store = SuiteStore::new(Store::at(Some(dir.path().to_owned()), NotText(Memory::new())));
+    let why = store.get().unwrap_err();
+    assert_eq!(why.kind, ErrorKind::Damaged);
+    crate::ArtCraftAccount::forget_unreadable(&why, &store).unwrap();
+    assert_eq!(store.get().unwrap(), None);
+    store.set(&saved("a", "second")).unwrap();
+    assert_eq!(store.get().unwrap(), Some(saved("a", "second")));
+}
+
+/// A keychain that stores a session and then puts a folder where the account list was, so the list
+/// cannot be written.
+struct ThenNoList {
+    tokens: Memory,
+    list: std::path::PathBuf,
+}
+
+impl TokenStore for ThenNoList {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        self.tokens.get(handle)
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)?;
+        std::fs::remove_file(&self.list).and_then(|()| std::fs::create_dir(&self.list)).map_err(|error| error.to_string())
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+#[test]
+fn a_session_whose_account_cannot_be_listed_does_not_stay_in_the_keychain() {
+    for (user, left) in [("b", None), ("a", Some("second"))] {
+        let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());
+        let earlier = store(dir.path(), &tokens);
+        earlier.set(&saved("a", "first")).unwrap();
+        let keychain = ThenNoList { tokens: tokens.clone(), list: earlier.accounts.path().unwrap() };
+        let failing = SuiteStore::new(Store::at(Some(dir.path().to_owned()), keychain));
+        assert_eq!(failing.set(&saved(user, "second")).unwrap_err().kind, ErrorKind::Storage);
+        // An account that is on the list keeps its entry, which `delete` can find.
+        let held = tokens.get(&accounts::handle(SERVICE, user)).unwrap();
+        assert_eq!(held.as_ref().map(Secret::expose), left, "{user}");
+        assert!(tokens.has(&accounts::handle(SERVICE, "a")));
+    }
+}
+
 #[test]
 fn only_one_app_changes_the_sign_in_at_a_time() {
     let (dir, tokens) = (tempfile::tempdir().unwrap(), Memory::new());

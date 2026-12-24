@@ -98,9 +98,10 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
             Shared::Session { account, token } => Ok(Some(SavedSignIn::new(Account::new(account.user, account.display), token))),
             Shared::None => Ok(None),
             Shared::Unreadable { account, why } => {
-                // Either the entry on the list is wrong for good, or the keychain refused for now.
-                let kind = if accounts::validate_target(&account).is_err() { ErrorKind::Damaged } else { ErrorKind::Storage };
-                Err(Error::new(kind, why))
+                // The entry on the list is wrong for good, or what the keychain holds is not a session.
+                // Otherwise the keychain refused for now, and it can ask the person a second time here.
+                let damaged = accounts::validate_target(&account).is_err() || matches!(self.accounts.has_token(&account.id), Ok(false));
+                Err(Error::new(if damaged { ErrorKind::Damaged } else { ErrorKind::Storage }, why))
             }
         }
     }
@@ -112,8 +113,17 @@ impl<S: TokenStore> SignInStore for SuiteStore<S> {
             display: saved.account.username.clone(),
             ..NewAccount::default()
         };
-        let account = self.accounts.sign_in_for_service(&new, &saved.session, now()).map_err(refused)?;
-        self.discard_except(Some(&account.id))
+        let id = accounts::handle(SERVICE, &new.user);
+        let listed = self.accounts.accounts().map_err(refused)?.get(&id).is_some();
+        if let Err(error) = self.accounts.sign_in_for_service(&new, &saved.session, now()) {
+            // The session goes into the keychain before the list is written. With no entry on the
+            // list, no later call would find the session to remove it.
+            if !listed {
+                let _ = self.accounts.forget(&id);
+            }
+            return Err(refused(error));
+        }
+        self.discard_except(Some(&id))
     }
 
     fn delete(&self) -> Result<(), Error> {
