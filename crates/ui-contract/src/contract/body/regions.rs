@@ -516,6 +516,16 @@ impl<'b> BodyHooks<'b> {
         if header_h > 0.0 && !inline { (self.header_room.rise, self.header_room.give) } else { (0.0, 0.0) }
     }
 
+    /// The room past an end region that follows the body's content (`EndRegion::after_body`): what the measured body
+    /// leaves of a line `line` wide less `cut`, the width the region and its gap take. None for a region at the line's
+    /// end edge, one that takes no width, and in a measuring run (not `real`), which offers the body the whole line.
+    fn end_spare(&self, props: &ContainerProps, line: f32, cut: f32, real: bool) -> f32 {
+        match (props.end, self.measured_body) {
+            (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => (line - cut - body.x).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
     /// `real` (not a measuring run: the `Ui` is no sizing pass). A header with a band spreads over the `bleed` the
     /// padding leaves around `inner` at the top and the sides.
@@ -624,19 +634,20 @@ impl<'b> BodyHooks<'b> {
         });
         let taken = measured.unwrap_or(0.0);
         let cut = if taken > 0.0 { taken + self.end_gap + self.rules.end } else { 0.0 };
+        let spare = self.end_spare(props, body.width(), cut, real);
         let end_bottom = if full { footer_top + across_h } else { footer_top };
         // The line's own edges before the first measure: a line of unbounded room (a content-sized container measured
         // in an unbounded flow) has no finite width to take from its other edge.
         let (end_left, end_right) = match measured {
             None => (left, right),
-            Some(end_w) if rtl => (left, left + end_w),
-            Some(end_w) => (right - end_w, right),
+            Some(end_w) if rtl => (left + spare, left + spare + end_w),
+            Some(end_w) => (right - spare - end_w, right - spare),
         };
         let mut end = Rect::from_min_max(Pos2::new(end_left, top), Pos2::new(end_right, end_bottom.max(top)));
         if rtl {
-            body.min.x = (body.min.x + cut).min(body.max.x);
+            body.min.x = (body.min.x + cut + spare).min(body.max.x);
         } else {
-            body.max.x = (body.max.x - cut).max(body.min.x);
+            body.max.x = (body.max.x - cut - spare).max(body.min.x);
         }
         let parts_footer = Rect::from_min_max(Pos2::new(body.min.x, footer_top), Pos2::new(body.max.x, footer_top + parts_h));
         let footer_top = footer_top + parts_h;
@@ -676,7 +687,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions { header, body, end, footer, parts_footer, beside: width - spare - body.width(), rules: [above, under, footer_rule, end_rule] }
     }
 }
 

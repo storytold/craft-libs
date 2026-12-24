@@ -28,6 +28,7 @@ mod geometry;
 mod inline;
 mod layout;
 mod limits;
+mod linked;
 pub mod model;
 mod package;
 mod preview;
