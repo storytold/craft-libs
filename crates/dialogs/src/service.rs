@@ -502,6 +502,8 @@ pub struct FilePanels {
     backend_problem: fn() -> Option<String>,
     /// Whether the app runs in a sandbox, where a Save panel answers a path in the document portal.
     sandboxed: fn() -> bool,
+    /// Writes a save to a path nothing has asked about: it fails with `AlreadyExists` instead of replacing a file.
+    create_file: fn(&Path, &[u8]) -> std::io::Result<()>,
     /// Whether no panel shows: a request waits in `held` for a forced answer ([`Files::answer_next`]).
     hold: bool,
     /// The requests waiting for a forced answer while the panels are held, oldest first.
@@ -557,6 +559,7 @@ impl FileService {
             format_label: None,
             backend_problem: probe::known_problem,
             sandboxed: in_sandbox,
+            create_file: craft_atomic::write_new,
             hold: false,
             held: Vec::new(),
             #[cfg(feature = "ui")]
@@ -1080,9 +1083,10 @@ impl FilePanels {
     }
 
     /// [`finish`](Self::finish), where `unasked` says that nothing has asked about the file a Save is written to, so an
-    /// existing one gets the question even under the name that was answered.
+    /// existing one gets the question even under the name that was answered. A save's bytes that go to a path nothing
+    /// asked about are written here, as a new file.
     fn settle(&mut self, id: PickId, answer: DialogAnswer, from_panel: bool, unasked: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, bytes, asked_name, asked_filter, .. } = lock(&self.inner).pending.remove(&id)?;
+        let Pending { request, forgotten, awaiting_replace, mut bytes, asked_name, asked_filter, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
@@ -1120,8 +1124,16 @@ impl FilePanels {
                     self.ask_again(id, request, bytes, &path, &settled, filter);
                     return None;
                 }
-                let replaces_unasked = if unasked { settled.exists() } else { Self::replaces_unasked(&path, &settled) };
-                if self.replace_guard == ReplaceGuard::AskWhenUnasked && replaces_unasked {
+                let unasked = unasked || path != settled && !same_entry(&path, &settled);
+                let mut asks = self.replace_guard == ReplaceGuard::AskWhenUnasked && unasked;
+                let mut created = None;
+                if asks && !settled.exists() {
+                    // Another program can create the file after this check, so the write never replaces one: a file
+                    // that is there by then gets the question too.
+                    created = bytes.as_deref().map(|bytes| (self.create_file)(&settled, bytes));
+                    asks = matches!(&created, Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists);
+                }
+                if asks {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
                     let pending = Pending {
                         request,
@@ -1135,7 +1147,14 @@ impl FilePanels {
                     lock(&self.inner).pending.insert(id, pending);
                     return Some(question);
                 }
-                Picked::Saved { path: settled, file_type: filter }
+                if created.is_some() {
+                    // Written, or failed: `complete` has nothing left to write.
+                    bytes = None;
+                }
+                match created {
+                    Some(Err(e)) => Picked::Failed(file_error(e, &settled).to_string()),
+                    _ => Picked::Saved { path: settled, file_type: filter },
+                }
             }
             (Answer::Paths(paths), _) if paths.is_empty() => Picked::Cancelled,
             (Answer::Paths(mut paths), _) => {
@@ -1696,6 +1715,66 @@ pub(crate) mod service_tests {
             "the picked type's rename names an existing file: asked, and the type is kept"
         );
         assert_eq!(log.borrow().len(), 5, "the save panel, then the question");
+    }
+
+    // Another program creates the file after the check found none: the save asks before it replaces that file, under a
+    // name the panel did not show (an added extension) and under the in-app chooser's own name. Cancel keeps the file.
+    #[trial]
+    fn a_file_created_after_the_check_is_not_replaced_without_the_question() {
+        let scratch = scratch_dir("craft-dialogs-late-file");
+        let dir = scratch.path();
+        let late = |panels: &mut FilePanels| {
+            panels.create_file = |path, bytes| {
+                std::fs::write(path, b"theirs")?;
+                craft_atomic::write_new(path, bytes)
+            };
+        };
+        for (choice, kept) in [(MessageResult::Cancel, &b"theirs"[..]), (MessageResult::Ok, &b"ours"[..])] {
+            let replaced = choice == MessageResult::Ok;
+            let path = dir.join(if replaced { "Replaced.png" } else { "Kept.png" });
+            let saved = if replaced { Picked::Saved { path: path.clone(), file_type: None } } else { Picked::Cancelled };
+
+            let typed = Answer::Saved { path: path.with_extension(""), filter: None };
+            let (service, mut panels, log) = service_with(vec![typed, Answer::Message(choice.clone())]);
+            late(&mut panels);
+            let id = service.save(PickRequest::save("export").suggested_extension("png"), b"ours".to_vec());
+            panels.pump(NONE);
+            assert_eq!(log.borrow().len(), 2, "the save panel, then the question");
+            assert_eq!(answered(&service, id), saved);
+            assert_eq!(std::fs::read(&path).expect("the file is there"), kept);
+
+            std::fs::remove_file(&path).expect("the path is free again");
+            let (service, mut panels, _) = service_with(vec![]);
+            late(&mut panels);
+            let id = service.save(PickRequest::save("export"), b"ours".to_vec());
+            let answer = Answer::Saved { path: path.clone(), filter: None };
+            let question = panels.settle(id, answer.into(), false, true).expect("the chooser's path is asked about");
+            assert_eq!(question.settled, path);
+            assert_eq!(panels.finish(id, Answer::Message(choice), false), None);
+            assert_eq!(answered(&service, id), saved);
+            assert_eq!(std::fs::read(&path).expect("the file is there"), kept);
+        }
+    }
+
+    // A path nothing asked about and no file at it: the save creates the file, and a failed one answers `Failed`.
+    #[trial]
+    fn a_save_nothing_asked_about_creates_its_file() {
+        let scratch = scratch_dir("craft-dialogs-new-file");
+        let dir = scratch.path();
+        let typed = |name: PathBuf| Answer::Saved { path: name, filter: None };
+        let (service, mut panels, log) = service_with(vec![typed(dir.join("New")), typed(dir.join("missing").join("New"))]);
+        let request = || PickRequest::save("export").suggested_extension("png");
+
+        let created = service.save(request(), b"ours".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, created), Picked::Saved { path: dir.join("New.png"), file_type: None });
+        assert_eq!(std::fs::read(dir.join("New.png")).expect("the save wrote the file"), b"ours");
+
+        let failed = service.save(request(), b"lost".to_vec());
+        panels.pump(NONE);
+        let failure = answered(&service, failed);
+        assert!(matches!(failure, Picked::Failed(_)), "{failure:?}");
+        assert_eq!(log.borrow().len(), 2, "two save panels and no question");
     }
 
     // A save is a ticketed pick that writes: the answer names the written file once; a target
