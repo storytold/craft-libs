@@ -444,7 +444,10 @@ impl BodyHooks<'_> {
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
             let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
-            ui.painter().extend(ScrollBar::fades(view, HiddenContent::new(content, view.size(), offset, rtl), background));
+            let hidden = HiddenContent::new(content, view.size(), offset, rtl);
+            let lane = at.max.y - view.max.y;
+            let shown = view.with_max_y(self.shown_bottom(at) - lane);
+            ui.painter().extend(ScrollBar::fades(shown, hidden, background));
         }
         if let Some(view) = self.view {
             use crate::contract::Pointer as _;
@@ -595,6 +598,12 @@ impl<'b> BodyHooks<'b> {
         self.last.view.map_or(Vec2::ZERO, |view| self.seen_view(scroll, rect_of(view)).size())
     }
 
+    /// The bottom of the body rect `at` as the container shows it: `at` is the room the body is offered, which reaches
+    /// past the end of a container that hugs its height.
+    pub(super) fn shown_bottom(&self, at: Rect) -> f32 {
+        at.max.y.min(self.body_end).max(at.min.y)
+    }
+
     /// The tracks and spans of the bars that show in `view` and have room. The vertical bar stands at the body's end
     /// edge in the direction the regions stand in (`frame_rtl`).
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
@@ -624,7 +633,7 @@ impl<'b> BodyHooks<'b> {
             bars.push((Bar { key: SCROLL_Y, axis: Axis::Y, track }, span));
         }
         if wide {
-            let outer = view.max.y + past.y;
+            let outer = self.shown_bottom(view) + past.y;
             // It leaves the corner to a vertical bar that shows in a lane of its own at the end edge.
             let corner = overflow_inset(scroll, extent, view.size(), self.thickness()).x.min(view.width().max(0.0));
             let (left, right) = if rtl { (view.min.x + corner, view.max.x) } else { (view.min.x, view.max.x - corner) };

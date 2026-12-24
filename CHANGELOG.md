@@ -868,6 +868,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
+### craft-ui-contract: a short container's horizontal scroll bar stays in it
+
+- A container that hugs its height in a taller room, such as a `Bar`, shows its horizontal scroll bar, which was cut
+  off because it lay at the bottom of the room. The empty room below the container no longer takes the wheel or a press
+  for it, and the edge fades end with the container's body.
+
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
 - `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
