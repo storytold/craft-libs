@@ -15,7 +15,7 @@ use craft_behavior::codec::{Codec, NumberCodec};
 use craft_text::ui::DocUnit;
 use craft_text::ui::character::{CharacterChange, CharacterControls, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
-use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::env::{Env, PointSize, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, vec2};
@@ -327,4 +327,42 @@ fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_in
         }
         assert!(reports.borrow().is_empty(), "{typed}: no range report");
     }
+}
+
+/// What the bar's size field reads for a stored 24 pt in `unit` at `point_size`, as a number.
+fn shown_size(unit: DocUnit, point_size: PointSize) -> f64 {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(24.0, unit, &edits, &reports);
+    fixture.root_value(point_size).idle(10);
+    let field = fixture.by_label("Set font size").expect("the bar's size field");
+    let texts = fixture.texts().iter().filter(|text| field.rect.contains(text.rect.center()));
+    texts.filter_map(|text| text.text.replace(',', ".").parse().ok()).next().expect("the size field paints a number")
+}
+
+/// photocraft#26009: with stored PostScript points, traditional points show and take their own number, at two decimals,
+/// a preset row stores what typing its number does, and pixels and millimetres read the same at either point size.
+#[trial]
+fn stored_postscript_points_show_and_take_traditional_points() {
+    let stored = |unit: DocUnit| unit.stored_points(UnitKind::POINTS_PER_INCH);
+    let points = stored(DocUnit::points());
+    assert_eq!(shown_size(points, PointSize::PostScript), 24.0);
+    assert_eq!(shown_size(points, PointSize::Traditional), 24.09);
+    for kind in [UnitKind::Pixels, UnitKind::Millimetres] {
+        let unit = stored(DocUnit::new(kind, 300.0));
+        assert_eq!(shown_size(unit, PointSize::Traditional), shown_size(unit, PointSize::PostScript), "{kind:?}");
+    }
+
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(20.0, points, &edits, &reports);
+    fixture.root_value(PointSize::Traditional).idle(10);
+    type_into(&mut fixture, "Set font size", "24");
+    let typed = *bar_sizes(&edits).last().expect("the typed size is set");
+    assert!((typed - 24.0 * 72.0 / 72.27).abs() < 1e-4, "24 traditional points: {typed}");
+
+    edits.borrow_mut().clear();
+    let field = fixture.room(vec2(1200.0, 1000.0)).idle(4).by_label("Set font size").expect("the bar's size field");
+    fixture.click(&field).key(Key::ArrowDown, Modifiers::ALT).idle(10);
+    let row = fixture.texts().iter().find(|text| text.text.starts_with("24 ")).expect("a whole 24 pt row").rect;
+    fixture.click_at(row.center()).idle(4);
+    assert_eq!(bar_sizes(&edits), [typed], "the 24 row stores what typing 24 does");
 }
