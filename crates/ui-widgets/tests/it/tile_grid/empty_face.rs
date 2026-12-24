@@ -1,9 +1,9 @@
 //! The faces of a tile with nothing in its picture area (`Tile::empty_face`): a dashed edge with no fill for something
 //! not made yet, and a well with a thin edge for a picture that is waited for.
 
-use craft_theme::{Contrast, Mode};
+use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, non_text_contrast_min};
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::display::EmptyFace;
+use craft_ui::display::{EmptyFace, Picture};
 use craft_ui::list::ThumbAspect;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::layout::in_region;
@@ -134,6 +134,76 @@ fn a_waiting_band_tile_keeps_its_selection_behind_the_picture_area() {
     let covers = waiting.rects.iter().any(|rect| rect.fill.a() > 0 && rect.rect.contains_rect(waiting.picture));
     assert!(covers, "the selection fills the tile: {:?}", waiting.rects);
     assert_eq!(waiting.wells(), Vec::<Color32>::new(), "no fill over the selection");
+}
+
+/// The edge of a face on a selected band tile stands out from the selection behind it, in a theme with a dark
+/// selection on light panels.
+#[trial]
+fn a_faces_edge_stands_out_from_a_band_tiles_selection() {
+    for contrast in [Contrast::Standard, Contrast::High] {
+        let selection = Rc::new(Cell::new(Rgba::TRANSPARENT));
+        let seen = Rc::clone(&selection);
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(Env::of(ui).tokens.color.state.selected);
+            Tile::new("Page 1").action_place(TileActionPlace::Band).selected(true).empty_face(EmptyFace::Unmade).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, contrast).settle();
+        let shapes = fixture.frame_shapes();
+        let color = shapes.iter().find_map(|shape| match shape {
+            Shape::LineSegment { stroke, .. } => Some(stroke.color.to_array()),
+            _ => None,
+        });
+        let ratio = contrast_ratio(Rgba(color.expect("the face has a dashed edge")), selection.get());
+        assert!(ratio >= non_text_contrast_min(contrast), "{contrast:?}: {color:?} on {:?} is {ratio}", selection.get());
+    }
+}
+
+/// On a selected filled tile the edge of a waiting face stands out from the face's own well, which covers the
+/// selection.
+#[trial]
+fn a_waiting_faces_edge_stands_out_from_its_well_on_a_selected_filled_tile() {
+    let well = Rc::new(Cell::new(Rgba::TRANSPARENT));
+    let seen = Rc::clone(&well);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.color.surface.sunken);
+        Tile::new("Page 1").picture_edge(PictureEdge::Fill).selected(true).empty_face(EmptyFace::Waiting).show(ui);
+    });
+    fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+    let edges: Vec<Rgba> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(Rgba(rect.stroke.color.to_array())),
+            _ => None,
+        })
+        .collect();
+    let stands_out = |edge: &Rgba| contrast_ratio(*edge, well.get()) >= non_text_contrast_min(Contrast::High);
+    assert!(!edges.is_empty() && edges.iter().all(stands_out), "{edges:?} on {:?}", well.get());
+}
+
+/// In high contrast the edge of a waiting face stands out from a panel, a card and a well by the non-text minimum.
+#[trial]
+fn a_faces_edge_stands_out_in_high_contrast() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let grounds = Rc::new(Cell::new([Rgba::TRANSPARENT; 3]));
+        let seen = Rc::clone(&grounds);
+        let mut fixture = Fixture::new(move |ui| {
+            let surface = Env::of(ui).tokens.color.surface;
+            seen.set([surface.panel, surface.raised, surface.sunken]);
+            Picture::painter("Poster", ThumbAspect::SQUARE, |_, _| {}).empty_face(EmptyFace::Waiting).show(ui);
+        });
+        fixture.theme(mode, Contrast::High).settle();
+        let shapes = fixture.frame_shapes();
+        let color = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect.stroke.color.to_array()),
+            _ => None,
+        });
+        let edge = Rgba(color.expect("the face has an edge"));
+        for ground in grounds.get() {
+            let ratio = contrast_ratio(edge, ground);
+            assert!(ratio >= non_text_contrast_min(Contrast::High), "{mode:?}: {edge:?} on {ground:?} is {ratio}");
+        }
+    }
 }
 
 /// While a face shows, the tile's painter is not called; it draws once the face is gone.

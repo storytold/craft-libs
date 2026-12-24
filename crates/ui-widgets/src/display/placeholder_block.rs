@@ -1,10 +1,12 @@
 //! `PlaceholderBlock`: a quiet block in the place of a text line, a control or a picture that is still loading.
 
+use super::empty_edge;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Role};
 use crate::list::ThumbSize;
-use crate::primitives::{PaintShape, TextRun};
+use crate::primitives::{PaintShape, StrokeWidth, TextRun};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_behavior::{Axis, Flow, Metrics, Proposal, Sense};
+use craft_theme::Contrast;
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -32,6 +34,10 @@ pub struct PlaceholderBlockStyle {
     #[style(metrics)]
     metrics: Metrics,
     fill: StyleColor,
+    /// The edge a block has where its fill does not show it.
+    edge: StyleColor,
+    /// Whether a block has its edge on every surface, not only on one of its fill's own color.
+    edged: bool,
     /// The height a control's or a thumbnail's block takes in the flow, and the token height of a text line. A line's
     /// block takes the height the text itself lays out at.
     height: f32,
@@ -43,9 +49,10 @@ pub struct PlaceholderBlockStyle {
 }
 
 /// A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing
-/// moves when it arrives. Blocks in a `Stack` make a placeholder card. It stands still, with or without reduced
-/// motion. It is decoration unless labelled: a labelled one is a busy progress indicator, so a list of blocks labels
-/// one of them, or none beside a `Spinner` that says the same.
+/// moves when it arrives. It has an edge in high contrast and on a surface of its own color.
+/// Blocks in a `Stack` make a placeholder card. It stands still, with or without reduced motion. It is decoration
+/// unless labelled: a labelled one is a busy progress indicator, so a list of blocks labels one of them, or none beside
+/// a `Spinner` that says the same.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct PlaceholderBlock {
     #[common]
@@ -107,6 +114,8 @@ impl Component for PlaceholderBlock {
         PlaceholderBlockStyle {
             metrics: Metrics::new(),
             fill: cx.color(cx.tokens.color.surface.control),
+            edge: empty_edge(cx),
+            edged: cx.contrast() == Contrast::High,
             height,
             bar,
             unbounded: thumbs.card,
@@ -156,7 +165,14 @@ impl Component for PlaceholderBlock {
         if !block.is_positive() {
             return;
         }
-        ui.draw().faded(self.opacity, |draw| draw.fill(&PaintShape::Rect(block, cx.style.corners), cx.style.fill));
+        let ground = cx.env.surface().fill_token();
+        ui.draw().faded(self.opacity, |draw| {
+            let shape = PaintShape::Rect(block, cx.style.corners);
+            draw.fill(&shape, cx.style.fill);
+            if cx.style.edged || ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
+                draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
+            }
+        });
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

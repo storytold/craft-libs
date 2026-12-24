@@ -3,16 +3,19 @@
 
 use craft_behavior::MotionMode;
 use craft_i18n::Direction;
+use craft_theme::{ColorToken, Contrast, Mode, Rgba, ThemeId, builtins};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Pad, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Picture, PictureSize, PlaceholderBlock, PlaceholderSize, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{ThumbAspect, ThumbSize};
-use craft_ui::style::TypeRole;
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::style::{SurfaceKind, TypeRole};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The filled rects in `shapes`: each rect and its fill's opacity.
 fn blocks(shapes: &[Shape]) -> Vec<(Rect, u8)> {
@@ -119,6 +122,50 @@ fn blocks_fade_down_a_list() {
     let alphas: Vec<u8> = shown.iter().map(|(_, alpha)| *alpha).collect();
     assert_eq!(alphas.len(), 3, "the item past the list paints nothing: {shown:?}");
     assert!(alphas[0] > alphas[1] && alphas[1] > alphas[2] && alphas[2] > 0, "each is fainter than the one above: {alphas:?}");
+}
+
+/// Whether a block on `ground` has an edge in a root of `root`.
+fn has_edge(root: RootEnv, ground: SurfaceKind, mode: Mode, contrast: Contrast) -> bool {
+    let place = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&place);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().surface(ground).pad(Pad::Control).fill_width().show(ui, |ui, _| {
+            seen.set(PlaceholderBlock::new(PlaceholderSize::Control).show(ui).rect);
+        });
+    });
+    fixture.root(root).theme(mode, contrast).settle();
+    let edge = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && place.get().expand(0.5).contains_rect(rect.rect));
+    fixture.frame_shapes().iter().any(edge)
+}
+
+/// A block has an edge in high contrast, and none at the standard contrast where its fill stands out from the panel.
+#[trial]
+fn a_block_has_an_edge_in_high_contrast_only() {
+    for mode in [Mode::Light, Mode::Dark] {
+        assert!(!has_edge(RootEnv::new(), SurfaceKind::Panel, mode, Contrast::Standard), "{mode:?}: the fill shows the block");
+        assert!(has_edge(RootEnv::new(), SurfaceKind::Panel, mode, Contrast::High), "{mode:?}: the edge shows the block");
+    }
+}
+
+/// On a panel or a well of its own color, a block has an edge at the standard contrast too, and none on the other one.
+#[trial]
+fn a_block_on_a_surface_of_its_color_has_an_edge() {
+    let grounds = [(SurfaceKind::Panel, ColorToken::SurfacePanel), (SurfaceKind::Well, ColorToken::SurfaceSunken)];
+    for (_, same) in grounds {
+        let mut theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("a built-in theme").clone();
+        theme.id = ThemeId::parse("test.flat-controls").expect("a theme id");
+        for (_, token) in grounds {
+            theme.pins.light.colors.insert(token, Rgba::rgb(0xff, 0xff, 0xff));
+        }
+        for token in [same, ColorToken::SurfaceControl] {
+            theme.pins.light.colors.insert(token, Rgba::rgb(0xe8, 0xe8, 0xe8));
+        }
+        let theme = Arc::new(theme);
+        for (ground, token) in grounds {
+            let root = RootEnv::new().library_theme(Arc::clone(&theme));
+            assert_eq!(has_edge(root, ground, Mode::Light, Contrast::Standard), token == same, "{ground:?} with {same:?} in the block's color");
+        }
+    }
 }
 
 /// A block looks the same as time passes and asks for no further frame, with full and with reduced motion.

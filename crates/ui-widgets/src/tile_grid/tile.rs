@@ -16,7 +16,7 @@ use crate::contract::{
     Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::display::lamp::lamp_face;
-use crate::display::{Badge, EmptyFace, Picture};
+use crate::display::{Badge, EmptyFace, Picture, empty_edge};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
 use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -284,6 +284,15 @@ fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
     edge == PictureEdge::Framed && action_place != TileActionPlace::Band
 }
 
+/// The edge of a tile's empty face: a selected band or filled tile has the selection's fill behind its picture, so the
+/// edge there is in the selection's ink, except round the well a waiting face has on a filled tile.
+fn face_edge(cx: &StyleCx<'_>, face: EmptyFace, action_place: TileActionPlace, edge: PictureEdge) -> Stateful<StyleColor> {
+    let rest = empty_edge(cx);
+    let on_fill = action_place == TileActionPlace::Band || (edge == PictureEdge::Fill && face == EmptyFace::Unmade);
+    let on = if on_fill { cx.color(cx.tokens.color.text.on_selected) } else { rest };
+    Stateful::new(rest).on(States::new(on, on, on, on))
+}
+
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
@@ -427,6 +436,9 @@ pub struct TileStyle {
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
+    /// The edge of an empty face: on a selected tile whose selection fills the ground behind the picture, an ink that
+    /// reads on that fill.
+    empty_edge: Stateful<StyleColor>,
     /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
     /// framed picture the surface under the grid, which the picture fades into.
     dim: StyleColor,
@@ -1256,6 +1268,7 @@ impl Component for Tile<'_> {
             tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
+            empty_edge: face_edge(cx, key.empty_face, key.action_place, key.picture_edge),
             dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
             dim_on_sunken: c(if framed { colors.surface.sunken } else { colors.surface.scrim }.faded(DIM_VEIL)),
             ring,
@@ -1734,7 +1747,8 @@ impl Tile<'_> {
         // A card's face stands on the card's own raised surface. A band tile's selection shows through its picture
         // area, so its face is the edge alone.
         let ground = if cx.style.sizes.card { SurfaceKind::Raised } else { cx.env.surface() };
-        self.empty_face.paint(draw, page, (self.action_place != TileActionPlace::Band).then_some(ground));
+        let surface = (self.action_place != TileActionPlace::Band).then_some(ground);
+        self.empty_face.paint(draw, page, surface, cx.resolve(&cx.style.empty_edge));
     }
 
     fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
