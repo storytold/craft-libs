@@ -15,12 +15,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
-### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
-
-- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
-  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
-  `arrow` and `arrow_toward` draw as before.
-
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
@@ -73,6 +67,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
