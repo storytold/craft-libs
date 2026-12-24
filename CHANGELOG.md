@@ -8,6 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `path::clipping_path_resource` writes the two bytes `00 01` after the flatness, so its result is two bytes longer.
   Resources with and without them are read as before.
+- Converting image resources between TIFF byte orders reorders only the flatness of this resource. Before, a long
+  enough one was converted as path records, which scrambled the name.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
