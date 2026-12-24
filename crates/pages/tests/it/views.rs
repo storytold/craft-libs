@@ -20,7 +20,7 @@ use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbR
 use craft_ui::primitives::textures::TextureStoreOptions;
 use craft_ui::primitives::{Draw, EditorPurpose};
 use craft_ui::runtime::commands::{CommandState, EditCommands, resolve};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Direction, Env};
 use craft_ui::runtime::focus::EditSet;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, pos2, vec2};
@@ -153,6 +153,32 @@ fn a_narrow_page_stays_listed_while_the_markup_column_beside_a_wide_one_shows() 
     });
     fixture.room(vec2(600.0, 600.0)).settle();
     assert_eq!(*listed.borrow(), [0, 1], "scrolled to the column, both pages are listed");
+}
+
+/// Side by side, pages share that column too, beside the outermost one. So a page that has left the view is listed again
+/// once the column shows, and not before: its comments, which float into the view, would lie over the page beside it.
+#[trial]
+fn a_page_beside_another_that_fills_the_view_is_listed_only_while_their_markup_column_shows() {
+    let listed_at = |direction: Direction, offset: f64| {
+        let listed = Rc::new(RefCell::new(Vec::new()));
+        let (seen, pages) = (Rc::clone(&listed), DemoPages::new(2));
+        let mut state = state_with(|s| {
+            (s.display, s.fit, s.zoom) = (PageDisplay::Columns, Fit::None, 1.5);
+            s.offset.0 = offset;
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            let options = LayoutOptions { markup: 216.0, min_columns: 2, ..LayoutOptions::WORD };
+            let out = PageView::new("Pages", &pages, &mut state, PAPER).options(options).show(ui, |_, _| ());
+            *seen.borrow_mut() = out.pages.iter().map(|page| page.page).collect();
+        });
+        fixture.room(vec2(600.0, 600.0)).direction(direction).settle();
+        listed.take()
+    };
+    // The page nearer to the column, a place just past the other page, and the end of the scroll range on the column's side.
+    for (direction, near, past, end) in [(Direction::Ltr, 1, 1_300.0, 10_000.0), (Direction::Rtl, 0, 1_060.0, -10_000.0)] {
+        assert_eq!(listed_at(direction, past), [near], "{direction:?}: past the other page");
+        assert_eq!(listed_at(direction, end), [0, 1], "{direction:?}: scrolled to the column");
+    }
 }
 
 #[trial]
