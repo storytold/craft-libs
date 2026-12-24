@@ -94,16 +94,28 @@ impl Conversion {
         (if axis == 0 { self.rect.width() } else { self.rect.height() }).abs()
     }
 
-    /// Whether the size field of `axis` has a side of `state` to scale. A straight line has none across it. Against a start
-    /// box with no length there, only a percentage scales the side that `state` has.
-    fn has_side(&self, state: &BoxState, axis: usize) -> bool {
+    /// Whether the size field of `axis` has a side of `state`, read with the V skew `skew_v`, to scale. Against a start box
+    /// with no length there, only a percentage scales the side that `state` has.
+    fn has_side(&self, state: &BoxState, skew_v: f64, axis: usize) -> bool {
+        (self.side(axis) >= NO_SCALE || matches!(self.size, SizeUnit::Percent { .. })) && self.has_length(state, skew_v, axis)
+    }
+
+    /// Whether `state`, read with the V skew `skew_v`, has a length along `axis`, whatever the unit. A straight line has
+    /// none across it.
+    fn has_length(&self, state: &BoxState, skew_v: f64, axis: usize) -> bool {
         if self.side(axis) >= NO_SCALE {
-            let parts = state.parts(self.rect, 0.0);
+            let parts = state.parts(self.rect, skew_v);
             return (if axis == 0 { parts.w } else { parts.h }).abs() >= NO_SCALE;
         }
         let q = &state.quad;
         let edges = if axis == 0 { [(0, 1), (3, 2)] } else { [(0, 3), (1, 2)] };
-        matches!(self.size, SizeUnit::Percent { .. }) && edges.into_iter().any(|(from, to)| q[from].distance(q[to]) >= NO_SCALE)
+        edges.into_iter().any(|(from, to)| q[from].distance(q[to]) >= NO_SCALE)
+    }
+
+    /// Whether the side across from `axis` follows an edit of the side along it: with the link, and in a box whose skews
+    /// lay both sides along one line, which has one length for both fields.
+    fn both_follow(&self, state: &BoxState, skew_v: f64, axis: usize) -> bool {
+        self.linked || (on_one_line(state) && self.has_length(state, skew_v, 1 - axis))
     }
 
     /// The reference point's coordinate along `axis` (0: x, 1: y) in document units: its position, or while
@@ -207,8 +219,8 @@ impl Conversion {
     }
 
     /// The box and V skew after `field` is set to `value`: X and Y move the box with its reference point; the others
-    /// scale, turn and skew it about the reference point. Linked, the other side of W or H follows by the same
-    /// factor, each kept within its limit.
+    /// scale, turn and skew it about the reference point. Linked, or with both sides along one line, the other side of W
+    /// or H follows by the same factor, each kept within its limit.
     fn edit(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField, value: f64) -> (BoxState, f64) {
         if half_turn_scales && value == self.shown_parts(state, skew_v, true, field) {
             return (*state, skew_v);
@@ -222,11 +234,11 @@ impl Conversion {
                 let axis = usize::from(field == TransformField::H);
                 let (side, other) = if axis == 0 { (now.w, now.h) } else { (now.h, now.w) };
                 // A side with no length has nothing to scale, nor a ratio for the linked side to follow.
-                if !self.has_side(state, axis) || side.abs() < NO_SCALE {
+                if !self.has_side(state, skew_v, axis) {
                     return (*state, skew_v);
                 }
                 let factor = value / self.per_factor(axis);
-                if self.linked {
+                if self.both_follow(state, skew_v, axis) {
                     let k = factor / nonzero(side);
                     // A side the start box lacks reads 1 whatever the box does, so it sets no limit.
                     let other_cap = if self.side(1 - axis) < NO_SCALE { f64::INFINITY } else { self.limit(1 - axis) / nonzero(other.abs()) };
@@ -278,7 +290,7 @@ impl Conversion {
             _ => (desired.w, desired.h),
         };
         // A side the start box lacks reads 1 whatever the box does, so its sign tells nothing unless it was typed.
-        let typed = field.axis().filter(|axis| self.has_side(&row.state, *axis));
+        let typed = field.axis().filter(|axis| self.has_side(&row.state, row.skew_v, *axis));
         let tells = |axis: usize| self.side(axis) >= NO_SCALE || typed == Some(axis);
         let half_turn_scales = row.half_turn_scales
             && if tells(0) && wanted_w != 0.0 && raw.w != 0.0 {
@@ -295,7 +307,7 @@ impl Conversion {
     pub(super) fn shown_open(&self, row: &OpenRow, field: TransformField) -> f64 {
         let open = self.shown_row(&row.open, field);
         // Adding 0 turns the -0 of a flipped side into 0.
-        let side = field.axis().filter(|axis| self.has_side(&row.open.state, *axis));
+        let side = field.axis().filter(|axis| self.has_side(&row.open.state, row.open.skew_v, *axis));
         side.and_then(|axis| row.flat[axis]).map_or(open, |share| open * share + 0.0)
     }
 
@@ -313,10 +325,12 @@ impl Conversion {
             // A follower mirrored before a 0 has a share of -0; a typed 0 is always +0.
             let mirrored = row.flat[other].is_some_and(f64::is_sign_negative);
             let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
-            let scales = self.has_side(&row.open.state, axis) && (sized || is_line_along(&row.open.state, axis, self.linked));
+            let has_side = self.has_side(&row.open.state, row.open.skew_v, axis);
+            let both = self.both_follow(&row.open.state, row.open.skew_v, axis);
+            let scales = has_side && (sized || is_line_along(&row.open.state, axis, both));
             if scales && (value / self.per_factor(axis)).abs() < NO_SCALE {
                 let share = value / self.shown_row(&row.open, field) + 0.0;
-                if self.linked && (row.together || !row.is_flat()) {
+                if both && (row.together || !row.is_flat()) {
                     to.flat[other] = Some(if mirrored { -share.abs() } else { share.abs() });
                     to.together = true;
                 }
@@ -324,12 +338,13 @@ impl Conversion {
                 return to.folded();
             }
             if row.flat[axis].is_some() {
-                if !self.has_side(&row.open.state, axis) {
+                if !has_side {
                     return to;
                 }
                 to.flat[axis] = None;
-                // The side a line lacks opens with the link off too: its own field cannot open it.
-                if row.together && (self.linked || !self.has_side(&row.open.state, other)) {
+                // A straight line has one length, so its sides open together with the link off too. In a box with an area
+                // the other side stays flat, also when the start box has no length there to read it against.
+                if row.together && (both || on_one_line(&row.open.state)) {
                     to.flat[other] = None;
                     follower = mirrored.then_some(if axis == 0 { TransformField::H } else { TransformField::W });
                 }
@@ -408,6 +423,17 @@ pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> Siz
     let per_doc = unit.from_pixels(1.0, NO_SIDE, pixels_per_inch(ruler, points), points).unwrap_or(1.0);
     let axis = RulerText::new(RulerUnits::new(per_doc, craft_behavior::Ticks::decimal(unit == UnitKind::Pixels)), unit);
     SizeUnit::length(axis, axis)
+}
+
+/// Whether the corners of `state` lie on one line, or on one point, up to rounding. The inverse of the box's map does not
+/// tell: rounding leaves some skewed lines one.
+fn on_one_line(state: &BoxState) -> bool {
+    let q = &state.quad;
+    let longest = q.iter().map(|c| *c - q[0]).fold(Vec2::ZERO, |a, b| if b.hypot2() > a.hypot2() { b } else { a });
+    let length = longest.hypot();
+    let reach = q.iter().flat_map(|c| [c.x.abs(), c.y.abs()]).fold(0.0, f64::max);
+    let tolerance = length.max(1.0) * 1e-9 + reach * 16.0 * f64::EPSILON;
+    q.iter().all(|c| longest.cross(*c - q[0]).abs() <= length * tolerance)
 }
 
 /// Whether a scale of 0 along `axis`, along both when `linked`, changes `state`, a box with a length there: a straight
