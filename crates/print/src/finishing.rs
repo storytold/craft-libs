@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Finishing a job asks for: staple, hole punch and output bin. On CUPS they are the IPP job
 //! attributes `finishings` (RFC 8011 §5.2.6, with the values PWG 5100.1 adds to the IANA IPP
 //! registry) and `output-bin` (PWG 5100.2); on Windows they are Print Schema options
