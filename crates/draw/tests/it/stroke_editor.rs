@@ -1,7 +1,8 @@
 //! The stroke editor's dash fields: typing in the blank after the pattern adds an entry, clearing a later field ends
 //! the pattern there, and the first field never clears. Its Caps row on a solid closed path: disabled by default,
 //! enabled with `caps_on_closed`. Its labeled rows in a host's group: a label column of their own by default, the
-//! host group's with `host_labels`. A change of its edit target: the typed value and the invalid edit it drops.
+//! host group's with `host_labels`. A change of its edit target: the typed value and the invalid edit it drops. The
+//! caps: a picked preset sets them, the "Dashed line" check keeps them.
 
 use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeSections, StrokeStyle};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -132,6 +133,38 @@ fn dash_fields_add_after_the_pattern_and_a_cleared_field_ends_it() {
     assert_eq!(style.borrow().dashes, [4.0], "clearing the second field ends the pattern there");
     type_into(&mut fixture, "Dash 1", "");
     assert_eq!(style.borrow().dashes, [4.0], "the first field never clears");
+}
+
+/// Clicks what `label` names in a popover editor over `style`, and returns the style it wrote.
+fn after_click(style: StrokeStyle, label: &str) -> StrokeStyle {
+    let style = Rc::new(RefCell::new(style));
+    let shown = Rc::clone(&style);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut style = shown.borrow_mut();
+        let _ = StrokeEditor::new("Stroke", Bind::bound(&mut *style)).sections(StrokeSections::POPOVER).show(ui);
+    });
+    fixture.settle();
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+    fixture.click(&target).settle();
+    style.borrow().clone()
+}
+
+#[trial]
+fn a_picked_preset_sets_the_caps_and_the_dashed_line_check_keeps_them() {
+    let with = |dashes: &[f32], cap| StrokeStyle { dashes: dashes.to_vec(), cap, ..StrokeStyle::default() };
+    let dotted = with(&StrokeStyle::DOTTED, LineCap::Round);
+
+    let picked = after_click(dotted.clone(), "Solid");
+    assert_eq!((picked.dashes.as_slice(), picked.cap), (&[][..], LineCap::Butt), "Solid after Dotted");
+    let picked = after_click(with(&[], LineCap::Square), "Dashed");
+    assert_eq!((picked.dashes.as_slice(), picked.cap), (&StrokeStyle::DASHED[..], LineCap::Butt), "Dashed after square caps");
+    let picked = after_click(with(&[], LineCap::Butt), "Dotted");
+    assert_eq!((picked.dashes.as_slice(), picked.cap), (&StrokeStyle::DOTTED[..], LineCap::Round), "Dotted after flat caps");
+
+    let cleared = after_click(dotted, "Dashed line");
+    assert_eq!((cleared.dashes.as_slice(), cleared.cap), (&[][..], LineCap::Round), "clearing the check keeps the cap");
+    let set = after_click(with(&[], LineCap::Square), "Dashed line");
+    assert_eq!((set.dashes.as_slice(), set.cap), (&StrokeStyle::DASHED[..], LineCap::Square), "so does setting it");
 }
 
 #[trial]

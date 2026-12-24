@@ -67,17 +67,17 @@ impl Outcome for StrokeEditorOutput {
 /// with [`StrokeSections::PANEL`]). It edits the host's [`StrokeStyle`] and reports every valid change at once; there
 /// is no OK button (lead call 21).
 ///
-/// - Presets ([`StrokeSections::PRESETS`]): Solid, Dashed (`[4, 2]`), Dotted (`[0, 2]`, round caps) in a list, each
-///   with a line sample drawn at opacity 1; the row matching [`StrokeStyle::line_style`] is selected, none for Custom.
-///   Picking one applies [`StrokeStyle::with_line_style`].
+/// - Presets ([`StrokeSections::PRESETS`]): Solid and Dashed (`[4, 2]`) with butt caps, Dotted (`[0, 2]`) with round
+///   caps, in a list, each with a line sample drawn at opacity 1; the row matching [`StrokeStyle::line_style`] is
+///   selected, none for Custom. Picking one applies [`StrokeStyle::with_line_style`].
 /// - Rows: Alignment (Inside, Center, Outside; enabled only when [`closed`](Self::closed)); Caps (Butt / Flat, Round,
 ///   Square; disabled for a solid closed path unless [`caps_on_closed`](Self::caps_on_closed)); Corners (Miter, Round, Bevel; enabled only with
 ///   [`corners`](Self::corners)); the app's [`rows`](Self::rows); Miter limit (1–500, `×`; enabled only for Miter
 ///   corners); Opacity ([`StrokeSections::OPACITY`], 0–100 %, stored 0..=1). Choices are selects, or segmented icon
 ///   buttons with [`StrokeSections::ICONS`]. Under the rows of an open path: "Open paths use centered strokes".
 /// - Dashes ([`StrokeSections::DASHES`]): a "Dashed line" check (setting it applies the Dashed preset, clearing it
-///   Solid); while dashed, a hint by [`StrokeStyle::dash_unit`], then Illustrator's six fields in two rows of
-///   three, dash, gap, dash / gap, dash, gap (0–10000, `×`, or `pt` for document units), each with its word under
+///   Solid, and both keep the cap); while dashed, a hint by [`StrokeStyle::dash_unit`], then Illustrator's six fields
+///   in two rows of three, dash, gap, dash / gap, dash, gap (0–10000, `×`, or `pt` for document units), each with its word under
 ///   it. A field shows its entry of [`StrokeStyle::dashes`] or is blank; typing in the blank after the pattern adds
 ///   an entry, the blanks after it are off, and clearing a field after the first ends the pattern there. A pattern
 ///   longer than six continues in further rows of three. Then "Dash offset" (±1,000,000) and, with
@@ -488,7 +488,7 @@ impl Body<'_> {
         let state = if self.mixed.dashes { Mixed::Mixed } else { Mixed::Same(!style.dashes.is_empty()) };
         if let Some(on) = Checkbox::new(Bind::given(state)).label(words.dashed_line.clone()).id_salt("dashed").show(ui).value().cloned() {
             let preset = if on { LineStyle::Dashed } else { LineStyle::Solid };
-            self.set(found, StrokeField::Dashed, style.with_line_style(preset));
+            self.set(found, StrokeField::Dashed, StrokeStyle { cap: style.cap, ..style.with_line_style(preset) });
         }
         if self.mixed.dashes || style.dashes.is_empty() {
             return;
