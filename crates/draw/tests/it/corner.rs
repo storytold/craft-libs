@@ -2,12 +2,13 @@
 
 use super::presses::Presses;
 use craft_behavior::CanvasView;
-use craft_behavior::kurbo::Point;
-use craft_draw::ui::corner::{CornerPoint, CornerTarget};
+use craft_behavior::kurbo::{Affine, Point};
+use craft_draw::ui::corner::{CornerPoint, CornerRef, CornerTarget};
 use craft_draw::ui::transform::TransformReach;
 use craft_draw::ui::{CornerEdit, CornerKind, CornerWidgets};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{EditKind, Fixture, ToolFixture, trial};
 use egui::vec2;
 use std::cell::{Cell, RefCell};
@@ -143,5 +144,68 @@ fn a_widget_sits_the_published_inset_inside_its_corner_at_every_density() {
             (offset.x - inset).abs() < 0.5 && (offset.y - inset).abs() < 0.5,
             "{density:?}: the widget sits {offset:?} from its corner, not {inset} along each side"
         );
+    }
+}
+
+/// The corner whose widget each point of a grid over the shapes takes: `(hit test, double press)`.
+fn taken_over_grid(targets: &[CornerTarget], hide_above: f64, object: Affine, zoom: f64) -> Vec<(egui::Pos2, Option<CornerRef>, Option<CornerRef>)> {
+    fn widgets<'a>(targets: Bind<'a, Vec<CornerTarget>>, hide_above: f64, object: Affine) -> CornerWidgets<'a> {
+        CornerWidgets::new("Corner radius", targets).hide_above(hide_above).object_transform(object)
+    }
+    let seen = Rc::new(RefCell::new((None, 0.0, None)));
+    let shown = Rc::clone(&seen);
+    let mut held = targets.to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(210.0, 200.0), zoom);
+        let canvas = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| widgets(Bind::bound(&mut held), hide_above, object).show_at(ui, body.rect).activate);
+        let mut seen = shown.borrow_mut();
+        (seen.0, seen.1) = (Some(view), Env::of(ui).hit_reach());
+        seen.2 = seen.2.or(canvas.inner.flatten());
+    });
+    fixture.settle();
+    let (view, reach) = seen.borrow().0.map(|view| (view, seen.borrow().1)).expect("the canvas ran");
+    let mut held = targets.to_vec();
+    let corners: Vec<Point> = targets.iter().flat_map(|target| target.corners.iter().map(|corner| object * corner.vertex)).collect();
+    let mut taken = Vec::new();
+    for corner in corners {
+        for (dx, dy) in (-2..=2).flat_map(|x| (-2..=2).map(move |y| (x as f32 * 9.0, y as f32 * 9.0))) {
+            let at = view.to_screen(corner) + vec2(dx, dy);
+            seen.borrow_mut().2 = None;
+            fixture.advance(2.0).click_at(at).click_at(at);
+            taken.push((at, widgets(Bind::bound(&mut held), hide_above, object).hit_corner(targets, &view, at, reach), seen.borrow().2));
+        }
+    }
+    taken
+}
+
+/// `CornerWidgets::hit_corner` names the corner a press takes: nothing beside the widgets, on a corner they hide or on
+/// a side too short for them, and the nearest of two widgets in reach.
+#[trial]
+fn the_hit_test_names_the_corner_a_press_takes() {
+    let small = |key, width: f64| {
+        let vertices = [Point::new(180.0, 180.0), Point::new(180.0 + width, 180.0), Point::new(180.0 + width, 230.0), Point::new(180.0, 230.0)];
+        let corner = |i: usize| CornerPoint::new(vertices[i], vertices[(i + 3) % 4], vertices[(i + 1) % 4], 0.0, CornerKind::Round);
+        CornerTarget::new(key, (0..4).map(corner).collect(), true)
+    };
+    let turned = Affine::rotate_about(0.4, Point::new(210.0, 200.0));
+    let cases = [
+        ("a square", vec![square()], 180.0, Affine::IDENTITY, 1.0, true),
+        ("a turned and zoomed square", vec![square()], 180.0, turned, 0.8, true),
+        ("two shapes", vec![small(2, 40.0), square()], 180.0, Affine::IDENTITY, 1.0, true),
+        ("sides just long enough", vec![small(2, 31.0)], 180.0, Affine::IDENTITY, 1.0, true),
+        ("sides too short", vec![small(2, 29.0)], 180.0, Affine::IDENTITY, 1.0, false),
+        ("the same sides zoomed in", vec![small(2, 29.0)], 180.0, Affine::IDENTITY, 1.2, true),
+        ("only the sharp apex", vec![triangle(START_RADIUS)], 55.0, Affine::IDENTITY, 1.0, true),
+        ("every corner too wide", vec![square()], 80.0, Affine::IDENTITY, 1.0, false),
+    ];
+    for (name, targets, hide_above, object, zoom, any) in cases {
+        let taken = taken_over_grid(&targets, hide_above, object, zoom);
+        for (at, hit, pressed) in &taken {
+            assert_eq!(hit, pressed, "{name}: the press at {at:?}");
+        }
+        assert_eq!(taken.iter().any(|(_, hit, _)| hit.is_some()), any, "{name}: some point is on a widget");
+        assert!(taken.iter().any(|(_, hit, _)| hit.is_none()), "{name}: some point is beside the widgets");
     }
 }

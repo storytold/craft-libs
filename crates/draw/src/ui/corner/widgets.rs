@@ -1,14 +1,16 @@
 //! [`CornerWidgets`]: the round widgets inside the corners of the host's shapes, a canvas control.
 
 use super::geometry::{self, Widget};
-use super::style::CornerStyle;
+use super::style::{CornerStyle, MIN_SIDE};
 use super::words::CornerWords;
 use super::{CornerEdit, CornerRef, CornerTarget};
 use crate::geometry::fillet::fillet;
 use crate::ui::object_view::ObjectView;
 use crate::ui::transform::TransformReach;
 use craft_behavior::kurbo::{Affine, Point, Vec2 as DocVec};
-use craft_behavior::{HitLevel, HitPriority, HitShape, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense};
+use craft_behavior::{
+    CanvasView, HitLevel, HitPriority, HitShape, NavShape, PartKey, PointerButton, PressPhase, ResolveFor, Roving, Sense, Shape, resolve,
+};
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
@@ -23,6 +25,12 @@ use egui::{Pos2, Rect, Response, Vec2};
 
 /// The part of one widget: `WIDGET.at(i)`, `i` counted over the shown widgets in target order, then corner order.
 pub(super) const WIDGET: PartKey = PartKey::new("widget");
+
+/// What a widget's part senses.
+const WIDGET_SENSE: Sense = Sense::DRAG.union(Sense::CLICK).union(Sense::TAKE_FOCUS);
+
+/// Where a widget's part stands among the parts under the pointer.
+const WIDGET_PRIORITY: HitPriority = HitPriority::new(HitLevel::Handle, 0);
 
 /// What the widgets report beyond the edit.
 #[derive(Clone, Debug, Default)]
@@ -109,8 +117,26 @@ impl<'a> CornerWidgets<'a> {
     pub const HIDE_ABOVE: f64 = 180.0;
 
     /// The least distance, in screen points along each side of a right angle, a widget sits inside its corner, at every
-    /// density. A host that hit-tests the widgets itself reads it from here.
+    /// density.
     pub const INSET: f32 = 10.0;
+
+    /// The corner of `targets` whose widget a press at the screen point `at` takes, with `reach` how far from a widget's
+    /// centre a press still takes it (`ToolCx::reach`). It follows [`hide_above`](Self::hide_above) and
+    /// [`object_transform`](Self::object_transform), and answers for a shown set too, without taking input.
+    pub fn hit_corner(&self, targets: &[CornerTarget], view: &CanvasView, at: Pos2, reach: f32) -> Option<CornerRef> {
+        let widgets = geometry::widgets(targets, &ObjectView::new(*view, self.object), Self::INSET, MIN_SIDE, self.hide_above);
+        let shapes: Vec<Shape<()>> = widgets
+            .iter()
+            .enumerate()
+            .map(|(index, widget)| Shape::new(hit_shape(widget, reach), WIDGET_SENSE, (), Some(WIDGET.at(index as u64)), WIDGET_PRIORITY, 0))
+            .collect();
+        resolve(&shapes, at, ResolveFor::Press).map(|winner| widgets[winner.index].corner)
+    }
+}
+
+/// Where a press takes `widget`, `reach` points around its centre.
+fn hit_shape(widget: &Widget, reach: f32) -> HitShape {
+    HitShape::circle(widget.at, reach)
 }
 
 /// What the widgets report: the edit of the targets and what the widgets ask the host to do.
@@ -274,10 +300,7 @@ impl Component for CornerWidgets<'_> {
         let widgets = self.shown(cx.style, cx.value(), &space);
         let reach = cx.style.reach;
         for (at, widget) in widgets.iter().enumerate() {
-            cx.part(WIDGET.at(at as u64), HitShape::circle(widget.at, reach))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .focusable();
+            cx.part(WIDGET.at(at as u64), hit_shape(widget, reach)).sense(WIDGET_SENSE).priority(WIDGET_PRIORITY).focusable();
         }
         if !widgets.is_empty() {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));

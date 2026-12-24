@@ -883,6 +883,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
   scales as before (storytold/photocraft#25351).
 
+### craft-draw: apps can ask which corner radius widget is under a point
+
+- New `CornerWidgets::hit_corner`: the corner whose widget a press at a screen point takes, by the rules the widgets
+  themselves use for their place, the least side and the reach. An app's right-click menu on a shape needs no copy of
+  them.
+
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
 - On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
