@@ -82,6 +82,7 @@ pub struct TransformOverlay<'a, W> {
     reference_point_pointer: bool,
     context_menu_reach: Option<f32>,
     rotate_pointer_reach: Option<BoundsReach>,
+    control_bands: Option<[f32; 5]>,
     id: IdSource,
 }
 
@@ -100,6 +101,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             reference_point_pointer: false,
             context_menu_reach: None,
             rotate_pointer_reach: None,
+            control_bands: None,
             id: IdSource::Auto,
         }
     }
@@ -174,6 +176,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
+    /// Measured zones for the box in screen points, in place of the shared ones: [`TransformBox::control_bands`] with
+    /// `inside`, `outside`, `corner` and `rotate`, and [`TransformBox::control_handles`] with `handles`.
+    // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
+    #[must_use]
+    pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32, handles: f32) -> Self {
+        self.control_bands = Some([inside, outside, corner, rotate, handles]);
+        self
+    }
+
     /// The app's own box rules in place of [`TransformSession::box_rules`]: a 45° rotate step, a Move tool's rules.
     /// The session's mode and what it allows still win.
     #[must_use]
@@ -215,6 +226,9 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         }
         if let Some(reach) = self.rotate_pointer_reach {
             tbox = tbox.rotate_pointer_reach(reach);
+        }
+        if let Some([inside, outside, corner, rotate, handles]) = self.control_bands {
+            tbox = tbox.control_bands(inside, outside, corner, rotate).control_handles(handles);
         }
         let shown = tbox.show_at(ui, rect);
         out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
