@@ -930,6 +930,7 @@ Pure canvas geometry in document units: the transform box ([`quad`]), snapping (
 - `craft_behavior::geometry::polygon_step`: re-export of `craft_behavior::geometry::lock::polygon_step`.
 - `craft_behavior::geometry::round_to_direction`: re-export of `craft_behavior::geometry::lock::round_to_direction`.
 - `craft_behavior::geometry::screen_step`: re-export of `craft_behavior::geometry::crop::screen_step`.
+- `craft_behavior::geometry::snap_both`: re-export of `craft_behavior::geometry::snap::snap_both`.
 - `craft_behavior::geometry::square_pixels`: re-export of `craft_behavior::geometry::marquee::square_pixels`.
 - `craft_behavior::geometry::turn_grid`: re-export of `craft_behavior::geometry::crop::turn_grid`.
 - `craft_behavior::geometry::turn_to_45`: re-export of `craft_behavior::geometry::lock::turn_to_45`.
@@ -1203,13 +1204,14 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn nearest_at(&self, along: Axis, value: f64, across:(f64, f64), tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget>`. [`nearest_of`] for a point or box at `across` on the other axis: a target's span does not limit it, as in `nearest_of`, but its [`pull_extent`](SnapTarget::pull_extent) does.
   - `pub fn nearest(&self, along: Axis, value: f64, tolerance: f64) -> Option<SnapTarget>`. The nearest target among the lines that run `along` an axis, within `tolerance` of `value` across them.
   - `pub fn snap_point(&self, point: Point, tolerance: f64) -> (Point, Vec<SnapLine>)`. `point` snapped on each axis independently, with the lines to draw.
-  - `pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>)`. [`snap_point`] to the targets of a kind in `kinds` only (a Distort corner snaps to guides only).
+  - `pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>)`. [`snap_point`] to the targets of a kind in `kinds` only (a Distort corner snaps to guides only); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the point lands within it.
   - `pub fn snap_rect(&self, rect: Rect, tolerance: f64) -> (Vec2, Vec<SnapLine>)`. The offset that moves `rect` so its nearest edge or centre meets a target on each axis, with the lines to draw.
-  - `pub fn snap_rect_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>)`. [`snap_rect`] to the targets of a kind in `kinds` only (moving a selection skips the selection's own edges).
+  - `pub fn snap_rect_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>)`. [`snap_rect`] to the targets of a kind in `kinds` only (moving a selection skips the selection's own edges); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the rect lands on it: one that the other axis's snap moves the rect off is dropped, and the other axis keeps its snap.
   - `pub fn snap_rect_edges_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds, along: &[Axis]) -> (Vec2, Vec<SnapLine>)`. [`snap_rect_of`] by the rect's edges only, never its centre, and only to the lines that run along an axis in `along` (`Axis::Y` lines move it across x): an object whose centre is no alignment (a frame moved onto other layers' edges), or one held to a single direction of motion (moved with Shift).
 - `craft_behavior::geometry::snap::across_axis`: `pub const fn across_axis(along: Axis) -> Axis`. The axis across `along`: a line running along `Axis::Y` (vertical) is placed on `Axis::X`.
 - `craft_behavior::geometry::snap::coordinate_across`: `pub const fn coordinate_across(along: Axis, p: Point) -> f64`. The coordinate of `p` a line running `along` an axis is placed by: x for a line along `Axis::Y`.
 - `craft_behavior::geometry::snap::motion_across`: `pub fn motion_across(along: Axis) -> Vec2`. The document direction a line running `along` an axis moves in: x for a line along `Axis::Y`.
+- `craft_behavior::geometry::snap::snap_both`: `pub fn snap_both(raw_y: f64, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64, x_holds: impl Fn(f64) -> bool) -> Point`. A point at `raw_y` snapped on both axes, where `x_at` gives the x it snaps to for a y, `y_at` the y for an x, and `x_holds` whether the target that gave `x_at(raw_y)` also pulls at a y (true where none did). x snaps from `raw_y`, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
 - `craft_behavior::geometry::snap::union`: `pub fn union(rects: impl IntoIterator<Item = Rect>) -> Option<Rect>`. The bounding rectangle of `rects`, or `None` for none.
 
 ## `craft_behavior::grid`
