@@ -30,9 +30,10 @@ use super::search::{HelpEntry, MAX_RESULTS, SearchIndex, SearchWords, Synonyms, 
 use super::words::MenuWords;
 use super::{Menu, MenuItem, MenuStep};
 use crate::buttons::face::{self, FaceLook, FaceSpec};
+use crate::contract::overlay::Place;
 use crate::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, MenuKey, Name, NoValue, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx,
-    Place, Pointer as _, PopupHandle, PopupKind, Props as _, Role, SetPosition, Show as _, ShowContainer as _,
+    Pointer as _, PopupHandle, PopupKind, Props as _, Role, SetPosition, Show as _, ShowContainer as _,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Stack;
