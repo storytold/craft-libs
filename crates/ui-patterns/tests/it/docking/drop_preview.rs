@@ -309,6 +309,8 @@ fn a_second_canvas_with_a_row_under_it_takes_a_row_on_its_boundary() {
     drop_tab(&mut bed, 5, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
     let placed = group_rect(&bed, 5);
     assert!(placed.top() >= group_rect(&bed, 6).bottom() && placed.bottom() <= row.top() + SLACK, "between that canvas and its row: {placed:?}");
+    // A drop on the canvas's own bottom zone halves it instead.
+    assert!(placed.height() * 2.0 < group_rect(&bed, 6).height(), "the canvas keeps most of its room: {placed:?}");
 }
 
 /// The group of the one row under the canvas dropped on its own boundary stays, and a canvas that takes no frames

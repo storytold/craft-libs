@@ -363,7 +363,9 @@ fn strip_under_pointer<P>(space: &FloatSpace<P>, at: Pos2, strip: Vec2, size: Ve
 }
 
 /// The action a release of `drag` at `at` makes in the dock `dock`, by the spots of the previous pass; `None` where
-/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`).
+/// no spot takes the drag. Call it from the dock's `DropTarget::accept` only (see `DockTargets::resolve`). It does not
+/// know how the dock lays out its panels, so on a [`DockSpot::Row`] the split over the row below keeps its stored size,
+/// and that row's height can change when the drag closes a frame. [`DockDropTarget`] with its `placing` keeps the height.
 pub fn resolve_drop<P, D>(
     ctx: &Context,
     dock: Id,
