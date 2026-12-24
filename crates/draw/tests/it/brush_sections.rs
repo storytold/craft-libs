@@ -3,8 +3,9 @@
 
 use craft_draw::ui::brush_settings::{BrushSection, BrushSectionEvent, BrushSectionList};
 use craft_ui::contract::Bind;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -92,4 +93,35 @@ fn the_lead_steps_over_unavailable_sections() {
     events.borrow_mut().clear();
     f.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(events.borrow().as_slice(), [BrushSectionEvent::Select(TRANSFER)], "Down from Texture skips the greyed panes");
+}
+
+/// The tooltip of the control named `label`: what the list adds while the pointer rests on it.
+fn tooltip(fixture: &mut Fixture, label: &str) -> String {
+    fixture.frame(vec![Event::PointerGone]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    fixture.frame(vec![Event::PointerMoved(target.rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let added: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    added.join(" ")
+}
+
+#[trial]
+fn each_locks_tooltip_names_its_section_and_the_link_row_has_one() {
+    let mut fixture = Fixture::new(|ui| {
+        let list = sections(false);
+        let mut shown = TIP;
+        let _ = BrushSectionList::new("Sections", &list, Bind::bound(&mut shown)).link_row().show(ui);
+    });
+    fixture.room(Vec2::new(320.0, 360.0)).settle();
+    for (name, closed) in [("Texture", false), ("Dual Brush", false), ("Color Dynamics", true), ("Transfer", false), ("Noise", false)] {
+        let tip = tooltip(&mut fixture, &format!("Lock: {name}"));
+        assert!(tip.contains(name), "the lock of {name} names it: {tip}");
+        assert_eq!(tip.starts_with("Unlock"), closed, "{name}: only a closed lock says that a click unlocks: {tip}");
+    }
+    let tip = tooltip(&mut fixture, "Brushes");
+    assert!(tip.contains("Brushes panel"), "the link row says what it opens: {tip}");
 }

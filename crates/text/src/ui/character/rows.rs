@@ -211,6 +211,9 @@ impl Lengths<'_> {
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
         };
+        if mode == RowMode::Bar && self.unit.kind == UnitKind::Points {
+            return (bar_points(out.edit.events), out.preset, RowAlerts { out_of_range: alerts.out_of_range.filter(outside_rounded), ..alerts });
+        }
         (out.edit.events, out.preset, alerts)
     }
 
@@ -329,6 +332,37 @@ impl Lengths<'_> {
         });
         shown.inner.unwrap_or_default()
     }
+}
+
+/// The points an options bar's size field stores: the two decimals it shows (12.345 is 12.35, photocraft#28398).
+fn stored_points(points: f64) -> f64 {
+    (points * 100.0).round() / 100.0
+}
+
+/// `events` with their new values as [`stored_points`]; the value from before an edit stays as it is, so a cancel or an
+/// undo restores it. An edit that rounds to the value it started from, which a host may hold as an f32, changes nothing
+/// and is dropped.
+fn bar_points(events: EditEvents<Option<f64>>) -> EditEvents<Option<f64>> {
+    let stored = |value: Option<f64>| value.map(stored_points);
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { id, value, .. } => Some(EditEvent::update(id, stored(value))),
+            EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, stored(after))),
+            EditEvent::Set { before, after, label, doc_key, .. } => {
+                let after = stored(after);
+                let same = matches!((&before, after), (Mixed::Same(Some(held)), Some(after)) if *held as f32 == after as f32);
+                (!same).then(|| EditEvent::set(before, after, label, doc_key))
+            }
+            event => Some(event),
+        })
+        .collect()
+}
+
+/// Whether the typed value is outside the range once it is rounded as [`stored_points`]: 0.006 pt is 0.01 pt, the
+/// range's end, and no clamp to report.
+fn outside_rounded(alert: &RangeAlert) -> bool {
+    !alert.range.contains(&stored_points(alert.typed))
 }
 
 /// `alert`, the clamp report of a field that writes up to `decimals` decimals ([`NumberField::max_decimals`]), naming
