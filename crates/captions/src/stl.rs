@@ -428,12 +428,19 @@ fn day(rate: FrameRate) -> i64 {
     rate.timecode_base() * 86_400
 }
 
+/// The in and out frames [`fn@write`] gives a caption, from the start of the programme: at least a
+/// frame apart.
+fn in_out(c: &Cue, rate: FrameRate) -> (i64, i64) {
+    let tin = frame_of(c.start, rate);
+    (tin, frame_of(c.end, rate).max(tin.saturating_add(1)))
+}
+
 /// The captions [`fn@write`] gives an in or out code past hour 23, where EBU STL time codes end: how
 /// many, and the start of the first.
 pub(crate) fn past_midnight(doc: &Document, rate: Option<FrameRate>) -> Option<(usize, Tick)> {
     let (rate, _) = file_rate(rate);
     let left = day(rate) - origin(doc.start_timecode, rate);
-    let late = || doc.cues.iter().filter(|c| c.end > c.start && frame_of(c.end, rate) >= left);
+    let late = || doc.cues.iter().filter(|c| c.end > c.start && in_out(c, rate).1 >= left);
     late().map(|c| c.start).min().map(|first| (late().count(), first))
 }
 
@@ -454,8 +461,8 @@ pub fn write(doc: &Document, rate: Option<FrameRate>, program: &str) -> Vec<u8> 
     for c in doc.cues.iter().filter(|c| c.end > c.start) {
         let sn = n_subs;
         n_subs = n_subs.wrapping_add(1);
-        let tin = frame_of(c.start, rate).saturating_add(origin);
-        let tout = frame_of(c.end, rate).saturating_add(origin).max(tin.saturating_add(1));
+        let (tin, tout) = in_out(c, rate);
+        let (tin, tout) = (tin.saturating_add(origin), tout.saturating_add(origin));
         first_in.get_or_insert(tin);
         let text = encode_text(&c.text);
         let chunks: Vec<&[u8]> = if text.is_empty() { vec![&[][..]] } else { split_tf(&text) };
@@ -695,13 +702,30 @@ mod tests {
         let b = write(&hostile, None, "test");
         assert_eq!(b.len(), GSI + TTI);
         assert_eq!(b[256..264], b[264..272], "a cue at zero starts with the programme");
-        // a first cue at hour 100 keeps TCF's minutes, seconds and frames in place
+        // past hour 23 each field keeps to its size, and the export warns:
+        // (start hour, cue in, cue out, TCF, first in code, first out code)
         let at = |s: i64| Tick(crate::time::TICKS_PER_SECOND * s);
-        let late = Document {
-            cues: vec![Cue { start: at(77 * 3600 + 62), end: at(77 * 3600 + 65), text: "A".into(), ..Default::default() }],
-            start_timecode: at(23 * 3600),
-            ..Default::default()
-        };
-        assert_eq!(&write(&late, None, "test")[264..272], b"99010200");
+        let hours = |h: i64| at(h * 3600);
+        let cases = [
+            (23, hours(77) + at(62), hours(77) + at(65), "99010200", [100, 1, 2, 0], [100, 1, 5, 0]),
+            (23, hours(240), hours(240) + at(2), "99000000", [255, 0, 0, 0], [255, 0, 2, 0]),
+            // shorter than half a frame: written as the last frame of the day, to 24:00:00:00
+            (
+                0,
+                hours(24) - FrameRate::FPS_25.tick_of(1),
+                hours(24) - FrameRate::FPS_25.tick_of(1) + Tick(1),
+                "23595924",
+                [23, 59, 59, 24],
+                [24, 0, 0, 0],
+            ),
+        ];
+        for (start, tin, tout, tcf, tci, tco) in cases {
+            let cues = vec![Cue { start: tin, end: tout, text: "A".into(), ..Default::default() }];
+            let doc = Document { cues, start_timecode: hours(start), ..Default::default() };
+            let b = write(&doc, None, "test");
+            assert_eq!(std::str::from_utf8(&b[264..272]), Ok(tcf));
+            assert_eq!((&b[GSI + 5..GSI + 9], &b[GSI + 9..GSI + 13]), (&tci[..], &tco[..]), "{tcf}");
+            assert_eq!(past_midnight(&doc, None), Some((1, tin)), "{tcf}: the export warns");
+        }
     }
 }
