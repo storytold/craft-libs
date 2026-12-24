@@ -42,7 +42,7 @@ use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, Surf
 use craft_behavior::PartRef;
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Metrics, OwnerClass};
-use craft_theme::{BySize, Stateful};
+use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
 /// Seconds the pointer rests on a component before its tooltip shows.
@@ -686,9 +686,8 @@ impl Component for TipText<'_> {
     fn style(cx: &StyleCx<'_>, _: TipTextStyleKey) -> TipStyle {
         let fill = StyleColor(cx.surface(SurfaceKind::Popup).fill);
         // A one-line card is a control high; a taller text keeps the same space above and below it.
-        let height = BySize { sm: cx.tokens.size.control.sm, md: cx.tokens.size.control.md }.get(cx.size);
-        let space = ((height - cx.tokens.typography.label.line_height) / 2.0).max(0.0);
         let mut card = cx.control().metrics();
+        let space = ((card.min_size.y - cx.row_height(craft_theme::TypeRole::Label)) / 2.0).max(0.0);
         card.padding.top = space;
         card.padding.bottom = space;
         TipStyle {
