@@ -435,10 +435,8 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Picture> {
     } else {
         // 32-bit files from writers that leave the attribute bits unset often store zero alpha
         // everywhere: such a picture is opaque, not invisible.
-        let alpha_used = match (stored_as, mapped) {
-            (Stored::Bgra32, false) => attr_bits != 0 || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
-            _ => true,
-        };
+        let bgra32 = matches!(stored_as, Stored::Bgra32) && !mapped || matches!(map_entry, Some(Stored::Bgra32)) && mapped;
+        let alpha_used = !bgra32 || attr_bits != 0 || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         if !alpha_used {
             rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
         }
