@@ -157,6 +157,9 @@ pub struct LiveConfig<W, H> {
     /// waits for the lookup.
     #[doc(hidden)]
     pub on_queued: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Whether a process still runs (defaults to the platform process check).
+    #[doc(hidden)]
+    pub process_running: Box<dyn Fn(u32) -> Option<bool> + Send + Sync>,
     consent: ConsentFn,
     connect: ConnectFn<W>,
     headless: HeadlessFn<H>,
@@ -186,6 +189,7 @@ impl<W, H> LiveConfig<W, H> {
             now: Box::new(Instant::now),
             sleep: Box::new(std::thread::sleep),
             on_queued: None,
+            process_running: Box::new(crate::auth::process_running),
             consent: Box::new(consent),
             connect: Box::new(connect),
             headless: Box::new(headless),
@@ -356,17 +360,26 @@ impl<W: Clone, H: Clone> Live<W, H> {
     }
 
     /// The app accepting agents now: `None` when there is no connection file, or one left by an
-    /// app that crashed (nothing listens on its port).
+    /// app that crashed (nothing listens on its port, or its process is gone).
     fn find_app(&self) -> Result<Option<Window>, String> {
-        find_window(&self.cfg.config_dir, &self.cfg.app_name)
+        find_window_with(&self.cfg.config_dir, &self.cfg.app_name, self.cfg.process_running.as_ref())
     }
 }
 
 /// The window accepting agents with its settings in `dir`, with the token from its token file;
 /// `None` when no app accepts agents there. `app_name` names the app in errors.
+///
+/// Another program can take the port of an app that crashed, so the token is read only while the
+/// app's own process still runs. A system that doesn't tell counts as running. The process id may
+/// belong to another program by now, so authenticate with a challenge, which gives the token to no
+/// listener that doesn't hold it.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
+    find_window_with(dir, app_name, crate::auth::process_running)
+}
+
+fn find_window_with(dir: &Path, app_name: &str, process_running: impl FnOnce(u32) -> Option<bool>) -> Result<Option<Window>, String> {
     let Some(c): Option<Connection> = read_connection(dir).map_err(|e| e.to_string())? else { return Ok(None) };
-    if !probe(c.port, PROBE_TIMEOUT) {
+    if !probe(c.port, PROBE_TIMEOUT) || process_running(c.pid) == Some(false) {
         return Ok(None);
     }
     let token = read_token(&c.token_file).map_err(|e| format!("{app_name}'s agent token: {e}"))?;
@@ -621,5 +634,49 @@ mod tests {
         let w = Window { port: 7, pid: 9, token: "ab".repeat(32) };
         assert!(!format!("{w:?}").contains("abab"));
         assert_eq!(w.addr(), "127.0.0.1:7");
+    }
+
+    /// `find_window` checks whether the process still runs before reading the token file: a
+    /// stopped process counts as closed even while another program holds the port (and without
+    /// touching the token file), while unknown process status retains the listening window.
+    #[test]
+    fn find_window_checks_process_status_before_reading_token() {
+        use std::net::TcpListener;
+
+        const NO_PROCESS: u32 = 99_999_999;
+        let dir = tempfile::Builder::new().prefix("craft-live-pid-").tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let token_path = dir.path().join(super::super::TOKEN_FILE);
+        std::fs::write(&token_path, "0123456789abcdef0123456789abcdef\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let c = Connection { pid: NO_PROCESS, ..Connection::new(listener.local_addr().unwrap().port(), token_path.clone(), "Test 1.0") };
+        super::super::write_connection(dir.path(), &c).unwrap();
+
+        assert_eq!(
+            find_window_with(dir.path(), "Test", |pid| {
+                assert_eq!(pid, NO_PROCESS);
+                Some(false)
+            })
+            .unwrap(),
+            None
+        );
+        assert_eq!(find_window_with(dir.path(), "Test", |_| None).unwrap().map(|w| w.pid), Some(NO_PROCESS));
+        assert_eq!(find_window_with(dir.path(), "Test", |_| Some(true)).unwrap().map(|w| w.pid), Some(NO_PROCESS));
+
+        // Real platform inspection: stopped returns None; unknown (e.g. no `/proc/self` or a
+        // sandboxed test runner) retains the window fallback.
+        match crate::auth::process_running(NO_PROCESS) {
+            Some(false) => assert_eq!(find_window(dir.path(), "Test").unwrap(), None),
+            None => assert_eq!(find_window(dir.path(), "Test").unwrap().map(|w| w.pid), Some(NO_PROCESS)),
+            Some(true) => panic!("nonexistent process {NO_PROCESS} is reported as running"),
+        }
+
+        // A stopped process returns None before reading the token file.
+        std::fs::remove_file(&token_path).unwrap();
+        assert_eq!(find_window_with(dir.path(), "Test", |_| Some(false)).unwrap(), None);
     }
 }

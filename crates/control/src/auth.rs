@@ -262,7 +262,7 @@ fn writer_exited(pid: u32, start: Option<u64>) -> bool {
 }
 
 /// Whether process `pid` runs; `None` when that can't be found out.
-fn process_running(pid: u32) -> Option<bool> {
+pub(crate) fn process_running(pid: u32) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
         if !Path::new("/proc/self").exists() {
