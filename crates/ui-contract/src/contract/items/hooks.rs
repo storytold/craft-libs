@@ -434,6 +434,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.switch_page(comp, cx, &props, &layout);
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key)).or(lead_at);
         if matches!(props.select, crate::contract::SelectMode::Multi | crate::contract::SelectMode::Cells)
+            && props.escape_clears
             && !header_held
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)

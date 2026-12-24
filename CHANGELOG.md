@@ -1116,6 +1116,8 @@ even when the embedding binary disables defaults.
 - `PathsPanel::multi_select` lets the user select several rows with Cmd/Ctrl-click and Shift-click; off by default. The
   panel then reports `PathsEvent::SelectSeveral` for more than one row, and the footer's Delete gets every selected or
   dragged row.
+- New `CollectionProps::escape_clears` and the same setting on the collections, on by default as before. Off, Escape on
+  a focused multi-select collection leaves the selection alone and reaches the app; the Paths panel turns it off.
 
 ### craft-ui-contract: a layer that resizes by its corners only
 

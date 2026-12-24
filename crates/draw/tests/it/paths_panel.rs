@@ -294,6 +294,18 @@ fn modified_clicks_select_several_rows_and_a_plain_click_one() {
     assert_eq!(*selected.borrow(), [2, 3, 4], "a Shift-click selects the range");
 }
 
+/// Escape stays with the app, which may have an operation on the selected paths open.
+#[trial]
+fn escape_leaves_the_selected_rows_to_the_app() {
+    let (mut fixture, events, selected) = several_panel();
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    click_row(&mut fixture, "Two", Modifiers::COMMAND);
+    events.borrow_mut().clear();
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*selected.borrow(), [1, 2]);
+    assert!(events.borrow().is_empty(), "the list reports nothing: {:?}", events.borrow());
+}
+
 /// With several rows selected, a command click on a thumbnail still only loads its path, and the footer's Delete gets
 /// every selected row.
 #[trial]

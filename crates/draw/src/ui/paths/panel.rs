@@ -66,6 +66,7 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {}
 /// - **Selection**: rebuilt each pass from [`PathRow::selected`]; a click reports [`PathsEvent::Select`], `None` on
 ///   the empty area. A Cmd/Ctrl-click on the name is a plain select. With [`multi_select`](Self::multi_select) it adds
 ///   or removes that row, a Shift-click selects the range, and several rows report [`PathsEvent::SelectSeveral`].
+///   Escape is left to the app either way.
 /// - **Load**: a Cmd/Ctrl-click on the thumbnail reports [`PathsEvent::LoadSelection`] with the operation of Shift and
 ///   Alt, and no `Select` for that click.
 /// - **Rename**: a double click on a saved or work row, F2 or [`start_rename`](Self::start_rename). A work row's
@@ -190,6 +191,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                 let out = List::new(words.list.clone())
                     .id(list)
                     .allow_empty(true)
+                    .escape_clears(false)
                     .select(if several { SelectMode::Multi } else { SelectMode::Single })
                     .rename(true)
                     .rename_column(NAME)
