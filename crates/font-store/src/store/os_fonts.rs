@@ -663,7 +663,8 @@ impl FontStore {
     /// a file the store didn't add sits where a copy would go. A system file identical to the
     /// store's is no conflict: it isn't copied, and the ledger notes it. [`Error::NotAllowed`]
     /// for an agent, [`Error::Unsupported`] where [`FontStore::available_to_all_supported`] is
-    /// false, [`Error::Ledger`] when the ledger can't be used. When a copy can't be made or
+    /// false, [`Error::Ledger`] when the ledger can't be used, [`Error::Io`] when `manifest.json`
+    /// can't be read, which stays as it is. When a copy can't be made or
     /// registered, the copies made before the call stay as they were, and for a family that has
     /// some the new files are in [`FontStore::pending_files`].
     ///
@@ -771,7 +772,11 @@ impl FontStore {
 
     fn share(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
-        let ready = folder.and_then(|folder| self.lock_with_cancel(cancel).map(|lock| (folder, lock)));
+        let ready = folder.and_then(|folder| {
+            // Without a store folder there is no family to share, and none is made.
+            let lock = self.lock_existing(cancel)?.ok_or_else(|| Error::NotInstalled(name.to_string()))?;
+            Ok((folder, lock))
+        });
         let (folder, copies) = {
             // Close cancellation even when sharing cannot proceed and the install can still succeed.
             if matches!(ready, Err(Error::Cancelled)) || cancel.is_some_and(|cancel| !cancel.begin_commit()) {
@@ -781,7 +786,9 @@ impl FontStore {
             let mut ledger = self.read_ledger()?;
             ledger.settle(folder);
             let before = ledger.clone();
-            let family = self.installed_family(source, name).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
+            // A manifest that can't be read doesn't show that the family isn't installed.
+            let installed = self.try_read_manifest()?.families;
+            let family = installed.into_iter().find(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
             let planned = self.plan(folder, &family)?;
             let earlier: Vec<LedgerFile> = ledger.family(source, name).map(|f| f.files.clone()).unwrap_or_default();
             let others: Vec<&LedgerFile> = ledger.families.iter().filter(|f| !f.is(source, name)).flat_map(LedgerFamily::copies).collect();
