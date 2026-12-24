@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use self::accept::{Accept, accept, needs_home, typed_path};
 use super::UnavailableWords;
 use crate::Answer;
-use crate::service::{ExtensionPolicy, FilePanels, ends_with_extension, suggested_type};
+use crate::service::{Settling, ends_with_extension, suggested_type};
 
 /// At most this many entries of a folder are read, so a huge folder cannot stall the listing job.
 // ui-egui: crates/ui-egui/src/file_browser.rs:22 (`MAX_SCANNED`).
@@ -191,7 +191,7 @@ pub struct FileChooser {
     /// Whether the native dialog opened before it gave `cause`: installing one would not help then.
     dialog_opened: bool,
     /// How the service settles a Save answer, when it opened the chooser; `None` when the answer is used as it is.
-    settling: Option<(ExtensionPolicy, PickRequest)>,
+    settling: Option<Settling>,
     folders: FolderCache,
     /// The shown folder; `None` until the home folder is known.
     folder: Option<PathBuf>,
@@ -263,9 +263,9 @@ impl FileChooser {
         self
     }
 
-    /// How the service settles this chooser's Save answer: the policy, and the request it is settled against.
-    pub(crate) fn settling(mut self, policy: ExtensionPolicy, request: PickRequest) -> Self {
-        self.settling = Some((policy, request));
+    /// How the service settles this chooser's Save answer, and where the chooser files the path it is written to.
+    pub(crate) fn settling(mut self, settling: Settling) -> Self {
+        self.settling = Some(settling);
         self
     }
 
@@ -285,12 +285,20 @@ impl FileChooser {
         self.note = None;
     }
 
-    /// Whether the type selector shows: a Save with types, or an Open with a choice of them.
-    /// A Save's answer for `path`, with the file type picked when the request offers types.
-    fn saved(&self, path: PathBuf) -> Answer {
-        Answer::Saved { path, filter: (!self.request.filters.is_empty()).then_some(self.filter) }
+    /// The file type picked for a Save, when the request offers types.
+    fn picked_type(&self) -> Option<usize> {
+        (!self.request.filters.is_empty()).then_some(self.filter)
     }
 
+    /// A Save's answer for `path`, which is written to `target`; `replace` when the user answered Replace about it.
+    fn saved(&self, path: PathBuf, target: PathBuf, replace: bool) -> Answer {
+        if let Some(settling) = &self.settling {
+            settling.file(target, replace);
+        }
+        Answer::Saved { path, filter: self.picked_type() }
+    }
+
+    /// Whether the type selector shows: a Save with types, or an Open with a choice of them.
     fn offers_types(&self) -> bool {
         !self.request.filters.is_empty() && (self.request.kind == PickKind::Save || self.request.filters.len() > 1)
     }
@@ -314,13 +322,10 @@ impl FileChooser {
         if shown.is_empty() { self.chosen.iter().filter(|file| file.name == typed).cloned().collect() } else { shown }
     }
 
-    /// Whether a Save answer of `path` is written to `path` itself. When the service settles it on another path, the
-    /// service asks about that one, and the file at `path` is not replaced.
-    fn writes_to(&self, path: &Path) -> bool {
-        self.settling.as_ref().is_none_or(|(policy, request)| {
-            let filter = (!self.request.filters.is_empty()).then_some(self.filter);
-            FilePanels::settled_save_path(*policy, path, request, filter) == path
-        })
+    /// The path a Save answer of `path` is written to. When it is another path, the service asks about that one, and
+    /// the file at `path` is not replaced.
+    fn target(&self, path: &Path) -> PathBuf {
+        self.settling.as_ref().map_or_else(|| path.to_path_buf(), |settling| settling.settled(path, self.picked_type()))
     }
 
     /// Whether `folder` has a file at `path`, also one that the picked type, or the number of rows, leaves out of the
@@ -343,15 +348,14 @@ impl FileChooser {
         };
         let selected = self.selected(&rows, &typed);
         let picked_folder = matches!(selected.as_slice(), [one] if one.folder);
-        let accepted = match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
-            Accept::Save(path) if self.has_file(&folder, &path) && self.writes_to(&path) => Accept::Replace(path),
-            Accept::Replace(path) if !self.writes_to(&path) => Accept::Save(path),
-            accepted => accepted,
-        };
-        match accepted {
+        match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
             Accept::Open(paths) => return Some(DialogResult::Ok(Answer::Paths(paths))),
-            Accept::Save(path) => return Some(DialogResult::Ok(self.saved(path))),
-            Accept::Replace(path) => {
+            // A shown file is one the folder has, so both ask about it, and only when it is the file written.
+            Accept::Save(path) | Accept::Replace(path) => {
+                let target = self.target(&path);
+                if target != path || !self.has_file(&folder, &path) {
+                    return Some(DialogResult::Ok(self.saved(path, target, false)));
+                }
                 self.asks += 1;
                 let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
                 let answer = Arc::new(Mutex::new(None));
@@ -541,7 +545,7 @@ impl FileChooser {
             if let Some(choice) = given {
                 self.replacing = None;
                 if choice == PromptChoice::Proceed {
-                    return Some(DialogResult::Ok(self.saved(path)));
+                    return Some(DialogResult::Ok(self.saved(path.clone(), path, true)));
                 }
             }
             return None;

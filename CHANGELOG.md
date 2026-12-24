@@ -14,7 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
 - The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
 - A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list. It no longer
-  asks about a listed file when the type's extension goes onto its name and another file is written.
+  asks about a listed file when the type's extension goes onto its name and another file is written. A file that appears
+  after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 

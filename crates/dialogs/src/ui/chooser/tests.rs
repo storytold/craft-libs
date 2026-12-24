@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::{ChooserWords, FileChooser};
 use crate::Answer;
-use crate::service::{ExtensionPolicy, FileService};
+use crate::service::{ExtensionPolicy, FileService, Settling};
 use crate::ui::UnavailableWords;
 
 /// The chooser's fields, as automation lists them; `Null` once it closed.
@@ -193,7 +193,8 @@ fn a_listed_file_is_replaced_only_after_the_question() {
 
     // The service takes the type's extension onto a suggested name left alone, so report.docx is not the file written.
     let report = request("report.docx");
-    let mut settled = Chooser::open_as(report.clone(), None, |chooser| chooser.file_type(Some(1)).settling(ExtensionPolicy::default(), report));
+    let settling = Settling::new(ExtensionPolicy::default(), report.clone());
+    let mut settled = Chooser::open_as(report, None, |chooser| chooser.file_type(Some(1)).settling(settling));
     settled.click("Save");
     assert_eq!(settled.answer(), Some(DialogResult::Ok(Answer::Saved { path: Path::new("/d").join("report.docx"), filter: Some(1) })));
 }
@@ -205,7 +206,8 @@ fn a_listed_file_is_not_asked_about_when_the_service_writes_another() {
         // A refused panel's name, settled against the suggested one.
         let request = PickRequest::save("export").filter("SVG", &["svg"]).filter("PNG", extensions).directory("/d");
         let (given, asked) = (request.clone().file_name("report.docx"), request.file_name("art.png"));
-        let mut save = Chooser::open_as(given, None, |chooser| chooser.file_type(Some(1)).settling(ExtensionPolicy::default(), asked));
+        let settling = Settling::new(ExtensionPolicy::default(), asked);
+        let mut save = Chooser::open_as(given, None, |chooser| chooser.file_type(Some(1)).settling(settling));
         save.click("Save");
         save
     };
@@ -318,8 +320,13 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     let panels = Rc::new(RefCell::new(panels));
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let (pumped, shown) = (panels.clone(), host.clone());
+    // While this is off, the chooser's answer waits: a file can change before the service collects it.
+    let collecting = Rc::new(Cell::new(true));
+    let collects = collecting.clone();
     let mut fixture = Fixture::new(move |ui| {
-        pumped.borrow_mut().pump_with(&mut shown.borrow_mut(), NONE);
+        if collects.get() {
+            pumped.borrow_mut().pump_with(&mut shown.borrow_mut(), NONE);
+        }
         shown.borrow_mut().run(ui);
     });
     // A pass takes in the listings that are in; until the chooser is listed, the next pass waits for the next wake.
@@ -358,6 +365,44 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     assert_eq!(service.take_answer(id), None, "the Replace question waits");
     click(&mut fixture, "Replace");
     assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.docx"), file_type: None }));
+
+    // Replace in the chooser covers the file: the service does not ask again.
+    let id = service.pick(PickRequest::save("document").directory(&dir).file_name("report.docx").fallback(true));
+    listed(&mut fixture);
+    click(&mut fixture, "Save");
+    click(&mut fixture, "Replace");
+    assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.docx"), file_type: None }));
+
+    // A file that appears after the chooser saw none there is asked about.
+    let late = dir.join("late.docx");
+    let id = service.pick(PickRequest::save("document").directory(&dir).file_name("late.docx").fallback(true));
+    listed(&mut fixture);
+    collecting.set(false);
+    click(&mut fixture, "Save");
+    std::fs::write(&late, b"x").unwrap();
+    collecting.set(true);
+    fixture.idle(6);
+    assert_eq!(service.take_answer(id), None, "the Replace question waits");
+    click(&mut fixture, "Replace");
+    assert_eq!(service.take_answer(id), Some(Picked::Saved { path: late, file_type: None }));
+
+    // A listed file that is gone at Save, so its name is lowercased, and back before the service collects the answer:
+    // the lowercase name stays the one written. Where letter case is ignored that is the restored file, asked about.
+    let (restored, lowercase) = (dir.join("Old.DOCX"), dir.join("Old.docx"));
+    std::fs::write(&restored, b"x").unwrap();
+    let id = service.pick(PickRequest::save("document").directory(&dir).file_name("Old.DOCX").fallback(true));
+    listed(&mut fixture);
+    collecting.set(false);
+    std::fs::remove_file(&restored).unwrap();
+    click(&mut fixture, "Save");
+    std::fs::write(&restored, b"x").unwrap();
+    collecting.set(true);
+    fixture.idle(6);
+    if lowercase.exists() {
+        assert_eq!(service.take_answer(id), None, "the restored file is asked about");
+        click(&mut fixture, "Replace");
+    }
+    assert_eq!(service.take_answer(id), Some(Picked::Saved { path: lowercase, file_type: None }), "Old.DOCX is not replaced unasked");
 
     // The policy the chooser opened with holds: the chooser asks nothing about report.docx, which it does not write.
     let types = PickRequest::save("document").filter("Text", &["txt"]).filter("Word", &["docx"]).file_name("report.docx");

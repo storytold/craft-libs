@@ -433,10 +433,49 @@ struct AskedChooser {
     file_type: Option<usize>,
     /// Whether the native dialog opened before it answered that it can't be used.
     opened: bool,
-    /// How a Save answer is settled once the chooser is open: the policy at that moment, which holds even if it changed
-    /// since, and the request it is settled against. The chooser asks before replacing a file by the same rule.
-    settling: Option<(ExtensionPolicy, PickRequest)>,
+    /// How a Save answer is settled once the chooser is open; the chooser holds a copy.
+    settling: Option<Settling>,
     dialog: Option<craft_ui::dialog::DialogId>,
+}
+
+/// How a Save answer of the in-app chooser is settled: the policy when the chooser opened, which holds even if it
+/// changed since, and the request the answer is settled against. The chooser settles its answer once and files the
+/// target here: settling reads the disk, so a second time could give another path than the one the chooser asked about.
+#[cfg(feature = "ui")]
+#[derive(Clone)]
+pub(crate) struct Settling {
+    policy: ExtensionPolicy,
+    request: PickRequest,
+    target: Arc<Mutex<Option<SaveTarget>>>,
+}
+
+/// The file a Save answer of the in-app chooser is written to.
+#[cfg(feature = "ui")]
+struct SaveTarget {
+    path: PathBuf,
+    /// Whether the user answered Replace about `path` in the chooser.
+    replace: bool,
+}
+
+#[cfg(feature = "ui")]
+impl Settling {
+    pub(crate) fn new(policy: ExtensionPolicy, request: PickRequest) -> Self {
+        Self { policy, request, target: Arc::default() }
+    }
+
+    /// The path a Save answer of `path` with the file type `filter` is written to, as the disk is now.
+    pub(crate) fn settled(&self, path: &Path, filter: Option<usize>) -> PathBuf {
+        FilePanels::settled_save_path(self.policy, path, &self.request, filter)
+    }
+
+    /// Files the path the chooser's answer is written to; `replace` when the user answered Replace about it.
+    pub(crate) fn file(&self, path: PathBuf, replace: bool) {
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(SaveTarget { path, replace });
+    }
+
+    fn take(&self) -> Option<SaveTarget> {
+        self.target.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 /// The native file service: the Host's side. Requests go to the [`FilePanels`] over a channel;
@@ -766,9 +805,9 @@ impl FilePanels {
         request.directory = start_folder(&request, last.as_deref());
         let folders = FolderCache::new(Arc::new(SystemDirectories), Arc::new(ThreadJobs), self.wake.clone());
         let mut chooser = FileChooser::new(request, asked.cause.clone(), folders).file_type(asked.file_type).dialog_opened(asked.opened);
-        let settling = settled_against.map(|request| (self.request_extension_policy(&request), request));
-        if let Some((policy, request)) = settling.clone() {
-            chooser = chooser.settling(policy, request);
+        let settling = settled_against.map(|request| Settling::new(self.request_extension_policy(&request), request));
+        if let Some(settling) = settling.clone() {
+            chooser = chooser.settling(settling);
         }
         let asked = &mut self.choosers[at];
         asked.settling = settling;
@@ -808,11 +847,10 @@ impl FilePanels {
                     None => Answer::Cancelled,
                 },
             };
-            let settled_portal_path = match (&answer, &asked.settling) {
-                (Answer::Saved { path, filter }, Some((policy, request))) => Some(Self::settled_save_path(*policy, path, request, *filter)),
-                _ => None,
-            };
-            if let Some(question) = self.finish(asked.id, DialogAnswer { answer, settled_portal_path, given: None }, false) {
+            let target = asked.settling.as_ref().and_then(Settling::take);
+            let unasked = target.as_ref().is_some_and(|target| !target.replace);
+            let answer = DialogAnswer { answer, settled_portal_path: target.map(|target| target.path), given: None };
+            if let Some(question) = self.settle(asked.id, answer, false, unasked) {
                 self.prompts.push(AskedPrompt { id: asked.id, question, dialog: None });
             }
         }
@@ -833,8 +871,9 @@ impl FilePanels {
         use craft_ui::dialog::StandardPrompt;
         for asked in self.prompts.iter_mut().filter(|a| a.dialog.is_none()) {
             let name = |p: &Path| p.file_name().map_or_else(|| p.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
-            let prompt = StandardPrompt::replace_file(name(&asked.question.settled), Some(name(&asked.question.answered)))
-                .instance(("craft-dialogs.replace", asked.id.0));
+            let ReplaceQuestion { answered, settled, .. } = &asked.question;
+            let answered = (answered != settled).then(|| name(answered));
+            let prompt = StandardPrompt::replace_file(name(settled), answered).instance(("craft-dialogs.replace", asked.id.0));
             match dialogs.open_unless_open(prompt) {
                 Ok(dialog) => asked.dialog = Some(dialog),
                 Err(_) => break,
@@ -1037,11 +1076,17 @@ impl FilePanels {
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
     fn finish(&mut self, id: PickId, answer: impl Into<DialogAnswer>, from_panel: bool) -> Option<ReplaceQuestion> {
+        self.settle(id, answer.into(), from_panel, false)
+    }
+
+    /// [`finish`](Self::finish), where `unasked` says that nothing has asked about the file a Save is written to, so an
+    /// existing one gets the question even under the name that was answered.
+    fn settle(&mut self, id: PickId, answer: DialogAnswer, from_panel: bool, unasked: bool) -> Option<ReplaceQuestion> {
         let Pending { request, forgotten, awaiting_replace, bytes, asked_name, asked_filter, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
-        let DialogAnswer { answer, settled_portal_path, .. } = answer.into();
+        let DialogAnswer { answer, settled_portal_path, .. } = answer;
         let picked = match (answer, awaiting_replace) {
             (Answer::Message(result), Some(question)) => {
                 let replace =
@@ -1075,7 +1120,8 @@ impl FilePanels {
                     self.ask_again(id, request, bytes, &path, &settled, filter);
                     return None;
                 }
-                if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
+                let replaces_unasked = if unasked { settled.exists() } else { Self::replaces_unasked(&path, &settled) };
+                if self.replace_guard == ReplaceGuard::AskWhenUnasked && replaces_unasked {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
                     let pending = Pending {
                         request,
