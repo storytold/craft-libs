@@ -282,6 +282,19 @@ fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_ther
     assert!(same(group_rect(&bed, 1), canvas), "the canvas takes the room of the row that went");
 }
 
+/// The lower of two rows dropped on the boundary under the canvas goes above the other, which keeps its height.
+#[trial]
+fn a_lower_row_moved_to_the_boundary_under_the_canvas_leaves_the_other_row_its_height() {
+    let above = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![1], 0), Node::tabs(vec![2, 3], 0));
+    let mut bed = bed_with(Node::split(Axis::Y, SplitSize::Ratio(0.75), above, Node::tabs(vec![4], 0)), Canvas { splits: true });
+    let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
+    drop_tab(&mut bed, 4, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
+    let kept = group_rect(&bed, 2);
+    assert!(group_rect(&bed, 4).bottom() <= kept.top() + SLACK, "the moved row is above the other");
+    // The rows share the room left after the dividers, so the height may differ by part of one.
+    assert!((kept.height() - row.height()).abs() < 6.0, "the other row keeps its height: {row:?} -> {kept:?}");
+}
+
 /// The group of the one row under the canvas dropped on its own boundary stays, and a canvas that takes no frames
 /// beside it takes none there either: the release floats the panel, as elsewhere over that canvas.
 #[trial]

@@ -6,7 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
-use super::frame::split_below;
+use super::frame::split_keeping_row_below;
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
@@ -291,13 +291,12 @@ fn spot_action<P: Clone + Eq + Hash>(
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
         DockSpot::Row { canvas, .. } => {
-            // The new row takes its room from the canvas, and the row below keeps its height: the size of the split
-            // between them stays as it is once the moved panels are gone.
+            // The new row takes its room from the canvas, and the row below keeps its height.
             let mut rest = layout.clone();
             for panel in &moved {
                 rest.apply(Action::close(panel.clone())).ok()?;
             }
-            let outer = split_below(&rest, canvas)?.size;
+            let outer = split_keeping_row_below(layout, &rest, canvas)?;
             place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
         }
         DockSpot::Column { anchor, side } => {

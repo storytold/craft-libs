@@ -5,7 +5,7 @@ use super::config::DockConfig;
 use super::event::HidePanels;
 use super::targets::{DockSizes, DockSpot, DockTargets};
 use super::tree;
-use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at};
+use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at, tree_panels};
 use craft_behavior::{Axis, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::borrow::Cow;
@@ -284,6 +284,40 @@ pub(super) fn split_below<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -
             _ => None,
         }
     })
+}
+
+/// The size of the split between the frame of `canvas` and the row under it in `rest`, `layout` without the panels a
+/// drop moves, that keeps the row as high as `layout` shows it: a row that left from below gives its room to the
+/// canvas's side. The split's own size where no height changes, and where a split along the way has a size in points.
+/// `None` without a row under the canvas.
+pub(super) fn split_keeping_row_below<P: Clone + Eq + Hash>(layout: &Layout<P>, rest: &Layout<P>, canvas: &P) -> Option<SplitSize> {
+    let split = split_below(rest, canvas)?;
+    let (before, after) = (layout.root.as_ref()?, rest.root.as_ref()?);
+    let SplitSize::Ratio(ratio) = split.size else { return Some(split.size) };
+    let mut row = split.path;
+    row.push(true);
+    let below = tree_panels(node_at(after, &row)?);
+    let (Some(kept), Some(grown)) = (height_share(before, &below), height_share(after, &below)) else { return Some(split.size) };
+    if grown <= 0.0 || (grown - kept).abs() < 1e-4 {
+        return Some(split.size);
+    }
+    let sized = 1.0 - (1.0 - ratio) * kept / grown;
+    Some(if sized > 0.0 && sized < 1.0 { SplitSize::Ratio(sized) } else { split.size })
+}
+
+/// The share of the height of `node` that the leaves holding `panels` fill; `None` where a split of rows around them
+/// has a size in points, which has no share.
+fn height_share<P: PartialEq>(node: &Node<P>, panels: &[&P]) -> Option<f32> {
+    let Node::Split { axis, size, first, second, .. } = node else {
+        return Some(if tree_panels(node).iter().any(|panel| panels.contains(panel)) { 1.0 } else { 0.0 });
+    };
+    let (above, under) = (height_share(first, panels)?, height_share(second, panels)?);
+    match (axis, size) {
+        _ if above == 0.0 && under == 0.0 => Some(0.0),
+        (Axis::X, _) => Some(above.max(under)),
+        (Axis::Y, SplitSize::Ratio(ratio)) => Some(ratio * above + (1.0 - ratio) * under),
+        _ => None,
+    }
 }
 
 /// The boundary between the canvas and the row of panels under it, where a drop adds a row between them.
