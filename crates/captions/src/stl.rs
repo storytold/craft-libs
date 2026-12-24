@@ -420,7 +420,21 @@ pub(crate) fn timecode_from(t: Tick, rate: Option<FrameRate>, start: Tick) -> St
 /// The frame of a file at `rate` whose time code reads as `start`. A time code's hours end at 23,
 /// and TCP holds two digits of them, so whole days are left out.
 fn origin(start: Tick, rate: FrameRate) -> i64 {
-    crate::label_frame(start, rate, false) % (rate.timecode_base() * 86_400)
+    crate::label_frame(start, rate, false) % day(rate)
+}
+
+/// The frames a file at `rate` counts from 00:00:00:00 to the end of hour 23.
+fn day(rate: FrameRate) -> i64 {
+    rate.timecode_base() * 86_400
+}
+
+/// The captions [`fn@write`] gives an in or out code past hour 23, where EBU STL time codes end: how
+/// many, and the start of the first.
+pub(crate) fn past_midnight(doc: &Document, rate: Option<FrameRate>) -> Option<(usize, Tick)> {
+    let (rate, _) = file_rate(rate);
+    let left = day(rate) - origin(doc.start_timecode, rate);
+    let late = || doc.cues.iter().filter(|c| c.end > c.start && frame_of(c.end, rate) >= left);
+    late().map(|c| c.start).min().map(|first| (late().count(), first))
 }
 
 /// Write `doc` at `rate` (25 fps → `STL25.01`; 29.97 / 30 → `STL30.01`; others are written at 25).
@@ -431,7 +445,7 @@ pub fn write(doc: &Document, rate: Option<FrameRate>, program: &str) -> Vec<u8> 
     let origin = origin(doc.start_timecode, rate);
     let hhmmssff = |frame: i64| {
         let (_, h, m, s, f) = frames_to_fields(frame, rate, false);
-        format!("{h:02}{m:02}{s:02}{f:02}")
+        format!("{:02}{m:02}{s:02}{f:02}", h.min(99)) // the field holds two digits
     };
     // TTI blocks first (the GSI counts them)
     let mut ttis: Vec<[u8; TTI]> = Vec::new();
@@ -678,6 +692,16 @@ mod tests {
         }
         let hostile =
             Document { cues: vec![Cue { end: Tick(i64::MAX), ..Default::default() }], start_timecode: Tick(i64::MAX), ..Default::default() };
-        assert_eq!(write(&hostile, None, "test").len(), GSI + TTI);
+        let b = write(&hostile, None, "test");
+        assert_eq!(b.len(), GSI + TTI);
+        assert_eq!(b[256..264], b[264..272], "a cue at zero starts with the programme");
+        // a first cue at hour 100 keeps TCF's minutes, seconds and frames in place
+        let at = |s: i64| Tick(crate::time::TICKS_PER_SECOND * s);
+        let late = Document {
+            cues: vec![Cue { start: at(77 * 3600 + 62), end: at(77 * 3600 + 65), text: "A".into(), ..Default::default() }],
+            start_timecode: at(23 * 3600),
+            ..Default::default()
+        };
+        assert_eq!(&write(&late, None, "test")[264..272], b"99010200");
     }
 }

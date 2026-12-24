@@ -483,7 +483,8 @@ const ROWS_608: usize = 15;
 /// character, in order of first use, with how often and the first caption that has it. CEA-608
 /// shows at most 15 rows of 32 characters and MCC's CEA-708 window 12 rows: one warning per
 /// caption cut to fit, with how many characters it lost (spaces not counted) and where the lost
-/// text starts. Other formats: none.
+/// text starts. EBU STL time codes end at hour 23: one warning when the start time code takes
+/// captions past it. Other formats: none.
 pub fn charset_warnings(doc: &Document, format: Format, opts: WriteOptions) -> Vec<String> {
     let mut out = Vec::new();
     // the time code the file has for a caption: counted from the start time code, as the writers do
@@ -503,6 +504,10 @@ pub fn charset_warnings(doc: &Document, format: Format, opts: WriteOptions) -> V
     if format == Format::Stl {
         let unencodable = |text: &str| -> Vec<(char, Option<char>)> { stl::unencodable(text).into_iter().map(|c| (c, Some('?'))).collect() };
         lossy_chars(doc, "EBU STL (ISO/IEC 6937)", unencodable, |t| stl::timecode_from(t, opts.rate, doc.start_timecode), &mut out);
+        if let Some((n, first)) = stl::past_midnight(doc, opts.rate) {
+            let at = stl::timecode_from(first, opts.rate, doc.start_timecode);
+            out.push(format!("EBU STL time codes end at hour 23: {} with a later one, the first at {at}", count(n, "caption")));
+        }
     }
     out
 }
@@ -831,6 +836,11 @@ mod tests {
         assert!(charset_warnings(&master, Format::Stl, WriteOptions::default())[0].ends_with("first in the caption at 10:00:01:05"));
         let clean = Document { cues: vec![cue(0, "Ação “já” ♪ ½ ― Øre")], ..Default::default() };
         assert!(charset_warnings(&clean, Format::Stl, WriteOptions::default()).is_empty());
+        // a programme from 23:59:55:00: its captions at 0 and 4 s, the second to 6 s, cross midnight or not
+        let cues = vec![cue(0, "A"), cue(20, "B"), cue(100, "C")];
+        let late = Document { cues, start_timecode: Tick((86_400 - 5) * TICKS_PER_SECOND), ..Default::default() };
+        let past = "EBU STL time codes end at hour 23: 2 captions with a later one, the first at 23:59:59:00";
+        assert_eq!(charset_warnings(&late, Format::Stl, WriteOptions::default()), [past]);
     }
 
     /// CEA-608 shows 15 rows of 32 characters and the MCC writer's CEA-708 window 12: a longer
