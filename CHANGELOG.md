@@ -7,12 +7,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-atomic: `write_new` puts the file in place with a rename that never replaces a file
 
 - On Linux, macOS, iOS and Windows the `write_new*` functions rename the staging file to its final name with the system
-  call that fails when a file has that name. A volume without hard links but with that rename no longer gets the file by
-  a copy, which another program could read half written. Where the rename is not available, and on an SMB share mounted
-  on Linux, the hard link and then the copy are used, as before.
+  call that fails when a file has that name. A volume without hard links where that rename works no longer gets the file
+  by a copy, which another program could read half written. Where the rename fails or is not available, on an SMB share
+  mounted on Linux, and for a staging file a network share marked hidden, the hard link and then the copy are used, as
+  before.
 - On Windows a virus scanner that holds the staging file for a moment no longer leaves it beside the new file: the
   rename is tried again, and so is a removal of the staging file. A file another program puts at the staging file's
-  name in the meantime is kept.
+  name in the meantime is kept where the volume's file indexes tell the two files apart.
 - `AtomicFs::rename_new` is a new method with a default, so existing implementations compile and work as before.
 
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip

@@ -978,7 +978,9 @@ fn identity_at(path: &Path) -> io::Result<FileIdentity> {
 /// another program holds the file ([`is_held`]) is tried again as `stage.cleanup` says, with the
 /// same checks before each attempt. On a Windows volume without a usable identity
 /// ([`created_identity`]) the name alone is checked, in a single attempt, since by a second one it
-/// could stand for another program's file.
+/// could stand for another program's file. A FAT volume can give a file created at the name of a
+/// deleted one the same index; such a file at the stage's name, which holds this process's id and
+/// a counter ([`temp_name`]), is taken for the stage.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
     let retry = if stage.identity.is_some() { stage.cleanup } else { ONE_ATTEMPT };
     let _ = retry_while(is_held, retry, || {
@@ -1710,8 +1712,8 @@ fn read_xattr_value(
 }
 
 /// Exclusively creates and writes `path` with normal OS permissions, without replacing existing files.
-/// The file appears whole, except on a volume with neither a rename that refuses to replace a file
-/// nor hard links: there a reader can see it while it is written.
+/// The file appears whole when a rename that refuses to replace a file, or a hard link, gives it its
+/// name. Where neither works the content is copied in, and a reader can see it while it is written.
 /// Use [`WriteOptions`] for private data.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_new_with(path, |f| write_bytes(f, bytes))
