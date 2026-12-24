@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. The dialog picks the rows of each page. Without it nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

@@ -8,12 +8,13 @@ use craft_ui::choice::{Checkbox, Swatch};
 use craft_ui::contract::{
     Bind, Entry, FieldLayout, GlyphLabel, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{Divider, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
-use craft_ui::runtime::env::{Env, Label, WordTemplate};
-use craft_ui::text::TextField;
+use craft_ui::runtime::env::{Env, Label, WordTemplate, with_env};
+use craft_ui::style::TypeRole;
+use craft_ui::text::{NumberEnter, TextField};
 use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
@@ -220,6 +221,11 @@ pub struct TextStyleOptions<'a> {
     /// The name field takes input.
     #[prop]
     renamable: bool,
+    /// The editor is the page of this name in a dialog, which has the title and the close button: no title row, the
+    /// page's name as a heading with a line under it between the name field and the rows, and the Enter that ends an
+    /// edit stays in its field, so only the next one reaches the dialog's OK.
+    #[prop]
+    page: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`.
     #[cfg(feature = "font-picker")]
     #[prop(name = "font_picker")]
@@ -244,6 +250,7 @@ impl<'a> TextStyleOptions<'a> {
             styles,
             unit: DocUnit::points(),
             renamable: true,
+            page: None,
             #[cfg(feature = "font-picker")]
             picker: None,
         }
@@ -252,7 +259,7 @@ impl<'a> TextStyleOptions<'a> {
     /// Shows the editor and returns the changes the user made.
     pub fn show(self, ui: &mut Ui) -> TextStyleOptionsOutput {
         let (label, values, rows) = (self.label, self.values, self.rows);
-        let (families, styles, unit, renamable) = (self.families, self.styles, self.unit, self.renamable);
+        let (families, styles, unit, renamable, page) = (self.families, self.styles, self.unit, self.renamable, self.page);
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         let env = Env::of(ui);
@@ -290,15 +297,23 @@ impl<'a> TextStyleOptions<'a> {
         let mut requests = HostRequests::new();
         let mut closed = false;
 
-        let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
-            Row::new().fill_width().show(ui, |ui, _| {
-                Text::new(label.clone()).show(ui);
-                let close = IconButton::new(IconId::new("close")).label(words.close.clone()).show(ui);
-                closed = clicked(&close);
+        let mut body = |ui: &mut Ui| {
+            if page.is_none() {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Text::new(label.clone()).show(ui);
+                    let close = IconButton::new(IconId::new("close")).label(words.close.clone()).show(ui);
+                    closed = clicked(&close);
+                });
+            }
+            let renamed = Field::new(words.name.clone()).show(ui, |ui, _| {
+                let field = TextField::new(words.name.clone(), Bind::given(values.name.clone())).enabled(renamable);
+                if page.is_some() { field.enter_ends_edit() } else { field }.show(ui).events
             });
-            let renamed = Field::new(words.name.clone())
-                .show(ui, |ui, _| TextField::new(words.name.clone(), Bind::given(values.name.clone())).enabled(renamable).show(ui).events);
             edits.extend(renamed.inner.unwrap_or_default().map(StyleOptionsChange::Rename));
+            if let Some(page) = &page {
+                Text::new(page.clone()).role(TypeRole::Heading).show(ui);
+                Divider::horizontal().show(ui);
+            }
 
             for &attribute in rows {
                 if !has_paragraph && StyleAttribute::PARAGRAPH.contains(&attribute) {
@@ -459,6 +474,13 @@ impl<'a> TextStyleOptions<'a> {
                     }),
                 };
                 edits.extend(found);
+            }
+        };
+        let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
+            if page.is_some() {
+                with_env(ui, |env| env.values.set(NumberEnter::EndsEdit), &mut body);
+            } else {
+                body(ui);
             }
         });
         TextStyleOptionsOutput { response: shown.output, edits, requests, closed }
