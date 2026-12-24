@@ -90,6 +90,10 @@ fn properties(
                 continue;
             }
             let (uri, local) = expanded(name, &namespaces, true)?;
+            if uri.is_empty() {
+                // Written back, an unprefixed attribute would be an element in the default namespace, or in none.
+                return Err(error("this RDF description uses an unsupported subject form"));
+            }
             if uri == craft_xml::XML_NS {
                 return Err(error("this RDF description uses an unsupported XML context"));
             }
@@ -241,24 +245,30 @@ fn parse_with_subject(packet: &str, editable: &impl Fn(&str, &str) -> bool) -> R
             property.element = original.element;
         }
     }
+    let (subject, fields) = locate(&result, &subjects, editable);
+    Ok(ParsedPacket { properties: result, subject, fields, subjects })
+}
+
+/// The preferred subject, and the subject each selected field is read from, for one predicate.
+fn locate(properties: &[Property], subjects: &BTreeSet<String>, editable: &impl Fn(&str, &str) -> bool) -> (String, FieldSubjects) {
     // An empty or opaque sibling description must not hide the document's Basic fields.
     // Prefer the default subject when it has Basic properties, then the first one with any.
     let subject = if subjects.len() == 1 {
         subjects.first().cloned().unwrap_or_default()
-    } else if result.iter().any(|property| property.key.0.is_empty() && editable(&property.key.1, &property.key.2)) {
+    } else if properties.iter().any(|property| property.key.0.is_empty() && editable(&property.key.1, &property.key.2)) {
         String::new()
     } else {
-        result.iter().find(|property| editable(&property.key.1, &property.key.2)).map(|property| property.key.0.clone()).unwrap_or_default()
+        properties.iter().find(|property| editable(&property.key.1, &property.key.2)).map(|property| property.key.0.clone()).unwrap_or_default()
     };
     // A packet may spread the document's fields over several subjects. Each field is read from the
     // preferred subject, or from the first other one that has it.
     let mut fields = FieldSubjects::new();
-    for Property { key: (about, uri, local), .. } in result.iter().filter(|property| property.key.0 == subject).chain(&result) {
+    for Property { key: (about, uri, local), .. } in properties.iter().filter(|property| property.key.0 == subject).chain(properties) {
         if editable(uri, local) {
             fields.entry((uri.clone(), local.clone())).or_insert_with(|| about.clone());
         }
     }
-    Ok(ParsedPacket { properties: result, subject, fields, subjects })
+    (subject, fields)
 }
 
 /// Validate a complete packet before it can replace document metadata.
@@ -355,6 +365,7 @@ pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: 
     let mut copied = 0usize;
     let mut seen = BTreeSet::new();
     let mut list_destinations = BTreeSet::new();
+    let mut displaced = BTreeSet::new();
     for mut property in incoming {
         if retarget {
             retarget_field(&mut property, &fields, &subject, &mut expanded)?;
@@ -370,13 +381,24 @@ pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: 
             list_destinations.insert(property.key);
             continue;
         }
-        if first {
-            merged.retain(|old| old.key != property.key);
-        }
         if mode == TemplateMode::Append && list_kind(&property.element).is_some() {
             list_destinations.insert(property.key.clone());
         }
-        merged.push(property);
+        // A replacement takes the place of the value it removes: the order of the subjects decides
+        // which value a field is read from when the preferred subject has none.
+        let at = if first {
+            let at = merged.iter().position(|old| old.key == property.key);
+            merged.retain(|old| old.key != property.key);
+            if at.is_some() {
+                displaced.insert(property.key.clone());
+            }
+            at
+        } else if displaced.contains(&property.key) {
+            merged.iter().rposition(|old| old.key == property.key).map(|last| last + 1)
+        } else {
+            None
+        };
+        merged.insert(at.unwrap_or(merged.len()), property);
     }
     if mode != TemplateMode::ReplaceAll && !subject.is_empty() {
         // Replacing a property must not promote a later sibling to the document subject.
@@ -444,7 +466,6 @@ fn holds_field(property: &Property, fields: &FieldSubjects) -> bool {
 pub struct TemplatePacket {
     properties: Vec<Property>,
     subject: String,
-    fields: FieldSubjects,
     subjects: BTreeSet<String>,
 }
 
@@ -453,8 +474,8 @@ impl TemplatePacket {
     /// Selected fields are rewritten with canonical prefixes, so select only plain text fields:
     /// a value that is itself a qualified name would lose the binding of its prefix.
     pub fn parse(source: &str, editable: impl Fn(&str, &str) -> bool) -> Result<Self> {
-        let ParsedPacket { properties, subject, fields, subjects } = parse_with_subject(source, &editable)?;
-        Ok(Self { properties, subject, fields, subjects })
+        let ParsedPacket { properties, subject, subjects, .. } = parse_with_subject(source, &editable)?;
+        Ok(Self { properties, subject, subjects })
     }
 
     /// Subject selected by parsing, as an RDF about value.
@@ -462,12 +483,13 @@ impl TemplatePacket {
         &self.subject
     }
 
-    /// Serialize only the selected fields for the app's metadata writer, each from the preferred
-    /// subject or, when that has none, from the first other subject that does.
+    /// Serialize only the fields the supplied predicate selects for the app's metadata writer, each from the
+    /// preferred subject or, when that has none, from the first other subject that does.
     /// If requested, use the default RDF subject for that isolated packet. The result must also pass the template reader.
     pub fn selected_xml(&self, use_default_subject: bool, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
+        let (_, fields) = locate(&self.properties, &self.subjects, &editable);
         let selected = packet(
-            self.properties.iter().filter(|property| holds_field(property, &self.fields)).map(|property| {
+            self.properties.iter().filter(|property| holds_field(property, &fields)).map(|property| {
                 let mut key = property.key.clone();
                 if use_default_subject {
                     key.0.clear();
@@ -482,9 +504,12 @@ impl TemplatePacket {
 
     /// Replace the selected fields, preserving opaque properties and other subjects' values.
     /// A field the replacement leaves out is removed from every subject, so no other value takes its place.
+    /// A new value takes the place of the one it replaces, so it is read in its stead.
     /// The replacement must be a complete packet with at most one subject and only selected fields.
+    /// The fields are those the supplied predicate selects.
     pub fn replace_selected(self, replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
-        let Self { mut properties, subject, fields, subjects: base_subjects } = self;
+        let Self { properties, subjects: base_subjects, .. } = self;
+        let (subject, fields) = locate(&properties, &base_subjects, &editable);
         let ParsedPacket { properties: replacements, fields: replaced, subjects, .. } = parse_with_subject(replacement, &editable)?;
         if subjects.len() > 1 {
             return Err(error("replacement describes more than one RDF subject"));
@@ -492,19 +517,38 @@ impl TemplatePacket {
         if replacements.iter().any(|p| !editable(&p.key.1, &p.key.2)) {
             return Err(error("replacement contains a property outside the selected fields"));
         }
-        properties.retain(|property| {
-            let (_, uri, local) = &property.key;
-            !editable(uri, local) || (replaced.contains_key(&(uri.clone(), local.clone())) && !holds_field(property, &fields))
-        });
         let mut expanded = 0usize;
+        let mut pending = Vec::new();
         for mut property in replacements {
             retarget_field(&mut property, &fields, &subject, &mut expanded)?;
-            properties.push(property);
+            pending.push(property);
         }
+        let mut kept = Vec::with_capacity(properties.len() + pending.len());
+        for property in properties {
+            let (_, uri, local) = &property.key;
+            if !editable(uri, local) {
+                kept.push(property);
+                continue;
+            }
+            let field = (uri.clone(), local.clone());
+            if !replaced.contains_key(&field) {
+                continue;
+            }
+            if !holds_field(&property, &fields) {
+                kept.push(property);
+                continue;
+            }
+            // The new values stand where the old ones did, ahead of the other subjects' values.
+            let (new, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|new| new.key.1 == field.0 && new.key.2 == field.1);
+            kept.extend(new);
+            pending = rest;
+        }
+        // A field no subject held goes to the preferred subject.
+        kept.extend(pending);
         if !subject.is_empty() {
-            properties.sort_by_key(|property| property.key.0 != subject);
+            kept.sort_by_key(|property| property.key.0 != subject);
         }
-        let output = packet(properties, base_subjects)?;
+        let output = packet(kept, base_subjects)?;
         validate_template(&output, editable)?;
         Ok(output)
     }
@@ -572,39 +616,79 @@ fn attr_span(tag: &str, wanted: &str) -> Option<std::ops::Range<usize>> {
     }
 }
 
-/// The replacement's descriptions, moved to `subject` with their contents as written.
-fn descriptions_as_written(replacement: &str, subject: &str) -> Result<String> {
+fn room(sizes: &[usize]) -> Result<()> {
+    sizes
+        .iter()
+        .try_fold(0usize, |sum, size| sum.checked_add(*size))
+        .filter(|sum| *sum <= MAX_TEMPLATE_BYTES)
+        .map(|_| ())
+        .ok_or_else(|| error("the resulting XMP packet exceeds 4 MiB"))
+}
+
+/// The `changed` fields of the replacement's descriptions, moved to `subject` with their contents as written.
+/// A description declares the bindings in scope around it, and an empty default namespace when the
+/// destination has `destination_default` in scope and the replacement has none.
+/// `used` is the size of the packet they are inserted into; the result is refused before it outgrows the limit.
+fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &str)], destination_default: &str, used: usize) -> Result<String> {
+    // The event reader takes text without a byte-order mark.
+    let replacement = replacement.strip_prefix('\u{feff}').unwrap_or(replacement);
+    let wanted = |(uri, local): &(String, String)| uri != RDF && changed.contains(&(uri.as_str(), local.as_str()));
     let mut output = String::new();
     let mut stack: Vec<Open> = Vec::new();
-    let mut open = None;
+    // The description being read: its start tag, its name, whether the tag holds a changed field, and the changed elements.
+    let mut open: Option<(String, String, bool, String)> = None;
     let mut events = craft_xml::Options::default().strict().events(replacement.as_bytes());
     while let Some(event) = events.next().map_err(|why| error(why.to_string()))? {
         let span = events.span();
         match event {
             craft_xml::Event::Start { name, attrs } => {
                 let element = El { name, attrs, children: Vec::new() };
-                let (namespaces, _, level) = enter(&element, stack.last())?;
+                let (namespaces, name, level) = enter(&element, stack.last())?;
+                let mut cut = None;
                 if matches!(level, Level::Description(_)) {
+                    room(&[used, output.len(), subject.len()])?;
                     let mut description = El::new(&element.name).with_attr("xmlns:rdf", RDF).with_attr("rdf:about", subject);
+                    let mut has_attrs = false;
                     for (name, value) in &element.attrs {
-                        if name != "xmlns:rdf" && !expanded(name, &namespaces, true).is_ok_and(|(uri, _)| uri == RDF) {
+                        if name != "xmlns" && !name.starts_with("xmlns:") && expanded(name, &namespaces, true).is_ok_and(|key| wanted(&key)) {
                             description.set_attr(name, value);
+                            has_attrs = true;
                         }
                     }
+                    // The contents are read where they are inserted, so they bring the bindings they were written in.
+                    bind_namespaces(&mut description, &namespaces);
+                    if !description.has_attr("xmlns") && !destination_default.is_empty() {
+                        description.set_attr("xmlns", "");
+                    }
                     let tag = description.to_xml();
-                    output.push_str(tag.strip_suffix("/>").ok_or_else(|| error("invalid replacement description"))?.trim_end());
-                    output.push('>');
-                    open = Some((span.end, element.name));
+                    let head = format!("{}>", tag.strip_suffix("/>").ok_or_else(|| error("invalid replacement description"))?.trim_end());
+                    room(&[used, output.len(), head.len()])?;
+                    open = Some((head, element.name, has_attrs, String::new()));
+                } else if let Some(Open { level: Level::Description(_), .. }) = stack.last()
+                    && wanted(&name)
+                {
+                    cut = Some(span.start);
                 }
-                stack.push(Open { namespaces, level, cut: None });
+                stack.push(Open { namespaces, level, cut });
             }
             craft_xml::Event::End { .. } => {
-                if let Some(Open { level: Level::Description(_), .. }) = stack.pop()
-                    && let Some((start, name)) = open.take()
+                let closed = stack.pop().ok_or_else(|| error("invalid XML nesting"))?;
+                if matches!(closed.level, Level::Description(_)) {
+                    if let Some((head, name, has_attrs, body)) = open.take()
+                        && (has_attrs || !body.is_empty())
+                    {
+                        let closing = format!("</{name}>");
+                        room(&[used, output.len(), head.len(), body.len(), closing.len()])?;
+                        output.push_str(&head);
+                        output.push_str(&body);
+                        output.push_str(&closing);
+                    }
+                } else if let Some(start) = closed.cut
+                    && let Some((head, _, _, body)) = open.as_mut()
                 {
-                    // An empty element ends where it starts.
-                    output.push_str(replacement.get(start..span.start).unwrap_or_default());
-                    output.push_str(&format!("</{name}>"));
+                    let text = replacement.get(start..span.end).ok_or_else(|| error("invalid XML span"))?;
+                    room(&[used, output.len(), head.len(), body.len(), text.len()])?;
+                    body.push_str(text);
                 }
             }
             _ => {}
@@ -614,19 +698,26 @@ fn descriptions_as_written(replacement: &str, subject: &str) -> Result<String> {
 }
 
 /// Replace `changed` fields (namespace and local name) in the packet's own text, keeping every other byte.
-/// The new values come from `replacement`, a complete packet whose descriptions declare the namespaces they use, with
-/// `rdf` as the RDF prefix. A changed field it leaves out is removed from every subject. New values go to the preferred
-/// subject. The packet's `rdf:RDF` element must have an end tag.
+/// The new values come from `replacement`, a complete packet with at most one subject, whose descriptions may declare
+/// the namespaces they use above them, with `rdf` as the RDF prefix. Only its `changed` fields are used; a changed field
+/// it leaves out is removed from every subject. New values go to the preferred subject.
+/// The packet's `rdf:RDF` element must have an end tag.
 pub fn edit_in_place(source: &str, changed: &[(&str, &str)], replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
     let ParsedPacket { subject, fields, .. } = parse_with_subject(source, &editable)?;
-    let ParsedPacket { fields: replaced, .. } = parse_with_subject(replacement, &editable)?;
+    let ParsedPacket { fields: replaced, subjects: replacement_subjects, .. } = parse_with_subject(replacement, &editable)?;
+    if replacement_subjects.len() > 1 {
+        return Err(error("replacement describes more than one RDF subject"));
+    }
     let cuts = |(uri, local): &(String, String), about: &str| {
         let key = (uri.clone(), local.clone());
         changed.contains(&(uri.as_str(), local.as_str())) && (!replaced.contains_key(&key) || fields.get(&key).is_some_and(|holder| holder == about))
     };
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
-    let (mut before_named, mut rdf_end) = (None, None);
+    // Where the new descriptions go, with the default namespace in scope there.
+    let mut before_named: Option<(usize, String)> = None;
+    let mut rdf_end: Option<(usize, String)> = None;
+    let default_of = |open: Option<&Open>| open.and_then(|open| open.namespaces.get("")).cloned().unwrap_or_default();
     // Event spans start after a UTF-8 byte-order mark; the edits are in the stored text.
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - text.len();
@@ -642,7 +733,7 @@ pub fn edit_in_place(source: &str, changed: &[(&str, &str)], replacement: &str, 
                 if let Level::Description(about) = &level {
                     if !subject.is_empty() && *about == subject {
                         // Ahead of its siblings, so the packet keeps its preferred subject.
-                        before_named.get_or_insert(span.start);
+                        before_named.get_or_insert_with(|| (span.start, default_of(stack.last())));
                     }
                     let tag = source.get(span.clone()).ok_or_else(|| error("invalid XML span"))?;
                     for (name, _) in &element.attrs {
@@ -665,14 +756,15 @@ pub fn edit_in_place(source: &str, changed: &[(&str, &str)], replacement: &str, 
                     edits.push((start..span.end, String::new()));
                 }
                 if matches!(open.level, Level::Rdf) && source.get(span.clone()).is_some_and(|tag| tag.starts_with("</")) {
-                    rdf_end = Some(span.start);
+                    rdf_end = Some((span.start, default_of(Some(&open))));
                 }
             }
             _ => {}
         }
     }
-    let at = before_named.or(rdf_end).ok_or_else(|| error("the packet has no place for new properties"))?;
-    edits.push((at..at, descriptions_as_written(replacement, &subject)?));
+    let (at, default) = before_named.or(rdf_end).ok_or_else(|| error("the packet has no place for new properties"))?;
+    let removed: usize = edits.iter().map(|(span, _)| span.len()).sum();
+    edits.push((at..at, descriptions_as_written(replacement, &subject, changed, &default, source.len().saturating_sub(removed))?));
     edits.sort_by_key(|(span, _)| (span.start, span.end));
     let mut output = String::with_capacity(source.len());
     let mut end = 0;
@@ -933,7 +1025,94 @@ mod tests {
             let shown = shown(&output)?;
             assert!(shown.contains("New") && shown.contains("Author") && !shown.contains("Title"));
             assert!(output.contains("Hidden") && output.contains("Keep"));
+            assert_eq!(output.matches("Author").count(), 1, "an unchanged field is not copied again");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn edit_in_place_refuses_a_replacement_with_several_subjects() {
+        let base = rdf(r#"<rdf:Description rdf:about="doc"><b:title>Old</b:title></rdf:Description>"#);
+        let template = rdf(
+            r#"<rdf:Description rdf:about="one"><b:title>First</b:title></rdf:Description><rdf:Description rdf:about="two"><b:title>Second</b:title></rdf:Description>"#,
+        );
+        assert!(edit_in_place(&base, &[("urn:example:basic", "title")], &template, editable).is_err());
+    }
+
+    #[test]
+    fn edit_in_place_binds_the_namespaces_the_replacement_declares_above_its_descriptions() -> Result<()> {
+        let base = format!(
+            r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:b="urn:example:basic" xmlns:c="urn:example:other"><rdf:Description rdf:about="doc"><b:title>Old</b:title></rdf:Description></rdf:RDF>"#
+        );
+        let new =
+            format!(r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:c="urn:example:basic"><rdf:Description><c:title>New</c:title></rdf:Description></rdf:RDF>"#);
+        let output = edit_in_place(&base, &[("urn:example:basic", "title")], &new, editable)?;
+        let shown = TemplatePacket::parse(&output, editable)?.selected_xml(true, editable)?;
+        assert!(shown.contains("New") && !shown.contains("Old"));
+        Ok(())
+    }
+
+    #[test]
+    fn edit_in_place_keeps_the_no_namespace_children_of_a_literal() -> Result<()> {
+        let base = format!(
+            r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:b="urn:example:basic" xmlns="urn:example:default"><rdf:Description rdf:about="doc"><b:title>Old</b:title></rdf:Description></rdf:RDF>"#
+        );
+        let new = rdf(r#"<rdf:Description><b:title rdf:parseType="Literal"><v>New</v></b:title></rdf:Description>"#);
+        let output = edit_in_place(&base, &[("urn:example:basic", "title")], &new, editable)?;
+        assert!(output.contains(r#" xmlns="">"#) && output.contains("<v>New</v>"));
+        Ok(())
+    }
+
+    #[test]
+    fn edit_in_place_takes_a_replacement_with_a_byte_order_mark() -> Result<()> {
+        let base = rdf(r#"<rdf:Description rdf:about="doc"><b:title>Old</b:title></rdf:Description>"#);
+        let new = format!("\u{feff}{}", rdf("<rdf:Description><b:title>New</b:title></rdf:Description>"));
+        let output = edit_in_place(&base, &[("urn:example:basic", "title")], &new, editable)?;
+        assert!(output.contains("<b:title>New</b:title>") && !output.contains("Old"));
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_descriptions_are_bounded_while_they_are_copied() {
+        let subject = "s".repeat(MAX_TEMPLATE_BYTES / 4 + 1);
+        let descriptions = "<rdf:Description><b:title>x</b:title></rdf:Description>".repeat(8);
+        let changed = [("urn:example:basic", "title")];
+        assert!(descriptions_as_written(&rdf(&descriptions), &subject, &changed, "", 0).is_err());
+        assert!(descriptions_as_written(&rdf(&descriptions[..descriptions.len() / 8]), &subject, &changed, "", 0).is_ok());
+    }
+
+    #[test]
+    fn an_unprefixed_attribute_on_a_description_is_refused() {
+        for default in ["", r#" xmlns="urn:example:default""#] {
+            let packet = format!(r#"<rdf:RDF xmlns:rdf="{RDF}" xmlns:b="urn:example:basic"{default}><rdf:Description title="Old"/></rdf:RDF>"#);
+            assert!(validate_template(&packet, editable).is_err());
+        }
+    }
+
+    #[test]
+    fn a_replaced_value_keeps_the_place_it_is_read_from() -> Result<()> {
+        let base = rdf(
+            r#"<rdf:Description rdf:about=""><b:title>Title</b:title></rdf:Description><rdf:Description rdf:about="a"><b:author>Old</b:author></rdf:Description><rdf:Description rdf:about="b"><b:author>Hidden</b:author></rdf:Description>"#,
+        );
+        let new = rdf("<rdf:Description><b:title>Title</b:title><b:author>New</b:author></rdf:Description>");
+        let read = |packet: &str| TemplatePacket::parse(packet, two_fields)?.selected_xml(true, two_fields);
+        let replaced = TemplatePacket::parse(&base, two_fields)?.replace_selected(&new, two_fields)?;
+        assert!(read(&replaced)?.contains("New") && replaced.contains("Hidden"));
+        let template = rdf("<rdf:Description><b:author>New</b:author></rdf:Description>");
+        let merged = merge_template(&base, &template, TemplateMode::ReplaceMatching, two_fields)?;
+        assert!(read(&merged)?.contains("New") && merged.contains("Hidden"));
+        Ok(())
+    }
+
+    #[test]
+    fn selection_follows_the_predicate_of_the_call() -> Result<()> {
+        let base = rdf("<rdf:Description><b:title>Title</b:title><b:author>Old</b:author></rdf:Description>");
+        let parsed = TemplatePacket::parse(&base, editable)?;
+        let new = rdf("<rdf:Description><b:author>New</b:author></rdf:Description>");
+        let output = parsed.replace_selected(&new, |uri, local| uri == "urn:example:basic" && local == "author")?;
+        assert!(output.contains("New") && !output.contains("Old") && output.contains("Title"));
+        let both = TemplatePacket::parse(&base, two_fields)?;
+        assert!(!both.selected_xml(true, editable)?.contains("Old"));
         Ok(())
     }
 
