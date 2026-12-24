@@ -2152,6 +2152,7 @@ name = "craft-android-res"
 version = "0.1.0"
 dependencies = [
  "craft-testkit",
+ "craft-xml",
  "serde",
  "thiserror 2.0.21",
 ]
