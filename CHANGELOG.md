@@ -460,6 +460,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::layer_clicks` makes Shift-click on a row act as a click does and Alt-click do nothing, for a type
+  target that is a whole layer. `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the
+  panel as it was unless an app sets them.
 
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 

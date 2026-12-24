@@ -221,6 +221,81 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
 }
 
+/// A Character Styles panel with [`TextStylesPanel::layer_clicks`] and without the Alt-click tip: None, Emphasis (in use,
+/// overridden) and Strong.
+fn layer_panel() -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .layer_clicks(true)
+            .alt_click_tip(false)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// With `layer_clicks`, Shift-click applies as a click does and Alt-click neither applies nor selects, whether the row
+/// is selected already or not, and also when the click goes down and up in one frame. Other clicks and the keys act as
+/// without it.
+#[trial]
+fn layer_clicks_apply_with_shift_and_ignore_alt() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let (mut fixture, state) = layer_panel();
+    let mut click = |row: &str, held: u64, mods: Modifiers, one_frame: bool| {
+        state.borrow_mut().0 = Selection::single(held);
+        let target = fixture.by_label(row).expect("the row is shown");
+        fixture.advance(1.0).hold(mods);
+        if one_frame {
+            let at = target.center();
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![button(at, true, mods), button(at, false, mods)]);
+        } else {
+            fixture.click(&target);
+        }
+        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.idle(2);
+        let mut state = state.borrow_mut();
+        (state.0.items.clone(), std::mem::take(&mut state.1))
+    };
+    for one_frame in [false, true] {
+        assert_eq!(
+            click("Strong", 1, Modifiers::SHIFT, one_frame),
+            (vec![2], vec![TextStyleAction::apply(2, false)]),
+            "Shift, one frame {one_frame}"
+        );
+        assert_eq!(click("Strong", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt, one frame {one_frame}");
+        assert_eq!(click("Emphasis", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on the selected row, one frame {one_frame}");
+        assert_eq!(click("None", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on None, one frame {one_frame}");
+    }
+    assert_eq!(click("Strong", 1, Modifiers::NONE, false), (vec![2], vec![TextStyleAction::apply(2, false)]), "a click applies");
+    assert_eq!(click("Strong", 1, Modifiers::SHIFT | Modifiers::ALT, false).1, vec![], "Shift and Alt together apply nothing, as before");
+
+    let strong = fixture.by_label("Strong").expect("the row is shown");
+    fixture.advance(1.0).click(&strong).idle(4);
+    std::mem::take(&mut state.borrow_mut().1);
+    fixture.hold(Modifiers::ALT).key(Key::Enter, Modifiers::ALT).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "Alt+Enter acts as without the switch");
+}
+
+/// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
+#[trial]
+fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {
+    let (fixture, _state) = layer_panel();
+    let tip = description(&fixture, "Strong").expect("the row has a description");
+    assert!(!tip.contains("Alt") && tip.contains("Style Options"), "{tip}");
+    let (fixture, _state) = character_panel("None", false);
+    assert_eq!(description(&fixture, "Emphasis").as_deref(), Some(ROW_TIP));
+}
+
 /// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
 /// right-clicked before, whose items would act on that style (photocraft#23505).
 #[trial]
