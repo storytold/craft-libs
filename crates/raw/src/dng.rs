@@ -22,8 +22,14 @@ pub(crate) fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
 }
 
 /// Refuse a VC-5 image whose IFD declares another raster than the codec makes: one integer sample per pixel behind a
-/// colour filter array, stored as decoded.
+/// colour filter array, stored as decoded. A colour filter array that isn't a 2×2 cell is corrupt, whatever else the
+/// IFD declares.
 fn check_vc5_declarations(ifd: &Ifd, info: &ImageInfo) -> Result<()> {
+    if info.photometric == photometric::CFA
+        && (ifd.bytes(t::CFA_PATTERN_EP).is_none_or(|p| p.len() != 4) || ifd.u64s(t::CFA_REPEAT_PATTERN_DIM).is_some_and(|dim| dim != [2, 2]))
+    {
+        return Err(RawError::Corrupt("bad GoPro VC-5 CFAPattern".into()));
+    }
     let factor = |tag| ifd.u16(tag).unwrap_or(1);
     let why = if info.samples_per_pixel != 1 {
         format!("{} samples per pixel", info.samples_per_pixel)
@@ -40,15 +46,12 @@ fn check_vc5_declarations(ifd: &Ifd, info: &ImageInfo) -> Result<()> {
 }
 
 /// The layout of a GoPro GPR's VC-5 stream, from the 2×2 `CFAPattern`. `ifd0` is only asked whether an older
-/// LightCraft wrote the file (see the CFA in [`decode_ifd`]).
+/// LightCraft wrote the file (see the CFA in [`decode_ifd`]). The caller has run [`check_vc5_declarations`].
 fn vc5_layout(ifd0: &Ifd, ifd: &Ifd, info: &ImageInfo) -> Result<crate::vc5::Layout> {
     let (w, h) = (info.width as usize, info.height as usize);
     // The stream's layout is physical: CFAPattern's colour codes (0 red, 1 green, 2 blue), not the plane indices
     // CFAPlaneColor maps them to, which `decode_ifd` applies to `RawImage::cfa` as for any DNG.
     let pattern = ifd.bytes(t::CFA_PATTERN_EP).unwrap_or_default().to_vec();
-    if pattern.len() != 4 || ifd.u64s(t::CFA_REPEAT_PATTERN_DIM).is_some_and(|dim| dim != [2, 2]) {
-        return Err(RawError::Corrupt("bad GoPro VC-5 CFAPattern".into()));
-    }
     // the pattern is anchored at ActiveArea; the stream's layout at the tile origin
     let (top, left) = match ifd.u64s(t::ACTIVE_AREA).as_deref() {
         Some([top, left, bottom, right]) if bottom > top && right > left && *bottom <= h as u64 && *right <= w as u64 => {
