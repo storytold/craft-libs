@@ -452,6 +452,30 @@ fn a_double_click_on_a_title_bar_control_leaves_the_window_alone() {
     assert!(matches!(band.1.as_slice(), [ViewportCommand::Maximized(true)]), "a double click on the band zooms: {band:?}");
 }
 
+/// The first control of a macOS title bar starts after the traffic lights at a small and at a large interface zoom, and
+/// beside them: the lights keep their size on screen while the bar's own points change theirs.
+#[trial]
+fn the_first_control_starts_beside_the_traffic_lights_at_every_zoom() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let lights = MacInset::default().leading;
+    for zoom in [0.75, 1.0, 2.0] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(decision.clone()));
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        let first = Cell::new(Rect::NOTHING);
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = TitleBar::new().show(ui, |ui, _| first.set(Button::new("Home").show(ui).rect));
+            });
+        }
+        let left = first.get().left() * zoom;
+        assert!(left >= lights - 0.5, "zoom {zoom}: Home starts at {left} on screen, under the lights, which end at {lights}");
+        assert!(left <= lights + 16.0 * zoom, "zoom {zoom}: Home starts at {left} on screen, away from the lights, which end at {lights}");
+    }
+}
+
 /// What the mirrored-title trial saw, by label: the buttons' and the tabs' rects in the settled pass.
 fn lights_right_bar(follows: bool, lights_right: bool) -> impl Fn(&str) -> Rect {
     use craft_ui::buttons::Button;

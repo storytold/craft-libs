@@ -380,6 +380,12 @@ src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019
 Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
 local patch.
 
+skrifa 0.47.0 (https://crates.io/crates/skrifa/0.47.0), under the same licenses and copyright, is
+stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream license files and local
+patches to its TrueType interpreter in src/outline/glyf/hint. See
+vendor/craft-skrifa/README.craft.md and vendor/craft-skrifa/SOURCE.json for provenance and the local
+patches.
+
 Platform lifecycle source provenance
 
 The optional crates/platform services adapt the preserved local platform candidate
