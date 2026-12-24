@@ -257,22 +257,27 @@ fn a_gap_before_the_timecode_moves_the_start_back() {
     assert_eq!(composition.start_tc, 86_400 - i64::from(LEN));
 }
 
+/// A segment whose search spends all the work allowed.
+fn long(f: &mut File) -> u32 {
+    let fill = f.component(b"FILL", f.timecode);
+    let fills = f.sequence(f.timecode, &[fill; 60_000]);
+    f.sequence(f.timecode, &[fills; 50])
+}
+
+/// A timecode too many sequences deep.
+fn nested(f: &mut File) -> u32 {
+    let timecode = f.timecode(1);
+    (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]))
+}
+
 #[test]
 fn a_timecode_search_has_a_limit_and_keeps_the_sound() {
-    let deep = |f: &mut File| {
-        let fill = f.component(b"FILL", f.timecode);
-        (0..40).fold(fill, |segment, _| f.sequence(f.timecode, &[segment; 50]))
-    };
     let wide = |f: &mut File| {
         let timecode = f.timecode(1);
         f.sequence(f.timecode, &[timecode; 60_000])
     };
-    let nested = |f: &mut File| {
-        let timecode = f.timecode(1);
-        (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]))
-    };
     // The first slots of `wide` give the timecode before the limit.
-    for (search, slots, found) in [(deep as fn(&mut File) -> u32, 1, false), (wide, 60_000, true), (nested, 1, false)] {
+    for (search, slots, found) in [(long as fn(&mut File) -> u32, 1, false), (wide, 60_000, true), (nested, 1, false)] {
         let mut f = File::new();
         let (clip, segment) = (f.clip(), search(&mut f));
         let mut slots = vec![f.slot((24, 1), segment); slots];
@@ -286,11 +291,10 @@ fn a_timecode_search_has_a_limit_and_keeps_the_sound() {
 
 #[test]
 fn a_slot_too_large_to_search_is_not_reported_when_another_gives_the_timecode() {
-    for found_first in [true, false] {
+    for (search, found_first) in [(long as fn(&mut File) -> u32, true), (long, false), (nested, true), (nested, false)] {
         let mut f = File::new();
-        let timecode = f.timecode(86_400);
-        let nested = (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]));
-        let mut slots = [f.slot((24, 1), timecode), f.slot((24, 1), nested)];
+        let (timecode, large) = (f.timecode(86_400), search(&mut f));
+        let mut slots = [f.slot((24, 1), timecode), f.slot((24, 1), large)];
         if !found_first {
             slots.reverse();
         }

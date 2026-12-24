@@ -291,9 +291,11 @@ impl R<'_, '_> {
     /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
     /// in edit units. `Err` when a limit ended the search.
     fn first_timecode(&mut self, seg: u32, depth: usize) -> std::result::Result<Option<(i64, u32)>, SearchLimit> {
+        if self.class(seg) == *b"TCCP" {
+            return Ok(Some((0, seg)));
+        }
         self.timecode_budget = self.timecode_budget.checked_sub(1).ok_or(SearchLimit)?;
         match &self.class(seg) {
-            b"TCCP" => Ok(Some((0, seg))),
             b"SEQU" if depth > 32 => Err(SearchLimit),
             b"SEQU" => {
                 let components = self.refs(seg, "OMFI:SEQU:Components");
