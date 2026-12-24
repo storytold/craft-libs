@@ -141,6 +141,12 @@ impl Passed {
         Self { names: Vec::new(), last: None, extensions, spelled, share_a_type }
     }
 
+    /// `name` in the one spelling and in lowercase, as extensions are compared: `É` and `é` are one, which ignoring ASCII
+    /// case misses once each is one character.
+    fn folded(&self, name: &str) -> String {
+        (self.spelled)(name).to_lowercase()
+    }
+
     /// Keeps the names of a choice.
     pub(crate) fn add(&mut self, given: &Given) {
         let spelled = self.spelled;
@@ -184,28 +190,29 @@ impl Passed {
         entries: &[usize],
         chosen: usize,
     ) -> Option<String> {
-        let spelled = self.spelled;
-        let name = spelled(returned);
+        let folded = |name: &str| self.folded(name);
+        let name = folded(returned);
         if let Some(last) = self.last_shown_as(returned) {
             // `backup.tar` given `tar.gz` shows as `backup.tar.gz`, which has the whole extension.
-            let has_whole = last.ext.len() > last.shown_ext.len() && ends_with_extension(&name, &spelled(&last.ext));
-            let stays = has_whole || last.shown_ext.eq_ignore_ascii_case(&last.ext);
+            let has_whole = last.ext.len() > last.shown_ext.len() && ends_with_extension(&name, &folded(&last.ext));
+            let stays = has_whole || folded(&last.shown_ext) == folded(&last.ext);
             return (!stays).then(|| format!("{}.{}", stem(returned, &last.shown_ext), last.ext));
         }
-        let filters = self.spelled_filters(filters);
+        // An extension added to the name is spelled as `chosen` has it.
         let chosen = entries.get(chosen).and_then(|&at| filters.get(at))?;
-        if chosen.extensions.iter().any(|e| ends_with_extension(&name, e) || matches_suffix_pattern(&name, e)) {
+        if has_extension_of(returned, chosen) || has_extension_of(&name, &self.folded_filter(chosen)) {
             return None;
         }
-        let extension = |name: &str| extension(name).map(|ext| spelled(&ext));
+        let filters = self.folded_filters(filters);
+        let extension = |name: &str| extension(name).map(|ext| folded(&ext));
         let ext = extension(returned)?;
-        let is_whole = |whole: &String| last_part(whole) == ext;
+        let is_whole = |whole: &String| last_part(&folded(whole)) == ext;
         let mut listed = entries.iter().filter_map(|&at| filters.get(at));
         // The type the name has: `ext` alone, one of its own that ends in it (`nii.gz`), or none.
         let named = listed.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(&name, e)).map(|e| normal(e)).max_by_key(String::len);
         if let Some(whole) = compound(chosen).find(is_whole) {
             let added = extension(field).as_ref() != Some(&ext);
-            let shortened = !exists && named.as_ref() == Some(&ext) && self.last.as_ref().is_some_and(|last| spelled(&last.ext) == whole);
+            let shortened = !exists && named.as_ref() == Some(&ext) && self.last.as_ref().is_some_and(|last| folded(&last.ext) == folded(&whole));
             return (added || shortened || named.is_none()).then(|| format!("{}.{whole}", stem(returned, &ext)));
         }
         let allowed_for_another = named.is_none() && listed.any(|filter| compound(filter).any(|whole| is_whole(&whole)));
@@ -227,26 +234,26 @@ impl Passed {
         chosen: usize,
     ) -> Option<usize> {
         let suffix = |name: &str| listed_suffix(name, filters.iter());
-        let kept = kept.filter(|_| opened_with.and_then(suffix) == suffix(returned));
-        let (kept, opened_with) = (kept.map(self.spelled), opened_with.map(self.spelled));
-        let filters = self.spelled_filters(filters);
-        answered_type(&(self.spelled)(returned), kept.as_deref(), opened_with.as_deref(), &filters, entries, chosen)
+        let same_name = |kept: &str| (self.spelled)(kept) == (self.spelled)(returned);
+        let kept = kept.filter(|kept| same_name(kept) && opened_with.and_then(suffix) == suffix(returned));
+        let (kept, opened_with) = (kept.map(|name| self.folded(name)), opened_with.map(|name| self.folded(name)));
+        let filters = self.folded_filters(filters);
+        answered_type(&self.folded(returned), kept.as_deref(), opened_with.as_deref(), &filters, entries, chosen)
     }
 
     /// Whether `returned` has an extension of `filter`, the type the answer reports, but only in another spelling. The save
     /// flow compares extensions as they are and would add it again, so the sheet reports the answered path as settled.
     pub(crate) fn has_extension_respelled(&self, returned: &str, filter: &Filter) -> bool {
-        let has_one = |name: &str, filter: &Filter| filter.extensions.iter().any(|e| ends_with_extension(name, e) || matches_suffix_pattern(name, e));
-        !has_one(returned, filter) && has_one(&(self.spelled)(returned), &self.spelled_filter(filter))
+        !has_extension_of(returned, filter) && has_extension_of(&self.folded(returned), &self.folded_filter(filter))
     }
 
-    /// `filters` with their extensions in the one spelling.
-    fn spelled_filters(&self, filters: &[Filter]) -> Vec<Filter> {
-        filters.iter().map(|filter| self.spelled_filter(filter)).collect()
+    /// `filters` with their extensions as compared ([`Self::folded`]).
+    fn folded_filters(&self, filters: &[Filter]) -> Vec<Filter> {
+        filters.iter().map(|filter| self.folded_filter(filter)).collect()
     }
 
-    fn spelled_filter(&self, filter: &Filter) -> Filter {
-        Filter { name: filter.name.clone(), extensions: filter.extensions.iter().map(|e| (self.spelled)(e)).collect() }
+    fn folded_filter(&self, filter: &Filter) -> Filter {
+        Filter { name: filter.name.clone(), extensions: filter.extensions.iter().map(|e| self.folded(e)).collect() }
     }
 
     /// The name `name` was made for, without an extension, if `name` is one of the passing names, as it is or with an
@@ -390,6 +397,11 @@ fn last_part(ext: &str) -> &str {
 /// `name`'s extension as compared, if it has one.
 fn extension(name: &str) -> Option<String> {
     Path::new(name).extension().and_then(|e| e.to_str()).map(normal)
+}
+
+/// Whether `name` ends with an extension of `filter`, or matches a glob in it.
+fn has_extension_of(name: &str, filter: &Filter) -> bool {
+    filter.extensions.iter().any(|e| ends_with_extension(name, e) || matches_suffix_pattern(name, e))
 }
 
 /// Whether `filter` lists `ext` (already [`normal`]).

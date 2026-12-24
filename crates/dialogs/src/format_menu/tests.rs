@@ -209,7 +209,7 @@ fn a_name_the_sheet_changed_in_part_is_completed() {
         // The name has the first part of the extension already.
         &[("backup.tar", 1, "backup.tar.gz", "backup.tar.gz")],
     ] {
-        let mut passed = Passed::new(allowed(&all, &listed, 0), |name| name.replace(':', "/").replace("e\u{301}", "é"), share_a_type);
+        let mut passed = none_passed(&all);
         for &(field, at, returned, expected) in choices {
             passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
             let completed = passed.completed(returned, returned, false, &all, &listed, at);
@@ -271,6 +271,44 @@ fn an_extension_returned_in_another_spelling_is_completed() {
     }
 }
 
+/// An extension the panel returns in capitals is the listed one, with the accent in either spelling on either side. One
+/// added to a name is spelled as the filter has it.
+#[trial]
+fn an_accented_extension_in_capitals_is_the_listed_one() {
+    for listed_as in ["rés.gz", "re\u{301}s.gz"] {
+        let all = [Filter::new("Gzip", &["gz"]), Filter::new("Archive", &[listed_as]), Filter::new("Zip", &["zip"])];
+        let listed = entries(&all);
+        let passed = none_passed(&all);
+        for returned in ["backup.RE\u{301}S.gz", "backup.RÉS.GZ"] {
+            // No type lists `gz` alone, so a name without the whole extension would get it.
+            let without_gzip = &all[1..];
+            let completed = none_passed(without_gzip).completed(returned, returned, false, without_gzip, &entries(without_gzip), 0);
+            assert_eq!(completed, None, "{returned} has {listed_as}");
+            assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 2), Some(1), "{returned} for {listed_as}");
+            let as_listed = ends_with_extension(returned, listed_as);
+            assert_eq!(passed.has_extension_respelled(returned, &all[1]), !as_listed, "{returned} for {listed_as}");
+        }
+        let added = passed.completed("backup.gz", "backup", false, &all, &listed, 1);
+        assert_eq!(added, Some(format!("backup.{listed_as}")));
+    }
+
+    let globbed = [Filter::new("Archive", &["r?s.gz", "[é]x"]), Filter::new("Zip", &["zip"])];
+    let passed = none_passed(&globbed);
+    for returned in ["backup.RE\u{301}S.gz", "backup.E\u{301}X"] {
+        assert_eq!(passed.completed(returned, returned, false, &globbed, &entries(&globbed), 0), None, "{returned}");
+        assert!(passed.has_extension_respelled(returned, &globbed[0]), "{returned}");
+    }
+    // In lowercase the range is `[à-ß]`, which is empty.
+    let ranged = [Filter::new("Archive", &["[À-ß]r.gz", "tar.gz"]), Filter::new("Zip", &["zip"])];
+    let completed = none_passed(&ranged).completed("backup.Ær.gz", "backup.Ær.gz", false, &ranged, &entries(&ranged), 0);
+    assert_eq!(completed, None, "the glob matches the name as returned");
+
+    // The field kept a name whose capitals differ from the returned one's: the user typed the returned one.
+    let all = archives();
+    let answer = |kept| none_passed(&all).answered_type("CAFÉ.gz", Some(kept), Some("café.gz"), &all, &entries(&all), 2);
+    assert_eq!((answer("CAFE\u{301}.gz"), answer("café.gz")), (Some(2), Some(0)));
+}
+
 /// Between extensions with the same last part the name passes through another, which has none of the old extension left;
 /// a choice that finds that one in the field builds on the name before it.
 #[trial]
@@ -312,7 +350,12 @@ struct Sheet {
 
 /// No passing name yet, on a panel for `filters`, with one spelling for a composed and a decomposed `é`.
 fn none_passed(filters: &[Filter]) -> Passed {
-    Passed::new(allowed(filters, &entries(filters), 0), |name| name.replace("e\u{301}", "é"), share_a_type)
+    Passed::new(allowed(filters, &entries(filters), 0), composed, share_a_type)
+}
+
+/// One spelling for a composed and a decomposed `é` or `É`, and for `/` and `:`.
+fn composed(name: &str) -> String {
+    name.replace(':', "/").replace("e\u{301}", "é").replace("E\u{301}", "É")
 }
 
 /// Whether two extensions have one system type: `svg` and `svgz` do, as do `jpg` and `jpeg`.
