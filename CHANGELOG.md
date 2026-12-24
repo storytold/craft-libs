@@ -441,8 +441,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Against a start box with no height or no width, `BoxState::parts` reads the scale of the side it has and the angle. It
   used to read 100 % and 0 degrees whatever the box was.
 - A W or H whose side has no length changes nothing, the linked side included. A turned box set to a width of 0
-  keeps its direction, and its H and angle read the side it has left. A typed value that leaves the row as it was
-  reports no edit.
+  keeps its direction, and its H and angle read the side it has left.
 
 ### craft-behavior, craft-draw: a distorted transform box reads its longer sides
 

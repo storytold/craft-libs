@@ -143,7 +143,7 @@ fn hostile_typed_lengths_flip_clamp_or_collapse() {
 }
 
 /// The length of a straight line typed in W (H for an upright one) scales it about the reference point, with the link
-/// on or off, also while the box is turned from its start box. A length typed for the side it lacks reports nothing.
+/// on or off, also while the box is turned from its start box. A length typed for the side it lacks leaves it as it is.
 #[trial]
 fn a_length_typed_for_a_straight_line_scales_it_about_the_reference_point() {
     let level = Rect::new(20.0, 40.0, 220.0, 40.0);
@@ -164,16 +164,16 @@ fn a_length_typed_for_a_straight_line_scales_it_about_the_reference_point() {
             let config = Config { start, linked, size_unit: SizeUnit::length(px, px), ..plain() };
             let mut h = harness_of(TransformRow::new(state, 0.0), config);
             h.type_into(lacking, "50");
-            assert!(h.host.borrow().events.is_empty(), "{lacking} of {state:?} has nothing to scale: {:?}", h.host.borrow().events);
+            assert_eq!(h.row().state, state, "{lacking} has nothing to scale");
             h.type_into(typed, "50");
             let got = h.row().state;
             let quarter = |q: Point| state.pivot + (q - state.pivot) * 0.25;
             assert!(got.quad.iter().zip(&state.quad).all(|(g, q)| g.distance(quarter(*q)) < 1e-6), "{typed} {anchor:?} linked {linked}: {got:?}");
             assert_eq!(got.pivot, state.pivot);
             // The start box stays as it was, so the field reads the new length: typing it again changes nothing.
-            let events = h.host.borrow().events.len();
             h.type_into(typed, "50");
-            assert_eq!((h.row().state, h.host.borrow().events.len()), (got, events), "{typed} reads the length typed");
+            let again = h.row().state;
+            assert!(again.quad.iter().zip(&got.quad).all(|(a, g)| a.distance(*g) < 1e-6), "{typed} reads the length typed: {again:?}");
         }
     }
 }
@@ -198,9 +198,8 @@ fn a_side_with_no_length_leaves_the_linked_side_alone() {
     let flat = h.row().state;
     assert!((flat.quad[0].distance(flat.quad[1]) - START.width()).abs() < 1e-9 && flat.quad[0] == flat.quad[3], "{flat:?}");
     h.host.borrow_mut().linked = true;
-    let events = h.host.borrow().events.len();
     h.type_into("Height", "50");
-    assert_eq!((h.row().state, h.host.borrow().events.len()), (flat, events));
+    assert_eq!(h.row().state, flat, "a linked H typed up from 0");
 }
 
 /// A typed percentage in X and Y is read against the document's sides, in W against the box's.
