@@ -887,7 +887,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `TextStylesPanel::pick_several` makes Ctrl or Cmd-click, and Ctrl+Space at the keyboard, add or remove a row without
   applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
-  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default.
+  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default. It
+  does nothing while `highlighting` is on, which keeps its ranges and row drags, nor with a `Bind::kept` or `Bind::given`
+  selection, which cannot hold the toggled rows.
 
 ### craft-text
 

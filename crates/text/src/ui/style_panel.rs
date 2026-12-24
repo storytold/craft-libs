@@ -3,7 +3,7 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{EditEvent, IconId, Mixed, Selection, SelectionChange, keyed};
+use craft_behavior::{EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, keyed};
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
@@ -310,7 +310,8 @@ const START_ACTIONS: usize = 2;
 ///   else itself.
 /// - With [`pick_several`](Self::pick_several), Ctrl or Cmd-click (Ctrl+Space at the keyboard, after Ctrl or
 ///   Cmd+arrow) adds or removes a row without applying. Shift selects no range and rows do not drag. While several rows
-///   are selected, Delete is the only command on a style that is enabled.
+///   are selected, Delete is the only command on a style that is enabled. Delete and Enter act on the selected rows, not
+///   on the row the keyboard lead was left on.
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
@@ -338,7 +339,8 @@ pub struct TextStylesPanel<'a> {
     highlighting: bool,
     /// Ctrl or Cmd-click selects several rows, and only Delete acts on several: the other commands on a style are
     /// disabled meanwhile. Unlike [`highlighting`](Self::highlighting), which wins when both are on, there are no ranges
-    /// and no row drags. Off while the panel's selection is a [`Bind::kept`] one: the app holds the selected rows.
+    /// and no row drags. Off while the panel's selection is a [`Bind::kept`] one, which the list shows nothing of, or a
+    /// [`Bind::given`] one, which takes no write: the toggled selection would not stay.
     #[prop]
     pick_several: bool,
     /// Character style 0 is a base style the user edits instead of "No character style": it takes Style Options,
@@ -417,8 +419,10 @@ impl<'a> TextStylesPanel<'a> {
             empty,
             reveal,
         } = self;
-        // The list shows no value of a kept binding, so several rows would be selected unseen.
-        let pick_several = pick_several && !highlighting && matches!(selection.reborrow().get(), Some(Mixed::Same(_)));
+        // The list shows no value of a kept binding, so several rows would be selected unseen, and a given one takes no
+        // write: the panel reports no selection edit, so the toggled selection would not reach the next pass.
+        let pick_several =
+            pick_several && !highlighting && matches!(selection.reborrow().get(), Some(Mixed::Same(_))) && !selection.reborrow().is_given();
 
         let words = Env::of(ui).words::<TextStylesWords>();
         let paragraph = kind == TextStyleKind::Paragraph;
@@ -505,9 +509,14 @@ impl<'a> TextStylesPanel<'a> {
 
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
                 // A quick click can let go of its keys in the pass of its release, so a pick reads the modifiers of its
-                // release, not those of another button's later one.
-                let pointer = craft_ui::runtime::pointer::frame(ui.ctx());
-                let mods = pointer.click_mods;
+                // release, not those of another button's later one. The presses and releases are the panel's inputs, and the
+                // whole pointer only in a pass with a release: a pointer that moves over the window leaves the panel alone.
+                let pointer = craft_ui::runtime::pointer::press_state(ui.ctx());
+                let mods = if pointer.release.is_some() {
+                    craft_ui::runtime::pointer::frame(ui.ctx()).click_mods
+                } else {
+                    craft_ui::runtime::pointer::mods(ui.ctx())
+                };
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -542,7 +551,7 @@ impl<'a> TextStylesPanel<'a> {
                     let styled = ListRow::new(name).accessible_name(spoken).description(description).highlight(is_current);
                     if none { styled.ink(RowInk::Dimmed) } else { styled }
                 });
-                let (events, second) = (shown_rows.events, shown_rows.activation_clicks >= 2);
+                let (events, second, by_key) = (shown_rows.events, shown_rows.activation_clicks >= 2, shown_rows.activation_clicks == 0);
                 if let Some(row) = events.iter().rev().find_map(|event| match event {
                     CollectionEvent::ContextMenu(request) => Some(request.key),
                     _ => None,
@@ -554,8 +563,8 @@ impl<'a> TextStylesPanel<'a> {
                     cx.memory::<TogglePress>().0 = false;
                 }
                 // A Ctrl or Cmd-click that went down and up in one pass reports the row it picked, not a toggle.
-                if pick_several
-                    && let Some((row, by)) = events.iter().rev().find_map(|event| match event {
+                let toggle = if pick_several {
+                    events.iter().rev().find_map(|event| match event {
                         CollectionEvent::Selection { change: SelectionChange::Toggle(row), by, .. } => Some((*row, *by)),
                         CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods: picked }
                             if picked.cmd && !picked.shift && mods.cmd =>
@@ -564,15 +573,63 @@ impl<'a> TextStylesPanel<'a> {
                         }
                         _ => None,
                     })
-                {
+                } else {
+                    None
+                };
+                // With Shift the list is a single selection even while several rows are held, so two Shift gestures on a held
+                // row would drop the others: a quick Shift-click, whose press pass saw no Shift, ends in a `Clear` where a
+                // slower one picks the row; and a Shift+right-click picks the row alone, where its menu acts on the selection.
+                let shifted = if pick_several && toggle.is_none() && held.items.len() > 1 {
+                    let secondary = pointer.press.is_some_and(|start| start.button == PointerButton::Secondary);
+                    events.iter().rev().find_map(|event| match event {
+                        CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, mods: picked } if picked.shift => {
+                            events.iter().find_map(|event| match event {
+                                CollectionEvent::Activate(row) => Some(Selection::single(*row)),
+                                _ => None,
+                            })
+                        }
+                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by: LeadSource::Pointer, mods: picked }
+                            if secondary && picked.shift && rows.last().is_some_and(|row| held.items.contains(row)) =>
+                        {
+                            Some(held.clone())
+                        }
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
+                if let Some((row, by)) = toggle {
                     cx.memory::<TogglePress>().0 = matches!(by, LeadSource::Pointer);
                     let in_use = current.filter(|id| target && (*id != 0 || base));
                     let after = toggled(&held, row, in_use);
-                    let set = EditEvent::set(Mixed::Same(held), after, label.as_str().into(), None);
+                    let set = EditEvent::set(Mixed::Same(held.clone()), after, label.as_str().into(), None);
+                    selection.reborrow().write(cx, &set);
+                    ui.ctx().request_repaint();
+                } else if let Some(after) = shifted {
+                    let set = EditEvent::set(Mixed::Same(held.clone()), after, label.as_str().into(), None);
                     selection.reborrow().write(cx, &set);
                     ui.ctx().request_repaint();
                 }
-                let several = pick_several && selection.reborrow().read(cx).is_some_and(|held| held.same().is_some_and(|held| held.items.len() > 1));
+                // The selection as this pass leaves it: the keys act on it, not on the list's lead, which a Cmd-click that took
+                // a row out leaves on that row.
+                let now = selection.reborrow().read(cx).and_then(|now| now.same().cloned()).unwrap_or_default();
+                let several = pick_several && now.items.len() > 1;
+                let picked_now = match now.items.as_slice() {
+                    [only] => Some(*only),
+                    _ => now.lead.or(current),
+                };
+                let now_facts = Facts { picked: picked_now, selected: now.items.clone(), ..cx.memory::<Facts>().clone() };
+                if pick_several && now != held {
+                    // The footer of this pass and the commands taken in the next one read the facts of the selection as it is now.
+                    shown_facts.replace(now_facts.clone());
+                    *cx.memory::<Facts>() = now_facts.clone();
+                }
+                let keys_act = pick_several && !now.items.is_empty();
+                // A keyed activation of a row outside the one selected row applies that selected row's style.
+                let activated = |id: u64| match now.items.as_slice() {
+                    [only] if keys_act && by_key => *only,
+                    _ => id,
+                };
 
                 let toggling = pick_several && (mods.cmd || cx.memory::<TogglePress>().0);
                 let alt = mods.alt;
@@ -581,12 +638,23 @@ impl<'a> TextStylesPanel<'a> {
                     match event {
                         // Neither Enter on several rows nor a click that toggled a row acts on that row's style.
                         CollectionEvent::Activate(_) if several || toggling => {}
-                        CollectionEvent::Activate(id) if second && (id != 0 || base) => action.set(Some(TextStyleAction::Options(id))),
-                        CollectionEvent::Activate(id) if target && (paragraph || text_selected) && plain => {
-                            action.set(Some(TextStyleAction::apply(id, alt)));
+                        CollectionEvent::Activate(id) => {
+                            let id = activated(id);
+                            if second && (id != 0 || base) {
+                                action.set(Some(TextStyleAction::Options(id)));
+                            } else if target && (paragraph || text_selected) && plain {
+                                action.set(Some(TextStyleAction::apply(id, alt)));
+                            } else if target && !paragraph && !text_selected && plain {
+                                // A character style at a bare caret has nothing to apply to: the attempt warns instead.
+                                hint.set(true);
+                            }
                         }
-                        // A character style at a bare caret has nothing to apply to: the attempt warns instead.
-                        CollectionEvent::Activate(_) if target && !paragraph && !text_selected && plain => hint.set(true),
+                        // Delete acts on the selection, as the footer's button does, not on the lead the keys name.
+                        CollectionEvent::Delete(_) if keys_act => {
+                            if let Some(found) = now_facts.action(TextStyleCommand::Delete) {
+                                action.set(Some(found));
+                            }
+                        }
                         CollectionEvent::Delete(keys) if keys.len() > 1 => action.set(Some(TextStyleAction::DeleteHighlighted)),
                         CollectionEvent::Delete(keys) => {
                             if let Some(id) = keys.first().copied().filter(|id| *id != 0) {

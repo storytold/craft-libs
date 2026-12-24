@@ -429,3 +429,56 @@ fn several_picked_rows_leave_only_delete() {
     }
     assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Delete Style"), vec![TextStyleAction::DeleteHighlighted]);
 }
+
+/// Delete and Enter act on the styles still selected after a Cmd-click took one out, not on the row the click left the
+/// list's keyboard lead on.
+#[trial]
+fn delete_and_enter_act_on_what_a_cmd_click_left_selected() {
+    let (mut fixture, state) = picking_panel();
+    click_row(&mut fixture, &state, "Emphasis", Modifiers::NONE);
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2, 3]);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2], "the click took Code out");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "Delete takes the selected styles");
+
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1], "the click took Strong out");
+    fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(1)], "Delete takes the style still selected");
+    fixture.advance(1.0).key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(1, false)], "Enter applies the style still selected");
+}
+
+/// With several styles selected, a Shift-click on one of them whose press, release and key-up share one frame leaves that
+/// style selected, and a Shift+right-click on one of them keeps the selection for its menu.
+#[trial]
+fn shift_gestures_on_one_of_several_selected_styles_keep_the_selection_they_act_on() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let (mut fixture, state) = picking_panel();
+    state.borrow_mut().0 = Selection::new(vec![1, 2, 3], Some(1), Some(1));
+    fixture.idle(4);
+    let at = fixture.by_label("Strong").expect("the row is shown").center();
+    fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![button(at, true, Modifiers::SHIFT), button(at, false, Modifiers::SHIFT)]);
+    fixture.idle(4);
+    assert_eq!(picked(&state), [2], "a quick Shift-click leaves the row selected");
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applies nothing");
+
+    state.borrow_mut().0 = Selection::new(vec![1, 2, 3], Some(1), Some(1));
+    fixture.idle(4);
+    fixture.advance(1.0).hold(Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), [1, 2, 3], "a Shift+right-click on a selected row keeps the selection");
+    let rows = fixture.by_role(Role::MENU_ITEM);
+    let delete =
+        rows.iter().find(|target| fixture.tree().name_of(target.node) == Some("Delete Style")).copied().expect("the row menu has Delete Style");
+    fixture.click(&delete).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "the row menu deletes all of them");
+}
