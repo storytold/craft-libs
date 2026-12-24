@@ -7,7 +7,8 @@ use craft_ui::canvas::{Canvas, HandTool, Momentary, NavigationOptions, ToolHost,
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Event, Key, Modifiers, Vec2};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Event, Key, Modifiers, Vec2, ViewportBuilder, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -129,4 +130,57 @@ fn a_held_zoom_reports_nothing() {
     let letter = press(Selected::TemporaryZoom, options, Modifiers::NONE, false, by);
     assert!(letter.after.zoom > letter.before.zoom, "the temporary tool zooms");
     assert!(letter.reports.is_empty(), "a tool held by its letter: {:?}", letter.reports);
+}
+
+/// Two windows share the momentary set. A Hand pressed in one while the other's Cmd drag zooms leaves that drag's
+/// reports alone.
+#[trial]
+fn a_hand_pressed_in_another_window_leaves_the_zoom_drags_reports() {
+    let other = ViewportId::from_hash_of("other document");
+    let options = still(|_| {});
+    let windows = Windows::new();
+    let (hand, set) = (RefCell::new(HandTool::new(options)), RefCell::new(Momentary::new(options)));
+    set.borrow_mut().hand_selected(true);
+    let views = [Cell::new(None::<CanvasView>), Cell::new(None)];
+    let reports = RefCell::new(Vec::new());
+    let canvas = |ui: &mut egui::Ui, index: usize| {
+        let room = ui.available_rect_before_wrap();
+        let view = views[index].get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 1.0));
+        let mut reply = None;
+        let output = Canvas::new(["Main", "Other"][index]).document(Size::new(1200.0, 900.0)).view(view).show_at(ui, room, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                // The other canvas only navigates: its press is the set's Hand, whatever is held.
+                let host = ToolHost::new().navigates(index == 1);
+                reply = Some(host.momentary(&mut set.borrow_mut()).run(ui, &pass, &mut *hand.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        if index == 0 {
+            reports.borrow_mut().extend(reply.zoom);
+        }
+        views[index].set(Some(reply.view.or(output.output.view).unwrap_or(view)));
+    };
+    let step = |main: Vec<Event>, there: Vec<Event>| {
+        windows.send(other, there);
+        windows.frame(main, vec![], |ui| {
+            canvas(ui, 0);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |ui, _| canvas(ui, 1));
+        });
+    };
+    let shown = |index: usize| views[index].get().expect("the canvas ran");
+    step(vec![], vec![]);
+    step(vec![], vec![]);
+    let (at, there) = (shown(0).rect.center(), shown(1).rect.center());
+    step(vec![Event::ModifiersChanged(Modifiers::COMMAND), pointer::moved(at)], vec![pointer::moved(there)]);
+    step(vec![pointer::press(at)], vec![]);
+    step(vec![pointer::moved(at + Vec2::new(40.0, 0.0))], vec![]);
+    let start = shown(1);
+    step(vec![], vec![pointer::press(there)]);
+    step(vec![], vec![pointer::moved(there + Vec2::new(30.0, 0.0))]);
+    assert_ne!(shown(1).center, start.center, "the Hand pans the other window");
+    let before = shown(0).zoom;
+    reports.borrow_mut().clear();
+    step(vec![pointer::moved(at + Vec2::new(80.0, 0.0))], vec![]);
+    assert!(shown(0).zoom > before, "the drag zooms on");
+    assert_eq!(*reports.borrow(), [ViewZoom::Scrub], "and still reports it");
 }

@@ -1641,7 +1641,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// Whether the tool of the running (or just ended) press is the momentary set's, lent by a modifier of the selected
     /// Hand.
     fn lent_by_hand(&self) -> bool {
-        self.momentary.is_some() && self.set.as_deref().is_some_and(super::Momentary::pressed_by_hand)
+        matches!(self.momentary, Some(MomentaryTool::ZoomIn | MomentaryTool::ZoomOut))
+            && self.set.as_deref().is_some_and(super::Momentary::zoom_by_hand)
     }
 
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
