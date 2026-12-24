@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-layers, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
-
-- `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
-  or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the
-  top layer goes to it. Off, the default, Tab opens the field of the next renamable row and keeps the selection.
-- `List::rename_tab` and `Collection::rename_tab` say so for the rows of any list, with `RenameTab`.
-
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -56,6 +49,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
+
+### craft-layers, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
+
+- `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
+  or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the
+  top layer goes to it. Off, the default, Tab opens the field of the next renamable row and keeps the selection.
+- `List::rename_tab` and `Collection::rename_tab` say so for the rows of any list, with `RenameTab`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
