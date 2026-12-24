@@ -1,10 +1,11 @@
 //! The family card and the collection of cards the panel lists.
 
 use craft_behavior::IconId;
+use craft_theme::{Contrast, Rgba, identifiable_outline, over};
 use craft_ui::buttons::{ButtonOutput, IconButton};
 use craft_ui::contract::{ActivateOn, Bind, BindMut, Props as _, RowState, Styled as _, TooltipSpec, clicked};
 use craft_ui::display::Elide;
-use craft_ui::primitives::{IconSpec, PaintShape, RectSide};
+use craft_ui::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::style::{Flags, StyleColor};
 use egui::CornerRadius;
@@ -95,7 +96,8 @@ pub struct CardData {
     pub held: Option<Label>,
     /// Whether the selected card's button is the primary one of the panel.
     pub primary: bool,
-    /// Whether the family's details, with their own Install, show beside the list: the selected card then has none.
+    /// Whether the family's details, with their own Install and Retry, show beside the list: the selected card then has
+    /// neither.
     pub beside: bool,
     /// The size of the running download.
     pub total: Option<String>,
@@ -172,7 +174,9 @@ macro_rules! with_slot {
         match $slot {
             Slot::Download => {
                 let name = named(&$words.install_family);
-                let $c = IconButton::new(IconSpec::svg(IconId::new(DOWNLOAD)).color($color))
+                let icon = IconSpec::svg(IconId::new(DOWNLOAD));
+                // While it is disabled, the button gives the icon its own disabled ink.
+                let $c = IconButton::new(if $card.data.held.is_none() { icon.color($color) } else { icon })
                     .label($words.install.clone())
                     .description(name.clone())
                     .enabled($card.data.held.is_none())
@@ -246,6 +250,8 @@ pub struct FamilyCardStyle {
     hover: StyleColor,
     /// The fill of the selected card.
     selected: StyleColor,
+    /// The outline of the selected card in high contrast, so a shape shows the selection as well as its fill.
+    outline: Option<StyleColor>,
     /// Space round the card's contents.
     pad: f32,
     /// Space between the card's parts.
@@ -265,7 +271,16 @@ enum Caption {
     /// The state of the running job.
     Running(String),
     /// Why the last job failed.
-    Failed(Label),
+    Failed(Reason),
+}
+
+/// Why a job failed.
+#[derive(Clone)]
+struct Reason {
+    /// The error alone, which the caption has room for beside the warning icon.
+    short: Label,
+    /// What failed and the error, for the tooltip and screen readers.
+    full: Label,
 }
 
 /// Where the card's parts sit, from the parts step to the paint.
@@ -426,8 +441,11 @@ impl FamilyCard {
                     Kind::SystemFonts => &words.failed_system_fonts,
                 };
                 Caption::Failed(match error.is_empty() {
-                    true => what.clone(),
-                    false => Label::from(words.failed_because.fill(&[("what", what.as_str()), ("error", error)])),
+                    true => Reason { short: what.clone(), full: what.clone() },
+                    false => Reason {
+                        short: Label::from(error.clone()),
+                        full: Label::from(words.failed_because.fill(&[("what", what.as_str()), ("error", error)])),
+                    },
                 })
             }
             _ => Caption::Meta,
@@ -465,8 +483,9 @@ impl FamilyCard {
         }
         match &self.data.state {
             CardState::Running(..) => slot.extend(self.data.cancel.map(|_| Slot::Cancel)),
+            // The pane beside the list has the selected family's Retry and Install.
+            CardState::Failed(_, _, true) | CardState::Offer { .. } if self.data.beside && selected => {}
             CardState::Failed(_, _, true) => slot.push(Slot::Retry),
-            CardState::Offer { .. } if self.data.beside && selected => {}
             CardState::Offer { .. } => slot.push(if active { Slot::Install } else { Slot::Download }),
             _ if active => slot.push(Slot::More),
             CardState::Installed | CardState::SameName | CardState::Removable if self.data.marked => slot.push(Slot::Installed),
@@ -476,7 +495,9 @@ impl FamilyCard {
     }
 
     fn sample<'a>(&'a self, words: &FontsBrowseWords) -> FontSample<'a> {
-        FontSample::new(words.card_sample.clone(), self.data.sample.as_str(), HeldFace::sample(self.data.face.as_ref()), self.data.points).fades(true)
+        FontSample::new(words.card_sample.clone(), self.data.sample.as_str(), HeldFace::sample(self.data.face.as_ref()), self.data.points)
+            .fades(true)
+            .shows_wait(true)
     }
 
     /// The name's look: larger on a card without a sample.
@@ -529,8 +550,8 @@ fn running_text(text: String, shade: Shade) -> Text {
 }
 
 /// The caption that says why a job failed; on the selected card it has the color of the card's other text.
-fn failed_text(reason: Label, selected: bool) -> Text {
-    let text = Text::new(reason.clone()).role(TypeRole::Caption).elide(Elide::End).tooltip(reason);
+fn failed_text(reason: Reason, selected: bool) -> Text {
+    let text = Text::new(reason.short).role(TypeRole::Caption).elide(Elide::End).tooltip(reason.full);
     if selected { text } else { text.tone(Tone::Bad) }
 }
 
@@ -541,6 +562,7 @@ impl Component for FamilyCard {
 
     fn style(cx: &StyleCx<'_>, _: FamilyCardStyleKey) -> FamilyCardStyle {
         let colors = &cx.tokens.color;
+        let grounds = [colors.surface.panel, over(colors.state.selected, colors.surface.panel)];
         FamilyCardStyle {
             metrics: Metrics::new(),
             name: TextLook::new(TypeRole::BodyStrong, Stateful::new(cx.ink(Ink::OnPanel))),
@@ -551,6 +573,8 @@ impl Component for FamilyCard {
             bad: Stateful::new(cx.color(colors.status.bad.text)).when(Flags::SELECTED, cx.color(colors.status.bad.on_neutral)),
             hover: cx.color(colors.state.hover),
             selected: cx.color(colors.state.selected),
+            outline: (cx.contrast() == Contrast::High)
+                .then(|| cx.color(identifiable_outline(colors.line.control_edge, Rgba::TRANSPARENT, &grounds, true))),
             pad: cx.tokens.space.pad.regular,
             gap: cx.tokens.space.gap.inline,
             tight: cx.tokens.space.gap.tight,
@@ -667,6 +691,9 @@ impl Component for FamilyCard {
             }
             if !last {
                 draw.edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+            }
+            if let Some(outline) = style.outline.filter(|_| selected) {
+                draw.stroke(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokeWidth::Thick, outline);
             }
         }
         if let Some(sample) = placed.sample {

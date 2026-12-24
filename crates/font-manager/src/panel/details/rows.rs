@@ -229,7 +229,7 @@ impl Collection for StyleList {
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
-        row.ruled(!state.last)
+        row.in_use(state.selected || state.lead || state.hovered || state.pointer_over)
     }
 }
 
@@ -271,7 +271,7 @@ impl ItemOutput<Pressed> for RowOut {
     }
 }
 
-/// One style: its sample, its name and its action on one line. A sample longer than its room fades out.
+/// One style: its sample, its name and its action on one line, over a rule. A sample longer than its room fades out.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub(super) struct StyleRow<'r> {
     #[common]
@@ -281,9 +281,13 @@ pub(super) struct StyleRow<'r> {
     sample: &'r str,
     words: &'r DetailsWords,
     cancel_focus: &'r CancelFocus,
-    /// Whether a rule separates the row from the next one.
+    /// Whether Apply shows only while the row is in use: selected, holding the keyboard's place or under the pointer. In
+    /// a narrow list the sample has its room otherwise.
     #[prop]
-    ruled: bool,
+    apply_in_use: bool,
+    /// Whether the row is in use.
+    #[prop]
+    in_use: bool,
     /// Whether Install is disabled, while the question about downloads waits for its answer.
     #[prop]
     held: bool,
@@ -297,8 +301,9 @@ pub(super) struct StyleRow<'r> {
 impl<'r> StyleRow<'r> {
     /// The row of `line`, a style of `family`, with the sample `sample`.
     pub(super) fn new(line: &'r StyleLine, family: &'r str, sample: &'r str, words: &'r DetailsWords, cancel_focus: &'r CancelFocus) -> Self {
-        let (ruled, held, pressed, pieces, name) = (false, false, None, Vec::new(), 0.0);
-        StyleRow { common: Common::new(), line, family, sample, words, cancel_focus, ruled, held, pressed, pieces, name }.label(line.label.clone())
+        let (apply_in_use, in_use, held, pressed, pieces, name) = (false, false, false, None, Vec::new(), 0.0);
+        StyleRow { common: Common::new(), line, family, sample, words, cancel_focus, apply_in_use, in_use, held, pressed, pieces, name }
+            .label(line.label.clone())
     }
 
     /// What the row has at its end, in reading order.
@@ -310,7 +315,7 @@ impl<'r> StyleRow<'r> {
             Action::Running(..) => &[Piece::Progress],
             Action::Downloading(..) => &[Piece::Progress, Piece::Cancel],
         };
-        self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
+        self.line.apply.iter().filter(|_| self.in_use || !self.apply_in_use).map(|_| Piece::Apply).chain(action.iter().copied()).collect()
     }
 
     fn style_name(&self) -> [(&'static str, &str); 1] {
@@ -369,7 +374,7 @@ impl Component for StyleRow<'_> {
             name: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             height: cx.control().height,
             gap: cx.tokens.space.gap.inline,
-            pad: cx.tokens.space.gap.tight,
+            pad: cx.tokens.space.pad.control,
         }
     }
 
@@ -439,9 +444,7 @@ impl Component for StyleRow<'_> {
         self.pressed = pressed;
         let label = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
         ui.draw().text(name, &label);
-        if self.ruled {
-            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
-        }
+        ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
         ui.child("sample", sample, self.sample_leaf());
     }
 

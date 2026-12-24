@@ -35,7 +35,7 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Response, Ui};
 
 use crate::axes::AxisValues;
-use crate::panel::browse::{CardKey, ConsentQuestion, FontsBrowseWords, Texts, loading_cards};
+use crate::panel::browse::{CardKey, ConsentQuestion, FontsBrowseWords, Texts, loading_panel};
 use crate::panel::details::{Details, DetailsSheet, DetailsWords, Place, copies_left_in_place_text, system_font_issue_text};
 use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
@@ -2019,9 +2019,20 @@ impl<'a> FontsPanelView<'a> {
         FontsPanelOutput { response: shown.output, apply }
     }
 
-    /// Shows the panel's place while the host still reads the font index, before it has a [`FontsPanel`] to show.
+    /// Shows the panel's place while the host still reads the font index, before it has a [`FontsPanel`] to show: the
+    /// tabs and the toolbar, which wait, over placeholders for the list, beside the details' empty pane where there is
+    /// room for it.
     pub fn show_loading(ui: &mut Ui) {
-        loading_cards(ui, &Env::of(ui).words::<FontsBrowseWords>().loading);
+        let width = ui.available_width();
+        let list = |ui: &mut Ui| loading_panel(ui, width < COLUMN_PANEL, [&HEAD, &FILTERS_AND_LIST], WIDE_POINTS);
+        if width < WIDE_PANEL {
+            return list(ui);
+        }
+        Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
+            list(ui);
+            Divider::vertical().show(ui);
+            Stack::new().fill().show(ui, |_, _| {});
+        });
     }
 }
 
@@ -2040,7 +2051,7 @@ impl FontsPanel {
     fn list_area(&mut self, ui: &mut Ui, area: &Area<'_>) -> Option<Range<usize>> {
         let Area { texts, folder, host, search, question } = *area;
         if self.column {
-            self.tabs(ui, texts.browse, texts.format);
+            self.tabs(ui, texts.browse, texts.format, true);
             self.toolbar(ui, texts, search, true);
             Divider::horizontal().show(ui);
             return self.main(ui, texts, folder, host, search, question);
@@ -2048,7 +2059,7 @@ impl FontsPanel {
         self.filters_open = false;
         let shown = Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
             Grid::new(&HEAD).fill_width().gap(Gap::None).show(ui, |ui, _| {
-                self.tabs(ui, texts.browse, texts.format);
+                self.tabs(ui, texts.browse, texts.format, false);
                 self.toolbar(ui, texts, search, false);
             });
             Divider::horizontal().show(ui);

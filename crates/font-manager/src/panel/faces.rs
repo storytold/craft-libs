@@ -479,6 +479,9 @@ const BASELINE_PROBE: &str = "x";
 /// scaled by the ratio its ink crossed by can still cross by a pixel; the next step settles it.
 const FIT_STEPS: usize = 3;
 
+/// How far a sample may run past its room and still count as fitting, in points.
+const ROUNDING: f32 = 0.5;
+
 /// A sample laid out for its band: the layout and the baseline it sits on, below the band's top.
 pub(crate) struct SampleLine {
     /// The sample at the size it is drawn at.
@@ -522,18 +525,18 @@ impl<'a> Sample<'a> {
 /// [`sample_text`] cuts it, or whole where the sample fades ([`Sample::fades`]). Every face sits on one baseline: that of the interface face's line at `points` centred in
 /// the band, as a control's line sets its texts. The sample is laid out at `points`, or, where its ink (what the
 /// layout draws, as `Galley::mesh_bounds` holds it) would cross the band's top or bottom from that baseline, at the
-/// largest size whose ink stays inside the band.
+/// largest size whose ink stays inside the band. It is cut only where it does not fit `room` at the size it is drawn at.
 pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: Sample<'_>, band: f32, room: Option<f32>) -> SampleLine {
     let Sample { text, font, coords, points, color, fades } = sample;
     let probe = [DocRun::new(BASELINE_PROBE, FontRef::proportional(), points, color)];
     let line = layout(&DocText::new(&probe));
     let baseline = (band - line.size().y) / 2.0 + line.first_baseline;
-    let at = |size: f32| {
+    let at = |size: f32, room: Option<f32>| {
         let runs = [DocRun::new(text, font.clone(), size, color).coords(coords)];
         layout(&if fades { DocText::new(&runs) } else { sample_text(&runs, room) })
     };
     let mut size = points;
-    let mut laid = at(size);
+    let mut laid = at(size, None);
     for _ in 0..FIT_STEPS {
         let ink = laid.galley.mesh_bounds;
         if !ink.is_positive() {
@@ -546,7 +549,11 @@ pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: S
             break;
         }
         size *= fit;
-        laid = at(size);
+        laid = at(size, None);
+    }
+    // A sample measured without a room is painted in a rect of its own width, which rounding can leave a hair short.
+    if !fades && room.is_some_and(|room| laid.size().x > room + ROUNDING) {
+        laid = at(size, room);
     }
     SampleLine { layout: laid, baseline }
 }
@@ -568,24 +575,24 @@ pub(crate) fn sample_ink(painter: &ContentPainterCx<'_>, rect: Rect, on_white: b
 /// The stretch at the cut edge of a sample over which it fades out, in points.
 const FADE: f32 = 28.0;
 
-/// The strips the fade is painted in, each fainter than the one before it.
-const FADE_STRIPS: usize = 7;
-
 /// The strips of `rect` a sample that runs past its cut edge is painted in, with the opacity of each: the whole of it up
-/// to the last [`FADE`] points (at most half of `rect`), then [`FADE_STRIPS`] strips down to nothing at the edge. The cut
+/// to the last [`FADE`] points (at most half of `rect`), then strips about a point wide down to nothing at the edge. The
+/// strips are whole pixels wide and end on whole pixels at `pixels` to a point, so no two of them share a pixel. The cut
 /// edge is the left one for a right-to-left sample.
-fn faded_strips(rect: Rect, rtl: bool) -> Vec<(Rect, f32)> {
-    let fade = FADE.min(rect.width() / 2.0);
-    let strip = fade / FADE_STRIPS as f32;
+fn faded_strips(rect: Rect, rtl: bool, pixels: f32) -> Vec<(Rect, f32)> {
+    let rect = Rect::from_x_y_ranges((rect.left() * pixels).round() / pixels..=(rect.right() * pixels).round() / pixels, rect.y_range());
+    let strip = pixels.round().max(1.0) / pixels;
+    let count = (FADE.min(rect.width() / 2.0) / strip).floor().max(0.0);
+    let fade = count * strip;
     // `near` and `far` are distances from the reading start.
     let slice = |near: f32, far: f32| {
         let x = if rtl { (rect.right() - far)..=(rect.right() - near) } else { (rect.left() + near)..=(rect.left() + far) };
         Rect::from_x_y_ranges(x, rect.y_range())
     };
     let whole = rect.width() - fade;
-    let strips = (0..FADE_STRIPS).map(|at| {
+    let strips = (0..count as usize).map(|at| {
         let near = whole + strip * at as f32;
-        (slice(near, near + strip), 1.0 - (at + 1) as f32 / (FADE_STRIPS + 1) as f32)
+        (slice(near, near + strip), 1.0 - (at + 1) as f32 / (count + 1.0))
     });
     std::iter::once((slice(0.0, whole), 1.0)).chain(strips).collect()
 }
@@ -599,7 +606,7 @@ pub(crate) fn paint_sample(painter: &ContentPainterCx<'_>, rect: Rect, sample: S
     let rtl = base_direction(sample.text) == Some(Direction::Rtl);
     let x = if rtl { rect.right() - size.x } else { rect.left() };
     let at = Pos2::new(x, rect.top() + line.baseline - line.layout.first_baseline);
-    let strips = if sample.fades && size.x > rect.width() { faded_strips(rect, rtl) } else { vec![(rect, 1.0)] };
+    let strips = if sample.fades && size.x > rect.width() { faded_strips(rect, rtl, painter.painter.pixels_per_point()) } else { vec![(rect, 1.0)] };
     for (strip, share) in strips {
         let galley = Arc::clone(&line.layout.galley);
         painter.faded(share, |painter| {

@@ -21,10 +21,12 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, ButtonOutput, Link, SplitButton};
 use craft_ui::contract::overlay::Outside;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, NoValue, Outcome, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Bind, CollectionEvent, Entry, Gap, LeastWidth, NoValue, Outcome, Politeness, Props as _, RowAlign, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::dialog::Dialog;
-use craft_ui::display::{Badge, Progress, Shade, Text};
+use craft_ui::display::{Badge, Divider, Progress, Shade, Text};
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::primitives::Wrap;
@@ -74,9 +76,6 @@ const OPTICAL_SIZE: OpticalSize = OpticalSize::Slider;
 
 /// The name and designer, and the install control at the end of them, in the dialog.
 const HEAD_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
-
-/// The facts' labels beside their values.
-const FACT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 
 craft_ui::words! {
     /// The details sheet's words, English by default.
@@ -372,7 +371,7 @@ impl SystemFonts {
         } else if let Some(reason) = not_here {
             Some((Label::from(words.only_craft_apps.fill(&[("reason", &reason)])), None))
         } else if available {
-            Some((words.available_to_all.clone(), Some(Tone::Good)))
+            Some((words.available_to_all.clone(), None))
         } else if pending {
             Some((words.styles_not_copied.clone(), Some(Tone::Warn)))
         } else {
@@ -519,7 +518,7 @@ impl<'a> DetailsSheet<'a> {
             .initial_focus(Initial::Keep)
             .overlay(|overlay| {
                 let dismiss = overlay.dismiss.outside(Outside::Absorb);
-                overlay.dismiss(dismiss)
+                overlay.dismiss(dismiss).most_width(LeastWidth::Line)
             })
             .opened(Bind::bound(&mut open));
         let ctx = ui.ctx().clone();
@@ -598,19 +597,21 @@ impl Details {
     /// Shows the details in `ui`; `axes` are the values of the axis sliders by file.
     pub(crate) fn show(&mut self, ui: &mut Ui, env: &Env, axes: &mut HashMap<String, AxisValues>) {
         let Details { sheet, place, words, key, problems, failure, leftovers, cancel_focus, todo, .. } = self;
-        Stack::new().fill_width().show(ui, |ui, _| {
-            for (salt, problem) in problems.iter().flatten() {
-                Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
-            }
-            if let Some(failure) = failure {
-                Notice::new(Tone::Bad, failure.clone()).id_salt(("system-font-failure", &*key)).announce(Politeness::Assertive).show(ui);
-            }
-            if let Some(leftovers) = leftovers {
-                Notice::new(Tone::Warn, leftovers.clone()).id_salt(("system-font-leftovers", &*key)).announce(Politeness::Assertive).show(ui);
-            }
-            sheet.header(ui, env, words, *place, cancel_focus, todo);
-            sheet.styles(ui, words, cancel_focus, todo);
-            sheet.body(ui, env, words, axes, todo);
+        Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+            Stack::new().fill_width().id_salt("head").show(ui, |ui, _| {
+                for (salt, problem) in problems.iter().flatten() {
+                    Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
+                }
+                if let Some(failure) = failure {
+                    Notice::new(Tone::Bad, failure.clone()).id_salt(("system-font-failure", &*key)).announce(Politeness::Assertive).show(ui);
+                }
+                if let Some(leftovers) = leftovers {
+                    Notice::new(Tone::Warn, leftovers.clone()).id_salt(("system-font-leftovers", &*key)).announce(Politeness::Assertive).show(ui);
+                }
+                sheet.header(ui, env, words, *place, cancel_focus, todo);
+            });
+            sheet.styles(ui, words, *place, cancel_focus, todo);
+            Stack::new().fill_width().id_salt("body").show(ui, |ui, _| sheet.body(ui, env, words, axes, todo));
         });
     }
 
@@ -737,7 +738,8 @@ impl Sheet {
             title: family.family.clone(),
             byline,
             hero,
-            leads: panel.asking.is_none(),
+            // Beside the list, the family the question is about keeps its main button, faded, while the question waits.
+            leads: panel.asking.as_ref().is_none_or(|(pending, _)| panel.pane && pending.family() == i),
             held: panel.pane && panel.asking.is_some(),
             run,
             badge: all_installed.then(|| installed_word.clone()),
@@ -877,7 +879,7 @@ impl Sheet {
                     name(ui);
                     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                         self.lead(ui, env, words, cancel_focus, todo);
-                        summary(ui);
+                        Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| summary(ui));
                     });
                 });
             }
@@ -928,7 +930,7 @@ impl Sheet {
             }
             match self.removal {
                 Removal::Allowed => {
-                    if clicked(&Button::new(words.remove_all.clone()).variant(Variant::DANGER).show(ui)) {
+                    if clicked(&Button::new(words.remove_all.clone()).variant(Variant::SECONDARY).show(ui)) {
                         todo.push(Do::Remove { faces: self.store.clone(), whole: true });
                     }
                 }
@@ -961,8 +963,8 @@ impl Sheet {
                 Kind::SystemFonts => &words.couldnt_update_system_fonts,
             };
             let mut notice = Notice::new(Tone::Bad, failure.error.clone()).title(what.clone());
-            if failure.retry.is_some() && !self.held {
-                notice = notice.action(NoticeAction::new(words.retry.clone()));
+            if failure.retry.is_some() {
+                notice = notice.action(NoticeAction::new(words.retry.clone()).enabled(!self.held));
             }
             let out = notice.show(ui);
             if out.action.is_some()
@@ -990,10 +992,11 @@ impl Sheet {
     /// The facts, the axis sliders of each variable file under its name, the languages, and the project's page with the
     /// license and NOTICE texts.
     fn body(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, axes: &mut HashMap<String, AxisValues>, todo: &mut Vec<Do>) {
-        Grid::new(&FACT_COLUMNS).fill_width().show(ui, |ui, _| {
+        FieldGroup::new(self.title.clone()).show(ui, |ui, _| {
             for (label, value) in &self.facts {
-                Text::new(label.clone()).shade(Shade::Faint).show(ui);
-                Text::new(value.clone()).show(ui);
+                Field::new(label.clone()).value(value.clone()).show(ui, |ui, _| {
+                    Text::new(value.clone()).show(ui);
+                });
             }
         });
         for file in &self.axes {
@@ -1006,15 +1009,22 @@ impl Sheet {
         self.licence(ui, words, todo);
     }
 
-    fn styles(&self, ui: &mut Ui, words: &DetailsWords, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
+    /// The styles, each over a rule; in the dialog, whose list has no pane's edge near it, under one too.
+    fn styles(&self, ui: &mut Ui, words: &DetailsWords, place: Place, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         let source = Lines::new(&self.lines);
         let text = self.preview_text();
-        let out = StyleList::new(self.title.clone(), words.no_styles.clone()).show_items(ui, &source, &mut |key, _| {
-            let line = source.row(key);
-            let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
-            let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
-            StyleRow::new(line, &self.title, sample, words, cancel_focus).held(self.held)
+        let shown = Stack::new().fill_width().gap(Gap::None).id_salt("styles").show(ui, |ui, _| {
+            if place == Place::Dialog {
+                Divider::horizontal().show(ui);
+            }
+            StyleList::new(self.title.clone(), words.no_styles.clone()).show_items(ui, &source, &mut |key, _| {
+                let line = source.row(key);
+                let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
+                let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
+                StyleRow::new(line, &self.title, sample, words, cancel_focus).held(self.held).apply_in_use(place == Place::Pane)
+            })
         });
+        let Some(out) = shown.inner else { return };
         for event in out.events {
             let CollectionEvent::Item(key, pressed) = event else { continue };
             let Some(line) = source.get(&key) else { continue };

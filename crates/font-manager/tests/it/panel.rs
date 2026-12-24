@@ -24,13 +24,14 @@ use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
+use craft_theme::{Contrast, Mode};
 use craft_ui::contract::Role;
 use craft_ui::runtime::commands::{FireSource, fire};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Room, Target, trial};
-use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, ViewportId};
 
 use super::reports::{Reports, WatchedStore};
 
@@ -375,9 +376,12 @@ impl Rig {
         self.panel.borrow().installed().iter().any(|f| f.name == family)
     }
 
-    /// Whether a text on screen starts with `text`: a card says what failed and why in one line.
+    /// Whether a text on screen, or what a screen reader says of one, starts with `text`: a card shows why a job failed,
+    /// and its description says what failed, too.
     fn says(&self, text: &str) -> bool {
+        let tree = self.fx.tree();
         self.fx.texts().iter().any(|painted| painted.text.starts_with(text))
+            || tree.keys().into_iter().any(|key| tree.description_of(key).is_some_and(|said| said.starts_with(text)))
     }
 
     /// A point of the card named `family` with no control at it.
@@ -4012,6 +4016,7 @@ fn allowing_downloads_elsewhere_runs_the_download_that_asked() {
     rig.select("Noto Sans JP");
     rig.click_in_sheet("Install All");
     rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.fx.settle();
     rig.select("Amiri");
     let before = rig.store.calls().len();
     let hack = rig.on_card("Hack");
@@ -4283,12 +4288,285 @@ fn a_host_can_have_the_settings_in_its_menu() {
     assert!(!rig.panel.borrow().downloads_allowed(), "the command turns the setting off again");
 }
 
-/// A host that is still reading the font index shows the panel's place, with what it waits for.
+/// A host that is still reading the font index shows the panel's place, with what it waits for: the tabs and the search
+/// field stand where they do once the fonts are there, and take no input.
 #[trial]
 fn the_panel_shows_that_its_fonts_load() {
-    let mut fx = Fixture::new(FontsPanelView::show_loading);
-    fx.room(COLUMN_ROOM).settle();
-    assert!(fx.texts().iter().any(|painted| painted.text == "Loading fonts…"));
+    for room in [COLUMN_ROOM, DIALOG_ROOM, PANE_ROOM] {
+        let mut loading = Fixture::new(FontsPanelView::show_loading);
+        loading.room(room).settle();
+        assert!(loading.texts().iter().any(|painted| painted.text == "Loading fonts…"));
+        let mut rig = setup("loading");
+        rig.fx.room(room).settle();
+        let tab = |fx: &Fixture| fx.by_role(Role::TAB).first().expect("the tabs show").rect;
+        let (while_loading, loaded) = (tab(&loading), tab(&rig.fx));
+        assert_eq!((while_loading.min, while_loading.bottom()), (loaded.min, loaded.bottom()), "{room:?}");
+        let field = loading.by_role(Role::TEXT_INPUT).into_iter().next().expect("the search field shows");
+        let search = rig.named(Role::TEXT_INPUT, "Search").rect;
+        assert!((field.rect.min - search.min).length() <= 1.0 && (field.rect.max - search.max).length() <= 1.0, "{:?}, {search:?}", field.rect);
+        assert!(loading.tree().is_disabled_key(field.node));
+        assert!(loading.by_role(Role::TAB).into_iter().all(|tab| loading.tree().is_disabled_key(tab.node)), "{room:?}");
+    }
+}
+
+/// In a column the tabs, the search field and the cards' text start on one line, and the toolbar fills its row: its last
+/// button ends as far from the panel's edge as the search field starts.
+#[trial]
+fn the_tabs_and_the_toolbar_keep_the_panels_padding() {
+    let mut rig = setup("toolbar-column");
+    rig.fx.room(COLUMN_ROOM).settle();
+    let search = rig.named(Role::TEXT_INPUT, "Search").rect;
+    let last = rig.named(Role::BUTTON, "Sample Text").rect;
+    let label = |text: &str| rig.fx.texts().iter().find(|painted| painted.text == text).expect("the text shows").rect;
+    let same = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    assert!(search.left() > 0.0 && same(label("Browse").left(), search.left()), "{:?} over {search:?}", label("Browse"));
+    assert!(same(label("Hack").left(), search.left()), "{:?} under {search:?}", label("Hack"));
+    assert!(same(COLUMN_ROOM.x - last.right(), search.left()), "{search:?} to {last:?}");
+}
+
+/// In a wide panel the search field has more room than the sample's, and that more than the size slider after them. The
+/// preset of the sample is in the filter pane.
+#[trial]
+fn a_wide_toolbar_gives_its_room_to_the_fields() {
+    let mut rig = setup("toolbar-wide");
+    rig.fx.room(PANE_ROOM).settle();
+    let [search, sample] = ["Search", "Sample Text"].map(|name| rig.named(Role::TEXT_INPUT, name).rect);
+    let slider = rig.named(Role::SLIDER, "Size").rect;
+    assert!(search.right() < sample.left() && sample.right() < slider.left(), "{search:?} {sample:?} {slider:?}");
+    assert!(search.width() > sample.width() && sample.width() > slider.width(), "{search:?} {sample:?} {slider:?}");
+
+    let preset = rig.named(Role::COMBO_BOX, "Sample");
+    assert!(preset.rect.right() < search.left(), "in the filter pane");
+    rig.fx.click(&preset);
+    rig.fx.advance(1.0).settle();
+    rig.click("Numerals");
+    assert!(rig.says("0123456789"), "{:?}", rig.shown_texts());
+}
+
+/// A popover of the toolbar ends where the toolbar's row ends, whichever button opened it, and stays inside a panel
+/// narrower than itself.
+#[trial]
+fn the_toolbars_popovers_stay_inside_the_panel() {
+    let mut rig = setup("popover-place");
+    for width in [COLUMN_ROOM.x, 220.0] {
+        rig.fx.room(Vec2::new(width, 700.0)).settle();
+        let (start, end) = (rig.named(Role::TEXT_INPUT, "Search").rect.left(), rig.named(Role::BUTTON, "Sample Text").rect.right());
+        for opener in ["Filters", "Sample Text"] {
+            rig.click(opener);
+            let popover = rig.named(Role::DIALOG, opener).rect;
+            assert!((popover.right() - end).abs() <= 1.0, "{opener} at {width}: {popover:?} ends at {end}");
+            assert!(popover.left() >= start - 1.0, "{opener} at {width}: {popover:?} starts after {start}");
+            rig.key(Key::Escape);
+            // The popover fades out.
+            rig.fx.advance(1.0).settle();
+        }
+    }
+}
+
+/// In a narrow dock column the size slider stands beside its label in the sample popover.
+#[trial]
+fn the_sample_popover_keeps_the_size_on_one_line() {
+    let mut rig = setup("popover-size");
+    rig.fx.room(Vec2::new(260.0, 700.0)).settle();
+    rig.click("Sample Text");
+    let label = rig.fx.texts().iter().find(|run| run.text.starts_with("Size")).expect("the label shows").rect;
+    let slider = rig.named(Role::SLIDER, "Size").rect;
+    assert!(slider.left() >= label.right() && slider.y_range().contains(label.center().y), "{label:?} {slider:?}");
+}
+
+/// The sample presets take a second line where one is too short for them, with their names whole.
+#[trial]
+fn the_sample_presets_keep_their_names_whole() {
+    let mut rig = setup("popover-presets");
+    let mut presets = |width: f32| {
+        rig.fx.room(Vec2::new(width, 700.0)).settle();
+        rig.click("Sample Text");
+        let rects = ["Sentence", "Alphabet", "Numerals"].map(|name| rig.named(Role::BUTTON, name).rect);
+        rig.key(Key::Escape);
+        // The popover fades out.
+        rig.fx.advance(1.0).settle();
+        rects
+    };
+    let (wide, narrow) = (presets(COLUMN_ROOM.x), presets(200.0));
+    assert!(wide.iter().all(|rect| rect.top() == wide[0].top()), "{wide:?}");
+    assert!(narrow[2].top() >= narrow[0].bottom(), "{narrow:?}");
+    assert!(wide.iter().zip(&narrow).all(|(wide, narrow)| (wide.width() - narrow.width()).abs() <= 1.0), "{wide:?} {narrow:?}");
+}
+
+/// The labels of the filters end in one column, and their fields start in one.
+#[trial]
+fn the_filters_fields_line_up() {
+    let mut rig = setup("filter-columns");
+    rig.fx.room(COLUMN_ROOM).settle();
+    rig.click("Filters");
+    let starts = ["Category", "Script", "Language"].map(|name| rig.named(Role::COMBO_BOX, name).rect.left());
+    assert!(starts.iter().all(|start| (start - starts[0]).abs() <= 1.0), "{starts:?}");
+}
+
+/// The message in the place of an empty list stands in the middle of the list's room, and alone offers to clear the
+/// filters.
+#[trial]
+fn the_message_of_an_empty_list_stands_in_its_middle() {
+    let mut rig = setup("empty-middle");
+    rig.fx.room(COLUMN_ROOM).settle();
+    rig.type_into("Search", "Zzyzx");
+    rig.panel.borrow_mut().set_show_filter(ShowFilter::NotInstalled);
+    rig.fx.settle();
+    let middle = |rig: &Rig, over: &str, title: &str, button: &str| {
+        let line = |text: &str| rig.fx.texts().iter().find(|painted| painted.text == text).expect("the text shows").rect;
+        let (over, title, button) = (line(over), line(title), rig.named(Role::BUTTON, button).rect);
+        let (above, below) = (title.top() - over.bottom(), COLUMN_ROOM.y - button.bottom());
+        // The notice's icon is above its title.
+        assert!(above > 0.0 && (above - below).abs() < COLUMN_ROOM.y / 6.0, "{above} above and {below} below");
+    };
+    middle(&rig, "0 of 4 families", "No fonts match “Zzyzx”", "Clear Filters");
+    let clears = rig.fx.by_role(Role::BUTTON).into_iter().chain(rig.fx.by_role(Role::LINK));
+    assert_eq!(clears.filter(|target| craft_ui::testing::access::name(rig.fx.tree(), target.node) == Some("Clear Filters")).count(), 1);
+
+    rig.panel.borrow_mut().set_index(Err("bad checksum".into()));
+    rig.fx.settle();
+    middle(&rig, "Browse", "Can't open the font list", "Try Again");
+}
+
+/// Under a failed install the card has room for the reason alone; what failed is in its description. Beside the list the
+/// card leaves Retry to the details.
+#[trial]
+fn a_card_shows_why_its_install_failed() {
+    let mut rig = setup("failed-reason");
+    rig.allow();
+    rig.fx.room(PANE_ROOM).settle();
+    rig.store.fail_next("The download stopped");
+    let install = |rig: &Rig| {
+        let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+        let mut buttons = rig.fx.by_role(Role::BUTTON).into_iter();
+        buttons.find(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Install") && card.contains(b.rect.center()))
+    };
+    let pressed = install(&rig).expect("the card's Install");
+    rig.fx.click(&pressed);
+    rig.fx.settle();
+    let card = |rig: &Rig| rig.named(Role::LIST_ITEM, "Hack").rect;
+    let in_card = |rig: &Rig, text: &str| rig.fx.texts().iter().any(|painted| painted.text == text && card(rig).contains(painted.rect.center()));
+    assert!(in_card(&rig, "The download stopped"), "{:?}", rig.shown_texts());
+    assert!(rig.says("Couldn't install: The download stopped"));
+    let retries = |rig: &Rig| {
+        rig.fx
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .any(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Retry") && card(rig).contains(b.rect.center()))
+    };
+    assert!(retries(&rig), "an unselected card offers Retry");
+
+    rig.select("Hack");
+    assert!(in_card(&rig, "The download stopped") && !retries(&rig) && install(&rig).is_none());
+    assert!(rig.present("Retry"), "the details offer it");
+}
+
+/// In high contrast an outline round the selected card, and round the picked category beside the list, shows the
+/// selection as well as its fill.
+#[trial]
+fn high_contrast_outlines_the_selected_card() {
+    fn outlines(shapes: &[egui::Shape], card: egui::Rect) -> usize {
+        let of = |shape: &egui::Shape| match shape {
+            egui::Shape::Vec(inner) => outlines(inner, card),
+            egui::Shape::Rect(rect) => {
+                let round = card.expand(1.0).contains_rect(rect.rect) && rect.rect.expand(3.0).contains_rect(card);
+                usize::from(rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && round)
+            }
+            _ => 0,
+        };
+        shapes.iter().map(of).sum()
+    }
+    let mut rig = setup("high-contrast");
+    for mode in [Mode::Dark, Mode::Light] {
+        for (contrast, outlined) in [(Contrast::Standard, false), (Contrast::High, true)] {
+            rig.fx.theme(mode, contrast).settle();
+            rig.fx.advance(1.0);
+            rig.select("Hack");
+            let shapes = rig.fx.frame_shapes();
+            let [selected, other] = ["Hack", "Amiri"].map(|name| outlines(&shapes, rig.named(Role::LIST_ITEM, name).rect));
+            assert_eq!((selected > 0, other), (outlined, 0), "{mode:?} {contrast:?}");
+        }
+        rig.fx.room(PANE_ROOM).settle();
+        let shapes = rig.fx.frame_shapes();
+        let row = |text: &str| {
+            let name = rig.fx.texts().iter().find(|painted| painted.text == text).expect("the category shows").rect;
+            let rows = rig.fx.by_role(Role::LIST_ITEM).into_iter();
+            rows.map(|row| row.rect).find(|row| row.contains(name.center())).expect("the category's row")
+        };
+        let [picked, other] = ["All categories", "Serif"].map(|name| outlines(&shapes, row(name)));
+        assert!(picked > 0 && other == 0, "{mode:?}: {picked}, {other}");
+        rig.fx.room(DIALOG_ROOM).settle();
+    }
+}
+
+/// The question about a download is as wide as the list above it.
+#[trial]
+fn the_question_about_downloads_fills_the_list() {
+    let mut rig = setup("consent-width");
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+    let title = rig.fx.texts().iter().find(|painted| painted.text == "Allow font downloads?").expect("the question shows").rect;
+    let button = rig.answer("Allow Downloads").rect;
+    let (before, after) = (title.left() - card.left(), card.right() - button.right());
+    assert!(after > 0.0 && after <= before, "{before} before the title and {after} after the button");
+}
+
+/// The details' dialog keeps one width however wide the window is, and fits a narrow one.
+#[trial]
+fn the_details_dialog_keeps_its_width_in_a_wide_window() {
+    let mut rig = setup("dialog-width");
+    rig.fx.room(DIALOG_ROOM).settle();
+    rig.open("Hack");
+    let mut width = |window: f32| {
+        rig.fx.window(Vec2::new(window, 720.0));
+        rig.fx.settle();
+        rig.fx.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let (narrow, usual, wide) = (width(280.0), width(600.0), width(DIALOG_ROOM.x));
+    assert!(narrow < 280.0 && narrow < usual, "{narrow} in a narrow window, {usual} in a usual one");
+    assert!((wide - usual).abs() <= 1.0, "{wide} in a wide window, {usual} in a usual one");
+}
+
+/// The number of styles under the dialog's Install All ends where the button does.
+#[trial]
+fn the_details_dialog_ends_its_summary_under_the_button() {
+    let mut rig = setup("dialog-summary");
+    rig.fx.room(DIALOG_ROOM).settle();
+    rig.open("Hack");
+    let button = rig.named(Role::BUTTON, "Install All").rect;
+    let under = |rect: Rect| rect.top() >= button.bottom() && rect.right() > button.left();
+    let summary = rig.fx.texts().iter().find(|run| under(run.rect) && run.text.contains(" style")).expect("the summary shows").rect;
+    let beside = |b: &&Target| b.rect.y_range().contains(button.center().y);
+    let end = rig.fx.by_role(Role::BUTTON).iter().filter(beside).map(|b| b.rect.right()).fold(0.0, f32::max);
+    assert!((summary.right() - end).abs() <= 1.0, "{summary:?} ends at {end}");
+}
+
+/// Beside the list only the style in use offers Apply; the dialog offers it on each.
+#[trial]
+fn the_pane_offers_apply_on_the_style_in_use() {
+    let mut rig = setup("apply-in-pane");
+    rig.allow();
+    rig.panel.borrow_mut().offer_apply(true);
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    rig.fx.room(PANE_ROOM).settle();
+    rig.select("Hack");
+    let row = |rig: &Rig| rig.named(Role::LIST_ITEM, "Regular").rect;
+    let applies = |rig: &Rig| {
+        let mut buttons = rig.fx.by_role(Role::BUTTON).into_iter();
+        buttons.any(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Apply") && row(rig).contains(b.rect.center()))
+    };
+    rig.fx.frame(vec![moved(Pos2::ZERO)]).settle();
+    assert!(!applies(&rig));
+    let at = row(&rig).center();
+    rig.fx.frame(vec![moved(at)]).settle();
+    assert!(applies(&rig), "the row under the pointer");
+
+    rig.fx.room(DIALOG_ROOM).settle();
+    rig.open("Hack");
+    rig.fx.frame(vec![moved(Pos2::ZERO)]).settle();
+    assert!(applies(&rig), "the dialog has room for it");
 }
 
 /// The toolbar of a very narrow panel keeps the search field and its buttons inside it.

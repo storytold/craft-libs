@@ -6,6 +6,7 @@ use std::sync::Arc;
 use craft_behavior::Sense;
 use craft_theme::{Rgba, Srgba};
 use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
+use craft_ui::display::{PlaceholderBlock, PlaceholderSize};
 use craft_ui::fonts::FontRef;
 use craft_ui::list::ChosenOption;
 use craft_ui::primitives::TextRun;
@@ -26,6 +27,9 @@ pub(crate) mod tests;
 /// The band of a sample whose caller sets none, in ems of its size: a usual line height (Inter's line box is 1.21 em).
 const LINE_EM: f32 = 1.2;
 
+/// The share of its room the block takes that stands for a sample whose face loads.
+const WAITING_SHARE: f32 = 0.7;
+
 /// The ink of a sample.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -41,6 +45,8 @@ pub(crate) struct FontSampleStyle {
     paper_note: StyleColor,
     /// The note's line: the caption role's line height, the least height of the band.
     note_line: f32,
+    /// The height of the block that stands for a sample whose face loads (`FontSample::shows_wait`).
+    waiting: f32,
 }
 
 /// The face a sample is drawn in.
@@ -143,7 +149,8 @@ impl HeldFace {
     }
 }
 
-/// A sample of `text` in `face`, `points` high. While the face loads the sample shows nothing and keeps its band; a face
+/// A sample of `text` in `face`, `points` high. While the face loads the sample shows nothing, or a placeholder block
+/// ([`FontSample::shows_wait`]), and keeps its band; a face
 /// that can't be drawn ([`Unready::Unavailable`]) shows "Unavailable" in the band instead. While the cut of a
 /// large file for a new `text` loads, it shows the text it drew before ([`SampleFace::ready`]). `points` is the user's
 /// sample size (data, as `DocRun::size`), not a UI size. The label names the sample for a screen reader (the family and
@@ -182,6 +189,9 @@ pub(crate) struct FontSample<'a> {
     /// A sample wider than its room runs on to the cut edge and fades out there, instead of ending in an ellipsis.
     #[prop]
     fades: bool,
+    /// While the face loads, a placeholder block stands in the band.
+    #[prop]
+    shows_wait: bool,
     /// The face can't be drawn, as measure and paint found it; `access` reads it without asking for the face again.
     unavailable: bool,
 }
@@ -199,6 +209,7 @@ impl<'a> FontSample<'a> {
             band: None,
             coords: &[],
             fades: false,
+            shows_wait: false,
             unavailable: false,
         }
         .label(label)
@@ -221,6 +232,7 @@ impl Component for FontSample<'_> {
             chosen_ink: cx.color(cx.env::<ChosenOption>().fill_and_ink(&cx.tokens.color).1),
             paper_note: cx.color(Rgba::from(Srgba::BLACK)),
             note_line: cx.tokens.typography.get(TypeRole::Caption).line_height,
+            waiting: cx.control().height,
         }
     }
 
@@ -259,6 +271,11 @@ impl Component for FontSample<'_> {
             if let Ok((font, text)) = &ready {
                 faces::paint_sample(&painter, cx.content_rect, Sample::new(text, font, self.points, ink).at(self.coords).fades(self.fades));
             }
+        }
+        if self.shows_wait && matches!(ready, Err(Unready::Waiting)) {
+            let block = PlaceholderBlock::new(PlaceholderSize::Control).width(WAITING_SHARE).edgeless();
+            let height = cx.style.waiting.min(cx.content_rect.height());
+            ui.child("waiting", Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), height)), block);
         }
         if self.unavailable {
             let paper = if self.on_white { Some(cx.style.paper_note) } else { self.chosen.then_some(cx.style.chosen_ink) };

@@ -753,6 +753,50 @@ fn a_card_notices_actions_are_links_unless_it_asks_for_buttons() {
     assert!(links == 0 && buttons > 0, "with button actions the action is a button: {links} links, {buttons} buttons");
 }
 
+/// An inline notice with button actions sets them at its end on the middle line of its title and message together, and
+/// a plain title takes the message's ink in place of the tone's.
+#[trial]
+fn an_inline_notice_centers_its_buttons_beside_a_plain_title() {
+    let shown = |plain: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let notice = Notice::new(Tone::Warn, "Samples load when you reconnect.").title("You're offline").action(NoticeAction::new("Try Again"));
+            let _ = if plain { notice.plain_title() } else { notice }.button_actions().show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 200.0)).settle();
+        let ink = text_color(&fixture.frame_shapes(), "You're offline").expect("the title is painted");
+        let run = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("the text is painted").rect;
+        let text = run("You're offline").union(run("Samples load when you reconnect."));
+        let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+        (ink, text, button)
+    };
+    let (toned, ..) = shown(false);
+    let (plain, text, button) = shown(true);
+    assert_ne!(plain, toned, "the plain title leaves the tone to the icon");
+    assert!(button.left() >= text.right(), "the button is beside the text: {button:?}, {text:?}");
+    assert!((button.center().y - text.center().y).abs() <= 1.0, "on its middle line: {button:?}, {text:?}");
+}
+
+/// A card sized to fill takes the width of its room, past the card width, and wraps its message there, onto fewer lines.
+#[trial]
+fn a_card_fills_its_room_only_when_asked() {
+    let size = |fill: bool| {
+        let seen = Rc::new(Cell::new((Vec2::ZERO, 0.0_f32)));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_width();
+            let card = Notice::new(Tone::Info, "Downloads come from the font source. ".repeat(12)).layout(NoticeLayout::Card);
+            let card = if fill { card.sizing(craft_ui::contract::Sizing::FillWidth) } else { card };
+            out.set((card.show(ui).response.rect.size(), room));
+        });
+        fixture.room(Vec2::new(900.0, 400.0)).settle();
+        seen.get()
+    };
+    let ((own, room), (filled, _)) = (size(false), size(true));
+    assert!(own.x < room / 2.0, "a card keeps to the card width: {own:?} of {room}");
+    assert!((filled.x - room).abs() <= 1.0, "a filling card takes the room: {filled:?} of {room}");
+    assert!(filled.y < own.y, "on fewer lines: {filled:?}, {own:?}");
+}
+
 /// The rect a centred notice takes in a 600 by 400 room, with `Sizing::Fill` set or not.
 fn centred_rect(fill: bool) -> Rect {
     let seen = Rc::new(Cell::new(Rect::NOTHING));

@@ -335,6 +335,9 @@ pub struct StripLayout {
     height: f32,
     /// Space between document tabs; included in the fit budget but not in their hit rectangles.
     tab_gap: f32,
+    /// The room after a text tab's label that the last tab may go without where that shows every tab; 0 for the other
+    /// kinds.
+    last_room: f32,
     /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)): an even strip, and a fill
     /// strip whose tabs do not fit their pitches.
     even: bool,
@@ -363,6 +366,7 @@ impl StripLayout {
             trail,
             height,
             tab_gap,
+            last_room: 0.0,
             even: false,
             pitch: None,
             measured_height: false,
@@ -426,8 +430,8 @@ impl StripLayout {
             self.share(each, ends_room, ends);
             return;
         }
-        let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
-        let tab_gap = *tab_gap;
+        let StripLayout { ideal, min, width, trail, height, tab_gap, last_room, even, fitting, shown, left, wide, report, measuring, .. } = self;
+        let (tab_gap, last_room) = (*tab_gap, *last_room);
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
         let Fitting { selected, mode, align, kept, ghosts, departed, .. } = &*fitting;
         let mut lane = Vec::with_capacity(count + ghosts.len());
@@ -458,6 +462,13 @@ impl StripLayout {
         let minimum = min.iter().copied().fold(0.0, f32::max);
         let available = (*width - ends_room).max(0.0) + tab_gap;
         let mut fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height);
+        let mut end = f32::INFINITY;
+        if last_room > 0.0 && ghosts.is_empty() && !fit.overflow.is_empty() {
+            let whole = mode.fit(&padded, selected, &held, available + last_room, minimum + tab_gap, *height);
+            if whole.overflow.is_empty() {
+                (fit, end) = (whole, *width);
+            }
+        }
         if let Some(first) = fitting.first
             && !fit.overflow.is_empty()
             && ghosts.is_empty()
@@ -488,7 +499,7 @@ impl StripLayout {
         let mut placed = Vec::with_capacity(fit.shown.len());
         let mut slots: Vec<Option<(f32, f32)>> = vec![None; *departed];
         for &(position, padded_extent) in &fit.shown {
-            let extent = (padded_extent - tab_gap).max(0.0);
+            let extent = (padded_extent - tab_gap).min(end - at).max(0.0);
             match lane.get(position) {
                 Some(&Lane::Tab(index)) => {
                     shown[index] = true;
@@ -1519,7 +1530,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             if self.kind == TabKind::Document && !self.large { cx.env::<super::DocumentTabHeight>() } else { super::DocumentTabHeight::Standard };
         let height = document_height.resolve(cx.tokens, look);
         let mut layout = StripLayout::new(count, Vec2::new(width, height), gap, trail, fitting, self.report.clone(), measuring);
-        layout.height_cache_key = (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()));
+        let text_height = if self.kind == TabKind::Text { cx.env::<super::TextTabHeight>() } else { super::TextTabHeight::Line };
+        // The heights kept for the tabs of a strip whose height the app changes stay apart, those of hidden tabs too.
+        layout.height_cache_key = if text_height == super::TextTabHeight::Line {
+            (document_height == super::DocumentTabHeight::Compact).then_some(u64::from(height.to_bits()))
+        } else {
+            Some(text_height as u64)
+        };
+        // Every text tab has at least the section gap after its label (`TabSpacing`), unless the strip sizes its tabs
+        // alike.
+        if self.kind == TabKind::Text && self.width == super::TabWidth::Natural && self.trailing.is_empty() {
+            layout.last_room = cx.tokens.space.gap.section.min(cx.tokens.space.gap.wide_tab);
+            layout.refit();
+        }
         let pitch = pitch(self.kind, self.width, cx.tokens);
         let fill = pitch == Some(Pitch::Fill);
         if even(self.kind, self.width) || fill {
