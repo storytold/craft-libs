@@ -47,12 +47,17 @@ const EDGE: PartKey = PartKey::new("edge");
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// The panel whose flyout `overlay::end_popups` closed and which a read-only or disabled column's value still names.
+const ENDED_FLYOUT: &str = "ended_flyout";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
+
+#[derive(Clone, Copy, Default)]
+struct EndedFlyout(Option<PanelKey>);
 
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
@@ -828,11 +833,23 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         // value that still names it is cleared instead of opening it again.
         let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
         let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
+        let bound = cx.value().cloned().flatten();
+        let bound_at = open_at(&bound);
+        let bound_key = bound.as_ref().map(PanelKey::of);
+        let kept = sub(cx.core.id, ENDED_FLYOUT);
+        let held = cx.core.memory.shown::<EndedFlyout>(kept).0;
+        let still_held = held.is_some() && held == bound_key && !bound_at.is_some_and(|at| handles[at].changed(cx));
+        let bound_ended = still_held || bound_at.is_some_and(|at| ended[at]);
+        // A read-only or disabled column refuses the clear, so its value names the ended panel in later passes too: the
+        // panel counts as ended until the column takes the clear, the value names another panel or none, or the user
+        // toggles its icon.
+        let refuses = cx.resolved.read_only || !cx.resolved.enabled;
+        cx.core.memory.shown::<EndedFlyout>(kept).0 = bound_key.filter(|_| bound_ended && refuses);
         let chosen = if began {
             Some(None)
         } else if toggled {
             Some(opens.iter().position(|open| *open).and_then(|at| flat.get(at)).and_then(|(group, panel)| self.panel(*group, *panel)).cloned())
-        } else if open_at(&cx.value().cloned().flatten()).is_some_and(|at| ended[at]) {
+        } else if bound_ended {
             Some(None)
         } else {
             None
@@ -842,7 +859,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         {
             cx.set(chosen);
         }
-        let at = open_at(&cx.value().cloned().flatten());
+        let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {
