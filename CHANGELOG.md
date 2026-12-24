@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: a plugin's own values of driven parameters
+
+- `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
+  was captured, so a parameter returns to what the user set once no automation lane drives it, also after reopening
+  (storytold/soundcraft#2917). `Insert::set_state_bytes` clears them, since they belong to the state it replaces.
+- It is skipped when empty, and sessions without it load as before. `format_version` does not change: a reader that
+  skips the field plays the session the same, and drops the values on its next save.
+- Breaking: `Insert` gains a public field, so struct literals and exhaustive patterns of it need the new field.
+  Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
+  form: the file is this struct's serde form.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
