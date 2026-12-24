@@ -1,7 +1,7 @@
 //! `Snap`: a canvas's snapping of a coordinate the pointer sets.
 
 use crate::runtime::env::{AppValues, EnvValue, EnvView};
-use craft_behavior::geometry::{SNAP_PX, SnapLine, SnapOptions, SnapSuspend, SnapTargets};
+use craft_behavior::geometry::{SNAP_PX, SnapLine, SnapOptions, SnapSuspend, SnapTargets, across_axis, coordinate_across};
 use craft_behavior::kurbo::{Point, Vec2};
 use craft_behavior::{Axis, CanvasView};
 use craft_keymap::{Mods, Platform};
@@ -101,35 +101,57 @@ impl Snap {
         self.rounded(snapped)
     }
 
+    /// Whether the target [`apply_at`](Self::apply_at) snaps `position` to over `across` also pulls over `moved`, where a
+    /// snap on the other axis takes what moves; true where it snaps to none.
+    pub fn holds_over(
+        &self,
+        along: Axis,
+        position: f64,
+        across: (f64, f64),
+        moved: (f64, f64),
+        mods: Mods,
+        kinds: craft_behavior::geometry::SnapKinds,
+    ) -> bool {
+        let Some(tolerance) = self.reach(mods, false) else { return true };
+        let target = self.targets.nearest_at(along, position, across, tolerance, kinds);
+        target.is_none_or(|target| self.targets.nearest_at(along, target.position, moved, 0.0, kinds).is_some())
+    }
+
     /// `point` with each coordinate snapped as [`apply_at`](Self::apply_at) does: x from where y was, then y from where
     /// the snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands
     /// on it. A guide the point would land beside does not pull ([`snap_both`]).
     ///
     /// [`snap_both`]: craft_behavior::geometry::snap_both
     pub fn apply_point(&self, point: Point, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> Point {
-        let at = match self.reach(mods, false) {
-            Some(tolerance) => {
-                let snapped = |along: Axis, position: f64, across: f64| {
-                    // Rounded here, so every lookup sees the coordinate the point lands on.
-                    self.rounded(
-                        self.targets.nearest_at(along, position, (across, across), tolerance, kinds).map_or(position, |target| target.position),
-                    )
-                };
-                craft_behavior::geometry::snap_both(point, |y| snapped(Axis::Y, point.x, y), |x| snapped(Axis::X, point.y, x))
-            }
-            None => point,
-        };
-        Point::new(self.rounded(at.x), self.rounded(at.y))
+        // Guides' extents are judged where the point lands, so at whole pixels when it rounds to them.
+        let y = self.rounded(point.y);
+        craft_behavior::geometry::snap_both(
+            y,
+            |y| self.apply_at(Axis::Y, point.x, (y, y), mods, kinds),
+            |x| self.apply_at(Axis::X, point.y, (x, x), mods, kinds),
+            |moved| self.holds_over(Axis::Y, point.x, (y, y), (moved, moved), mods, kinds),
+        )
     }
 
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines
-    /// when snapping is off.
+    /// when snapping is off. Where rounding to whole pixels would take the point past the end of a guide that holds it,
+    /// the point snaps from its rounded position instead.
     pub fn point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> (Point, Vec<SnapLine>) {
+        let rounded = |p: Point| Point::new(self.rounded(p.x), self.rounded(p.y));
         let (at, lines) = match self.reach(mods, gesture.reads_suspend_key) {
-            Some(tolerance) => self.targets.snap_point_of(point, tolerance, gesture.kinds),
+            Some(tolerance) => {
+                let (at, lines) = self.targets.snap_point_of(point, tolerance, gesture.kinds);
+                let landed = rounded(at);
+                let reached = |line: &SnapLine| {
+                    let across = coordinate_across(across_axis(line.along), landed);
+                    let kinds = craft_behavior::geometry::SnapKinds::only(line.kind);
+                    self.targets.nearest_at(line.along, line.position, (across, across), 0.0, kinds).is_some()
+                };
+                if lines.iter().all(reached) { (at, lines) } else { self.targets.snap_point_of(rounded(point), tolerance, gesture.kinds) }
+            }
             None => (point, Vec::new()),
         };
-        (Point::new(self.rounded(at.x), self.rounded(at.y)), lines)
+        (rounded(at), lines)
     }
 
     /// Every line `point` could snap to, not only the nearest on each axis: for a tool that moves the point along a path

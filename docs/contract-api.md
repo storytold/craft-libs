@@ -1211,7 +1211,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
 - `craft_behavior::geometry::snap::across_axis`: `pub const fn across_axis(along: Axis) -> Axis`. The axis across `along`: a line running along `Axis::Y` (vertical) is placed on `Axis::X`.
 - `craft_behavior::geometry::snap::coordinate_across`: `pub const fn coordinate_across(along: Axis, p: Point) -> f64`. The coordinate of `p` a line running `along` an axis is placed by: x for a line along `Axis::Y`.
 - `craft_behavior::geometry::snap::motion_across`: `pub fn motion_across(along: Axis) -> Vec2`. The document direction a line running `along` an axis moves in: x for a line along `Axis::Y`.
-- `craft_behavior::geometry::snap::snap_both`: `pub fn snap_both(raw: Point, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64) -> Point`. `raw` snapped on both axes, where `x_at` gives the x it snaps to for a y and `y_at` the y for an x. x snaps from the given y, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
+- `craft_behavior::geometry::snap::snap_both`: `pub fn snap_both(raw_y: f64, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64, x_holds: impl Fn(f64) -> bool) -> Point`. A point at `raw_y` snapped on both axes, where `x_at` gives the x it snaps to for a y, `y_at` the y for an x, and `x_holds` whether the target that gave `x_at(raw_y)` also pulls at a y (true where none did). x snaps from `raw_y`, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
 - `craft_behavior::geometry::snap::union`: `pub fn union(rects: impl IntoIterator<Item = Rect>) -> Option<Rect>`. The bounding rectangle of `rects`, or `None` for none.
 
 ## `craft_behavior::grid`

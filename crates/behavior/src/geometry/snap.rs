@@ -348,21 +348,23 @@ fn pulls_at(target: &SnapTarget, (lo, hi): (f64, f64)) -> bool {
     target.pull_extent.is_none_or(|(a, b)| lo <= b + TIE && a <= hi + TIE)
 }
 
-/// `raw` snapped on both axes, where `x_at` gives the x it snaps to for a y and `y_at` the y for an x. x snaps from the
-/// given y, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
+/// A point at `raw_y` snapped on both axes, where `x_at` gives the x it snaps to for a y, `y_at` the y for an x, and
+/// `x_holds` whether the target that gave `x_at(raw_y)` also pulls at a y (true where none did). x snaps from
+/// `raw_y`, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
 ///
-/// Both hold where the point lands: where the snapped y lies outside the x target's
-/// [`pull_extent`](SnapTarget::pull_extent), y alone snaps, or x alone when y is only reached from the snapped x.
+/// Both hold where the point lands: where the x target does not pull at the snapped y
+/// ([`pull_extent`](SnapTarget::pull_extent)), x is looked up again at that y. The two hold where y is still the same
+/// from there; else x alone snaps.
 ///
 /// Public: craft-ui-canvas's `Snap::apply_point` and craft-draw's slice and artboard drags settle through it.
-pub fn snap_both(raw: Point, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64) -> Point {
-    let x = x_at(raw.y);
+pub fn snap_both(raw_y: f64, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64, x_holds: impl Fn(f64) -> bool) -> Point {
+    let x = x_at(raw_y);
     let y = y_at(x);
-    if x == raw.x {
+    if x_holds(y) {
         return Point::new(x, y);
     }
     let settled = x_at(y);
-    if settled == x || y_at(settled) == y { Point::new(settled, y) } else { Point::new(x, raw.y) }
+    if y_at(settled) == y { Point::new(settled, y) } else { Point::new(x, raw_y) }
 }
 
 /// The line through `target` reaching the snapped object at `a..b` along the line; a target
@@ -831,10 +833,17 @@ impl SnapTargets {
                 && reaches(t, Some(across(along).2), self.past_spans)
                 && pulls_at(t, extents(&landed, along).0)
         };
+        // Whether a target still meets the box snapped by `d` across the lines that run `along`, landing at `landed`.
+        let holds = |along: Axis, d: f64, landed: Rect| {
+            let anchors = anchors_of(along);
+            self.targets.iter().any(|t| anchors.iter().any(|&(anchor, at)| meets(t, along, anchor, at + d, landed)))
+        };
         // A snap counts only where the box lands with both axes snapped: the other axis's snap can move it off an equal
         // gap's run or past the extent a target pulls in. A gap that no longer holds falls back to the edge or centre
-        // snap; of those, the farther goes first, as its going can bring the other back. Every pass but the last drops
-        // one, so this ends.
+        // snap, and those dropped so far are judged again without it. Of edge and centre snaps that no longer hold, the
+        // farther goes first, as its going can bring the other back. Every pass but the last drops a gap, at most one
+        // per axis, or a snap, so this ends.
+        let first = picks.clone();
         loop {
             let landed = rect + delta_of(&picks);
             let mut changed = false;
@@ -844,18 +853,35 @@ impl SnapTargets {
                     changed = true;
                 }
             }
-            if !changed {
-                let holds = |along: Axis, d: f64| {
-                    let anchors = anchors_of(along);
-                    self.targets.iter().any(|t| anchors.iter().any(|&(anchor, at)| meets(t, along, anchor, at + d, landed)))
-                };
+            if changed {
+                for (pick, was) in picks.iter_mut().zip(&first) {
+                    pick.1 = was.1;
+                }
+            } else {
                 let lost = picks
                     .iter_mut()
-                    .filter(|p| p.2.is_none() && p.1.is_some_and(|d| !holds(p.0, d)))
+                    .filter(|p| p.2.is_none() && p.1.is_some_and(|d| !holds(p.0, d, landed)))
                     .max_by(|a, b| a.1.map(f64::abs).partial_cmp(&b.1.map(f64::abs)).unwrap_or(std::cmp::Ordering::Equal));
                 match lost {
                     Some(pick) => pick.1 = None,
                     None => break,
+                }
+            }
+        }
+        // The other way round: a gap that the other axis's snap moved the box off comes back where that snap was then
+        // dropped, if everything holds with it.
+        if picks.iter().zip(&first).any(|(pick, was)| pick.1.is_none() && was.1.is_some()) {
+            for (i, was) in first.iter().enumerate() {
+                let mut again = picks.clone();
+                let Some(pick) = again.get_mut(i).filter(|pick| pick.2.is_none() && was.2.is_some()) else { continue };
+                pick.2 = was.2;
+                let landed = rect + delta_of(&again);
+                let stands = again.iter().all(|&(along, best, gap)| match gap {
+                    Some(_) => self.makes_equal_gaps(landed, across_axis(along)),
+                    None => best.is_none_or(|d| holds(along, d, landed)),
+                });
+                if stands {
+                    picks = again;
                 }
             }
         }

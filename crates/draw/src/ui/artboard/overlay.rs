@@ -117,10 +117,11 @@ impl ShiftLock {
         self.locked = Some(locked);
         // The locked axis does not snap: its lookups keep the unsnapped coordinate, so a guide's extent on the free axis
         // is judged where the box really lands, not where a snap on the locked axis would have taken it.
-        let free = |along: Axis, at: f64, across: (f64, f64)| {
-            let held = if along == Axis::Y { locked.x == 0.0 } else { locked.y == 0.0 };
-            if held { at } else { snap(along, at, across) }
-        };
+        let held = move |along: Axis| if along == Axis::Y { locked.x == 0.0 } else { locked.y == 0.0 };
+        let free = EdgeSnap::new(
+            move |along, at, across| if held(along) { at } else { (snap.at)(along, at, across) },
+            move |along, at, across, moved| held(along) || (snap.holds)(along, at, across, moved),
+        );
         let snapped = whole(snapped_move(rect, locked, &free));
         DocVec::new(if locked.x == 0.0 { 0.0 } else { snapped.x }, if locked.y == 0.0 { 0.0 } else { snapped.y })
     }
@@ -266,9 +267,14 @@ impl<'a> ArtboardOverlay<'a> {
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
         let snapping = |mods: Mods| {
-            move |along: Axis, position: f64, across: (f64, f64)| {
-                snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
-            }
+            EdgeSnap::new(
+                move |along: Axis, position: f64, across: (f64, f64)| {
+                    snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
+                },
+                move |along: Axis, position: f64, across: (f64, f64), moved: (f64, f64)| {
+                    snap.is_none_or(|snap| snap.holds_over(along, position, across, moved, mods, SnapKinds::ALL))
+                },
+            )
         };
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {

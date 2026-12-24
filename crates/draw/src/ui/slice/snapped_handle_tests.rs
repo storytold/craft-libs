@@ -4,13 +4,24 @@ use super::*;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapTarget, SnapTargets};
 use craft_ui::testing::trial;
 
+/// The snapping over `targets` with a reach of 4, as the canvas gives it to the slice and artboard drags.
+pub(crate) fn over(targets: &SnapTargets) -> EdgeSnap<'_> {
+    let at = |along, position, across| targets.nearest_at(along, position, across, 4.0, SnapKinds::ALL);
+    EdgeSnap::new(
+        move |along, position, across| at(along, position, across).map_or(position, |t| t.position),
+        move |along, position, across, moved| {
+            at(along, position, across).is_none_or(|t| targets.nearest_at(along, t.position, moved, 0.0, SnapKinds::ALL).is_some())
+        },
+    )
+}
+
 /// A side handle's edge meets the guide by the edge's own extent, a corner by the pointer.
 #[trial]
 fn a_side_handle_meets_a_guide_by_its_edge_and_a_corner_by_the_pointer() {
     // A vertical guide at x 200 over y 0 to 100, and the pointer 3 units right of it.
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 200.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
-    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let snap = over(&targets);
     let x = |rect: Rect, handle: [i8; 2], y: f64| snapped_handle(rect, handle, Point::new(203.0, y), &snap).x;
     let on = Rect::new(50.0, 40.0, 150.0, 160.0);
     let below = Rect::new(50.0, 140.0, 150.0, 260.0);
@@ -26,7 +37,7 @@ fn a_corner_near_two_limited_guides_lands_on_where_they_cross() {
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
     targets.add(SnapTarget::new(Axis::X, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
-    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let snap = over(&targets);
     let rect = Rect::new(0.0, 0.0, 50.0, 50.0);
     let to = snapped_handle(rect, [1, 1], Point::new(102.0, 98.0), &snap);
     assert_eq!(to, Point::new(100.0, 100.0));
@@ -38,7 +49,7 @@ fn a_limited_guide_lets_go_of_what_the_other_axis_moves_past_its_end() {
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
     targets.add(SnapTarget::new(Axis::X, 102.0, SnapKind::Guide));
-    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let snap = over(&targets);
     let corner = snapped_handle(Rect::new(0.0, 0.0, 50.0, 50.0), [1, 1], Point::new(102.0, 99.0), &snap);
     assert_eq!(corner, Point::new(102.0, 102.0));
     // Both edges of the moved rectangle are in reach of a guide on each axis, so the nearer edge's snap is a real one.

@@ -177,7 +177,11 @@ fn a_limited_guide_lets_go_of_a_point_the_other_axis_moves_past_its_end() {
         let nearest = |along: Axis, value: f64, across: f64| {
             targets.nearest_at(along, value, (across, across), 4.0, SnapKinds::ALL).map_or(value, |t| t.position)
         };
-        let settled = snap_both(from, |y| nearest(Axis::Y, from.x, y), |x| nearest(Axis::X, from.y, x));
+        let holds = |y: f64| {
+            let first = targets.nearest_at(Axis::Y, from.x, (from.y, from.y), 4.0, SnapKinds::ALL);
+            first.is_none_or(|t| targets.nearest_at(Axis::Y, t.position, (y, y), 0.0, SnapKinds::ALL).is_some())
+        };
+        let settled = snap_both(from.y, |y| nearest(Axis::Y, from.x, y), |x| nearest(Axis::X, from.y, x), holds);
         assert_eq!(settled, at, "a coordinate snapped on its own settles the same way");
         at
     };
@@ -388,6 +392,32 @@ fn the_other_axis_snap_can_bring_a_box_level_with_a_row() {
     targets.add(guide(Axis::X, 95.0));
     let (offset, _) = targets.snap_rect(Rect::new(178.0, 100.0, 228.0, 150.0), SNAP_PX);
     assert_eq!(offset, Vec2::new(-3.0, -5.0));
+}
+
+/// The equal gap moves the box past the end of the guide that brought it level with the row: the gap goes, not the
+/// guide.
+#[test]
+fn a_guide_holds_where_the_equal_gap_that_moved_the_box_past_its_end_goes() {
+    let mut targets = SnapTargets::new().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 100.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(300.0, 0.0, 400.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 95.0).pulls_within((226.0, 400.0)));
+    let (offset, lines) = targets.snap_rect(Rect::new(178.0, 100.0, 228.0, 150.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(0.0, -5.0));
+    assert!(lines.iter().any(|l| l.along == Axis::X && l.position == 95.0), "{lines:?}");
+}
+
+/// The other way round: a guide's snap moves the box off the row, then the other axis's edge snap moves it past that
+/// guide's end. With the guide gone, the equal gap holds again.
+#[test]
+fn an_equal_gap_comes_back_where_the_guide_that_moved_the_box_off_it_lets_go() {
+    let mut targets = SnapTargets::new().pull_to_equal_gaps();
+    targets.add_rect(Rect::new(0.0, 0.0, 100.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add_rect(Rect::new(300.0, 0.0, 400.0, 100.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 101.0).pulls_within((100.0, 180.0)));
+    targets.add(guide(Axis::Y, 232.0));
+    let (offset, _) = targets.snap_rect(Rect::new(177.0, 97.0, 227.0, 147.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(-2.0, 0.0));
 }
 
 #[test]

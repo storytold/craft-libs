@@ -7,7 +7,8 @@
 
 use super::overlay::ShiftLock;
 use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardTool};
-use craft_behavior::geometry::{SnapKind, SnapKinds, SnapLine, SnapOptions, SnapTarget, SnapTargets};
+use crate::ui::slice::snapped_handle_tests::over;
+use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_ui::canvas::{Canvas, NavigationOptions, Snap, ToolHost, tool_pass};
@@ -306,12 +307,13 @@ fn a_shift_locked_label_drag_does_not_snap_off_its_axis() {
 #[trial]
 fn a_shift_locked_move_judges_a_guide_where_the_board_lands_not_where_the_locked_axis_would_snap_it() {
     // A guide at x 350 pulling over y 0 to 400, one at x 400 across the canvas (so both edges of the board snap), and
-    // one across the canvas at y 442.
+    // two across the canvas at y 402 and 442 (so both edges would snap down, past y 400).
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 350.0, SnapKind::Guide).pulls_within((0.0, 400.0)));
     targets.add(SnapTarget::new(Axis::Y, 400.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::X, 402.0, SnapKind::Guide));
     targets.add(SnapTarget::new(Axis::X, 442.0, SnapKind::Guide));
-    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let snap = over(&targets);
     // A board at y 399 to 439, pulled 13 right with Shift held: its left edge comes to 353.
     let rect = Rect::new(340.0, 399.0, 390.0, 439.0);
     let mut lock = ShiftLock { armed: true, locked: None };
@@ -323,12 +325,13 @@ fn a_shift_locked_move_judges_a_guide_where_the_board_lands_not_where_the_locked
 /// does not pull it in y.
 #[trial]
 fn a_shift_locked_vertical_move_is_not_pulled_by_a_guide_only_the_locked_axis_would_reach() {
-    // A guide at y 442 pulling over x 0 to 100, and guides at x 100 and 150 across the canvas.
+    // A guide at y 442 pulling over x 0 to 100, and guides at x 100, x 150 and y 412 across the canvas.
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::X, 442.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
     targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
     targets.add(SnapTarget::new(Axis::Y, 150.0, SnapKind::Guide));
-    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    targets.add(SnapTarget::new(Axis::X, 412.0, SnapKind::Guide));
+    let snap = over(&targets);
     // A box at x 104 to 154 would snap to x 100 and so into the guide's extent, but Shift keeps it at x 104.
     let rect = Rect::new(104.0, 400.0, 154.0, 430.0);
     let mut lock = ShiftLock { armed: true, locked: None };
