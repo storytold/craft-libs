@@ -40,12 +40,14 @@ pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 #[doc(hidden)]
+pub use input::held_in;
+#[doc(hidden)]
 pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred, take_menu_keys,
-    take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
+    take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]

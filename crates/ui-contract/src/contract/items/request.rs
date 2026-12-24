@@ -39,8 +39,9 @@ fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &'static str, change: i
 /// key. A request for a key the source lacks, for an item that is not shown (inside a closed group), or for a
 /// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
 /// request for the same collection replaces the first start and a pending cancel; a pending commit
-/// ([`commit_rename`]) stays and ends the open rename with its typed name before this one opens. A refused commit
-/// retains the current draft and drops this start; the host may ask again after that draft ends.
+/// ([`commit_rename`]) stays and ends the open rename with its typed name before this one opens; when both are of the
+/// same item, this one opens a pass later, over the name the app then gives it. A refused commit retains the current
+/// draft and drops this start; the host may ask again after that draft ends.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     post::<K>(ctx, "request_rename", |requests| {
         requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));
