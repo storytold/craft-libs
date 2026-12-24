@@ -41,6 +41,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-image-codecs: a PNG band that memory runs out for is an error, not the end of the process
+
+- The parallel PNG encoder no longer calls `shrink_to_fit` on a finished band, which ends the process when the smaller
+  buffer can't be had. A worker thread that can't start leaves its bands to the others instead of panicking, and the
+  list of finished bands grows with `try_reserve`.
+
 ### craft-print: a page that fails to print on Windows is named in the error
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
