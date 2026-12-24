@@ -11,15 +11,16 @@ use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
+use crate::linked::{Bounds, Linked};
 use crate::model::{
     Align, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline, Page, Paragraph,
-    Pixels, Pt, Raster, Run, Shape, Text,
+    Pixels, Pt, Raster, Run, Shape, Text, Tiles,
 };
-use crate::records::{self, Loda};
+use crate::records::{self, Fill, Loda, TileFill, TileSource};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::{FontEntry, Styles};
-use crate::text;
 use crate::{Error, Warning};
+use crate::{text, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -52,8 +53,17 @@ const ARG_PAGE_SIZE: u32 = 19130;
 /// (R79).
 const BITMAP_ID_AT: usize = 48;
 
+/// The colors of a 1-bit bitmap that nothing colors (R79).
+const BLACK_AND_WHITE: Mono = Mono { foreground: Some(Color::Gray(1.0)), background: Some(Color::Gray(0.0)) };
+
 /// What a RIFF file that names a version before 3 is refused as.
 const BEFORE_3: &str = "RIFF files of versions before 3";
+
+/// A fill record, and what it is to a transparency once one has named it.
+struct FillChunk<'b> {
+    data: &'b [u8],
+    kind: Option<records::FillKind>,
+}
 
 /// What one read keeps while mapping.
 struct Ctx<'a, 'b> {
@@ -62,9 +72,9 @@ struct Ctx<'a, 'b> {
     budget: &'b mut Budget,
     warn: &'b mut Vec<Warning>,
     /// Fill and outline records by id, decoded on first use.
-    fill_chunks: HashMap<u32, &'b [u8]>,
+    fill_chunks: HashMap<u32, FillChunk<'b>>,
     outline_chunks: HashMap<u32, &'b [u8]>,
-    fills: HashMap<u32, Option<Color>>,
+    fills: HashMap<u32, Fill>,
     outlines: HashMap<u32, Option<Rc<Outline>>>,
     /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
     /// those already looked at by image id (R78). The chunks are looked at in file order only as
@@ -75,6 +85,12 @@ struct Ctx<'a, 'b> {
     bitmap_chunks: HashMap<u32, &'b [u8]>,
     /// Bitmaps by image id, decoded on first use.
     bitmaps: HashMap<u32, Result<Arc<Raster>, Fault>>,
+    /// The `bmpf` chunks not yet looked at, in file order, those looked at by pattern id, and the
+    /// pictures decoded (R90). As with `bmp ` chunks, none is looked at past the last one a fill
+    /// names.
+    pattern_list: std::vec::IntoIter<&'b Chunk>,
+    pattern_chunks: HashMap<u32, &'b [u8]>,
+    patterns: HashMap<u32, Result<Arc<Raster>, Fault>>,
     /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
     /// parse.
     styles: Result<Styles, ()>,
@@ -102,6 +118,9 @@ struct Ctx<'a, 'b> {
     /// The objects the read has not mapped so far, of every kind and for every reason; a
     /// guideline is not one.
     dropped: usize,
+    /// The shapes the read has mapped with points missing, and the matrices and boxes that place
+    /// objects it could not read. Those of what a container clips are not counted.
+    misplaced: usize,
     /// The paragraphs, characters and character styles of the text `texts` holds.
     texts_kept: usize,
     /// The frames and the paragraphs, characters and character styles, by chunk, of each `txsm`
@@ -187,6 +206,8 @@ enum Own {
     Trfd,
     /// Its `txsm`, among its own chunks alone (R81).
     Txsm,
+    /// Its `bbox`, among its own chunks alone (R95).
+    Bounds,
 }
 
 impl Own {
@@ -196,6 +217,7 @@ impl Own {
             Own::Flags => &[b"flgs"],
             Own::Trfd => &[b"trfd"],
             Own::Txsm => &[b"txsm"],
+            Own::Bounds => &[b"bbox"],
         }
     }
 }
@@ -237,6 +259,9 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         bitmap_next: 0,
         bitmap_chunks: HashMap::new(),
         bitmaps: HashMap::new(),
+        pattern_list: std::mem::take(&mut found.patterns).into_iter(),
+        pattern_chunks: HashMap::new(),
+        patterns: HashMap::new(),
         styles,
         clips: HashMap::new(),
         clip_holds: HashMap::new(),
@@ -246,6 +271,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         trfds: HashMap::new(),
         left_out: LeftOut::default(),
         dropped: 0,
+        misplaced: 0,
         texts: HashMap::new(),
         texts_kept: 0,
         texts_unkept: HashMap::new(),
@@ -270,7 +296,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     }
     for c in &found.fills {
         if let Some(id) = Rd::new(ix.data(c)).u32() {
-            cx.fill_chunks.entry(id).or_insert(ix.data(c));
+            cx.fill_chunks.entry(id).or_insert(FillChunk { data: ix.data(c), kind: None });
         }
     }
     for c in &found.outlines {
@@ -307,6 +333,7 @@ struct Found<'i> {
     fills: Vec<&'i Chunk>,
     outlines: Vec<&'i Chunk>,
     bitmaps: Vec<&'i Chunk>,
+    patterns: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
     guid: Option<&'i Chunk>,
     stlt: Option<&'i Chunk>,
@@ -315,8 +342,8 @@ struct Found<'i> {
     fonts: Vec<&'i Chunk>,
 }
 
-/// Every fill, outline, bitmap, `font` record, `LIST clpt` and page in file order, and the first
-/// `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
+/// Every fill, outline, bitmap, `bmpf` pattern, `font` record, `LIST clpt` and page in file order,
+/// and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
@@ -324,6 +351,7 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"fild" | b"fill" => found.fills.push(c),
             b"outl" => found.outlines.push(c),
             b"bmp " => found.bitmaps.push(c),
+            b"bmpf" => found.patterns.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
             b"font" => found.fonts.push(c),
@@ -555,6 +583,16 @@ fn page_layers<'i>(ix: &'i Index, page: &'i Chunk) -> Vec<&'i Chunk> {
     out
 }
 
+/// The matrices of the linked groups around an object (R95).
+#[derive(Clone, Copy)]
+struct Around {
+    /// Whether there are any.
+    linked: bool,
+    matrix: Matrix,
+    /// Whether the matrix of each of those groups was read.
+    read: bool,
+}
+
 /// One frame of the object walk: a list's chunks, the next one to look at, and the objects so far.
 struct Frame<'i> {
     chunks: &'i [Chunk],
@@ -562,6 +600,8 @@ struct Frame<'i> {
     objects: Vec<Object>,
     /// Whether its objects form a group in the frame below.
     group: bool,
+    /// What a linked group does with its objects once they are read; `None` for other lists.
+    linked: Option<Linked>,
     /// The group's own flags.
     flags: Flags,
     /// The first of the guidelines read inside it.
@@ -569,6 +609,13 @@ struct Frame<'i> {
     /// What places its objects after their own transforms: the matrices of the version 3 groups
     /// around them (R33). The identity in other versions, whose objects hold their whole transform.
     outer: Matrix,
+    /// The matrices of the linked groups its objects are in (R95), which are applied when each of
+    /// those groups ends.
+    around: Around,
+    /// Whether an object in it, or in a list inside it, was left out or may not lie where the file
+    /// puts it, points of it missing or a matrix that places it unread. What a container clips
+    /// does not count, nor does damage elsewhere in the file.
+    partial: bool,
 }
 
 impl<'a, 'b> Ctx<'a, 'b> {
@@ -607,31 +654,56 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
         let mut guides = Vec::new();
-        let objects = self.objects(ix.children(list), &mut guides);
+        let objects = self.objects(ix.children(list), &mut guides, Around { linked: false, matrix: Matrix::IDENTITY, read: true });
         let flags = state(ix, list);
         hide_guides(&mut guides, 0, flags);
         Layer { name, kind, flags, objects, guides }
     }
 
-    /// The objects of a layer's chunks, groups nested, front to back; guidelines go to `guides`.
-    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>) -> Vec<Object> {
+    /// The objects of the chunks of a layer or a clipped group, groups nested, front to back;
+    /// guidelines go to `guides`. `around` is what the linked groups around a clipped group's
+    /// container place its objects with later (R95).
+    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>, around: Around) -> Vec<Object> {
         let ix = self.ix;
         let mut stack = vec![Frame {
             chunks,
             next: 0,
             objects: Vec::new(),
             group: false,
+            linked: None,
             flags: Flags::default(),
             guides_from: guides.len(),
             outer: Matrix::IDENTITY,
+            around,
+            partial: false,
         }];
         loop {
             let Some(top) = stack.last_mut() else { return Vec::new() };
-            let (here, outer) = (top.chunks, top.outer);
+            let (here, outer, around) = (top.chunks, top.outer, top.around);
             let Some(c) = here.get(top.next) else {
-                let Some(done) = stack.pop() else { return Vec::new() };
+                let Some(mut done) = stack.pop() else { return Vec::new() };
                 // A hidden group hides the guidelines inside it.
                 hide_guides(guides, done.guides_from, done.flags);
+                if let Some(linked) = &done.linked {
+                    if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
+                        // A blend or an effect, whose settings the file keeps without the objects
+                        // it draws, is an object not read.
+                        push(self.warn, Warning::UnsupportedObjects);
+                        self.left_out.linked_groups += 1;
+                        self.dropped += 1;
+                        done.partial = true;
+                    } else {
+                        let guides = guides.get_mut(done.guides_from..).unwrap_or_default();
+                        linked.place(&mut done.objects, guides, !done.partial, self.budget, self.warn);
+                    }
+                    // The outermost linked group has given its shapes their last place.
+                    if stack.last().is_some_and(|parent| !parent.around.linked) {
+                        tiles::settle(&mut done.objects, self.warn);
+                    }
+                }
+                if let Some(parent) = stack.last_mut() {
+                    parent.partial |= done.partial;
+                }
                 match stack.last_mut() {
                     // A group counts toward the objects a read maps; past them its objects stay,
                     // ungrouped, with the group's flags.
@@ -662,8 +734,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 return Vec::new();
             }
             if c.is_list(b"obj ") {
-                if let Some(o) = self.object(c, guides, &outer) {
-                    top.objects.push(o);
+                let (dropped, misplaced) = (self.dropped, self.misplaced);
+                match self.object(c, guides, &outer, around) {
+                    Some(o) => {
+                        top.partial |= ix.is_lossy(c) || self.misplaced > misplaced;
+                        top.objects.push(o);
+                    }
+                    None => top.partial |= self.dropped > dropped,
                 }
                 // Past the limit while looking for what the object keeps for itself.
                 if self.clip_cut {
@@ -677,20 +754,65 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
-                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: true, flags, guides_from, outer: outer.after(&own) });
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: true,
+                    linked: None,
+                    flags,
+                    guides_from,
+                    outer: outer.after(&own),
+                    around,
+                    partial: ix.is_lossy(c),
+                });
             } else if c.is_list(b"lnkg") {
-                // Linked groups (brush strokes, blends, contours) place their objects with a
-                // matrix of their own, which this reader doesn't apply: they are left out.
-                push(self.warn, Warning::UnsupportedObjects);
-                self.left_out.linked_groups += 1;
-                self.dropped += 1;
+                // A linked group, such as the steps of a contour or the strokes of a brush (R95).
+                let (dropped, misplaced) = (self.dropped, self.misplaced);
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
+                // `None` past the limit while looking for what the group keeps for itself.
+                let Some(linked) = self.linked(c, around.matrix, dropped) else { return Vec::new() };
+                // Its box is one on the page, so a matrix not read around it counts too. With no
+                // matrix of its own, the group's box is not read: what was misplaced is its matrix.
+                let astray = self.misplaced > misplaced;
+                let partial = ix.is_lossy(c) || astray || !around.read;
+                let read = around.read && (linked.matrix != Matrix::IDENTITY || !(ix.lost_own(c) || astray));
+                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), read };
+                let own = self.group_placement(c);
+                let flags = state(ix, c);
+                let guides_from = guides.len();
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: true,
+                    linked: Some(linked),
+                    flags,
+                    guides_from,
+                    outer: outer.after(&own),
+                    around,
+                    partial,
+                });
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
                 if ix.is_cut(c) {
                     self.dropped += 1;
                 }
                 let guides_from = guides.len();
-                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: false, flags: Flags::default(), guides_from, outer });
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: false,
+                    linked: None,
+                    flags: Flags::default(),
+                    guides_from,
+                    outer,
+                    around,
+                    partial: ix.is_lossy(c),
+                });
             }
         }
     }
@@ -699,7 +821,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// once per read, the first time a container's walk needs it, and each chunk the search looks
     /// at counts toward the clipped chunk limit then; past that limit the walk stops (`None`).
     fn own(&mut self, list: &'b Chunk, which: Own) -> Option<Option<&'b Chunk>> {
-        let nested = !matches!(which, Own::Flags | Own::Txsm);
+        let nested = !matches!(which, Own::Flags | Own::Txsm | Own::Bounds);
         if self.open_clips.is_empty() {
             return find_own(self.ix, list, which.ids(), nested, || true);
         }
@@ -725,6 +847,30 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let ix = self.ix;
         let p = &self.p;
         *self.trfds.entry(std::ptr::from_ref(c)).or_insert_with(|| records::trfd(ix.data(c), p))
+    }
+
+    /// What linked group `list` does with its objects (R95), `around` being the matrices of the
+    /// linked groups around it and `dropped` [`Ctx::dropped`] before it. `None` when the walk
+    /// stops at the clipped chunk limit.
+    fn linked(&mut self, list: &'b Chunk, around: Matrix, dropped: usize) -> Option<Linked> {
+        let matrix = self.own_matrix(list)?;
+        let bounds = if matrix == Matrix::IDENTITY {
+            None
+        } else {
+            self.own(list, Own::Bounds)?.and_then(|c| {
+                let mut r = Rd::new(self.ix.data(c));
+                let mut corner = || Some(Pt { x: records::coord(&mut r, &self.p)?, y: records::coord(&mut r, &self.p)? });
+                let corners = corner().zip(corner());
+                if corners.is_none() {
+                    push(self.warn, Warning::Damaged);
+                    self.misplaced += 1;
+                }
+                corners.and_then(|(a, b)| Bounds::between(a, b))
+            })
+        };
+        // Each of the box's four sides, and the objects', is rounded to a coordinate unit.
+        let nearer = (4.0 * self.p.unit()).max(0.01);
+        Some(Linked { matrix, bounds, nearer, around, dropped })
     }
 
     /// The matrix a group places its objects with. Only a version 3 group has one, in the
@@ -761,8 +907,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// One `LIST obj `: a shape placed by its own transform and then by `outer`, or `None` (a
-    /// guideline goes to `guides`).
-    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix) -> Option<Object> {
+    /// guideline goes to `guides`). `around` says whether linked groups place it later, and is passed
+    /// on to the objects it clips.
+    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix, around: Around) -> Option<Object> {
         let ix = self.ix;
         let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
             push(self.warn, Warning::Damaged);
@@ -815,21 +962,99 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             return text;
         };
-        let (fill, outline) = self.paint(&loda);
-        let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
+        let (fill_id, outline_id) = self.paint_ids(&loda);
+        let (fill, tiles) = match fill_id.map(|id| self.fill_record(id)) {
+            Some(Fill::Uniform(c)) => (Some(c), None),
+            Some(Fill::Tiles(t)) => (None, self.tiles(t, &geometry, &matrix, around.linked)),
+            Some(Fill::None) | None => (None, None),
+        };
+        let outline = outline_id.and_then(|id| self.outline(id));
+        let shape = Box::new(Shape { geometry, matrix, fill, tiles, outline, nonzero, opacity, blend, flags });
         // A container clips the group its argument 8005 names (R46). An argument too short to name
         // one is damage, and the container has lost what it clips as one whose group is missing
         // has.
         Some(match loda.arg(ARG_CONTAINER) {
             None => Object::Shape(shape),
             Some(b) => match self.id(b) {
-                Some(id) => self.clip(shape, id, guides),
+                Some(id) => self.clip(shape, id, guides, around),
                 None => {
                     self.left_out.emptied_clips += 1;
                     Object::Shape(shape)
                 }
             },
         })
+    }
+
+    /// The tiles of fill `t` on the shape that `matrix` places `geometry` as (R89). `None` for a
+    /// fill whose picture the file does not hold or that can't be read, or whose tiles lie past
+    /// what an f64 holds, with a warning, and for a shape without the extent its tiles are sized
+    /// by. In a linked group (`linked`) the tiles have no place yet: [`tiles::settle`] gives them
+    /// one.
+    fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Tiles> {
+        // Sized before its picture is decoded, which takes from the read's bitmap limits.
+        let first = if linked {
+            // A flat shape shows no tiles wherever linked groups place it. One past what an f64
+            // holds, or flat only by rounding, may be brought back.
+            if tiles::without_extent(t.size, geometry, matrix) {
+                return None;
+            }
+            None
+        } else {
+            Some(tiles::start(t.size, t.transforms, geometry, matrix, self.warn)?)
+        };
+        let (raster, mono) = match t.source {
+            TileSource::Pattern { id, foreground, background } => {
+                (self.pattern(id).ok()?, Some(Mono { foreground: Some(foreground), background: Some(background) }))
+            }
+            TileSource::Bitmap(id) => {
+                // Some files keep a texture's name and settings without a picture of it.
+                if self.bitmap_chunk(id).is_none() {
+                    push(self.warn, Warning::UnsupportedFills);
+                    return None;
+                }
+                let raster = self.bitmap(id, self.p.bmp_head?, Warning::UnsupportedFills).ok()?;
+                let mono = matches!(raster.pixels, Pixels::Mono(_)).then_some(BLACK_AND_WHITE);
+                (raster, mono)
+            }
+        };
+        let matrix = first.map_or(Matrix::IDENTITY, |tile| tiles::place(tile, &raster));
+        Some(Tiles { matrix, raster, mono, size: t.size, transforms: t.transforms })
+    }
+
+    /// The picture of the two-color pattern `id`, decoded once however many shapes it fills; the
+    /// fault, with a warning, when it can't be read.
+    fn pattern(&mut self, id: u32) -> Result<Arc<Raster>, Fault> {
+        if let Some(read) = self.patterns.get(&id) {
+            return read.clone();
+        }
+        while !self.pattern_chunks.contains_key(&id) {
+            let Some(c) = self.pattern_list.next() else { break };
+            let b = self.ix.data(c);
+            if let Some(k) = bitmap::id(b) {
+                self.pattern_chunks.entry(k).or_insert(b);
+            }
+        }
+        let read = match self.pattern_chunks.get(&id) {
+            None => Err(Fault::Damaged),
+            Some(b) => bitmap::read_pattern(b, |bytes| self.budget.take_bitmap(bytes)).map(Arc::new),
+        };
+        if let Err(fault) = read {
+            self.fault(fault, Warning::UnsupportedFills);
+        }
+        self.patterns.insert(id, read.clone());
+        read
+    }
+
+    /// The warning of a bitmap that can't be read: `unsupported` for one of a model not read.
+    fn fault(&mut self, fault: Fault, unsupported: Warning) {
+        push(
+            self.warn,
+            match fault {
+                Fault::Damaged => Warning::Damaged,
+                Fault::Unsupported => unsupported,
+                Fault::Limit => Warning::TooDeep,
+            },
+        );
     }
 
     /// An object's fill and outline.
@@ -855,20 +1080,36 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (fill_id, outline_id)
     }
 
-    /// An object's opacity and blend mode. A uniform transparency from version 13 applies (R47); a
-    /// lens, and a transparency of another kind or version, is not applied: the object shows
-    /// opaque.
+    /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
+    /// lens, a transparency made of another kind of fill (R69), and one of an earlier version, is
+    /// not applied: the object shows opaque.
     fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
-        match loda.arg(ARG_LENS) {
-            None => (1.0, Blend::Normal),
-            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
-                Some(t) => t,
-                None => {
-                    push(self.warn, Warning::Lenses);
-                    (1.0, Blend::Normal)
+        let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal) };
+        let read = records::transparency(b, &self.p);
+        // The fill it is made of; `None` for one that is missing.
+        let fill = read.and_then(|t| self.fill_kind(t.fill));
+        match read {
+            // A fill of a type past uniform varies over the object.
+            Some(t) if fill.and_then(|f| f.kind).is_none_or(|k| k <= 1) => {
+                // A fill that is missing or can't be read is damage; id 0 without a record is no
+                // fill. The transparency reads as uniform.
+                if fill.map_or(t.fill != 0, |f| f.damaged) {
+                    push(self.warn, Warning::Damaged);
                 }
-            },
+                (t.opacity, t.blend)
+            }
+            _ => {
+                push(self.warn, Warning::Lenses);
+                (1.0, Blend::Normal)
+            }
         }
+    }
+
+    /// What fill record `id` is to a transparency, found the first time one names it; `None` for a
+    /// record that is missing.
+    fn fill_kind(&mut self, id: u32) -> Option<records::FillKind> {
+        let f = self.fill_chunks.get_mut(&id)?;
+        Some(*f.kind.get_or_insert_with(|| records::fill_kind(f.data, &self.p)))
     }
 
     /// The transform an object keeps in its `trfd` (R8). One that is there but can't be read is
@@ -879,6 +1120,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             None => Matrix::IDENTITY,
             Some(c) => self.trfd(c).unwrap_or_else(|| {
                 push(self.warn, Warning::Damaged);
+                self.misplaced += 1;
                 Matrix::IDENTITY
             }),
         })
@@ -938,7 +1180,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::Damaged);
             return None;
         };
-        let raster = match self.bitmap(id, head) {
+        let raster = match self.bitmap(id, head, Warning::UnsupportedObjects) {
             Ok(raster) => raster,
             Err(_) => return None,
         };
@@ -956,17 +1198,22 @@ impl<'a, 'b> Ctx<'a, 'b> {
             if [ARG_FILL, ARG_OUTLINE, ARG_STYLE].iter().any(|&a| loda.arg(a).is_some()) {
                 Mono { foreground: outline.as_ref().map(|o| o.color.clone()), background: fill.clone() }
             } else {
-                Mono { foreground: Some(Color::Gray(1.0)), background: Some(Color::Gray(0.0)) }
+                BLACK_AND_WHITE
             }
         });
         Some(Object::Image(Box::new(Image { raster, matrix, fill, outline, mono, opacity, blend, flags })))
     }
 
     /// The bitmap of image `id`, decoded once however many objects show it; the fault, with a
-    /// warning, when it can't be read. A bitmap that isn't there is damage.
-    fn bitmap(&mut self, id: u32, head: usize) -> Result<Arc<Raster>, Fault> {
-        if let Some(read) = self.bitmaps.get(&id) {
-            return read.clone();
+    /// warning, when it can't be read: `unsupported` for a bitmap of a model not read. A bitmap
+    /// that isn't there is damage.
+    fn bitmap(&mut self, id: u32, head: usize, unsupported: Warning) -> Result<Arc<Raster>, Fault> {
+        if let Some(read) = self.bitmaps.get(&id).cloned() {
+            // An object and a fill that name one bitmap each give their own warning.
+            if let Err(fault) = read {
+                self.fault(fault, unsupported);
+            }
+            return read;
         }
         let read = match self.bitmap_chunk(id) {
             None => Err(Fault::Damaged),
@@ -978,14 +1225,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }),
         };
         if let Err(fault) = read {
-            push(
-                self.warn,
-                match fault {
-                    Fault::Damaged => Warning::Damaged,
-                    Fault::Unsupported => Warning::UnsupportedObjects,
-                    Fault::Limit => Warning::TooDeep,
-                },
-            );
+            self.fault(fault, unsupported);
         }
         self.bitmaps.insert(id, read.clone());
         read
@@ -1017,7 +1257,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
     /// past the depth limit among them, whose unread contents count as left out. The
     /// objects of a group left out at a limit count only with that container.
-    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
+    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Around) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
             self.left_out.emptied_clips += 1;
@@ -1029,8 +1269,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return Object::Shape(container);
         }
         self.open_clips.push(id);
-        let (ix, mark, counted, dropped) = (self.ix, guides.len(), self.left_out, self.dropped);
-        let objects = self.objects(ix.children(group), guides);
+        let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
+        let objects = self.objects(ix.children(group), guides, around);
+        self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
@@ -1458,11 +1699,19 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// The shape of an object; `None`, counted as an object not mapped, for an object whose shape
-    /// is not read.
+    /// is not read. A shape read from a list of points cut short counts as misplaced.
     fn geometry(&mut self, loda: &Loda) -> Option<Geometry> {
+        // The shape's own warnings alone tell whether it is damaged.
+        let before = std::mem::take(self.warn);
         let g = self.shape_of(loda);
+        let own = std::mem::replace(self.warn, before);
         if g.is_none() {
             self.dropped += 1;
+        } else if own.contains(&Warning::Damaged) {
+            self.misplaced += 1;
+        }
+        for w in own {
+            push(self.warn, w);
         }
         g
     }
@@ -1510,7 +1759,21 @@ impl<'a, 'b> Ctx<'a, 'b> {
         g
     }
 
+    /// The fill color of text or of a bitmap. Tiles are read on shapes alone: elsewhere they are
+    /// no fill, with the unsupported-fills warning.
     fn fill(&mut self, id: u32) -> Option<Color> {
+        match self.fill_record(id) {
+            Fill::None => None,
+            Fill::Uniform(c) => Some(c),
+            Fill::Tiles(_) => {
+                push(self.warn, Warning::UnsupportedFills);
+                None
+            }
+        }
+    }
+
+    /// What the fill record `id` holds, decoded once.
+    fn fill_record(&mut self, id: u32) -> Fill {
         if let Some(f) = self.fills.get(&id) {
             return f.clone();
         }
@@ -1519,12 +1782,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if id != 0 && !self.fill_chunks.contains_key(&id) {
             push(self.warn, Warning::Damaged);
         }
-        let read = self.fill_chunks.get(&id).and_then(|b| {
-            let read = records::fill(b, &self.p, self.warn);
-            if read.is_none() {
-                push(self.warn, Warning::Damaged);
-            }
-            read.and_then(|(_, c)| c)
+        let read = self.fill_chunks.get(&id).map_or(Fill::None, |chunk| {
+            records::fill(chunk.data, &self.p, self.warn).map_or_else(
+                || {
+                    push(self.warn, Warning::Damaged);
+                    Fill::None
+                },
+                |(_, f)| f,
+            )
         });
         self.fills.insert(id, read.clone());
         read
@@ -1698,6 +1963,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -1708,6 +1976,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -1764,6 +2033,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -1774,6 +2046,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -1828,6 +2101,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -1838,6 +2114,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -1888,6 +2165,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -1898,6 +2178,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -1982,6 +2263,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -1992,6 +2276,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -2031,6 +2316,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2043,6 +2331,7 @@ mod tests {
             texts_unkept: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             font_names: HashMap::new(),
             font_ids: HashMap::new(),
             font_chunks: Vec::new(),
@@ -2093,6 +2382,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2103,6 +2395,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -2141,6 +2434,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2150,6 +2446,7 @@ mod tests {
             trfds: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts: HashMap::new(),
             texts_kept: 0,
             texts_unkept: HashMap::new(),
@@ -2205,6 +2502,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2214,6 +2514,7 @@ mod tests {
             trfds: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts: HashMap::new(),
             texts_kept: MAX_TEXT_KEPT,
             texts_unkept: HashMap::new(),
@@ -2262,6 +2563,9 @@ mod tests {
             font_chunks: Vec::new(),
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2272,6 +2576,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::from([((2, 0), name.clone())]),
@@ -2320,6 +2625,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2330,6 +2638,7 @@ mod tests {
             texts: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts_kept: 0,
             texts_unkept: HashMap::new(),
             font_names: HashMap::new(),
@@ -2462,6 +2771,9 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            pattern_list: Vec::new().into_iter(),
+            pattern_chunks: HashMap::new(),
+            patterns: HashMap::new(),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2471,6 +2783,7 @@ mod tests {
             trfds: HashMap::new(),
             left_out: LeftOut::default(),
             dropped: 0,
+            misplaced: 0,
             texts: HashMap::new(),
             texts_kept: 0,
             texts_unkept: HashMap::new(),

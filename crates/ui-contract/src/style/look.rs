@@ -321,6 +321,8 @@ pub struct SurfaceLook {
     pub ring: Option<Stateful<StyleColor>>,
     /// The ring width.
     pub ring_width: f32,
+    /// The surface casts no shadow, whatever its kind casts; its edge and fill stay the kind's.
+    pub shadowless: bool,
 }
 
 impl SurfaceLook {
@@ -339,6 +341,7 @@ impl SurfaceLook {
             border_replaces_edge: false,
             ring: None,
             ring_width: 0.0,
+            shadowless: false,
         }
     }
 
@@ -383,6 +386,12 @@ impl SurfaceLook {
     /// The border replaces the kind's flat edge.
     pub fn border_replaces_edge(mut self) -> Self {
         self.border_replaces_edge = true;
+        self
+    }
+
+    /// Drops the kind's shadow ([`SurfaceLook::shadowless`]).
+    pub fn shadowless(mut self) -> Self {
+        self.shadowless = true;
         self
     }
 
@@ -433,8 +442,29 @@ impl SurfaceLook {
         (style, ring, border_width)
     }
 
+    /// Whether this look shows an edge in the disabled `state`: the kind's line or bevel, the border, the ring, or the
+    /// inner line, which a disabled look draws a hairline wide at high contrast whatever its border's width is.
+    pub(crate) fn shows_edge(&self, tokens: &super::UiTokens, state: &super::StateSet, pixels_per_point: f32) -> bool {
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let kind = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Border(line)) => !line.is_empty(),
+            Some(super::surface::SurfaceEdge::Bevel { .. }) => true,
+            _ => false,
+        };
+        let line = |line: &Option<Stateful<StyleColor>>| line.as_ref().is_some_and(|line| state.resolve(line).egui().a() > 0);
+        kind || ring.is_some() || self.disabled_inner(state).is_some() || (border_width > 0.0 && line(&self.border))
+    }
+
+    /// The inner line a disabled look shows in `state`, its own line for a control that is on. A mixed value is not on,
+    /// and the disabled value of a `Stateful` does not read the flags.
+    pub(crate) fn disabled_inner(&self, state: &super::StateSet) -> Option<StyleColor> {
+        let inner = self.inner.as_ref().filter(|_| !state.flags.contains(craft_theme::Flags::MIXED))?;
+        Some(state.resolve(inner)).filter(|inner| inner.egui().a() > 0)
+    }
+
     /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
-    /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
+    /// it names one, no flat edge when the border replaces it, and no shadow when the look casts none. The state fill
+    /// replaces the kind's fill.
     pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
         let mut style = super::surface::surface_style(tokens, kind);
         // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
@@ -444,6 +474,9 @@ impl SurfaceLook {
         }
         if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
             style.edge = super::surface::SurfaceEdge::None;
+        }
+        if self.shadowless {
+            style.shadow = None;
         }
         style
     }
@@ -570,7 +603,8 @@ pub enum ScrollBarRest {
     /// pointer.
     #[default]
     Thin,
-    /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
+    /// The thumb at the bar's whole thickness on a tinted track in every state, in a colour that shows on the track at
+    /// rest: FilmCraft's.
     Solid,
 }
 
