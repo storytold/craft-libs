@@ -197,6 +197,7 @@ pub fn animation(width: u32, height: u32, frames: &[RgbaFrame<'_>], options: Opt
 /// Encode a single pre-quantized indexed-color frame as a GIF89a image.
 ///
 /// `palette` holds 1 to 256 RGB triplets; `indices` is `width * height` row-major palette indices.
+/// Each index, and `transparent` when given, must name a palette entry.
 /// When `interlaced` is true, rows are reordered into GIF's 4-pass interlaced order before writing.
 pub fn encode_indexed(
     width: u32,
@@ -213,6 +214,9 @@ pub fn encode_indexed(
     }
     if palette.is_empty() || palette.len() > 256 {
         return Err(Error::Encode("GIF palette must hold 1 to 256 entries".into()));
+    }
+    if indices.iter().any(|&index| usize::from(index) >= palette.len()) || transparent.is_some_and(|index| usize::from(index) >= palette.len()) {
+        return Err(Error::Encode(format!("GIF palette index outside the {}-entry palette", palette.len())));
     }
     let flat_palette: Vec<u8> = palette.iter().flat_map(|c| *c).collect();
     let buffer = if interlaced { std::borrow::Cow::Owned(interlace(indices, usize::from(w))) } else { std::borrow::Cow::Borrowed(indices) };
@@ -339,5 +343,19 @@ mod tests {
         assert_eq!(info.frames[0].transparent, Some(1));
         assert!(super::encode_indexed(2, 2, &[], &[0; 4], None, false).is_err());
         assert!(super::encode_indexed(2, 2, &palette, &[0; 3], None, false).is_err());
+    }
+
+    #[test]
+    fn encode_indexed_rejects_an_index_outside_the_palette() {
+        let palette = [[255, 0, 0], [0, 255, 0]];
+        assert!(super::encode_indexed(2, 2, &palette, &[0, 2, 1, 0], None, false).is_err());
+        assert!(super::encode_indexed(2, 2, &palette, &[0, 255, 1, 0], None, false).is_err());
+    }
+
+    #[test]
+    fn encode_indexed_rejects_a_transparent_index_outside_the_palette() {
+        let palette = [[255, 0, 0], [0, 255, 0]];
+        assert!(super::encode_indexed(2, 2, &palette, &[0, 1, 1, 0], Some(2), false).is_err());
+        assert!(super::encode_indexed(2, 2, &palette, &[0, 1, 1, 0], Some(1), true).is_ok());
     }
 }
