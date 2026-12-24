@@ -307,15 +307,15 @@ impl WindowHost {
     ///
     /// While it is on, the root's `AppShell` paints no window background, so what no bar, dock or body paints shows the
     /// desktop, and a modal layer in the root dims nothing; the root reports a native frame, with no room kept for frame
-    /// buttons; [`act`](Self::act) refuses to move, resize, maximize or fill the screen with the root window, and a
-    /// full-screen mode reaches it once this is off; and the placement store keeps the placement the root had as a
-    /// window until the OS reports another one than it had over the desktop.
+    /// buttons; [`act`](Self::act) refuses to move, resize, maximize or fill the screen with the root window or to set
+    /// its smallest size, and a full-screen mode reaches it once this is off; and the placement store keeps the
+    /// placement the root had as a window until the OS reports another one than it had over the desktop.
     ///
     /// The app takes the window out of full screen and waits until the OS reports that it left, then turns this on. It
     /// makes the OS window transparent and immovable, clears its frames to a transparent color
     /// (`eframe::App::clear_color`), places it over the screen and lets clicks through where nothing shows. It turns
-    /// this off before the first frame at the window's own place. Other platforms, and a root without a window of its
-    /// own, ignore this.
+    /// this off before the first frame at the window's own place, and then sends a smallest size it was refused. Other
+    /// platforms, and a root without a window of its own, ignore this.
     pub fn set_root_over_desktop(&self, over: bool) {
         let over = over && os_of(&self.ctx) == Os::Mac && !crate::runtime::egui::root::windowless(&self.ctx);
         let changed = shared(&self.ctx, |shared| std::mem::replace(&mut shared.over_desktop, over) != over);

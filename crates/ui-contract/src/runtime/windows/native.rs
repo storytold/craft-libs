@@ -85,8 +85,8 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
     }
 }
 
-/// Whether `action` changes where its window is or how large it is. The app places a root window that lies over the
-/// desktop, so [`act`] refuses these for it.
+/// Whether `action` changes where its window is or how large it is, or can: AppKit enlarges a window that is smaller
+/// than a new smallest size. The app places a root window that lies over the desktop, so [`act`] refuses these for it.
 fn places_window(action: &WindowAction) -> bool {
     matches!(
         action,
@@ -98,6 +98,7 @@ fn places_window(action: &WindowAction) -> bool {
             | WindowAction::StartResize(_)
             | WindowAction::SetOuterPosition(_)
             | WindowAction::SetInnerSize(_)
+            | WindowAction::SetMinInnerSize(_)
     )
 }
 

@@ -107,6 +107,8 @@ pub(super) fn left_full_screen_for_desktop(ctx: &Context) {
     if let Some(mut saved) = saved_placement(ctx, craft_window::restore::MAIN).filter(|saved| saved.fullscreen) {
         saved.fullscreen = false;
         save_placement(ctx, craft_window::restore::MAIN, &saved);
+        // The entry is no longer what was last recorded, so the same full screen is recorded again when it returns.
+        PerViewport::<Record>::with(ctx, ViewportId::ROOT, |record| record.placed = None);
     }
 }
 

@@ -342,6 +342,7 @@ fn a_root_over_the_desktop_keeps_its_window_placement_and_refuses_to_move() {
         WindowAction::SetFullscreen(true),
         WindowAction::SetOuterPosition(Pos2::new(5.0, 5.0)),
         WindowAction::SetInnerSize(Vec2::new(300.0, 200.0)),
+        WindowAction::SetMinInnerSize(Vec2::new(2000.0, 1200.0)),
     ];
     // What a frame saw: whether the root lies over the desktop, whether room is kept for the frame buttons, and which
     // of the actions went out.
@@ -426,6 +427,97 @@ fn a_root_that_left_full_screen_for_the_desktop_restarts_as_a_window() {
     enter();
     let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
     assert_eq!((standard.normal.size, standard.normal.pos), (normal.normal.size, normal.normal.pos));
+    assert!(saved_full(), "the same full screen is recorded again");
+}
+
+/// A root that lay over the whole display reports the same rect in full screen. The full screen is recorded, the
+/// placement stays the window's, and the place it had over the desktop is not recorded when it leaves full screen.
+#[trial]
+fn full_screen_where_the_root_lay_over_the_desktop_is_recorded() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let at = |rect: Rect, fullscreen: bool| {
+        windows.root_info(reported_root(rect, false, fullscreen));
+        windows.frame(vec![], vec![], |_| {});
+        let saved = main_entry(&store).expect("the window's placement is saved");
+        (saved.fullscreen, saved.normal.size, saved.normal.pos)
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), (false, [900.0, 700.0], [120.0, 80.0]));
+    host.set_root_over_desktop(true);
+    at(screen, false);
+    host.set_root_over_desktop(false);
+    windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+    assert_eq!(at(screen, true), (true, [900.0, 700.0], [120.0, 80.0]), "in full screen");
+    assert_eq!(at(screen, false), (false, [900.0, 700.0], [120.0, 80.0]), "back where it lay over the desktop");
+    let moved = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0));
+    assert_eq!(at(moved, false), (false, [1000.0, 720.0], [200.0, 100.0]), "at a place of its own again");
+}
+
+/// The same place on the desktop is another rect in egui points after a change of the interface zoom: the size a root
+/// had over the desktop is still not recorded as the window's.
+#[trial]
+fn a_change_of_zoom_does_not_record_where_the_root_lay_over_the_desktop() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    // Shows a frame that sets `zoom`, with the window at `rect` in points at zoom 1, reported at the zoom before.
+    let measured_at = Cell::new(1.0);
+    let at = |rect: Rect, zoom: f32| {
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        windows.root_info(reported_root(rect / measured_at.replace(zoom), false, false));
+        windows.frame(vec![], vec![], |_| {});
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let own = Some(([900.0, 700.0], [120.0, 80.0]));
+    at(window, 1.0);
+    assert_eq!(at(window, 1.0), own);
+    host.set_root_over_desktop(true);
+    at(work, 1.0);
+    at(work, 1.5);
+    host.set_root_over_desktop(false);
+    assert_eq!(at(work, 1.5), own, "the OS has not reported the window's own place yet");
+    assert_eq!(at(work, 1.5), own, "at the new zoom it is still where it lay over the desktop");
+}
+
+/// A palette can send the root to full screen in its own pass. The place the root had over the desktop is not the
+/// window a restart from that full screen gets.
+#[trial]
+fn full_screen_sent_from_a_palette_keeps_the_roots_own_window() {
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let host = WindowHost::of(&windows.ctx);
+    let palette = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.child_info(reported_root(palette, false, false));
+    let frame = |send: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                ui.allocate_exact_size(palette.size(), egui::Sense::hover());
+                if send && ui.ctx().viewport_id() != ViewportId::ROOT {
+                    assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+                }
+            });
+        });
+    };
+    windows.root_info(reported_root(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)), false, false));
+    frame(false);
+    host.set_root_over_desktop(true);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    windows.root_info(reported_root(screen, false, false));
+    frame(false);
+    host.set_root_over_desktop(false);
+    frame(true);
+    windows.root_info(reported_root(screen, false, true));
+    frame(false);
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+    assert_eq!((standard.normal.size, standard.normal.pos), ([900.0, 700.0], [120.0, 80.0]));
 }
 
 /// Over the desktop the root is see-through: a point over another window is that window's even while the root has the

@@ -45,8 +45,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
   its bars and docks stay at the edges of the screen. The root's `AppShell` then paints no window background and no
-  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root, a full-screen
-  mode waits until it is off, and the placement store keeps the placement the root had as a window.
+  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
+  smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
+  window.
   `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms.
 - The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
   clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.

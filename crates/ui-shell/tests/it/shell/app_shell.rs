@@ -879,6 +879,30 @@ fn a_versioned_title_bar_over_the_desktop_shows_its_title_and_no_room_for_frame_
     assert_eq!(bar(), (window, true), "a window again, the frame buttons have their room");
 }
 
+/// A bar given a frame draws that frame wherever its window is: a given native frame hides the title in a root over the
+/// desktop, as it does in a window.
+#[trial]
+fn a_title_bar_given_a_native_frame_hides_its_title_over_the_desktop() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+    let titled = |given: Option<Frame>| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            let mut bar = TitleBar::new();
+            if let Some(frame) = given.clone() {
+                bar = bar.frame(frame);
+            }
+            let _ = bar.show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {});
+        });
+        let mut shapes = out.shapes.iter().flat_map(|(_, shapes)| shapes);
+        shapes.any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Landscape.psd"))
+    };
+    for over in [false, true] {
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        assert!(!titled(Some(Frame::Native)), "a given native frame hides the title, over the desktop: {over}");
+        assert!(titled(Some(Frame::Inset(MacInset::default()))), "a given inset frame shows it, over the desktop: {over}");
+    }
+    assert!(titled(None), "the running root over the desktop shows its title");
+}
+
 /// The widths of the caption buttons the root window's last pass named, in the order of `names`.
 fn caption_widths(windows: &Windows, runs: &mut PageRuns, names: &[&str]) -> Vec<f32> {
     let out = windows.frame(vec![], vec![], |ui| {

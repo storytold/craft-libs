@@ -142,7 +142,8 @@ pub(crate) struct Shared {
     root_frame: Option<Frame>,
     /// Whether the root window lies over the desktop as a see-through layer ([`WindowHost::set_root_over_desktop`]).
     over_desktop: bool,
-    /// Where the root window last lay over the desktop, until the OS reports it somewhere else as a window again.
+    /// Where the root window last lay over the desktop, in desktop points at interface zoom 1, until the OS reports it
+    /// somewhere else as a window again.
     over_desktop_at: Option<Rect>,
     layouts: Option<LayoutWatch>,
     /// The desktop the installed frame decision was made for (`Decision::desktop`); `None` without a decision.
@@ -1485,21 +1486,35 @@ fn lies_over_desktop(ctx: &Context, viewport: ViewportId) -> bool {
     viewport == ViewportId::ROOT && shared(ctx, |shared| shared.over_desktop)
 }
 
-/// Whether the root window is where it lay over the desktop: while it does, and after it stopped until the OS reports
-/// it somewhere else. Call in the root's pass.
-fn stands_over_desktop(ctx: &Context) -> bool {
-    let at = viewports::current(ctx).inner;
-    shared(ctx, |shared| shared.over_desktop || shared.over_desktop_at.is_some_and(|held| at.is_none_or(|at| at == held)))
+/// Where the OS reports the root window, in desktop points at interface zoom 1, and whether it reports full screen. A
+/// minimized window reports no place. Any viewport's pass can ask.
+fn root_place(ctx: &Context) -> (Option<Rect>, bool) {
+    let Some(facts) = ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).map(viewports::facts_of)) else { return (None, false) };
+    // The rect was measured at the input's zoom, not at one the frame has set since.
+    let zoom = shared(ctx, |shared| shared.input_zoom).unwrap_or_else(|| ctx.zoom_factor());
+    (facts.inner.map(|inner| inner * zoom), facts.fullscreen)
 }
 
-/// Keeps where the root window lies over the desktop, and forgets it once the OS reports the window somewhere else. A
-/// minimized window reports no place.
+/// Whether `a` and `b` are one place, up to the rounding of a rect measured at two interface zooms.
+fn same_place(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).abs().max_elem() < 0.1 && (a.max - b.max).abs().max_elem() < 0.1
+}
+
+/// Whether the root window is where it lay over the desktop: while it does, and after it stopped until the OS reports
+/// it somewhere else. A window in full screen is not there, also when both cover the whole screen.
+fn stands_over_desktop(ctx: &Context) -> bool {
+    let (at, fullscreen) = root_place(ctx);
+    shared(ctx, |shared| shared.over_desktop || !fullscreen && shared.over_desktop_at.is_some_and(|held| at.is_none_or(|at| same_place(at, held))))
+}
+
+/// Keeps where the root window lies over the desktop, and forgets it once the OS reports the window somewhere else.
+/// Full screen is not a place of the window: it can return from there to where it lay over the desktop.
 fn follow_desktop_place(ctx: &Context) {
-    let Some(at) = viewports::current(ctx).inner else { return };
+    let (Some(at), fullscreen) = root_place(ctx) else { return };
     shared(ctx, |shared| {
         if shared.over_desktop {
             shared.over_desktop_at = Some(at);
-        } else if shared.over_desktop_at != Some(at) {
+        } else if !fullscreen && shared.over_desktop_at.is_some_and(|held| !same_place(at, held)) {
             shared.over_desktop_at = None;
         }
     });
