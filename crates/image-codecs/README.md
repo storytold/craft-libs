@@ -251,8 +251,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   PQ and HLG open as linear light in F32, as HEIF does. Image sequences (animated AVIF), depth and
   gain-map auxiliary images and layered progressive images aren't read. It is bounded like the
   other decoders: the `Limits` are checked against the declared size before any picture decodes,
-  against every picture and every output buffer, `max_alloc` caps the AV1 decoder's picture store,
-  box, item and extent counts are capped, item data can't exceed the file, and a decoder panic is
+  against every picture and every output buffer, the grid tiles that reach the canvas can't hold
+  more than four times `max_pixels` together (the others aren't decoded), tiles with the same coded
+  data are decoded once, only the first picture of an item is decoded, all the AV1 frames of an image
+  (hidden ones too) are held to eight times the pixels of its pictures (or of 16 megapixels, in a
+  smaller image; the alpha plane is counted apart), `max_alloc` caps the AV1 decoder's picture store,
+  box, item and extent counts are capped, item data can't exceed the file, the coded data of a grid's
+  distinct tiles can't exceed four times the file, and a decoder panic is
   `CodecError::Malformed`. wasm32 builds leave AVIF unreadable, since a panic there aborts. In a
   default build AVIF is neither readable nor writable, so the symmetric guarantee holds; a build
   with only one of the two features is listed in `ASYMMETRIC_EXCEPTIONS`.

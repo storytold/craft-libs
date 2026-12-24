@@ -603,16 +603,15 @@ impl<'a> ToolContext<'a> {
 
     /// `point`, a document point under the pointer, moved to what the canvas snaps it to (View > Snap To) with the
     /// modifiers held now; the point itself when the canvas has no snapping or the Control key suspends it
-    /// ([`Snap::apply`] decides). The tool builds no snapping of its own.
+    /// ([`Snap::apply_point`] decides). The tool builds no snapping of its own.
     pub fn snap(&self, point: Point) -> Point {
-        Point::new(self.snap_along(Axis::Y, point.x), self.snap_along(Axis::X, point.y))
+        self.snap_to(point, SnapKinds::ALL)
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only: a drawn marquee or shape corner that leaves out
     /// other layers' edges. Unlike [`snap_of`](Self::snap_of), a target's span does not limit it, as in `snap`.
     pub fn snap_to(&self, point: Point, kinds: SnapKinds) -> Point {
-        let along = |axis, position| self.snap.map_or(position, |snap| snap.apply_of(axis, position, self.mods, kinds));
-        Point::new(along(Axis::Y, point.x), along(Axis::X, point.y))
+        self.snap.map_or(point, |snap| snap.apply_point(point, self.mods, kinds))
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only, with no lines: a click that selects at the point
@@ -628,7 +627,7 @@ impl<'a> ToolContext<'a> {
         self.snap.is_some_and(|snap| snap.options().document_bounds && snap.reach(self.mods, false).is_some())
     }
 
-    /// The coordinate `position` across a guide that would run along `along`, snapped as [`snap`](Self::snap) does:
+    /// The coordinate `position` across a guide that would run along `along`, snapped by [`Snap::apply`]:
     /// an x coordinate is across `Axis::Y`.
     pub fn snap_along(&self, along: Axis, position: f64) -> f64 {
         self.snap.map_or(position, |snap| snap.apply(along, position, self.mods))
