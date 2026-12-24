@@ -92,8 +92,12 @@ pub struct ColorChoice<'a> {
     value: &'a ChosenColor,
     named: Vec<NamedColor>,
     custom: Option<Srgba>,
+    drawn: Option<DrawnFn<'a>>,
     enabled: bool,
 }
+
+/// The color a row's swatch draws in place of its own ([`ColorChoice::drawn`]).
+type DrawnFn<'a> = Box<dyn Fn(Srgba) -> Srgba + Send + Sync + 'a>;
 
 impl<'a> ColorChoice<'a> {
     /// The key of the [`ColorRequest`] that "Select Custom Color…" reports.
@@ -101,7 +105,7 @@ impl<'a> ColorChoice<'a> {
 
     /// A choice showing `value`, named `label`.
     pub fn new(label: impl Into<Label>, value: &'a ChosenColor) -> ColorChoice<'a> {
-        ColorChoice { label: label.into(), value, named: Vec::new(), custom: None, enabled: true }
+        ColorChoice { label: label.into(), value, named: Vec::new(), custom: None, drawn: None, enabled: true }
     }
 
     /// The named colours, in order.
@@ -115,6 +119,15 @@ impl<'a> ColorChoice<'a> {
     #[must_use]
     pub fn custom(mut self, color: Option<Srgba>) -> Self {
         self.custom = color;
+        self
+    }
+
+    /// The color each row's swatch, the custom one's included, draws in place of its own, for a host that previews how
+    /// a color comes out (its nearest printable one). A row without a color keeps its empty swatch. Display only: the
+    /// choice, the stored ids and the picker's start keep the rows' own colors.
+    #[must_use]
+    pub fn drawn(mut self, drawn: impl Fn(Srgba) -> Srgba + Send + Sync + 'a) -> Self {
+        self.drawn = Some(Box::new(drawn));
         self
     }
 
@@ -140,7 +153,7 @@ impl<'a> ColorChoice<'a> {
         let start = self.custom.or(chosen_color).unwrap_or(Srgba::rgb(0.0, 0.0, 0.0));
         // A colour the theme decides keeps its swatch's place as the empty swatch, so the labels line up.
         let swatch = |entry: Entry<Row>, color: Option<Srgba>| match color {
-            Some(color) => entry.swatch(color),
+            Some(color) => entry.swatch(self.drawn.as_ref().map_or(color, |drawn| drawn(color))),
             None => entry.empty_swatch(),
         };
         let mut entries: Vec<Entry<Row>> =

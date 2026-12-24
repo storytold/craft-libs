@@ -1,7 +1,7 @@
 //! The W and H fields' units: [`SizeUnit`], the [`Conversion`] between box and field values, and the field limits.
 
-use super::{TransformField, TransformRow};
-use craft_behavior::geometry::quad::{BoxState, SKEW_LIMIT};
+use super::{OpenRow, TransformField, TransformRow};
+use craft_behavior::geometry::quad::{BoxState, Homography, SKEW_LIMIT};
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -17,8 +17,12 @@ const ANGLE_LIMIT: f64 = 180.0;
 const ANGLE_DECIMALS: usize = 2;
 /// The decimals W and H show in percent.
 const PERCENT_DECIMALS: usize = 2;
+/// The most decimals of a step: a number field rounds a stepped value to 12 at most, and Alt steps by a tenth.
+const STEP_DECIMALS: usize = 11;
 /// The side of the box, in document units, a typed percentage reads against when the box has none.
 const NO_SIDE: f64 = 1.0;
+/// The scale under which a side counts as flat: the box maths cannot scale a smaller side back up.
+const NO_SCALE: f64 = 1e-9;
 
 /// The unit of the W and H fields.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +79,12 @@ pub(super) struct Conversion {
     pub(super) relative: bool,
     /// The most decimals a length field shows for its unit; `None` takes the unit's own ([`UnitKind::decimals`]).
     pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The document's resolution; `None` takes the one the X ruler's unit implies.
+    pub(super) pixels_per_inch: Option<f64>,
+    /// The most decimals X and Y show for their unit; `None` takes [`length_decimals`](Self::length_decimals).
+    pub(super) position_decimals: Option<fn(UnitKind) -> usize>,
+    /// The step of a length field for its unit; `None` takes the number field's own.
+    pub(super) length_steps: Option<fn(UnitKind) -> f64>,
 }
 
 impl Conversion {
@@ -125,14 +135,30 @@ impl Conversion {
     /// the host gave a rule, else its unit's most.
     pub(super) fn format(&self, field: TransformField) -> (UnitKind, usize) {
         let end = |kind: UnitKind| self.length_decimals.map_or_else(|| *kind.decimals().end(), |rule| rule(kind));
+        let position = |kind: UnitKind| self.position_decimals.map_or_else(|| end(kind), |rule| rule(kind));
         match (field, &self.size) {
-            (TransformField::X, _) => (self.rulers.x.kind, end(self.rulers.x.kind)),
-            (TransformField::Y, _) => (self.rulers.y.kind, end(self.rulers.y.kind)),
+            (TransformField::X, _) => (self.rulers.x.kind, position(self.rulers.x.kind)),
+            (TransformField::Y, _) => (self.rulers.y.kind, position(self.rulers.y.kind)),
             (TransformField::W, SizeUnit::Length { x, .. }) => (x.kind, end(x.kind)),
             (TransformField::H, SizeUnit::Length { y, .. }) => (y.kind, end(y.kind)),
             (TransformField::W | TransformField::H, SizeUnit::Percent { decimals }) => (UnitKind::Percent, *decimals),
             _ => (UnitKind::Degrees, ANGLE_DECIMALS),
         }
+    }
+
+    /// The host's step for a length field, at least one of the last decimal the field shows, since a smaller change
+    /// reads as none. `None`, for the number field's own step, without a rule, for a percentage or an angle, and for a
+    /// step that is not a positive number.
+    pub(super) fn step(&self, field: TransformField) -> Option<f64> {
+        let length = match field {
+            TransformField::X | TransformField::Y => true,
+            TransformField::W | TransformField::H => matches!(self.size, SizeUnit::Length { .. }),
+            _ => false,
+        };
+        let rule = self.length_steps.filter(|_| length)?;
+        let (kind, decimals) = self.format(field);
+        let least = 10f64.powi(-(decimals.min(STEP_DECIMALS) as i32));
+        Some(rule(kind)).filter(|step| step.is_finite() && *step > 0.0).map(|step| step.max(least))
     }
 
     fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
@@ -243,6 +269,78 @@ impl Conversion {
         TransformRow { state, skew_v, half_turn_scales }
     }
 
+    /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.
+    pub(super) fn shown_open(&self, row: &OpenRow, field: TransformField) -> f64 {
+        let open = self.shown_row(&row.open, field);
+        // Adding 0 turns the -0 of a flipped side into 0.
+        field.axis().and_then(|axis| row.flat[axis]).map_or(open, |share| open * share + 0.0)
+    }
+
+    /// `row` after `field` is set to `value`. A W or H of 0, or too small to scale back up from, flattens its side,
+    /// linked both sides, and the next larger value of that side opens it again from the size it had. A box that has no
+    /// size to scale is edited as it is. A flat side stays flat while the start box has no length along it to read a
+    /// length against. The side that follows through the link keeps its sign, as in [`BoxState::linked_scale`].
+    pub(super) fn edit_open(&self, row: &OpenRow, field: TransformField, value: f64) -> OpenRow {
+        let mut to = *row;
+        // The side that opens with the edited one, mirrored.
+        let mut follower = None;
+        if let Some(axis) = field.axis() {
+            let other = 1 - axis;
+            // A follower mirrored before a 0 has a share of -0; a typed 0 is always +0.
+            let mirrored = row.flat[other].is_some_and(f64::is_sign_negative);
+            let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
+            if sized && (value / self.per_factor(axis)).abs() < NO_SCALE {
+                let share = value / self.shown_row(&row.open, field) + 0.0;
+                if self.linked && (row.together || !row.is_flat()) {
+                    to.flat[other] = Some(if mirrored { -share.abs() } else { share.abs() });
+                    to.together = true;
+                }
+                to.flat[axis] = Some(share);
+                return to.folded();
+            }
+            if row.flat[axis].is_some() {
+                if matches!(self.size, SizeUnit::Length { .. }) && self.side(axis) < NO_SCALE {
+                    return to;
+                }
+                to.flat[axis] = None;
+                if self.linked && row.together {
+                    to.flat[other] = None;
+                    follower = mirrored.then_some(if axis == 0 { TransformField::H } else { TransformField::W });
+                }
+                to.together = false;
+            }
+        }
+        to.open = self.row(&row.open, field, value);
+        // A side that was flat at a pick opens from the picked point, so the app's box is the open one from here on.
+        let opened_aside = (0..2).any(|axis| row.aside[axis] && to.flat[axis].is_none());
+        if row.fold == row.open.state || opened_aside {
+            to.fold = to.open.state;
+            to.aside = [false; 2];
+        } else {
+            // The field reads the open box. A perspective box scaled about another point can read otherwise, so `fold` gets
+            // the change and not the value.
+            let fold = TransformRow { state: row.fold, ..row.open };
+            let (open, reads) = (self.shown_row(&row.open, field), self.shown_row(&fold, field));
+            to.fold = match field {
+                TransformField::X | TransformField::Y => row.fold.moved(to.open.state.pivot - row.open.state.pivot),
+                TransformField::W | TransformField::H if open != 0.0 => self.row(&fold, field, value / open * reads).state,
+                _ => self.row(&fold, field, value - open + reads).state,
+            };
+        }
+        // Mirrored after the edit, which may take the edited side's own sign away: two negative sides read as a half turn.
+        if let Some(side) = follower {
+            to = self.mirrored(&to, side);
+        }
+        to.folded()
+    }
+
+    /// `row` with its boxes mirrored along the side `field` sets, as typing that side's opposite without the link does.
+    fn mirrored(&self, row: &OpenRow, field: TransformField) -> OpenRow {
+        let alone = Self { linked: false, ..self.clone() };
+        let flip = |row: TransformRow| alone.row(&row, field, -alone.shown_row(&row, field));
+        OpenRow { open: flip(row.open), fold: flip(TransformRow { state: row.fold, ..row.open }).state, ..*row }
+    }
+
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every
     /// other pixel and length unit, converted through the document's resolution. A percentage is read against the
     /// box's side before the transform; for X and Y against the document's side when it is known.
@@ -258,7 +356,8 @@ impl Conversion {
                     _ => self.side(axis),
                 }
                 .max(NO_SIDE);
-                units.document_reader(kind, side, pixels_per_inch(self.rulers.x, points), points)
+                let resolution = self.pixels_per_inch.unwrap_or_else(|| pixels_per_inch(self.rulers.x, points));
+                units.document_reader(kind, side, resolution, points)
             }
         };
         NumberCodec::new(reader, decimals)
@@ -286,5 +385,5 @@ pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> Siz
 }
 
 fn nonzero(v: f64) -> f64 {
-    if v.abs() < 1e-9 { 1e-9_f64.copysign(if v == 0.0 { 1.0 } else { v }) } else { v }
+    if v.abs() < NO_SCALE { NO_SCALE.copysign(if v == 0.0 { 1.0 } else { v }) } else { v }
 }

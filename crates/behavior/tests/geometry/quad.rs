@@ -127,6 +127,33 @@ fn a_distort_corner_stops_before_the_box_folds() {
     assert_eq!(q, [p(5.0, 5.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)]);
 }
 
+/// H skew is negative where the top edge leans to the right, read in the turned box, by hand and typed alike
+/// (storytold/photocraft#27201). The numbers are the reference application's readings.
+#[test]
+fn a_top_edge_leaning_right_reads_as_a_negative_h_skew() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let rules = BoxRules::in_mode(TransformMode::Skew);
+    let start = BoxState::from_rect(rect);
+    let grab = p(450.0, 100.0);
+    let leaning = drag(&start, &start, start.part_at(grab, 8.0), grab, grab + Vec2::new(100.0, 0.0), Mods::NONE, &rules);
+    assert!(near(leaning.quad[0], p(200.0, 100.0)) && near(leaning.quad[3], p(100.0, 500.0)), "{:?}", leaning.quad);
+    let read = leaning.parts(rect, 0.0);
+    assert!((read.skew_h + 14.04).abs() < 0.005, "{read:?}");
+    assert!((read.w - 1.0).abs() < 1e-9 && (read.h - 1.0).abs() < 1e-9 && read.angle.abs() < 1e-9, "only the skew changes: {read:?}");
+
+    // Turned a quarter clockwise, the side on top is the box's left one.
+    let turned = start.turned_about_pivot(std::f64::consts::FRAC_PI_2);
+    let grab = turned.quad[3].midpoint(turned.quad[0]);
+    let read = drag(&turned, &turned, turned.part_at(grab, 8.0), grab, grab + Vec2::new(80.0, 0.0), Mods::NONE, &rules).parts(rect, 0.0);
+    assert!(read.skew_h > 0.0 && read.w > 1.0 && read.h < 1.0, "{read:?}");
+
+    let mut to = start.parts(rect, 0.0);
+    to.skew_h = 20.0;
+    let typed = start.with_parts(rect, 0.0, to);
+    assert!(typed.quad[0].x < start.quad[0].x && typed.quad[3].x > start.quad[3].x, "a positive skew leans the top to the left: {:?}", typed.quad);
+    assert!((typed.parts(rect, 0.0).skew_h - 20.0).abs() < 1e-9, "reads back as typed: {:?}", typed.parts(rect, 0.0));
+}
+
 #[test]
 fn a_corners_box_keeps_a_corner_proportional_until_shift_and_stretches_an_edge_on_one_axis() {
     let linked = BoxRules::default().with_scale(ScaleRule::Corners);
@@ -166,6 +193,104 @@ fn a_shape_box_scales_corners_by_the_diagonal_and_edges_on_one_axis() {
         // The right edge's middle, dragged 100 left: only x scales, about the left edge.
         let edge = shaped(p(723.0, 274.5), p(623.0, 274.5), mods, rules);
         assert!(corners_are(&edge, 100.0, 98.0, 623.0, 451.0), "{mods:?}: {:?}", edge.quad);
+    }
+}
+
+/// W and the angle of a distorted box come from the longer of its top and bottom, H from the longer of its left and
+/// right measured across it (storytold/photocraft#25396, measured in the reference application on a 100 by 100 box).
+#[test]
+fn a_distorted_box_reads_its_longer_sides() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let read = |quad: [(f64, f64); 4]| BoxState::new(quad.map(|(x, y)| p(x, y)), p(250.0, 100.0)).parts(rect, 0.0);
+    let cases = [
+        ([(200.0, 50.0), (300.0, 50.0), (330.0, 170.0), (200.0, 150.0)], (131.53, 114.04, 8.75)),
+        ([(200.0, 50.0), (330.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (130.0, 100.0, 0.0)),
+        ([(180.0, 50.0), (320.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (140.0, 100.0, 0.0)),
+        // One corner pulled inward leaves the longer sides as they were.
+        ([(220.0, 60.0), (300.0, 50.0), (300.0, 150.0), (200.0, 150.0)], (100.0, 100.0, 0.0)),
+    ];
+    for (quad, (w, h, angle)) in cases {
+        let got = read(quad);
+        assert!((got.w * 100.0 - w).abs() < 0.01 && (got.h * 100.0 - h).abs() < 0.01 && (got.angle - angle).abs() < 0.01, "{quad:?}: {got:?}");
+    }
+}
+
+/// Turning a distorted box through its fields turns the reading by the same angle and leaves the rest, also where
+/// two sides are equally long and rounding could pick the other one.
+#[test]
+fn turning_a_distorted_box_keeps_its_other_readings() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    // The second box's left and right are equally long.
+    for quad in
+        [[p(200.0, 50.0), p(300.0, 50.0), p(330.0, 170.0), p(200.0, 150.0)], [p(180.0, 50.0), p(320.0, 50.0), p(300.0, 150.0), p(200.0, 150.0)]]
+    {
+        let start = BoxState::new(quad, p(250.0, 100.0));
+        for degrees in [10.0, 33.0, 71.5, -48.0] {
+            let mut to = start.parts(rect, 0.0);
+            to.angle += degrees;
+            let turned = start.with_parts(rect, 0.0, to);
+            let got = turned.parts(rect, 0.0);
+            assert!((got.w - to.w).abs() < 1e-9 && (got.h - to.h).abs() < 1e-9 && (got.angle - to.angle).abs() < 1e-9, "{got:?} for {to:?}");
+            assert!((0..4).all(|i| near(turned.quad[i], start.turned_about_pivot(degrees.to_radians()).quad[i])), "only a turn: {turned:?}");
+        }
+    }
+}
+
+/// A distorted box reads the same wherever it lies.
+#[test]
+fn moving_a_distorted_box_far_away_keeps_its_readings() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(130.0, 120.0), p(0.0, 100.0)], p(57.5, 55.0));
+    let (near, far) = (start.parts(rect, 0.0), start.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.w - far.w).abs() < 1e-3 && (near.h - far.h).abs() < 1e-3 && (near.angle - far.angle).abs() < 0.1, "{near:?} {far:?}");
+    // The left and right are equally long and lean opposite ways, so reading the other one shows in the skew.
+    let k = 1.0 + 3.0 / 16384.0;
+    let even = BoxState::new([p(0.0, 0.0), p(75.0 * k, 100.0 * k), p(-40.0 * k, 155.0 * k), p(-85.0 * k, 95.0 * k)], p(0.0, 0.0));
+    let (near, far) = (even.parts(rect, 0.0), even.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.skew_h - far.skew_h).abs() < 0.1, "{near:?} {far:?}");
+    assert!(BoxState::from_rect(rect).turned_about_pivot(0.3).moved(Vec2::new(3e5, -3e5)).is_parallelogram(), "a turned box stays one");
+}
+
+/// A skew typed on a distorted box reads back as typed, also when leaning the box makes its other side the longer one.
+#[test]
+fn a_skew_set_on_a_distorted_box_reads_back() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 100.0), p(20.0, 100.0)], p(50.0, 50.0));
+    let now = start.parts(rect, 0.0);
+    for degrees in [-60.0, -30.0, 30.0, 60.0] {
+        let mut to = now;
+        to.skew_h = degrees;
+        let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+        assert!((got.skew_h - degrees).abs() < 1e-9, "{degrees} reads back as {got:?}");
+        assert!((got.w - now.w).abs() < 1e-9 && (got.h - now.h).abs() < 1e-9 && (got.angle - now.angle).abs() < 1e-9, "{got:?} from {now:?}");
+    }
+}
+
+/// A skew typed on a distorted box keeps W, H and the angle and reads back as typed, also where leaning the box would
+/// make another of its sides the longer one.
+#[test]
+fn a_skew_typed_on_a_distorted_box_keeps_its_other_readings() {
+    let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let boxes = [
+        [p(0.0, 0.0), p(10.0, 0.0), p(8.0, 8.0), p(0.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 0.0), p(12.0, 10.0), p(-2.0, 10.0)],
+        [p(0.0, 0.0), p(10.0, 2.0), p(12.0, 12.0), p(1.0, 9.0)],
+    ];
+    for quad in boxes {
+        for far in [0.0, 1e5] {
+            let start = BoxState::new(quad, p(5.0, 5.0)).moved(Vec2::new(far, far));
+            let now = start.parts(rect, 0.0);
+            for degrees in [-85.0, -63.43, -45.0, -30.0, 0.0, 30.0, 45.0, 60.0, 63.43, 85.0] {
+                let mut to = now;
+                to.skew_h = degrees;
+                let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+                assert!((got.skew_h - degrees).abs() < 1e-6, "{quad:?}: {degrees} reads back as {got:?}");
+                assert!(
+                    (got.w - now.w).abs() < 1e-6 && (got.h - now.h).abs() < 1e-6 && (got.angle - now.angle).abs() < 1e-6,
+                    "{quad:?}: {degrees} changes {now:?} to {got:?}"
+                );
+            }
+        }
     }
 }
 

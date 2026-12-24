@@ -297,6 +297,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     footer: LayersFooter<'a>,
     deletable: bool,
     focus_rows_on_press: bool,
+    reselect_on_click: bool,
 }
 
 /// How a layer row is drawn.
@@ -399,6 +400,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             footer: LayersFooter::default(),
             deletable: false,
             focus_rows_on_press: true,
+            reselect_on_click: false,
         }
     }
 
@@ -453,6 +455,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// can still enter the rows and use their navigation keys.
     pub fn focus_rows_on_press(mut self, on: bool) -> Self {
         self.focus_rows_on_press = on;
+        self
+    }
+
+    /// Whether a click without Shift or Cmd/Ctrl on the only selected row is reported (default off): as a
+    /// [`LayersEvent::Select`] that sets that row again, with the modifiers held and [`LayerSelect::click`] on, for a
+    /// host whose row click does more than select, such as an Alt+click. The second click of a double click, an access
+    /// action on the row and an Alt+click on its effects badge, which selects no row, report none.
+    pub fn reselect_on_click(mut self, on: bool) -> Self {
+        self.reselect_on_click = on;
         self
     }
 
@@ -701,6 +712,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             mut footer,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -735,6 +747,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             selected_tint,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());

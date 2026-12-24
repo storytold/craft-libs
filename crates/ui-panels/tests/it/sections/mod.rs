@@ -14,6 +14,7 @@ pub(crate) mod panel_footer;
 pub(crate) mod panel_header;
 pub(crate) mod panel_row;
 pub(crate) mod panel_strip;
+pub(crate) mod panel_title_room;
 pub(crate) mod reorderable;
 pub(crate) mod rhythm;
 pub(crate) mod section_key;

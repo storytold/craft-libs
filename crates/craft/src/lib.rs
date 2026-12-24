@@ -12,6 +12,8 @@ pub use craft_aaf as aaf;
 pub use craft_aep as aep;
 #[cfg(feature = "affinity")]
 pub use craft_affinity as affinity;
+#[cfg(feature = "agent")]
+pub use craft_agent as agent;
 #[cfg(feature = "ai")]
 pub use craft_ai as ai;
 #[cfg(feature = "ai-core")]
@@ -149,14 +151,30 @@ pub use craft_flags as flags;
 pub use craft_flow as flow;
 #[cfg(feature = "font-catalog")]
 pub use craft_font_catalog as font_catalog;
+#[cfg(feature = "font-cff2")]
+pub use craft_font_cff2 as font_cff2;
+#[cfg(feature = "font-cmap")]
+pub use craft_font_cmap as font_cmap;
+#[cfg(feature = "font-color")]
+pub use craft_font_color as font_color;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
 #[cfg(feature = "font-info")]
 pub use craft_font_info as font_info;
+#[cfg(feature = "font-instructions")]
+pub use craft_font_instructions as font_instructions;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
+#[cfg(feature = "font-marks")]
+pub use craft_font_marks as font_marks;
+#[cfg(feature = "font-metrics")]
+pub use craft_font_metrics as font_metrics;
+#[cfg(feature = "font-os-fontconfig")]
+pub use craft_font_os_fontconfig as font_os_fontconfig;
 #[cfg(feature = "font-os-windows")]
 pub use craft_font_os_windows as font_os_windows;
+#[cfg(feature = "font-source")]
+pub use craft_font_source as font_source;
 #[cfg(feature = "font-store")]
 pub use craft_font_store as font_store;
 #[cfg(feature = "font-subset")]
@@ -189,6 +207,8 @@ pub use craft_gpu_yuv as gpu_yuv;
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
+#[cfg(feature = "haptics")]
+pub use craft_haptics as haptics;
 #[cfg(feature = "har")]
 pub use craft_har as har;
 #[cfg(feature = "hdr")]
