@@ -490,7 +490,9 @@ impl<'a> TextStylesPanel<'a> {
                 // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
                 // release, so a list that selects nothing in that pass leaves the selection as it is.
                 let clicked = craft_ui::runtime::pointer::frame(ui.ctx());
-                let by = clicked.click_mods;
+                // The first click into a window without focus can come before that window learns which keys are held: a click
+                // that names no modifier takes the held ones.
+                let by = if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods };
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
                 let list = if only_alt && clicked.release.is_some() { list.select(SelectMode::None) } else { list };
@@ -515,8 +517,24 @@ impl<'a> TextStylesPanel<'a> {
 
                 let mods = craft_ui::runtime::pointer::mods(ui.ctx());
                 let alt = mods.alt;
+                // A key pressed after the button came up, in the same pass, does not change what the click was.
                 let by_pointer = shown_rows.activation_clicks > 0;
-                let plain = (!mods.shift || (only_shift && by_pointer)) && !mods.cmd;
+                let shift_click = only_shift && by_pointer;
+                let plain = shift_click || (!mods.shift && !mods.cmd);
+                let alt = alt && !shift_click;
+                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
+                if only_alt
+                    && second
+                    && let Some(id) = events.iter().find_map(|event| match event {
+                        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
+                        _ => None,
+                    })
+                {
+                    let picked =
+                        craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(held.clone()), Selection::single(id), label.as_str().into(), None);
+                    selection.reborrow().write(cx, &picked);
+                    ui.ctx().request_repaint();
+                }
                 for event in events {
                     match event {
                         CollectionEvent::Activate(id) if second && (id != 0 || base) => action.set(Some(TextStyleAction::Options(id))),

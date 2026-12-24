@@ -272,13 +272,40 @@ fn layer_clicks_apply_with_shift_and_ignore_alt() {
             "Shift, one frame {one_frame}"
         );
         assert_eq!(click("Strong", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt, one frame {one_frame}");
-        assert_eq!(click("Emphasis", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on the selected row, one frame {one_frame}");
+        assert_eq!(click("Emphasis, overridden", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on the selected row, one frame {one_frame}");
         assert_eq!(click("None", 1, Modifiers::ALT, one_frame), (vec![1], vec![]), "Alt on None, one frame {one_frame}");
     }
     assert_eq!(click("Strong", 1, Modifiers::NONE, false), (vec![2], vec![TextStyleAction::apply(2, false)]), "a click applies");
     assert_eq!(click("Strong", 1, Modifiers::SHIFT | Modifiers::ALT, false).1, vec![], "Shift and Alt together apply nothing, as before");
 
+    // Alt goes down after the button came up, in the same frame: still a Shift-click.
     let strong = fixture.by_label("Strong").expect("the row is shown");
+    let at = strong.center();
+    fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![button(at, true, Modifiers::SHIFT)]);
+    fixture.hold(Modifiers::SHIFT | Modifiers::ALT).frame(vec![button(at, false, Modifiers::SHIFT)]);
+    fixture.idle(4).hold(Modifiers::NONE);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the overrides stay");
+
+    // A click into a window that just took the focus names no modifiers though the key is held.
+    for (held, ran) in [(Modifiers::ALT, vec![]), (Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)])] {
+        state.borrow_mut().0 = Selection::single(1);
+        fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+        fixture.hold(held).frame(vec![button(at, true, Modifiers::NONE), button(at, false, Modifiers::NONE)]);
+        fixture.idle(4).hold(Modifiers::NONE);
+        let selected = if ran.is_empty() { 1 } else { 2 };
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), ran, "{held:?} held");
+        assert_eq!(state.borrow().0.items, [selected], "{held:?} held");
+    }
+
+    // The Alt double click selects the row whose options it opens.
+    state.borrow_mut().0 = Selection::single(1);
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.click(&strong).click(&strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Options(2)]);
+    assert_eq!(state.borrow().0.items, [2]);
+
     fixture.advance(1.0).click(&strong).idle(4);
     std::mem::take(&mut state.borrow_mut().1);
     fixture.hold(Modifiers::ALT).key(Key::Enter, Modifiers::ALT).idle(4);
@@ -293,7 +320,7 @@ fn a_row_does_not_describe_an_alt_click_the_app_turned_off() {
     let tip = description(&fixture, "Strong").expect("the row has a description");
     assert!(!tip.contains("Alt") && tip.contains("Style Options"), "{tip}");
     let (fixture, _state) = character_panel("None", false);
-    assert_eq!(description(&fixture, "Emphasis").as_deref(), Some(ROW_TIP));
+    assert_eq!(description(&fixture, "Emphasis, overridden").as_deref(), Some(ROW_TIP));
 }
 
 /// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
