@@ -1,7 +1,7 @@
 //! The overlay host: shows a layer on an egui layer, remembers it while shown and closes its family.
 
 use super::dismissal::{dismissal, popup_dismissal, press_anchor};
-use super::opener::{Opening, Trigger};
+use super::opener::{Opener, Opening};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
 use super::popups;
@@ -121,12 +121,7 @@ fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory 
         return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
-    let pointed = layer.overlay.opener.as_ref().is_some_and(|first| {
-        first
-            .all()
-            .any(|opener| opener.fired && opener.trigger == Trigger::Context && matches!(opener.opening, Opening::Pointer | Opening::PointerAt(_)))
-    });
-    if pointed {
+    if layer.overlay.opener.as_ref().is_some_and(Opener::repoints) {
         memory.opening = None;
         memory.pointer_at = None;
     }

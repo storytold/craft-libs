@@ -16,7 +16,7 @@ pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, SignSpacing, U
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::{pass, repaint, scale, stack, style};
+use crate::runtime::egui::{areas, pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
@@ -243,9 +243,10 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
-    /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
-    /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
-    pub(crate) panel_rect: Option<Rect>,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, for `Anchor::Panel`, and the layer
+    /// whose space it is in: the container's, or that of a transformed body inside it (`Env::on_body_layer`). Not part
+    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
+    pub(crate) panel_rect: Option<(areas::Layer, Rect)>,
     /// Whether any of that panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
     pub(crate) panel_shown: bool,
     /// The key of everything above that the style cache depends on.
@@ -1282,6 +1283,16 @@ impl Env {
         f(&mut scoped);
         scoped.scope_key = std::sync::OnceLock::new();
         Env { scoped: Arc::new(scoped) }
+    }
+
+    /// This env for a body shown on the layer `layer` of its own, through `to_screen`: the panel around it is in that
+    /// layer's space there, as the rects of the body's children are.
+    // Not inlined: the caller's frame stays on the stack while the body runs, and the scope would take room in it.
+    #[inline(never)]
+    pub(crate) fn on_body_layer(&self, ctx: &Context, layer: areas::Layer, to_screen: egui::emath::TSTransform) -> Env {
+        let Some((from, panel)) = self.panel_rect else { return self.clone() };
+        let panel = to_screen.inverse() * (areas::layer_to_screen(ctx, from) * panel);
+        self.derive_local(|scoped| scoped.panel_rect = Some((layer, panel)))
     }
 
     /// Reuse a sweep's scope while it is uniquely held. A captured child env keeps its snapshot. The scope key is

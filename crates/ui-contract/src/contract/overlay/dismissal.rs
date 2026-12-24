@@ -139,14 +139,14 @@ fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
 }
 
 /// The rect in screen space a press on which is not outside a layer of `overlay` placed from `anchor`: the opener's for
-/// a layer beside the opener's panel, whose other controls are outside the layer, else `anchor`. No rect for an
-/// opener a scroll moved out of its view: another control may show where its rect is. `stored` is the opening the layer
-/// decided.
+/// a layer beside the opener's panel, whose other controls are outside the layer, else `anchor`. Only the part of the
+/// opener its view shows counts, and none of one a scroll moved out of it: another control may show where the rest of
+/// its rect is. `stored` is the opening the layer decided.
 pub(super) fn press_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>, anchor: Rect) -> Rect {
     let Some(opener) = overlay.opener.as_ref().map(|first| first.active(ctx, stored).0).filter(|opener| opener.on_panel) else {
         return anchor;
     };
-    if opener.shown { areas::layer_to_screen(ctx, opener.layer) * opener.rect } else { Rect::NOTHING }
+    if opener.visible.is_positive() { areas::layer_to_screen(ctx, opener.layer) * opener.visible } else { Rect::NOTHING }
 }
 
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's

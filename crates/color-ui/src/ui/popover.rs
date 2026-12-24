@@ -246,7 +246,7 @@ fn popover(
         let title = label.clone();
         // The picker's area does not shrink with the room, so a window with less room than it takes beside the panel
         // hangs from the well.
-        let tokens = Env::of(ui).tokens;
+        let tokens = &Env::of(ui).tokens;
         let least = tokens.size.plot.width + tokens.size.control.md + 2.0 * tokens.space.pad.regular;
         shell = shell
             .header(move |ui, cx| {

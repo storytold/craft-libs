@@ -583,6 +583,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let in_rows =
             |shown: Rect| transform.map_or(shown, |transform| areas::body_transform(rect.min, transform.scale, transform.offset).inverse() * shown);
         let rows_rect = in_rows(rect);
+        let base_env = match transform {
+            Some(transform) => {
+                let to_screen = areas::body_transform(rect.min, transform.scale, transform.offset);
+                base_env.on_body_layer(&ctx, areas::body_layer(parent, id), to_screen)
+            }
+            None => base_env,
+        };
         // A docked bar's gutter cuts the rows, so the bar takes the presses on it.
         let docked = bar_look(&env.tokens, env.view(), true).thickness;
         let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, docked, rtl)) } else { rows_rect };

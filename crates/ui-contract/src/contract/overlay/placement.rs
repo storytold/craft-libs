@@ -1,7 +1,7 @@
 //! Where a shown layer goes: its anchor, the region and screen it stays in, and the room its body has.
 
 use super::host::{Layer, LayerMemory, memory_slot};
-use super::opener::{Opening, opener_anchor};
+use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
@@ -13,10 +13,16 @@ use craft_behavior::overlay::{PlaceRequest, Side, place, place_with_horizontal_f
 use egui::{Context, Id, Pos2, Rect};
 
 /// The anchor of `overlay` in screen space: the opener's rect through the opener's own layer, else `own` (the
-/// owner's rect) or the given rect or point, in the space `own_to_screen` maps.
-pub(crate) fn resolve_anchor(ctx: &Context, id: Id, overlay: &Overlay, own: Rect, own_to_screen: egui::emath::TSTransform) -> Rect {
+/// owner's rect) or the given rect or point, in the space `own_to_screen` maps. `exiting`: the layer fades out.
+pub(crate) fn resolve_anchor(
+    ctx: &Context,
+    (id, exiting): (Id, bool),
+    overlay: &Overlay,
+    own: Rect,
+    own_to_screen: egui::emath::TSTransform,
+) -> Rect {
     if let Some(first) = &overlay.opener {
-        let (opener, opening) = first.active(ctx, stored_opening(ctx, id));
+        let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
         let to_screen = areas::layer_to_screen(ctx, opener.layer);
         return match opener_anchor(opener, opening, &overlay.place) {
             Anchor::Rect(rect) | Anchor::Corner(rect, _) => to_screen * rect,
@@ -89,9 +95,18 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
     }
 }
 
-/// The opening the layer `id` decided when it appeared, `None` before the host has run for it.
-fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
-    MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).opening
+/// The opening the layer `id` of `overlay` decided when it appeared, `None` before the host has run for this showing.
+/// `exiting`: the layer fades out.
+pub(super) fn stored_opening(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> Option<Opening> {
+    shown_memory(ctx, id, overlay, exiting).and_then(|memory| memory.opening)
+}
+
+/// What the layer `id` of `overlay` remembers of where it opened, read before its host runs in this pass. `None` where
+/// the host decides that anew (`recall_shown`): in the pass the layer appears, also when it opens again while it fades
+/// out, and in the pass of a right-click that hangs it at a new pointer.
+fn shown_memory(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> Option<LayerMemory> {
+    let anew = overlay::appears(ctx, id, exiting) || overlay.opener.as_ref().is_some_and(Opener::repoints);
+    (!anew).then(|| MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)))
 }
 
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
@@ -122,12 +137,14 @@ pub(crate) fn screen_for(ctx: &Context, env: &Env, overlay: &Overlay) -> Rect {
 
 /// Whether a layer of `overlay`, opened in `env`, has room on its side of the rect `panel` of its opener's panel or on
 /// the opposite one: its least size and the size it opens at, and no less than a popup's least width and three controls'
-/// height. `panel` is in the opener's layer space. A layer with no opener has no other rect to hang from.
-pub(crate) fn fits_by_panel(ctx: &Context, env: &Env, overlay: &Overlay, panel: Rect) -> bool {
-    let (Some(first), Place::Anchored { side, .. }) = (&overlay.opener, &overlay.place) else { return true };
-    let to_screen = areas::layer_to_screen(ctx, first.layer);
+/// height. `panel` is in the space of `layer`, the one the layer is opened in. A layer with no opener has no other rect to
+/// hang from.
+pub(crate) fn fits_by_panel(ctx: &Context, env: &Env, overlay: &Overlay, (layer, panel): (areas::Layer, Rect)) -> bool {
+    let (Some(_), Place::Anchored { side, .. }) = (&overlay.opener, &overlay.place) else { return true };
+    let to_screen = areas::layer_to_screen(ctx, layer);
     let (panel, overlay) = (to_screen * panel, overlay.in_screen(to_screen));
-    let bounds = within_bounds(&overlay, screen_for(ctx, env, &overlay));
+    // The rect the host places the layer in.
+    let bounds = off_edge(&overlay, within_bounds(&overlay, screen_for(ctx, env, &overlay)), panel, env.tokens.space.pad.regular);
     let popup = egui::Vec2::new(env.tokens.size.popup_min, 3.0 * env.tokens.size.control.md);
     let least = overlay.size_limits.min.max(overlay.sized_by_body().size.unwrap_or_default()).max(popup);
     if matches!(side, Side::Below | Side::Above) {
@@ -214,7 +231,8 @@ fn resolved_anchor(ctx: &Context, overlay: &Overlay, resolved: Rect, bounds: Rec
 
 /// The room a layer's body is measured in before the layer is placed: `content_room` for the anchor as the host
 /// resolves it in this pass, inside the screen rect the layer opened in `env` keeps inside.
-/// `id` is the layer, whose memory holds the pointer where it opened. `own` and `own_to_screen` are the owner's rect and its layer's map to screen space.
+/// `id` is the layer, whose memory holds the pointer where it opened; `exiting`: it fades out. `own` and `own_to_screen`
+/// are the owner's rect and its layer's map to screen space.
 #[expect(
     clippy::too_many_arguments,
     reason = "the measuring room reads the pass facts the caller holds as separate values; a struct would only restate them"
@@ -222,14 +240,15 @@ fn resolved_anchor(ctx: &Context, overlay: &Overlay, resolved: Rect, bounds: Rec
 pub(crate) fn measuring_room(
     ctx: &Context,
     env: &Env,
-    id: Id,
+    (id, exiting): (Id, bool),
     overlay: &Overlay,
     own: Rect,
     own_to_screen: egui::emath::TSTransform,
     inset: f32,
     rtl: bool,
 ) -> Option<egui::Vec2> {
-    let stored = stored_opening(ctx, id);
+    let memory = shown_memory(ctx, id, overlay, exiting).unwrap_or_default();
+    let stored = memory.opening;
     let covers = layer_covers_anchor(ctx, overlay, stored);
     let opened = opened_overlay(ctx, overlay, stored);
     let overlay = opened.as_ref().map_or(overlay, |(overlay, _)| overlay);
@@ -240,8 +259,9 @@ pub(crate) fn measuring_room(
     let mapped = overlay.in_screen(own_to_screen);
     let overlay = &*mapped;
     let bounds = screen_for(ctx, env, overlay);
-    let resolved = resolve_anchor(ctx, id, overlay, own, own_to_screen);
-    let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).pointer_at);
+    let resolved = resolve_anchor(ctx, (id, exiting), overlay, own, own_to_screen);
+    let mut pointer_at = memory.pointer_at;
+    let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut pointer_at);
     let kept = off_edge(overlay, kept_in(overlay, resolved, bounds, inset), anchor, inset);
     Some(content_room(overlay, covers, bounds, kept, anchor, rtl, env.tokens.space.inset.screen))
 }
