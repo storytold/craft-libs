@@ -803,6 +803,31 @@ fn a_document_tab_shows_its_own_tooltip() {
     }
 }
 
+/// A tab whose tooltip is its own title shows the title once, also when the strip cuts it, and publishes no description
+/// that repeats its name, also while it is modified.
+#[trial]
+fn a_document_tabs_tooltip_that_is_its_title_shows_once() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster.vc @ 50% (CMYK/Preview)";
+    for width in [640.0, 100.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let tabs = [DocumentTab::new(0_usize, TITLE).tooltip(TITLE).modified(true)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let whole = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == TITLE && !run.elided).count();
+        let resting = whole(&fixture);
+        assert_eq!(resting == 0, width < 200.0, "the strip cuts the title at {width} pt only");
+        let tab = fixture.by_role(Role::TAB).first().cloned().expect("the tab");
+        assert_eq!(fixture.tree().description_of(tab.node), None, "the title is not described again at {width} pt");
+        fixture.frame(vec![moved(tab.rect.center())]).advance(DELAY).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert_eq!(whole(&fixture), resting + 1, "the tooltip shows the title at {width} pt: {texts:?}");
+        assert!(!texts.iter().any(|text| text.matches(TITLE).count() > 1), "and shows it once: {texts:?}");
+    }
+}
+
 /// A modified document tab with a name part shows the `*` right after the name, inside its text, and takes the mark's
 /// room once, as the same tab whose `*` follows the whole label does.
 #[trial]

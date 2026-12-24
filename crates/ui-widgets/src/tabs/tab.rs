@@ -880,7 +880,7 @@ impl Component for Tab<'_> {
         let label = cx.resolved.label;
         let name = self.name(label, &words);
         let tooltip = self.document_tooltip.as_ref().map(|label| cx.env.resolve(label));
-        let tooltip = tooltip.as_ref().map(Label::as_str).filter(|tip| !tip.is_empty() && *tip != name);
+        let tooltip = tooltip.as_ref().map(Label::as_str).filter(|tip| !tip.is_empty() && *tip != name && *tip != label);
         if let Some(status) = self.status_description.as_deref().filter(|status| !status.is_empty()) {
             if let Some(tip) = tooltip.filter(|tip| *tip != status) {
                 access.description(format!("{tip}\n{status}"));
