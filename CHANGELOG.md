@@ -33,6 +33,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Where the system does not say whether the app is active, switching to another app within that half second closes the
   layer when the half second is over. After it, the layer closes at once, as before.
 
+### craft-ui-contract: a popover placed from its panel follows the panel from inside a memoized view
+
+- An open layer that names `Anchor::Panel` or fills its panel runs its memoized view again when the panel moves or gets
+  another size. Before, a view whose own room stayed the same showed the layer at the place of the earlier panel.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
