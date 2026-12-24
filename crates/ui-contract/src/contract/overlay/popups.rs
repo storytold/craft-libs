@@ -454,7 +454,9 @@ impl PopupHandle {
         {
             queue(&cx.core.ctx, self.id, if held { OpenOp::Open } else { OpenOp::Close });
         }
-        let now = open_now(cx.core.memory, self.id);
+        // Step 10 takes the close `end_popups` left for an open popup; the caller's value gets it here, in the same run.
+        let ended = began && overlay::close_ends(&cx.core.ctx, self.id);
+        let now = !ended && open_now(cx.core.memory, self.id);
         let mut seen = held;
         if let Some(held) = held
             && held != now

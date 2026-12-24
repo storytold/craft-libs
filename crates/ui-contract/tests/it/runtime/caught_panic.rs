@@ -327,6 +327,43 @@ fn a_components_bound_popup_closes_at_its_callers_value() {
     }
 }
 
+/// When a part after a component's bound popup panics, `bind_open` writes the close to the caller's value in the
+/// component's first run after the panic.
+#[trial]
+fn a_components_bound_popup_closes_in_the_first_run_after_the_panic() {
+    let state = Rc::new(State::default());
+    let first_run = Rc::new(Cell::new(None));
+    let (shown, first) = (state.clone(), first_run.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let after_panic = shown.caught.get() > 0;
+        if shown.ask.take() {
+            shown.open.set(true);
+        }
+        let mut open = shown.open.get();
+        guarded(&shown, ui, |ui| {
+            BoundOpener { common: Common::new(), state: shown.clone(), open: Bind::bound(&mut open) }.id_salt("opener").show(ui);
+            if shown.fails_after.take() {
+                resume_unwind(Box::new("the part after the popup fails"));
+            }
+        });
+        shown.open.set(open);
+        if after_panic && first.get().is_none() {
+            first.set(Some(open));
+        }
+    });
+    fixture.settle();
+    state.ask.set(true);
+    fixture.settle();
+    assert!(state.runs.get() > 0 && state.open.get(), "the popup shows");
+    state.fails_after.set(true);
+    fixture.frame(Vec::new());
+    let runs = state.runs.get();
+    fixture.frame(Vec::new());
+    assert_eq!(first_run.get(), Some(false), "the caller's value after the first run");
+    assert_eq!(state.runs.get(), runs, "the content of the closed popup does not run");
+    closed_until_opened_again(&mut fixture, &state);
+}
+
 /// The fallback layer of a viewport mount is a popup like any other: it closes though its content panics in the pass that
 /// opens it, before a layer of it was shown.
 #[trial]
