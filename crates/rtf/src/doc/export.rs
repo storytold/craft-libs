@@ -743,10 +743,11 @@ impl Writer {
     }
 
     /// RTF stylesheet index for `p`, assigning `\s10+` to non-canonical styles with
-    /// `\contextualspace` so distinct source styles stay distinct to RTF readers.
+    /// `\contextualspace` so distinct source styles stay distinct to RTF readers. A paragraph that turns it off
+    /// keeps its style's number: a neighbour of that style compares the styles.
     fn para_style_num(&mut self, p: &Para) -> Option<u32> {
         if let Some(x) = p.extra.as_deref()
-            && x.contextual_spacing == Some(true)
+            && x.contextual_spacing.is_some()
             && let Some(id) = x.style.as_deref()
         {
             let i = match self.extra_styles.get(id) {

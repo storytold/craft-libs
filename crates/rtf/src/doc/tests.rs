@@ -3482,9 +3482,10 @@ fn explicit_contextual_spacing_off_on_numbered_paragraph_survives_reopen_and_ree
     use craft_wordmodel::props::NumRef;
     use craft_wordmodel::{CharProps, Paragraph, para_block};
     let mut d = Document::new();
+    let num = Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
     let mut item = Paragraph::with_text("numbered", CharProps::default());
     item.props.style = Some("ListParagraph".into());
-    item.props.numbering = Some(NumRef { num: 1, level: 0 });
+    item.props.numbering = Some(NumRef { num, level: 0 });
     item.props.contextual_spacing = Some(false);
     d.body = vec![para_block(item)];
 
@@ -3495,6 +3496,7 @@ fn explicit_contextual_spacing_off_on_numbered_paragraph_survives_reopen_and_ree
     let back = import(rtf.as_bytes()).unwrap();
     let paras = doc_paras(&back);
     assert_eq!(paras[0].props.contextual_spacing, Some(false));
+    assert!(paras[0].props.numbering.is_some_and(|n| back.numbering.level(n.num, n.level).is_some()), "it stays a list item");
     assert!(!back.styles.resolve_para(&paras[0].props).contextual_spacing);
 
     let rtf2 = export(&back);
@@ -3538,6 +3540,61 @@ fn zero_at_least_line_spacing_round_trips_on_normal_paragraph() {
     let paras = doc_paras(&back);
     assert_eq!(paras[0].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
     assert_ne!(paras[1].props.line_spacing, Some(LineSpacing::AtLeast(0.0)));
+}
+
+/// A paragraph that turns off the contextual spacing of its style keeps the style's number: the paragraph beside it
+/// compares the styles, and only the flag differs.
+#[test]
+fn a_paragraph_that_turns_contextual_spacing_off_keeps_its_style_number() {
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    Arc::make_mut(&mut d.styles).styles.push(Style {
+        id: "Alpha".into(),
+        name: "Alpha".into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Normal".into()),
+        para: ParaProps { space_after: Some(8.0), contextual_spacing: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let on = Paragraph::with_text("alpha-on", CharProps::default()).styled("Alpha");
+    let mut off = Paragraph::with_text("alpha-off", CharProps::default()).styled("Alpha");
+    off.props.contextual_spacing = Some(false);
+    d.body = vec![para_block(on), para_block(off)];
+    let mut rtf = export(&d);
+    let line = |rtf: &str, text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line(&rtf, "alpha-on").contains("\\s10") && !line(&rtf, "alpha-on").contains("\\contextualspace0"), "{rtf}");
+    assert!(line(&rtf, "alpha-off").contains("\\s10") && line(&rtf, "alpha-off").contains("\\contextualspace0"), "{rtf}");
+    for _ in 0..2 {
+        let back = import(rtf.as_bytes()).unwrap();
+        let flags: Vec<_> = doc_paras(&back).iter().map(|p| p.props.contextual_spacing).collect();
+        assert_eq!(flags, [Some(true), Some(false)], "{rtf}");
+        rtf = export(&back);
+    }
+}
+
+/// Automatic space is written as none above a cell's first paragraph and below its last, as Word shows it.
+#[test]
+fn automatic_space_is_none_at_a_cells_edges() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let auto = |text: &str| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        (p.props.space_before_auto, p.props.space_after_auto) = (Some(true), Some(true));
+        para_block(p)
+    };
+    let mut d = Document::new();
+    let mut table = Table::new(1, 1, 200.0);
+    table.rows[0].cells[0].blocks = vec![auto("first"), auto("last")];
+    d.body = vec![Arc::new(Block::Table(table)), auto("body")];
+    let rtf = export(&d);
+    let words_of = |text: &str| {
+        let end = rtf.find(&format!(" {text}")).unwrap_or(rtf.len());
+        rtf[rtf[..end].rfind("\\pard").unwrap_or(0)..end].to_string()
+    };
+    assert!(words_of("first").contains("\\sb0\\sa280"), "{}", words_of("first"));
+    assert!(words_of("last").contains("\\sb280\\sa0"), "{}", words_of("last"));
+    assert!(words_of("body").contains("\\sb280\\sa280"), "{}", words_of("body"));
 }
 
 #[test]

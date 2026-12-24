@@ -804,24 +804,28 @@ fn para_rtl(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts) 
 
 /// Carries resolved contextual spacing when `opts.spacing` is set, keeping an explicit off or a
 /// list item that resolves off as `Some(false)` so reopening as `ListParagraph` does not flip it.
-/// Also preserves non-canonical source style IDs when contextual spacing is on so RTF readers do
-/// not collapse distinct styles onto `Normal` and falsely suppress gaps between them.
+/// Also preserves non-canonical source style IDs when contextual spacing is on, for the paragraph or
+/// for its style, so that RTF readers neither collapse distinct styles onto `Normal` and falsely
+/// suppress gaps between them, nor take a paragraph that turns it off for one of another style.
 fn apply_contextual_spacing(doc: &Document, p: &Paragraph, table: TableCtx<'_>, opts: FlowOpts, out: &mut Para) {
     if !opts.spacing {
         return;
     }
-    if doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing {
-        let x = out.extra.get_or_insert_with(Default::default);
-        x.contextual_spacing = Some(true);
-        if x.style.is_none()
-            && let Some(id) = p.props.style.as_deref()
-            && !is_canonical_rtf_style(id, out.kind)
-            && doc.styles.get(id).is_some_and(|s| s.kind == craft_wordmodel::styles::StyleKind::Paragraph)
-        {
-            x.style = Some(id.to_string());
-        }
-    } else if p.props.contextual_spacing == Some(false) || out.list.is_some() {
-        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(false);
+    let on = |props: &ParaProps| doc.styles.resolve_para_in(props, table.para).contextual_spacing;
+    let shown = on(&p.props);
+    let by_style = shown || on(&ParaProps { style: p.props.style.clone(), ..Default::default() });
+    if !shown && !by_style && p.props.contextual_spacing != Some(false) && out.list.is_none() {
+        return;
+    }
+    let x = out.extra.get_or_insert_with(Default::default);
+    x.contextual_spacing = Some(shown);
+    if by_style
+        && x.style.is_none()
+        && let Some(id) = p.props.style.as_deref()
+        && !is_canonical_rtf_style(id, out.kind)
+        && doc.styles.get(id).is_some_and(|s| s.kind == craft_wordmodel::styles::StyleKind::Paragraph)
+    {
+        x.style = Some(id.to_string());
     }
 }
 
@@ -1394,6 +1398,21 @@ struct StyledCell {
     para: ParaProps,
 }
 
+/// A cell's blocks without automatic space above the first and below the last: Word shows none there.
+fn without_auto_edges(mut blocks: Vec<FBlock>) -> Vec<FBlock> {
+    if let Some(FBlock::Para(p)) = blocks.first_mut()
+        && p.spacing.before_auto
+    {
+        p.spacing.before = Some(0.0);
+    }
+    if let Some(FBlock::Para(p)) = blocks.last_mut()
+        && p.spacing.after_auto
+    {
+        p.spacing.after = Some(0.0);
+    }
+    blocks
+}
+
 /// Effective table-style character formatting for one cell, combining `WholeTable` and any
 /// conditional formatting parts that apply to `(ri, ci)`.
 fn cell_table_chr(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProps>, (ri, ci): (usize, usize), ncols: usize) -> Option<CharProps> {
@@ -1566,6 +1585,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                     flow_blocks(doc, &c.blocks, depth + 1, tracked, ctx, links)
                 }
             };
+            let blocks = if tracked.spacing { without_auto_edges(blocks) } else { blocks };
             cells.push(Cell {
                 blocks,
                 colspan: c.span() as u32,

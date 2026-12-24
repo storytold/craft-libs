@@ -14,7 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_rtf::doc::export` sets it and writes `\sb \sa \sl \slmult \li \ri \fi` from those values; reading the RTF
   back gives the same spacing. The HTML clipboard fragment's line height and table cell spacing are #6229.
 - Breaking: code that builds a `FlowOpts` with a struct literal that lists every field must add `spacing` or end the
-  literal with `..Default::default()`. The ODT writer in `craft-odf` did the second.
+  literal with `..Default::default()`. The ODT writer in `craft-odf` did the second. No app lists every field: only
+  WordCraft builds one, with `..Default::default()`.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
