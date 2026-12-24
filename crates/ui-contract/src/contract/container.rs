@@ -1242,6 +1242,8 @@ pub struct ContainerProps {
     pub label_column: bool,
     /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
     pub joins_labels: bool,
+    /// One drag sets every check box under the container it crosses ([`toggle_sweep`](Self::toggle_sweep)).
+    pub toggle_sweep: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1357,6 +1359,7 @@ impl ContainerProps {
             collection_body: false,
             label_column: false,
             joins_labels: false,
+            toggle_sweep: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1680,6 +1683,15 @@ impl ContainerProps {
     /// body keeps that column.
     pub const fn joins_labels(mut self, on: bool) -> Self {
         self.joins_labels = on;
+        self
+    }
+
+    /// Makes the check boxes under the container one group: a drag that starts on one of them sets each it crosses.
+    /// Nested stacks, columns and labeled rows are part of the group. A container inside with its own `toggle_sweep`
+    /// or a header, a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+    /// Without `toggle_sweep`, a group is the check boxes in one layout and in the labeled rows of that layout.
+    pub const fn toggle_sweep(mut self, on: bool) -> Self {
+        self.toggle_sweep = on;
         self
     }
 
