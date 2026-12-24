@@ -16,11 +16,35 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The screens take plain data and report the button pressed. A press that an automation client injected asks the app for
   nothing. It can still cancel a dialog, choose Not Me or dismiss a notice.
 
-### craft-ui-widgets: `DetailText::spoken` and `DetailText::wraps`
+### craft-ui-widgets, craft-ui-panels: buttons at the start of a dialog's footer are as high as the others
+
+- A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
+  dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
+
+- The dismiss button of a `Notice` no longer makes its first line higher, so the padding above and below a message is
+  the same with and without the button.
+- `NoticeAction::primary` fills an action's button as the card's main one.
+- `NoticeAction::loading` dims an action's button and shows a spinner in it while its work runs. The button keeps the
+  focus, ignores presses and reports busy to a screen reader.
+
+### craft-ui-widgets: `IconButtonShape::Glyph`
+
+- An icon button of this shape is as wide as its glyph, and a ghost one has no fill, so it ends where the text and
+  controls of its panel end.
+
+### craft-ui-contract, craft-ui-widgets: `Row::center_line` centers in the row's least height
+
+- A row with `Row::least_height` and `Row::center_line` sets its children in the middle of that height. Without
+  `center_line` they stay at the top.
+
+### craft-ui-widgets: `DetailText::spoken`, `DetailText::wraps` and `DetailText::align`
 
 - `DetailText::spoken` sets the accessible name in place of the text, for a text a screen reader would misread, such as
   a code spelled letter by letter.
-- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis.
+- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis, and
+  `DetailText::align` places its lines.
 
 ### craft-ui-widgets: a card notice that fills the width, `IconButton::loading`, `Link::muted_sentence` and `keep_together`
 

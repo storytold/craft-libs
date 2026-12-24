@@ -220,8 +220,14 @@ fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
+/// The glyph alone, as wide as it is, for the end of a line of text.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Glyph")]
+fn icon_button_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("refresh")).label("Refresh").shape(IconButtonShape::Glyph).show(ui).into()
+}
+
 /// While what it started is under way: a spinner in the glyph's place.
-#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Loading")]
+#[story(IconButton<'static>,covers = [], drive = Drive::Never, title = "Loading")]
 fn icon_button_loading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("refresh")).label("Refresh").loading(true).show(ui).into()
 }

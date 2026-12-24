@@ -33,6 +33,8 @@ pub(crate) struct FaceLook {
     pub arrow: Option<f32>,
     /// Most characters a stacked ribbon label keeps on one line.
     pub one_line: usize,
+    /// How far the busy spinner's arc sits inside its square.
+    pub busy_inset: f32,
 }
 
 impl FaceLook {
@@ -47,6 +49,7 @@ impl FaceLook {
             stacked_top: stacked_lines(cx.env::<ControlPlace>()) > 0,
             arrow: arrow_room(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
             one_line: one_line_chars(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
+            busy_inset: cx.tokens.space.gap.tight,
         }
     }
 }
@@ -772,16 +775,22 @@ fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primit
 /// Paints the face in `area`, placed by `spec.align`: the leading icon at the reading start, the trailing icon at the
 /// reading end, the chord after the label when it fits beside the whole label, the detail line centred in `area` with
 /// them as one block. A face that drops its label (`FaceSpec::drops_label`) says so in the paint record, so the
-/// tooltip shows the label.
-pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+/// tooltip shows the label. Returns where the busy spinner of a loading face goes.
+pub(crate) fn paint<C: Component>(
+    ui: &PaintUi<'_>,
+    cx: &Cx<'_, C>,
+    ink: (&TextLook, &IconLook),
+    look: &FaceLook,
+    spec: &FaceSpec<'_>,
+    area: Rect,
+) -> Option<Rect> {
     let level = cx.env.get::<GroupLevel>();
     if spec.drops_label(level) {
         ui.draw().drop_label();
     }
     let spec = &spec.at(level);
     if spec.arrangement == Arrangement::Stacked {
-        paint_stacked(ui, cx, ink, look, spec, area);
-        return;
+        return paint_stacked(ui, cx, ink, look, spec, area);
     }
     let (text_look, icon_look) = ink;
     let (text_color, icon_color, side) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color), icon_look.side);
@@ -828,11 +837,21 @@ pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextL
         let (slot, _) = rest.take_start(width);
         draw.galley(pos2(slot.min.x, row.max.y + look.gap), detail);
     }
+    let busy = if spec.leads() { slots.lead } else { slots.text };
+    busy.filter(|_| spec.loading).map(|slot| icon_at(slot, row, side))
 }
 
 /// Paints a stacked face in `area` (`stack`): the leading icon over the label's lines, the trailing icon after the
-/// last line. A loading face leaves the leading icon's slot (the label's, without an icon) to the spinner.
-fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+/// last line. A loading face leaves the leading icon's slot (the label's, without an icon) to the spinner, and returns
+/// it.
+fn paint_stacked<C: Component>(
+    ui: &PaintUi<'_>,
+    cx: &Cx<'_, C>,
+    ink: (&TextLook, &IconLook),
+    look: &FaceLook,
+    spec: &FaceSpec<'_>,
+    area: Rect,
+) -> Option<Rect> {
     let (text_look, icon_look) = ink;
     let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
@@ -857,6 +876,8 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
     if let (Some(trail), Some(slot)) = (spec.trail, placed.trail) {
         draw.icon(slot, &tinted(trail, icon_color));
     }
+    let busy = placed.lead.or(placed.lines.first().copied());
+    busy.filter(|_| spec.loading).map(|slot| Rect::from_center_size(slot.center(), Vec2::splat(side)))
 }
 
 /// A stacked face placed in `area` as `paint_stacked` places it, its lines laid out for `area`'s width.

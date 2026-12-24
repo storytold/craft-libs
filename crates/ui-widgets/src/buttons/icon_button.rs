@@ -4,7 +4,7 @@ use super::button::ButtonOutput;
 use super::face::{self, tinted};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
-use crate::display::Spinner;
+use crate::display::{Spinner, spinner};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
@@ -12,7 +12,7 @@ use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleColor, Style
 use craft_behavior::{Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
-    Stateful, States, Variant,
+    Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Pos2, Vec2};
@@ -106,6 +106,8 @@ pub struct IconButtonStyle {
     group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
     overlay: Option<Stateful<StyleColor>>,
+    /// How far the arc of a spinner as large as the glyph sits inside it: half its stroke.
+    busy_inset: f32,
 }
 
 /// The mark an icon button shows for the popup it opens.
@@ -145,6 +147,10 @@ pub enum IconButtonShape {
     /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
     /// one.
     Round,
+    /// As wide as the glyph and as high as a square button, so its edges line up with the text and controls around it,
+    /// as a line's last button at the edge of a panel. A ghost button has no fill unless it is on, and its glyph rests
+    /// in the muted ink and takes the variant's under the pointer and while pressed.
+    Glyph,
 }
 
 /// How an icon button's pointer press affects the focused control.
@@ -284,6 +290,20 @@ impl Component for IconButton<'_> {
         } else {
             (face.surface, face.glyph)
         };
+        let mut metrics = face.metrics;
+        // Over a picture the glyph needs the scrim.
+        if key.shape == IconButtonShape::Glyph && !over_picture {
+            if matches!(cx.variant, Variant::Look { emphasis: Emphasis::Ghost, .. }) {
+                // The plate of a button that is on stays: the ink of that look reads on it.
+                let clear = cx.color(Rgba::TRANSPARENT);
+                surface.fill.off = States::new(clear, clear, clear, clear);
+                // On a fill of its host the glyph keeps the ink of that fill.
+                if !cx.on_fill() {
+                    glyph.color.off.rest = cx.color(cx.tokens.color.text.muted);
+                }
+            }
+            metrics.min_size.x = 0.0;
+        }
         let marker = MarkerStyle::of(cx);
         // On a side menu's brand surface the glyph reads in the menu's ink and its bands lie over the brand colour, as a
         // `Button` row's do.
@@ -303,7 +323,7 @@ impl Component for IconButton<'_> {
         let group_mark_off = States::new(group_mark_rest, group_mark_rest, group_mark_rest, group_mark_rest);
         IconButtonStyle {
             surface,
-            metrics: face.metrics,
+            metrics,
             focus: face::focus(cx),
             glyph,
             marker: marker.side,
@@ -315,6 +335,7 @@ impl Component for IconButton<'_> {
             mark_color: cx.color(cx.tokens.color.text.faint),
             group_mark_color: Stateful::new(group_mark_rest).off(group_mark_off).on(group_mark_on),
             overlay: over_picture.then(|| cx.state_layer()),
+            busy_inset: cx.tokens.stroke.heavy / 2.0,
         }
     }
 
@@ -357,9 +378,10 @@ impl Component for IconButton<'_> {
         if self.loading { Flags::BUSY } else { Flags::empty() }
     }
 
-    /// The spinner of a loading button paints as the face of its part, in the glyph's place.
+    /// The spinner of a loading button paints as the face of its part, in the glyph's place. A button as wide as its
+    /// glyph draws it itself, as large as the glyph.
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
-        if self.loading {
+        if self.loading && self.shape != IconButtonShape::Glyph {
             let (glyph, _) = self.places(rect, cx.style, cx.flow.is_rtl());
             cx.part(SPINNER, glyph);
         }
@@ -386,7 +408,9 @@ impl Component for IconButton<'_> {
                 }
             }
         }
-        if self.loading {
+        if self.loading && self.shape == IconButtonShape::Glyph {
+            spinner::draw(ui, cx, glyph, cx.style.busy_inset, ink);
+        } else if self.loading {
             ui.face_in(SPINNER, Spinner::new().size(cx.resolved.size), &cx.style.glyph.color);
         } else {
             ui.draw().icon(glyph, &tinted(&self.icon, ink));

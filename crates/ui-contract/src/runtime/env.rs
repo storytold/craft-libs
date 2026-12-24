@@ -57,8 +57,8 @@ pub(crate) use tokens::TokenInputs;
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed, Scale, ScaleChoice,
-    WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
+    Scale, ScaleChoice, WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -710,6 +710,7 @@ impl Scoped {
         self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(InDialogButtonRow(false));
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }

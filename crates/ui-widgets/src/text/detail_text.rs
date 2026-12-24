@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
 use crate::display::Shade;
-use crate::primitives::{TextRun, Wrap};
+use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
@@ -47,19 +47,22 @@ pub struct DetailText {
     /// The text wraps at the room's width instead of ending in an ellipsis, for a text that must be read whole.
     #[prop(flag)]
     wraps: bool,
+    /// Where the lines of a text that `wraps` sit within its width: a value shown in the middle centres them.
+    #[prop]
+    align: HAlign,
 }
 
 impl DetailText {
     /// `text`, which is also its accessible name, with `details` in its tooltip and as its accessible description, in
     /// body type and the normal shade.
     pub fn new(text: impl Into<Label>, details: impl Into<Label>) -> Self {
-        DetailText { common: Common::new(), shade: Shade::Normal, role: TypeRole::Body, spoken: None, wraps: false }
+        DetailText { common: Common::new(), shade: Shade::Normal, role: TypeRole::Body, spoken: None, wraps: false, align: HAlign::Start }
             .label(text)
             .tooltip(TooltipSpec::new(details))
     }
 
     fn run<'a>(&self, role: TypeRole, label: &'a str) -> TextRun<'a> {
-        TextRun::new(label).role(role).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide })
+        TextRun::new(label).role(role).wrap(if self.wraps { Wrap::Wrap } else { Wrap::Elide }).align(self.align)
     }
 }
 

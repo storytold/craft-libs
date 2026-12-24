@@ -6,6 +6,7 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::display::Shade;
 use craft_ui::layout_components::Stack;
+use craft_ui::primitives::HAlign;
 use craft_ui::style::SurfaceKind;
 use craft_ui::testing::style::tokens;
 use craft_ui::testing::{Fixture, trial};
@@ -80,6 +81,27 @@ fn a_wrapping_detail_text_goes_on_in_the_next_line() {
     let (cut, wrapped) = (rects[0].get(), rects[1].get());
     assert!(wrapped.height() > cut.height(), "{wrapped:?} is higher than {cut:?}");
     assert!(wrapped.width() <= 140.0, "{wrapped:?} stays inside the room");
+}
+
+/// The lines of a wrapping readout stand one under another by its alignment: a shorter last line in the middle of the
+/// first with `Center`, at its start without.
+#[trial]
+fn a_centred_detail_text_centres_its_shorter_line() {
+    let lines = |align: HAlign| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = DetailText::new("abcdefghij-abcdefghij abc", DETAILS).wraps().align(align).show(ui);
+        });
+        fixture.room(vec2(140.0, 400.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let text = shapes.iter().find_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).expect("the readout");
+        let lines: Vec<_> = text.galley.rows.iter().map(|row| row.rect()).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        (lines[0], lines[1])
+    };
+    let (first, last) = lines(HAlign::Start);
+    assert!((last.left() - first.left()).abs() < 1.0, "{first:?} {last:?}");
+    let (first, last) = lines(HAlign::Center);
+    assert!((last.center().x - first.center().x).abs() < 1.0 && last.left() > first.left() + 1.0, "{first:?} {last:?}");
 }
 
 /// A code shows as written and is named by its letters.

@@ -5,11 +5,11 @@ use crate::contract::{
     Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
     Styled as _, WordSetCx as _,
 };
-use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
+use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner, spinner};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{InDialogButtonRow, Label};
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
@@ -481,17 +481,15 @@ impl Component for Button<'_> {
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
-            // A dialog's footer button stands a dialog button high.
-            if matches!(least, LeastWidth::DialogButton | LeastWidth::DialogSideButton) && key.arrangement == Arrangement::Inline {
-                style.metrics.min_size.y = cx.dialog_button_height();
-                // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
-                let asked = cx.env::<super::DialogButtonSize>();
-                if asked.width() > 0.0 {
-                    style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
-                }
-                if asked.height() > 0.0 {
-                    style.metrics.min_size.y = asked.height();
-                }
+        }
+        // A dialog's footer button stands a dialog button high, and so does a button in the row beside it.
+        let footer_button = matches!(key.least_width, Some(LeastWidth::DialogButton | LeastWidth::DialogSideButton));
+        if (footer_button || cx.env::<InDialogButtonRow>().0) && key.arrangement == Arrangement::Inline {
+            // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
+            let asked = cx.env::<super::DialogButtonSize>();
+            style.metrics.min_size.y = if asked.height() > 0.0 { asked.height() } else { cx.dialog_button_height() };
+            if footer_button && asked.width() > 0.0 {
+                style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
             }
         }
         if cx.env::<super::ControlPlace>() == super::ControlPlace::CallToAction {
@@ -718,9 +716,12 @@ impl Component for Button<'_> {
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         spec.mnemonic = self.shown_access_key(cx);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        let busy = face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
+        } else if let Some(rect) = busy {
+            // A button that is the face of another component's part declares no parts of its own.
+            spinner::draw(ui, cx, rect, cx.style.face.busy_inset, cx.resolve(&cx.style.icon.color));
         }
         if let (Some(part), Some((_, picture))) = (cx.part_if_declared(PICTURE), self.picture.take()) {
             // The button's name names the picture: shown unlabelled, it is no access node and senses nothing.
