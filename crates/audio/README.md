@@ -565,7 +565,12 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+- AC-3 and E-AC-3 syncframes whose checksum does not hold are damaged: `TrackDecoder` refuses the
+  packet, and the readers replace it with silence and count it. A track takes its format from the
+  first intact syncframe among its first eight packets. Without one a raw stream does not open,
+  and MP4 and Matroska tracks take the format most of those syncframes name. A file whose
+  checksums are all wrong or zero does not play.
+- E-AC-3 7.1: when one of a track's first eight packets holds a complete six-block access unit (the 3/2+LFE
   core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
   readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
   A packet of several access units decodes unit by unit. A unit the programme decoder cannot

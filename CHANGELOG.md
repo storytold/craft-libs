@@ -962,6 +962,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
   keep opening below by default.
 
+### craft-audio: a damaged first AC-3 frame no longer sets a file's format, and a failed read is reported as one
+
+- AC-3 and E-AC-3 files take their rate and channels from the first frame, among the first eight packets, whose
+  checksum holds. When none does, opening gives the source's own error (`AudioError::Io`) if a packet could not be
+  read, and a raw stream without an intact frame there is `AudioError::Malformed`.
+- A frame with a wrong checksum is silence of its length and counts in `damaged`; it was decoded before. A file whose
+  checksums are all wrong or zero therefore no longer plays: opening or decoding it is an error.
+
 ### craft-draw: the Shape bar's Radius and Weight show three decimals
 
 - `ShapeBar` shows a Rectangle's Radius and a Line's Weight in pixels with up to three decimals: 2.3456 shows 2.346
