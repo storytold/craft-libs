@@ -359,6 +359,31 @@ fn a_quick_cmd_click_toggles_and_applies_nothing() {
     }
 }
 
+/// The list shows nothing of a kept selection, so Cmd-click there selects no second row that Delete would take along.
+#[trial]
+fn a_kept_selection_picks_one_row() {
+    let actions = Rc::new(RefCell::new(Vec::<TextStyleAction>::new()));
+    let shared = actions.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::kept())
+            .current(Some(1), false)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        shared.borrow_mut().extend(out.action);
+    });
+    fixture.idle(10);
+    let row = fixture.by_label("Strong").expect("the row is shown");
+    fixture.advance(1.0).hold(Modifiers::COMMAND);
+    fixture.click(&row).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    let delete = fixture.by_label("Delete style").expect("the footer button is shown");
+    fixture.advance(1.0).click(&delete).idle(4);
+    let ran = std::mem::take(&mut *actions.borrow_mut());
+    assert!(matches!(ran[..], [TextStyleAction::Delete(_)]), "{ran:?}");
+}
+
 /// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row.
 #[trial]
 fn picking_several_works_from_the_keyboard() {

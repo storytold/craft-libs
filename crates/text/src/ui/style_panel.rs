@@ -338,7 +338,7 @@ pub struct TextStylesPanel<'a> {
     highlighting: bool,
     /// Ctrl or Cmd-click selects several rows, and only Delete acts on several: the other commands on a style are
     /// disabled meanwhile. Unlike [`highlighting`](Self::highlighting), which wins when both are on, there are no ranges
-    /// and no row drags.
+    /// and no row drags. Off while the panel's selection is a [`Bind::kept`] one: the app holds the selected rows.
     #[prop]
     pick_several: bool,
     /// Character style 0 is a base style the user edits instead of "No character style": it takes Style Options,
@@ -417,7 +417,8 @@ impl<'a> TextStylesPanel<'a> {
             empty,
             reveal,
         } = self;
-        let pick_several = pick_several && !highlighting;
+        // The list shows no value of a kept binding, so several rows would be selected unseen.
+        let pick_several = pick_several && !highlighting && selection.value().is_some();
 
         let words = Env::of(ui).words::<TextStylesWords>();
         let paragraph = kind == TextStyleKind::Paragraph;
@@ -503,9 +504,10 @@ impl<'a> TextStylesPanel<'a> {
                 *cx.memory::<Facts>() = facts;
 
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
-                // A quick click can let go of its keys in the pass of its release, so a pick reads the modifiers of the release.
+                // A quick click can let go of its keys in the pass of its release, so a pick reads the modifiers of its
+                // release, not those of another button's later one.
                 let pointer = craft_ui::runtime::pointer::frame(ui.ctx());
-                let mods = pointer.pick_mods;
+                let mods = pointer.click_mods;
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -555,7 +557,9 @@ impl<'a> TextStylesPanel<'a> {
                 if pick_several
                     && let Some((row, by)) = events.iter().rev().find_map(|event| match event {
                         CollectionEvent::Selection { change: SelectionChange::Toggle(row), by, .. } => Some((*row, *by)),
-                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods } if mods.cmd && !mods.shift => {
+                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods: picked }
+                            if picked.cmd && !picked.shift && mods.cmd =>
+                        {
                             rows.last().map(|row| (*row, *by))
                         }
                         _ => None,
