@@ -1206,3 +1206,113 @@ fn a_transform_with_a_long_run_of_numbers_costs_no_more_for_each_body_that_names
     let o = text_outline(&text).expect("the outline of the bodies");
     assert_eq!(o.faces.len(), BODIES);
 }
+
+#[test]
+fn a_body_transform_pointer_past_the_head_of_its_record_leaves_the_region_out() {
+    // The body's transform pointer, pushed past the head of its record by padding, is not looked
+    // for there: the body would come out placed by the identity.
+    let pad = " w".repeat(100);
+    let moved = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 0 0 1 1000 0 0 2"));
+    let late = moved.replacen("body $-1 -1 $-1 $1 $-1 $5", &format!("body $-1 -1 $-1 $1 $-1{pad} $5"), 1);
+    assert_ne!(late, moved);
+    assert!(text_outline(&moved).is_some());
+    assert!(text_outline(&late).is_none(), "a transform the lookup missed was drawn without");
+}
+
+#[test]
+fn a_chain_link_past_the_head_of_its_record_makes_the_outline_broken() {
+    // A second lump, reached from the first, has its shell pointer pushed past the head: the shell
+    // and its faces are dropped, and the first lump's square is still drawn.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let records = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let pad = " w".repeat(100);
+    let mut text = text.replacen("lump $-1 -1 $-1 $-1 $2 $0", &format!("lump $-1 -1 $-1 ${records} $2 $0"), 1);
+    text = text.replace("End-of-ACIS-data", &format!("lump $-1 -1 $-1 $-1{pad} $2 $0 #\nEnd-of-ACIS-data"));
+    let o = text_outline(&text).expect("the first lump's outline");
+    assert!(o.broken, "a shell link the lookup missed went unflagged");
+    // The same second lump with its pointers in the head is a clean extra lump.
+    let fine = text.replacen(&format!("$-1{pad} $2 $0 #"), "$-1 $2 $0 #", 1);
+    assert_ne!(fine, text);
+    assert!(clean(&text_outline(&fine).unwrap()));
+}
+
+#[test]
+fn a_pointer_past_the_head_that_the_reader_does_not_need_keeps_the_outline_clean() {
+    // Records read correctly from their head, each with one more pointer after a long run of words:
+    // nothing was missed, so nothing is flagged.
+    let pad = " w".repeat(100);
+    let text = sat(&[square(0.0, 10.0)], None);
+    let body = text.replacen("body $-1 -1 $-1 $1 $-1 $-1", &format!("body $-1 -1 $-1 $1 $-1 $-1{pad} $3"), 1);
+    assert_ne!(body, text);
+    assert!(clean(&text_outline(&body).unwrap()), "a body with an unused late pointer");
+    let edge = text.replacen("@7 unknown", &format!("@7 unknown{pad} $3"), 1);
+    assert_ne!(edge, text);
+    assert!(clean(&text_outline(&edge).unwrap()), "an edge with an unused late pointer");
+}
+
+#[test]
+fn a_link_past_the_head_of_its_record_is_reported_at_every_level() {
+    // A second body with its own lump, shell, face and loop on the same ring, so that the first
+    // body still draws whatever the second one misses.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let n = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let chain = [
+        format!("body $-1 -1 $-1 ${}", n + 1),
+        format!("lump $-1 -1 $-1 $-1 ${} ${n}", n + 2),
+        format!("shell $-1 -1 $-1 $-1 $-1 ${} $-1 ${}", n + 3, n + 1),
+        format!("face $-1 -1 $-1 $-1 ${} ${} $-1 $4 forward single", n + 4, n + 2),
+        format!("loop $-1 -1 $-1 $-1 $7 ${}", n + 3),
+    ];
+    let with = |chain: &[String]| {
+        let extra: String = chain.iter().map(|r| format!("{r} #\n")).collect();
+        text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"))
+    };
+    let o = text_outline(&with(&chain)).expect("two bodies");
+    assert!(clean(&o) && o.faces.len() == 2, "{o:?}");
+    // The record and the pointer to push past the head: body to lump, shell to face, face to loop
+    // and loop to coedge.
+    let pad = " w".repeat(100);
+    for (record, pointer) in [(0, format!(" ${}", n + 1)), (2, format!(" ${}", n + 3)), (3, format!(" ${}", n + 4)), (4, " $7".to_string())] {
+        let mut late = chain.clone();
+        late[record] = late[record].replacen(&pointer, &format!("{pad}{pointer}"), 1);
+        assert_ne!(late[record], chain[record]);
+        let o = text_outline(&with(&late)).expect("the first body's outline");
+        assert!(o.broken, "a missed link of record {record} went unflagged");
+    }
+    // A `next` pointer: a second lump whose only pointer is the late one, so no link below it is
+    // there to report the miss.
+    let ends = text.replacen("lump $-1 -1 $-1 $-1 $2 $0", &format!("lump $-1 -1 $-1 ${n} $2 $0"), 1);
+    assert_ne!(ends, text);
+    let ends = ends.replace("End-of-ACIS-data", &format!("lump $-1 -1 $-1{pad} $1 #\nEnd-of-ACIS-data"));
+    assert!(text_outline(&ends).expect("the first lump's outline").broken, "a missed next link went unflagged");
+}
+
+#[test]
+fn an_edge_whose_curve_pointer_is_past_the_head_is_not_drawn_as_a_straight_line() {
+    let text = sat(&[vec![circle([0.0, 0.0], 5.0, false)]], None);
+    assert!(text_outline(&text).is_some());
+    // The circle's edge is record 8; its curve pointer is $13.
+    let late = text.replacen(" $13 forward", &format!("{} $13 forward", " w".repeat(100)), 1);
+    assert_ne!(late, text);
+    assert!(text_outline(&late).is_none());
+}
+
+#[test]
+fn a_region_of_mixed_surfaces_is_one_path_and_lists_every_surface() {
+    // Two faces with a loop each, one on a plane and one on a cone: the path holds both, so a
+    // caller that draws planes only has to leave the whole outline out.
+    let text = sat(&[square(0.0, 10.0), square(20.0, 30.0)], None);
+    let n = text.lines().skip(3).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let text = text
+        .replace("loop $-1 -1 $-1 $35 $7 $3", "loop $-1 -1 $-1 $-1 $7 $3")
+        .replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${n} $6"))
+        .replace(
+            "End-of-ACIS-data",
+            &format!("face $-1 -1 $-1 $-1 $35 $2 $-1 ${} forward single #\ncone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0 #\nEnd-of-ACIS-data", n + 1),
+        );
+    assert!(matches!(surfaces(&text)[..], [Surface::Plane { .. }, Surface::Other]));
+    for o in read_both(&text) {
+        assert!(clean(&o), "{o:?}");
+        check(&o, &[[5.0, 5.0], [25.0, 25.0]], &[[15.0, 15.0]]);
+    }
+}

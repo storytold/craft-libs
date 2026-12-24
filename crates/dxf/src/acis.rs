@@ -67,20 +67,45 @@ enum Tok {
 struct Rec {
     kind: String,
     toks: Vec<Tok>,
+    /// The pointers in the whole record, counted once when it is made, so [`Rec::link`] can tell a
+    /// pointer that lies past the head from one that is not there at no cost per visit.
+    ptrs: usize,
 }
 
 impl Rec {
+    fn new(kind: String, toks: Vec<Tok>) -> Self {
+        let ptrs = toks.iter().filter(|t| matches!(t, Tok::Ptr(_))).count();
+        Rec { kind, toks, ptrs }
+    }
+
     /// The type `base` or one derived from it (`tedge-edge` is an edge).
     fn is(&self, base: &str) -> bool {
         self.kind == base || self.kind.strip_suffix(base).is_some_and(|k| k.ends_with('-'))
     }
 
-    /// The `n`th pointer among the record's first [`RECORD_HEAD`] values (-1: none there). The
-    /// records of the topology keep their pointers at their head, so a lookup reads no further:
-    /// it costs at most that many values however long the tail is, and a pointer past the head is
-    /// no pointer.
+    /// The `n`th pointer among the record's first [`RECORD_HEAD`] values (`None`: there are fewer
+    /// there). The records of the topology keep their pointers at their head, so a lookup reads no
+    /// further: it costs at most that many values however long the tail is, and a pointer past the
+    /// head is no pointer here.
+    fn ptr_in_head(&self, n: usize) -> Option<i64> {
+        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n)
+    }
+
+    /// [`Rec::ptr_in_head`], -1 when there is none.
     fn ptr(&self, n: usize) -> i64 {
-        self.toks.iter().take(RECORD_HEAD).filter_map(|t| if let Tok::Ptr(p) = t { Some(*p) } else { None }).nth(n).unwrap_or(-1)
+        self.ptr_in_head(n).unwrap_or(-1)
+    }
+
+    /// The record has an `n`th pointer, but past its head: a layout this reader does not read.
+    fn past_head(&self, n: usize) -> bool {
+        n < self.ptrs && self.ptr_in_head(n).is_none()
+    }
+
+    /// [`Rec::ptr`] for a link the walk follows: one that lies past the head leaves out what it led
+    /// to, so it sets `broken`.
+    fn link(&self, n: usize, broken: &mut bool) -> i64 {
+        *broken |= self.past_head(n);
+        self.ptr(n)
     }
 
     /// The sense right after the `n`th pointer (looked for in the record's head, as [`Rec::ptr`] is): true when reversed (old files write 1).
@@ -137,8 +162,8 @@ impl Model {
     }
 
     /// The records of type `base` from `first` along their `next` pointer (pointer `next`), each
-    /// once, each charged to `visits` as it is reached. Missing records, wrong types and cycles
-    /// outside coedge rings set `broken`. `None` once `visits` passes [`MAX_VISITS`].
+    /// once, each charged to `visits` as it is reached. Missing records, wrong types, cycles
+    /// outside coedge rings and a `next` pointer past its record's head set `broken`. `None` once `visits` passes [`MAX_VISITS`].
     fn chain(&self, first: i64, base: &str, next: usize, broken: &mut bool, visits: &mut usize) -> Option<Vec<&Rec>> {
         let mut out = vec![];
         let mut seen = HashSet::new();
@@ -154,7 +179,7 @@ impl Model {
             };
             spend(visits, 1)?;
             out.push(r);
-            p = r.ptr(next);
+            p = r.link(next, broken);
         }
         Some(out)
     }
@@ -170,12 +195,17 @@ fn spend(visits: &mut usize, n: usize) -> Option<()> {
 /// came in as a straight line, because the curve is of a type this reader doesn't draw or one it
 /// could not read (a degenerate ellipse, malformed spline data, a spline degree or size past
 /// the converter's limits); `broken` when a topology chain breaks
-/// off or a loop's ring of coedges doesn't come back to its first; `ambiguous` when an edge's
-/// endpoint lies on separate parts of its curve. `faces` lists the surface each face of the path
-/// lies on, one per face of every body, in the order the path takes them: the path itself does not
-/// say whether it is one face, or whether its faces are flat and face upwards, so a caller that
-/// draws it seen from above decides on `faces` which outlines to use.
+/// off, a link to a lump, shell, face, loop or coedge lies past the head of its record, or a loop's
+/// ring of coedges doesn't come back to its first; `ambiguous` when an edge's endpoint lies on
+/// separate parts of its curve.
+///
+/// `faces` lists the surface of each face the reader reached, one per face of every body, in the
+/// order it walked them. `path` is one path for the whole region and is not divided by face: a
+/// face without a readable loop is still listed, so the number of subpaths says nothing about the
+/// faces. A caller that can draw only some surfaces therefore decides for the whole outline, and
+/// draws it only when every face qualifies. When `broken`, faces can be missing from the list.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Outline {
     pub path: BezPath,
     pub approximated: bool,
@@ -447,7 +477,7 @@ fn sat_model(text: &str) -> Option<Model> {
             if let Some(n) = index.take() {
                 at.insert(n, recs.len());
             }
-            recs.push(Rec { kind: kind.take().unwrap_or_default(), toks });
+            recs.push(Rec::new(kind.take().unwrap_or_default(), toks));
         }
     }
     Some(Model { recs, at })
@@ -544,7 +574,7 @@ fn sab_model(b: &[u8]) -> Option<Model> {
             0x11 => {
                 if let Some(k) = kind.take() {
                     let toks = cur.split_off(skip.min(cur.len()));
-                    recs.push(Rec { kind: k, toks });
+                    recs.push(Rec::new(k, toks));
                 }
                 cur.clear();
                 continue;
@@ -677,13 +707,19 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     let mut visits = 0usize;
     for body in m.recs.iter().filter(|r| r.is("body")) {
         spend(&mut visits, 1)?;
-        let xf = if body.ptr(2) == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(body.ptr(2), "transform")?)? };
+        // A placement that is there but not read would draw the body somewhere else: left out, as a
+        // transform that can't be read is.
+        if body.past_head(2) {
+            return None;
+        }
+        let xf_at = body.ptr(2);
+        let xf = if xf_at == -1 { Xf::IDENTITY } else { Xf::read(m.get_is(xf_at, "transform")?)? };
         let mut placed = Placed { xf, curves: HashMap::new() };
-        for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken, &mut visits)? {
-            for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken, &mut visits)? {
-                for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken, &mut visits)? {
+        for lump in m.chain(body.link(0, &mut o.broken), "lump", 0, &mut o.broken, &mut visits)? {
+            for shell in m.chain(lump.link(1, &mut o.broken), "shell", 0, &mut o.broken, &mut visits)? {
+                for face in m.chain(shell.link(2, &mut o.broken), "face", 0, &mut o.broken, &mut visits)? {
                     o.faces.push(Face { surface: surface(m, face, &placed.xf) });
-                    for lp in m.chain(face.ptr(1), "loop", 0, &mut o.broken, &mut visits)? {
+                    for lp in m.chain(face.link(1, &mut o.broken), "loop", 0, &mut o.broken, &mut visits)? {
                         let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken, &mut visits)?;
                         let complete = ring.last().is_some_and(|c| c.ptr(0) == lp.ptr(1));
                         o.broken |= !complete;
