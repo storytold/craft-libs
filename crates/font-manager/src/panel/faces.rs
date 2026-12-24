@@ -535,30 +535,39 @@ pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: S
         let runs = [DocRun::new(text, font.clone(), size, color).coords(coords)];
         layout(&if fades { DocText::new(&runs) } else { sample_text(&runs, room) })
     };
+    // The factor that brings a layout's ink inside the band; 1 where it is inside.
+    let shrink = |laid: &TextLayout| {
+        let ink = laid.galley.mesh_bounds;
+        if !ink.is_positive() {
+            return 1.0;
+        }
+        let above = laid.first_baseline - ink.top();
+        let below = ink.bottom() - laid.first_baseline;
+        let fit = share(baseline, above).min(share(band - baseline, below));
+        if fit > 0.0 { fit } else { 1.0 }
+    };
     let fitted = |room: Option<f32>| {
         let mut size = points;
         let mut laid = at(size, room);
         for _ in 0..FIT_STEPS {
-            let ink = laid.galley.mesh_bounds;
-            if !ink.is_positive() {
-                break;
-            }
-            let above = laid.first_baseline - ink.top();
-            let below = ink.bottom() - laid.first_baseline;
-            let fit = share(baseline, above).min(share(band - baseline, below));
-            if fit >= 1.0 || fit <= 0.0 {
+            let fit = shrink(&laid);
+            if fit >= 1.0 {
                 break;
             }
             size *= fit;
             laid = at(size, room);
         }
-        laid
+        (laid, size)
     };
-    let whole = fitted(None);
+    let (whole, least) = fitted(None);
     // A sample measured without a room is painted in a rect of its own width, which rounding can leave a hair short.
-    // One that is cut is sized by the ink of the part that shows.
-    let cut = !fades && room.is_some_and(|room| whole.size().x > room + ROUNDING);
-    SampleLine { layout: if cut { fitted(room) } else { whole }, baseline }
+    if fades || room.is_none_or(|room| whole.size().x <= room + ROUNDING) {
+        return SampleLine { layout: whole, baseline };
+    }
+    // One that is cut is sized by the ink of the part that shows. A smaller size shows more of it, which can reach
+    // further: at the whole text's size every part stays inside.
+    let (cut, _) = fitted(room);
+    SampleLine { layout: if shrink(&cut) < 1.0 { at(least, room) } else { cut }, baseline }
 }
 
 /// The share of `ink` that `room` holds, at most all of it.

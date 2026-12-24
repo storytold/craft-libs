@@ -202,6 +202,33 @@ fn a_cut_sample_keeps_its_size_for_the_part_that_shows() {
     assert_eq!(size("Hands Hands Hands ปี่ปี่", 200.0), plain);
 }
 
+/// A sample that is cut stays inside its band where each smaller size shows more of it that is taller.
+#[trial]
+fn a_cut_sample_stays_inside_its_band() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let mut sample = "n".repeat(20);
+    for taller in ["H", "É", "Ấ", "ป่", "ปิ่", "ปี่", "ปื่"] {
+        sample.push_str(&taller.repeat(3));
+    }
+    sample.push_str(&"n".repeat(40));
+    for room in (400..900).step_by(5) {
+        let (catalog, face, sample) = (Arc::clone(&catalog), face.clone(), sample.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", sample.as_str(), face, 48.0).band(40.0).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(room as f32, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let inks = shapes.iter().filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+            _ => None,
+        });
+        let inks: Vec<Rect> = inks.collect();
+        assert!(!inks.is_empty() && inks.iter().all(|ink| ink.top() > -1.0 && ink.bottom() < 41.0), "{inks:?} in {room}");
+    }
+}
+
 /// A sample with a line break shows its first line, as large as that line alone.
 #[trial]
 fn a_sample_of_two_lines_shows_the_first_at_its_size() {
