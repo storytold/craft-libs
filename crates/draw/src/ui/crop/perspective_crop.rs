@@ -4,8 +4,8 @@
 use craft_behavior::geometry::{Homography, SnapSuspend, screen_step};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{
-    CanvasView, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey, PartRef,
-    PointerButton, PressPhase, Roving, Sense,
+    CanvasView, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey,
+    PartRef, PointerButton, PressPhase, Roving, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
@@ -145,6 +145,9 @@ struct Drag {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
+    /// The runtime cancelled the edit under a press still held (an undo or a change of the host's value): the press
+    /// drags and commits nothing, its release included.
+    cancelled: bool,
 }
 
 /// What the quad reports beyond the edit.
@@ -657,6 +660,12 @@ impl Component for PerspectiveCropQuad<'_> {
         let view = space.view;
         let bounds = self.bounds;
         let mut live = cx.memory::<Live>().clone();
+        // The edit was cancelled this pass: the drag ends with it, and its press changes nothing until it is released.
+        if matches!(cx.gesture(), Some(GesturePhase::Cancel)) {
+            live.drag = None;
+            live.cancelled = true;
+        }
+        let mut held = false;
         let grabs = [(PartRef::from(INSIDE), Pressed::Inside)]
             .into_iter()
             .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
@@ -666,6 +675,10 @@ impl Component for PerspectiveCropQuad<'_> {
         for (part, pressed) in grabs {
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
+            held |= press.phase.button_down();
+            if live.cancelled {
+                continue;
+            }
             // Only this pass's own modifiers apply: a second pass of the frame reads the same press state.
             let mods = press.mods;
             match press.phase {
@@ -697,6 +710,8 @@ impl Component for PerspectiveCropQuad<'_> {
                 _ => {}
             }
         }
+        // The cancelled press ends with its release (or its own cancel), which the loop above has now passed.
+        live.cancelled &= held;
         // The turn pointer bends round the corner nearest the pointer outside the quad, and stays during a turn.
         let hovered = (0..OUTSIDE_PARTS).find_map(|at| cx.hover_pos(OUTSIDE.at(at)));
         if let Some(at) = hovered.or(turn_at) {

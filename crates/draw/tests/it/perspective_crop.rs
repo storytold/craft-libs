@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::CanvasView;
 use craft_behavior::geometry::{Constraint, SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_behavior::{CancelReason, CanvasView};
 use craft_draw::ui::crop::{
     CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveCropZone, PerspectiveInput, grid_lines, grid_steps,
     is_valid,
@@ -566,4 +566,38 @@ fn the_quad_reports_where_the_pointer_is_and_keeps_a_drags_zone() {
         rig.fixture.frame(Vec::new());
         assert!(!rig.zone.get().1, "released from {from:?}");
     }
+}
+
+#[trial]
+fn a_drag_the_runtime_cancels_stays_over_when_the_pointer_is_released() {
+    let mut rig = Rig::new();
+    let start = [(100.0, 100.0), (300.0, 100.0), (300.0, 200.0), (100.0, 200.0)];
+    rig.set(start);
+    assert_eq!(rig.zone_at((200.0, 150.0)), (Some(PerspectiveCropZone::Inside), false));
+    let press = rig.at(200.0, 150.0);
+    rig.button(press, true, Modifiers::NONE);
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(200.0, 120.0))]);
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(200.0, 90.0))]);
+    assert!(rig.zone.get().1, "the drag runs");
+    let moved = rig.quad();
+    assert!(!near(moved, start), "the drag moved the quad");
+
+    // The app's Undo cancels every running gesture; the press stays down.
+    craft_ui::runtime::edit::cancel_all(rig.fixture.ctx(), CancelReason::UndoDuringGesture);
+    rig.fixture.frame(Vec::new());
+    assert!(!rig.zone.get().1, "the cancelled drag no longer runs");
+    let cancelled = rig.quad();
+    rig.fixture.frame(vec![Event::PointerMoved(rig.at(250.0, 60.0))]);
+    assert_eq!(rig.quad(), cancelled, "a cancelled press proposes nothing while it is held");
+    assert!(!rig.zone.get().1);
+
+    let release = rig.at(260.0, 40.0);
+    rig.button(release, false, Modifiers::NONE);
+    rig.fixture.frame(Vec::new());
+    assert_eq!(rig.quad(), cancelled, "its release commits nothing");
+    assert!(!rig.zone.get().1);
+
+    // The next press drags again.
+    rig.drag((200.0, 90.0), (200.0, 110.0), Modifiers::NONE);
+    assert_ne!(rig.quad(), cancelled, "a new press drags");
 }
