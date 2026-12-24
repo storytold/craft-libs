@@ -283,16 +283,28 @@ fn icc_stream_object(array: &Array<'_>, stream: &Stream<'_>) -> Option<object::O
 const MAX_COLOR_SPACE_DEPTH: u32 = 32;
 
 impl ColorSpaceType {
-    fn new(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
+    /// Craft patch (default spaces): `default` replaces the device space under a special space
+    /// (see `ColorSpace::underlying`).
+    fn new(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&ColorSpace>,
+        depth: u32,
+    ) -> Option<Self> {
         if depth >= MAX_COLOR_SPACE_DEPTH {
             warn!("colour spaces nest past the limit of {MAX_COLOR_SPACE_DEPTH} levels");
             return None;
         }
 
-        Self::new_inner(object, cache, depth)
+        Self::new_inner(object, cache, default, depth)
     }
 
-    fn new_inner(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
+    fn new_inner(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&ColorSpace>,
+        depth: u32,
+    ) -> Option<Self> {
         if let Object::Name(name) = object {
             return Self::new_from_name(&name);
         } else if let Object::Array(color_array) = object {
@@ -363,7 +375,7 @@ impl ColorSpaceType {
                     note_icc_fallback(profile_key, reason);
                     return dict
                         .get::<Object<'_>>(ALTERNATE)
-                        .and_then(|o| Self::new(o, cache, depth + 1))
+                        .and_then(|o| Self::new(o, cache, None, depth + 1))
                         .or_else(|| match dict.get::<u8>(N) {
                             Some(1) => Some(Self::DeviceGray),
                             Some(3) => Some(Self::DeviceRgb),
@@ -388,20 +400,36 @@ impl ColorSpaceType {
                     return Some(Self::Lab(Lab::new(&lab_dict)?));
                 }
                 INDEXED | I => {
-                    return Some(Self::Indexed(Indexed::new(&color_array, cache, depth, false)?));
+                    return Some(Self::Indexed(Indexed::new(
+                        &color_array,
+                        cache,
+                        default,
+                        depth,
+                        false,
+                    )?));
                 }
                 SEPARATION => {
-                    return Some(Self::Separation(Separation::new(&color_array, cache, depth)?));
+                    return Some(Self::Separation(Separation::new(
+                        &color_array,
+                        cache,
+                        default,
+                        depth,
+                    )?));
                 }
                 DEVICE_N => {
-                    return Some(Self::DeviceN(DeviceN::new(&color_array, cache, depth)?));
+                    return Some(Self::DeviceN(DeviceN::new(
+                        &color_array,
+                        cache,
+                        default,
+                        depth,
+                    )?));
                 }
                 PATTERN => {
                     // PdfCraft patch (72): the family is already read. Reading a name here too took
                     // the underlying space when it was a name or a reference.
                     let cs = iter
                         .next::<Object<'_>>()
-                        .and_then(|o| ColorSpace::within(o, cache, depth + 1))
+                        .and_then(|o| ColorSpace::underlying(o, cache, default, depth))
                         .unwrap_or(ColorSpace::device_rgb());
                     return Some(Self::Pattern(cs));
                 }
@@ -444,7 +472,17 @@ impl ColorSpace {
 
     /// Craft patch (ICC fallback): as `new`, keeping the fallbacks of a read that fails.
     pub(crate) fn read(object: Object<'_>, cache: &Cache) -> ColorSpaceRead {
-        Self::built(|| Self::within(object, cache, 0))
+        Self::read_with_default(object, cache, None)
+    }
+
+    /// Craft patch (default spaces): as `read`, `default` replacing the device space under a
+    /// special space (see `DefaultColorSpaces::under_special`).
+    pub(crate) fn read_with_default(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&Self>,
+    ) -> ColorSpaceRead {
+        Self::built(|| Self::within(object, cache, default, 0))
     }
 
     /// Craft patch (ICC fallback): the space cached under `key`, read by `read` when no entry
@@ -470,8 +508,28 @@ impl ColorSpace {
     }
 
     /// A colour space named by another, `depth` levels down.
-    fn within(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
-        Some(Self::of(ColorSpaceType::new(object, cache, depth)?))
+    fn within(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&Self>,
+        depth: u32,
+    ) -> Option<Self> {
+        Some(Self::of(ColorSpaceType::new(object, cache, default, depth)?))
+    }
+
+    /// Craft patch (default spaces): the space under a special one `depth` levels down: a
+    /// Pattern's underlying space, an Indexed base, or a Separation or DeviceN alternate.
+    /// `default` replaces it when it is a device space (ISO 32000-2 §8.6.5.6).
+    fn underlying(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&Self>,
+        depth: u32,
+    ) -> Option<Self> {
+        match default {
+            Some(default) if DeviceFamily::of_object(&object).is_some() => Some(default.clone()),
+            _ => Self::within(object, cache, default, depth + 1),
+        }
     }
 
     fn of(space: ColorSpaceType) -> Self {
@@ -516,13 +574,21 @@ impl ColorSpace {
     /// PdfCraft patch (80): as `new`, except that an `/Indexed` space with no lookup table is
     /// built (marked tableless) rather than unreadable, for the image and colour operators to
     /// handle it (see `Indexed::new`). Every other space is read as by `new`.
-    pub(crate) fn new_allowing_tableless(object: Object<'_>, cache: &Cache) -> Option<Self> {
-        Self::read_allowing_tableless(object, cache).ok()
+    pub(crate) fn new_allowing_tableless(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&Self>,
+    ) -> Option<Self> {
+        Self::read_allowing_tableless(object, cache, default).ok()
     }
 
     /// Craft patch (ICC fallback): as `new_allowing_tableless`, keeping the fallbacks of a read
     /// that fails.
-    pub(crate) fn read_allowing_tableless(object: Object<'_>, cache: &Cache) -> ColorSpaceRead {
+    pub(crate) fn read_allowing_tableless(
+        object: Object<'_>,
+        cache: &Cache,
+        default: Option<&Self>,
+    ) -> ColorSpaceRead {
         if let Object::Array(array) = &object
             && array
                 .flex_iter()
@@ -530,11 +596,11 @@ impl ColorSpace {
                 .is_some_and(|family| matches!(family.deref(), INDEXED | I))
         {
             return Self::built(|| {
-                Indexed::new(array, cache, 0, true)
+                Indexed::new(array, cache, default, 0, true)
                     .map(|indexed| Self::of(ColorSpaceType::Indexed(indexed)))
             });
         }
-        Self::read(object, cache)
+        Self::read_with_default(object, cache, default)
     }
 
     /// Create a new color space from the name.
@@ -806,6 +872,19 @@ impl DeviceFamily {
         }
     }
 
+    /// Craft patch (default spaces): the device space at the end of the chain of spaces under the
+    /// special space `object`. Each special space is built on one other, so there is at most one.
+    fn under_special(object: &Object<'_>) -> Option<Self> {
+        let mut space = underlying_object(object)?;
+        for _ in 0..MAX_COLOR_SPACE_DEPTH {
+            if let Some(family) = Self::of_object(&space) {
+                return Some(family);
+            }
+            space = underlying_object(&space)?;
+        }
+        None
+    }
+
     /// The device space itself.
     fn space(self) -> ColorSpace {
         match self {
@@ -833,6 +912,39 @@ impl DeviceFamily {
     }
 }
 
+/// Craft patch (default spaces): the object of the space that the special space `object` is built
+/// on: a Pattern's underlying space, an Indexed base, or a Separation or DeviceN alternate.
+fn underlying_object<'a>(object: &Object<'a>) -> Option<Object<'a>> {
+    let Object::Array(array) = object else {
+        return None;
+    };
+    let mut iter = array.flex_iter();
+    match iter.next::<Name<'_>>()?.deref() {
+        PATTERN | INDEXED | I => {}
+        // Skip the colorant names.
+        SEPARATION | DEVICE_N => {
+            let _ = iter.next::<Object<'_>>()?;
+        }
+        _ => return None,
+    }
+    iter.next::<Object<'_>>()
+}
+
+/// Craft patch (default spaces): the colour space a `/ColorSpace` name selects.
+pub(crate) struct NamedColorSpace {
+    pub(crate) space: ColorSpace,
+    /// The cache key of the default that `space` is, if it replaces a device space.
+    pub(crate) default: Option<u128>,
+    /// The cache key of the default under `space`, if one replaces the device space there.
+    pub(crate) underlying_default: Option<u128>,
+}
+
+impl NamedColorSpace {
+    pub(crate) fn from_default((space, key): (ColorSpace, u128)) -> Self {
+        Self { space, default: Some(key), underlying_default: None }
+    }
+}
+
 /// PdfCraft patch (38): the default colour spaces (`/DefaultGray`, `/DefaultRGB` and
 /// `/DefaultCMYK`, ISO 32000-2 §8.6.5.6) of the resources content is drawn with, each read the
 /// first time the content selects its device space. Like any named resource, a default comes
@@ -845,17 +957,25 @@ pub(crate) struct DefaultColorSpaces<'r, 'a> {
     /// by its components, with nonzero overprint mode, and a DefaultCMYK profile would route it
     /// through the CMYK simulation (patch 36) instead.
     on_plate: bool,
+    /// See `InterpreterSettings::keep_device_inks`.
+    keep_device_inks: bool,
     gray: OnceCell<Option<(ColorSpace, u128)>>,
     rgb: OnceCell<Option<(ColorSpace, u128)>>,
     cmyk: OnceCell<Option<(ColorSpace, u128)>>,
 }
 
 impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
-    pub(crate) fn new(resources: &'r Resources<'a>, cache: &Cache, on_plate: bool) -> Self {
+    pub(crate) fn new(
+        resources: &'r Resources<'a>,
+        cache: &Cache,
+        on_plate: bool,
+        keep_device_inks: bool,
+    ) -> Self {
         Self {
             resources,
             cache: cache.clone(),
             on_plate,
+            keep_device_inks,
             gray: OnceCell::new(),
             rgb: OnceCell::new(),
             cmyk: OnceCell::new(),
@@ -864,9 +984,10 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
 
     /// The default for `family`, with the cache key of the object it was read from. `None`
     /// when the resources have none, or theirs is not a colour space that can stand in for
-    /// the device space, or on a plate: device colour is then drawn as it is.
+    /// the device space, or on a plate, or when the device space keeps its inks: device colour
+    /// is then drawn as it is.
     pub(crate) fn get(&self, family: DeviceFamily) -> Option<(ColorSpace, u128)> {
-        if self.on_plate {
+        if self.on_plate || self.keeps_inks_of(family) {
             return None;
         }
         let found = match family {
@@ -886,6 +1007,16 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
                 space.can_stand_in_for(family).then_some((space, key))
             })
             .clone()
+    }
+
+    fn keeps_inks_of(&self, family: DeviceFamily) -> bool {
+        self.keep_device_inks && !matches!(family, DeviceFamily::Rgb)
+    }
+
+    /// Craft patch (default spaces): the default for the device space that the special space
+    /// `object` is built on, as [`Self::get`]. A space read with it must be cached with its key.
+    pub(crate) fn under_special(&self, object: &Object<'_>) -> Option<(ColorSpace, u128)> {
+        DeviceFamily::under_special(object).and_then(|family| self.get(family))
     }
 
     /// The colour space content that selects `family` draws in: its default, else the device
@@ -1409,11 +1540,18 @@ impl Indexed {
     /// all. Upstream could not read such a space either. With `allow_tableless` it is built,
     /// marked `tableless`, so that the image path can skip the image with a warning and the
     /// colour operators can fall back as upstream; without it, it is `None` as upstream.
-    fn new(array: &Array<'_>, cache: &Cache, depth: u32, allow_tableless: bool) -> Option<Self> {
+    fn new(
+        array: &Array<'_>,
+        cache: &Cache,
+        default: Option<&ColorSpace>,
+        depth: u32,
+        allow_tableless: bool,
+    ) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip name
         let _ = iter.next::<Name<'_>>()?;
-        let base_color_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        let base_color_space =
+            ColorSpace::underlying(iter.next::<Object<'_>>()?, cache, default, depth)?;
         let (hival, hival_recovered) = indexed_hival(iter.next::<object::Number>()?)?;
 
         // At most 255 components (a `u8`), and at most 256 entries.
@@ -1547,6 +1685,9 @@ impl ToRgb for Indexed {
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
     alternate_space: ColorSpace,
+    /// Craft patch (default spaces): the alternate is DeviceCMYK in the file, even where a default
+    /// replaces it, so `spot_alternate` still gives the ink's own CMYK.
+    alternate_in_device_cmyk: bool,
     /// PdfCraft patch (55): `None` when the tint transform cannot be read (see
     /// `eval_tint_transform`).
     tint_transform: Option<Function>,
@@ -1575,13 +1716,33 @@ fn eval_tint_transform(
         })
 }
 
+/// Craft patch (default spaces): the alternate space `object` of a Separation or DeviceN space,
+/// and whether the file gives it as DeviceCMYK, which a default may have replaced.
+fn read_alternate(
+    object: Object<'_>,
+    cache: &Cache,
+    default: Option<&ColorSpace>,
+    depth: u32,
+) -> Option<(ColorSpace, bool)> {
+    let names_device_cmyk = DeviceFamily::of_object(&object) == Some(DeviceFamily::Cmyk);
+    let space = ColorSpace::underlying(object, cache, default, depth)?;
+    let in_device_cmyk = names_device_cmyk || space.is_device_cmyk();
+    Some((space, in_device_cmyk))
+}
+
 impl Separation {
-    fn new(array: &Array<'_>, cache: &Cache, depth: u32) -> Option<Self> {
+    fn new(
+        array: &Array<'_>,
+        cache: &Cache,
+        default: Option<&ColorSpace>,
+        depth: u32,
+    ) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip `/Separation`
         let _ = iter.next::<Name<'_>>()?;
         let name = iter.next::<Name<'_>>()?;
-        let alternate_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        let (alternate_space, alternate_in_device_cmyk) =
+            read_alternate(iter.next::<Object<'_>>()?, cache, default, depth)?;
         // PdfCraft patch (55): an unreadable tint transform keeps the space (see
         // `eval_tint_transform`).
         let tint_transform = iter.next::<Object<'_>>().and_then(|f| Function::new(&f));
@@ -1593,6 +1754,7 @@ impl Separation {
 
         Some(Self {
             alternate_space,
+            alternate_in_device_cmyk,
             tint_transform,
             is_none_separation,
             colorant,
@@ -1637,6 +1799,8 @@ impl ToRgb for Separation {
 #[derive(Debug, Clone)]
 pub(crate) struct DeviceN {
     alternate_space: ColorSpace,
+    /// Craft patch (default spaces): as `Separation::alternate_in_device_cmyk`.
+    alternate_in_device_cmyk: bool,
     num_components: u8,
     /// PdfCraft patch (55): `None` when the tint transform cannot be read (see
     /// `eval_tint_transform`).
@@ -1647,7 +1811,12 @@ pub(crate) struct DeviceN {
 }
 
 impl DeviceN {
-    fn new(array: &Array<'_>, cache: &Cache, depth: u32) -> Option<Self> {
+    fn new(
+        array: &Array<'_>,
+        cache: &Cache,
+        default: Option<&ColorSpace>,
+        depth: u32,
+    ) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip `/DeviceN`
         let _ = iter.next::<Name<'_>>()?;
@@ -1658,7 +1827,8 @@ impl DeviceN {
             .collect::<Vec<_>>();
         let num_components = u8::try_from(names.len()).ok()?;
         let all_none = names.iter().all(|n| n.as_str() == "None");
-        let alternate_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        let (alternate_space, alternate_in_device_cmyk) =
+            read_alternate(iter.next::<Object<'_>>()?, cache, default, depth)?;
         // PdfCraft patch (55): an unreadable tint transform keeps the space (see
         // `eval_tint_transform`).
         let tint_transform = iter.next::<Object<'_>>().and_then(|f| Function::new(&f));
@@ -1679,6 +1849,7 @@ impl DeviceN {
 
         Some(Self {
             alternate_space,
+            alternate_in_device_cmyk,
             num_components,
             tint_transform,
             is_none: all_none,
@@ -3252,12 +3423,12 @@ impl ColorSpace {
 
     /// Craft patch (flatten): see [`Color::spot_alternate`].
     pub fn spot_alternate(&self, ink: &Ink) -> Option<SpotAlternate> {
-        let (alternate, transform, components) = match self.0.as_ref() {
+        let (in_device_cmyk, transform, components) = match self.0.as_ref() {
             ColorSpaceType::Separation(s) => {
                 if s.colorant != Colorant::Ink(ink.clone()) {
                     return None;
                 }
-                (&s.alternate_space, &s.tint_transform, smallvec![1.0])
+                (s.alternate_in_device_cmyk, &s.tint_transform, smallvec![1.0])
             }
             ColorSpaceType::DeviceN(d) => {
                 let k = d
@@ -3266,14 +3437,14 @@ impl ColorSpace {
                     .position(|c| matches!(c, Colorant::Ink(i) if i == ink))?;
                 let mut components: ColorComponents = smallvec![0.0; d.colorants.len()];
                 *components.get_mut(k)? = 1.0;
-                (&d.alternate_space, &d.tint_transform, components)
+                (d.alternate_in_device_cmyk, &d.tint_transform, components)
             }
             ColorSpaceType::Indexed(i) => return i.base.spot_alternate(ink),
             ColorSpaceType::Pattern(cs) => return cs.spot_alternate(ink),
             ColorSpaceType::Plate(p) => return p.inner.spot_alternate(ink),
             _ => return None,
         };
-        if alternate.is_device_cmyk()
+        if in_device_cmyk
             && let Some(cmyk) = transform.as_ref().and_then(|f| f.eval(components.clone()))
             && let [c, m, y, k] = cmyk[..]
         {

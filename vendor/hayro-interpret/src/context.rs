@@ -1,10 +1,10 @@
 use crate::cache::{Cache, CacheKey, DecodedImageCache};
-use crate::color::ColorSpace;
+use crate::color::{ColorSpace, DefaultColorSpaces, NamedColorSpace};
 use crate::convert::convert_transform;
 use crate::font::{Font, StandardFont};
 use crate::interpret::state::{ClipType, State, TextStateFont};
 use crate::ocg::OcgState;
-use crate::util::{BezPathExt, Float64Ext};
+use crate::util::{BezPathExt, Float64Ext, hash128};
 use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
@@ -646,14 +646,22 @@ impl<'a> Context<'a> {
     pub(crate) fn get_color_space(
         &mut self,
         resources: &Resources<'_>,
+        defaults: &DefaultColorSpaces<'_, '_>,
         name: &Name<'_>,
-    ) -> Option<ColorSpace> {
+    ) -> Option<NamedColorSpace> {
         let cs_object = resources.get_color_space(name)?;
+        // Craft patch (default spaces): a default under a special space is part of the space's key.
+        let (default, underlying_default) = defaults.under_special(&cs_object).unzip();
+        let key = match underlying_default {
+            Some(default) => hash128(&(cs_object.cache_key(), default)),
+            None => cs_object.cache_key(),
+        };
         // Craft patch (ICC fallback): a space read for an earlier page reports for this one.
         let cache = &self.interpreter_cache.object_cache;
-        ColorSpace::cached(cache, cs_object.cache_key(), || {
-            ColorSpace::read_allowing_tableless(cs_object.clone(), cache)
+        ColorSpace::cached(cache, key, || {
+            ColorSpace::read_allowing_tableless(cs_object.clone(), cache, default.as_ref())
         })
+        .map(|space| NamedColorSpace { space, default: None, underlying_default })
     }
 
     pub(crate) fn stroke_props(&self) -> StrokeProps {

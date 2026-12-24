@@ -1,5 +1,5 @@
 use crate::{BlendMode, FillRule};
-use crate::color::{ColorSpace, DefaultColorSpaces, DeviceFamily};
+use crate::color::{ColorSpace, DefaultColorSpaces, DeviceFamily, NamedColorSpace};
 use crate::context::Context;
 use crate::convert::{convert_dash_array, convert_line_cap, convert_line_join, convert_line_width};
 use crate::device::Device;
@@ -149,6 +149,10 @@ pub struct InterpreterSettings {
     /// mask's from its own process plates, see `SoftMask::plate`). Patch 36: the plate's
     /// `simulation` converts process colour to an output intent's CMYK.
     pub plate: Option<crate::color::Plate>,
+    /// Craft patch (default spaces): `/DefaultGray` and `/DefaultCMYK` are ignored, so that
+    /// DeviceGray and DeviceCMYK stay the inks they name, for output that keeps inks. A
+    /// `/DefaultRGB` still applies, and so do all three in soft masks, which are never printed.
+    pub keep_device_inks: bool,
     /// PdfCraft patch (35): told about each spot ink a paint uses (colours, images, shadings
     /// and uncoloured patterns), whether or not `plate` is set. Patch 107: while it is set, no
     /// form or image is skipped for lying outside the device's view, so the report covers them all.
@@ -184,6 +188,7 @@ impl Default for InterpreterSettings {
             cancelled: None,
             preview: false,
             plate: None,
+            keep_device_inks: false,
             ink_sink: None,
             jbig2_work: hayro_syntax::MAX_PAGE_JBIG2_WORK,
         }
@@ -562,37 +567,41 @@ fn draw_highlight_without_appearance<'a>(
 
 /// PdfCraft patch (38): the colour space `cs` or `CS` selects by `name`: a device space, else
 /// the `/ColorSpace` resource `name`. A device space, named directly or by a resource, is
-/// replaced by its default from `defaults` (ISO 32000-2 §8.6.5.6).
+/// replaced by its default from `defaults` (ISO 32000-2 §8.6.5.6), and so is the device space
+/// under a special space.
 fn named_color_space<'a>(
     name: &hayro_syntax::object::Name<'_>,
     resources: &Resources<'a>,
     defaults: &DefaultColorSpaces<'_, '_>,
     context: &mut Context<'a>,
 ) -> Option<ColorSpace> {
-    named_color_space_and_default(name, resources, defaults, context).map(|(space, _)| space)
+    named_color_space_and_default(name, resources, defaults, context).map(|named| named.space)
 }
 
 /// Craft patch (default spaces): [`named_color_space`], with the cache key of the default it
-/// substituted for a device space, if it did.
+/// substituted for a device space or for the one under a special space, if it did.
 fn named_color_space_and_default<'a>(
     name: &hayro_syntax::object::Name<'_>,
     resources: &Resources<'a>,
     defaults: &DefaultColorSpaces<'_, '_>,
     context: &mut Context<'a>,
-) -> Option<(ColorSpace, Option<u128>)> {
+) -> Option<NamedColorSpace> {
     if let Some(named) = ColorSpace::new_from_name(name) {
         let default = DeviceFamily::of_name(name).and_then(|family| defaults.get(family));
-        return Some(default.map_or((named, None), |(space, key)| (space, Some(key))));
+        return Some(default.map_or_else(
+            || NamedColorSpace { space: named, default: None, underlying_default: None },
+            NamedColorSpace::from_default,
+        ));
     }
     let resource = resources.get_color_space(name);
-    if let Some((space, key)) = resource
+    if let Some(default) = resource
         .as_ref()
         .and_then(DeviceFamily::of_object)
         .and_then(|family| defaults.get(family))
     {
-        return Some((space, Some(key)));
+        return Some(NamedColorSpace::from_default(default));
     }
-    context.get_color_space(resources, name).map(|space| (space, None))
+    context.get_color_space(resources, defaults, name)
 }
 
 /// Interprets the instructions that `ops` yields, until they run out or the caller cancels. It runs
@@ -610,6 +619,7 @@ fn interpret_window<'a>(
         resources,
         &context.interpreter_cache.object_cache,
         context.settings.plate.is_some(),
+        context.settings.keep_device_inks,
     );
     while let Some(op) = ops.next() {
         // PdfCraft patch: stop when the caller cancelled (see `InterpreterSettings::cancelled`).

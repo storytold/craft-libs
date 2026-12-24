@@ -233,7 +233,7 @@ pub(crate) fn read_page_in(
 
     let items = catch_unwind(AssertUnwindSafe(|| {
         let cache = InterpreterCache::new();
-        let settings = InterpreterSettings { render_annotations: opts.annotations, ..Default::default() };
+        let settings = InterpreterSettings { render_annotations: opts.annotations, keep_device_inks: true, ..Default::default() };
         let mut context = Context::new(p.initial_transform(true).to_kurbo(), bbox, &cache, p.xref(), settings);
         let mut reader = Reader::new(&mut shared, false, bbox);
         interpret_page(p, &mut context, &mut reader);

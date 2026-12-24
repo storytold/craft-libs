@@ -116,9 +116,9 @@ pub(crate) struct DecodedImageCache {
 /// - whether it is decoded as a mask, a stencil mask, raster or mask output, interpolation,
 ///   the decode target size (only for an image a JPX stream decodes, which is the only
 ///   decode that reads it: PdfCraft patch 32), and preview or final quality;
-/// - the default colour space drawn in place of the image's device space, if any (the cache
-///   key of its object, PdfCraft patch 38): the same image can be drawn by resources with a
-///   `/DefaultRGB` and by resources without one.
+/// - the default colour space drawn in place of the image's device space, or of the one its
+///   special space is built on, if any (the cache key of its object, PdfCraft patch 38): the
+///   same image can be drawn by resources with a `/DefaultRGB` and by resources without one.
 ///
 /// A transfer function (graphics state `/TR`) also changes the pixels and has no cheap key, so
 /// an image drawn under one is not cached; neither is an inline image, whose dictionary lives in

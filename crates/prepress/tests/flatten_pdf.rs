@@ -13,7 +13,7 @@ use craft_plate_test::scene;
 use craft_prepress::flatten::kurbo::{BezPath, PathEl};
 use craft_prepress::flatten::pdf::{ReadOptions, ReadReport, read_page};
 use craft_prepress::flatten::{DisplayList, FillRule, GroupItem, Item, Paint};
-use craft_prepress::{CmsConversion, Options, plates, to_pdf_color};
+use craft_prepress::{Alternate, CmsConversion, Ink, Options, plates, to_pdf_color};
 
 fn scene_pdf(id: &str) -> Vec<u8> {
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();
@@ -92,5 +92,61 @@ fn opaque_items_separate_as_the_source() {
             let differ = pa.iter().zip(pb).filter(|(x, y)| x.abs_diff(**y) > 8).count();
             assert!(differ * 100 < pa.len(), "{id}: plate {k} differs in {differ} of {} pixels", pa.len());
         }
+    }
+}
+
+/// A page of `content` with `spaces` in its `/ColorSpace` resources, and calculator functions of
+/// four and one components as objects 5 and 6.
+fn page_with_spaces(content: &str, spaces: &str) -> Vec<u8> {
+    let (cmyk, gray) = ("{ 4 1 roll }", "{ 0.5 mul }");
+    format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R /Resources << /ColorSpace << {spaces} >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length {} >> stream\n{cmyk}\nendstream endobj\n\
+         6 0 obj << /FunctionType 4 /Domain [0 1] /Range [0 1] /Length {} >> stream\n{gray}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len(),
+        cmyk.len(),
+        gray.len()
+    )
+    .into_bytes()
+}
+
+/// Default spaces that move the inks of the device spaces they replace.
+const INK_DEFAULTS: &str = "/DefaultCMYK [/DeviceN [/A /B /C /D] /DeviceCMYK 5 0 R] /DefaultGray [/DeviceN [/A] /DeviceGray 6 0 R]";
+
+/// A default space changes how a spot ink's alternate looks on screen, not the CMYK the ink is
+/// written with.
+#[test]
+fn a_spot_ink_keeps_its_cmyk_alternate_under_a_default_cmyk() {
+    let gold = "/Gold [/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.25 1 0] /N 1 >>]";
+    let alternate = |defaults: &str| {
+        let (list, _) = read(&page_with_spaces("/Gold cs 1 scn 0 0 20 20 re f", &format!("{gold} {defaults}")));
+        list.inks.iter().find_map(|(_, ink)| if let Ink::Spot(spot) = ink { Some(spot.alternate) } else { None }).unwrap()
+    };
+    let without = alternate("");
+    assert!(matches!(without, Alternate::Cmyk(_)), "{without:?}");
+    assert_eq!(alternate(INK_DEFAULTS), without);
+}
+
+/// Black stays black only, whichever space names it: a default would spread it over other inks.
+#[test]
+fn device_inks_stay_the_same_under_default_spaces() {
+    let spaces = "/Idx [/Indexed /DeviceCMYK 0 <000000FF>] /IdxGray [/Indexed /DeviceGray 0 <00>]";
+    for content in [
+        "0 0 0 1 k 0 0 20 20 re f",
+        "0 g 0 0 20 20 re f",
+        "/Idx cs 0 scn 0 0 20 20 re f",
+        "/IdxGray cs 0 scn 0 0 20 20 re f",
+        "20 0 0 20 0 0 cm BI /W 1 /H 1 /CS /Idx /BPC 8 /F /AHx ID 00> EI",
+        "20 0 0 20 0 0 cm BI /W 1 /H 1 /CS /CMYK /BPC 8 /F /AHx ID 000000FF> EI",
+    ] {
+        let items = |defaults: &str| {
+            let (list, _) = read(&page_with_spaces(content, &format!("{spaces} {defaults}")));
+            assert_eq!(list.items.len(), 1, "{content}");
+            format!("{:?}", list.items)
+        };
+        assert_eq!(items(INK_DEFAULTS), items(""), "{content}");
     }
 }

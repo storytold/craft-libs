@@ -1091,6 +1091,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
 
+### craft-pdf: a default color space also applies to Separation, DeviceN, Indexed and Pattern colors
+
+On a page that sets `/DefaultCMYK`, `/DefaultRGB` or `/DefaultGray`, an ink drawn in one of these
+spaces over the device space now has the same color as the ink drawn in the device space itself, in
+fills, strokes, images and shadings. Plates and pages without a default space are unchanged.
+
+- `RasterImage::default_color_space` is still `None` for an image in one of these spaces.
+- craft-prepress: `flatten::pdf::read_page` ignores `/DefaultCMYK` and `/DefaultGray`, so black-only ink stays black only.
+  It moved DeviceCMYK and DeviceGray ink to other inks before.
+- `craft_pdf::interpret::InterpreterSettings` has a new field, `keep_device_inks`, off by default.
+
 ### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
 
 - Text composed over a selection is shown in the selection's place from its first character on, in every text and number

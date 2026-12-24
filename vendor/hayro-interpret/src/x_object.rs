@@ -2,7 +2,7 @@ use crate::cache::{Cache, DecodedImageCache, DecodedImageKey};
 use crate::cmyk_group::{CmykGroup, blends_in_device_cmyk, names_a_blending_space};
 use crate::color::{
     CmykSimulation, ColorComponents, ColorSpace, DefaultColorSpaces, DeviceFamily, InkSpace,
-    InkUse, Plate, ToRgb, unit_lab_to_physical,
+    InkUse, NamedColorSpace, Plate, ToRgb, unit_lab_to_physical,
 };
 use crate::context::Context;
 use crate::device::Device;
@@ -599,6 +599,9 @@ pub(crate) struct ImageXObject<'a> {
     /// PdfCraft patch (#3018): the cache key of the default color space drawn in place of the
     /// image's device space, if one is.
     default_space: Option<u128>,
+    /// Craft patch (default spaces): the cache key of the default color space drawn in place of
+    /// the device space under the image's Separation, DeviceN or Indexed space, if one is.
+    underlying_default: Option<u128>,
 }
 
 impl<'a> ImageXObject<'a> {
@@ -616,10 +619,10 @@ impl<'a> ImageXObject<'a> {
     /// PdfCraft patch (#3018): an image in a device space is drawn in its default color space
     /// from `defaults`. Masks have none to replace, and `resolve_cs` (an inline image's named
     /// color space) substitutes its own. Craft patch (default spaces): `resolve_cs` also gives the
-    /// cache key of the default it substituted, if it did (see `default_color_space`).
+    /// cache keys of the defaults it substituted, if it did (see `default_color_space`).
     pub(crate) fn new(
         stream: &Stream<'a>,
-        resolve_cs: impl FnOnce(&Name<'_>) -> Option<(ColorSpace, Option<u128>)>,
+        resolve_cs: impl FnOnce(&Name<'_>) -> Option<NamedColorSpace>,
         warning_sink: &WarningSinkFn,
         extended_warning_sink: Option<&ExtendedWarningSinkFn>,
         cache: &Cache,
@@ -638,6 +641,7 @@ impl<'a> ImageXObject<'a> {
         is_mask |= is_stencil_mask;
 
         let mut default_space = None;
+        let mut underlying_default = None;
         let mut malformed_indexed = false;
         let image_cs = if is_mask {
             // Masks are always single-channel.
@@ -661,16 +665,25 @@ impl<'a> ImageXObject<'a> {
                 malformed_indexed = cs_obj
                     .as_ref()
                     .is_some_and(crate::color::has_unusable_hival);
+                // Craft patch (default spaces): a default replaces the device space under a
+                // special space too.
+                let underlying = cs_obj
+                    .as_ref()
+                    .zip(defaults)
+                    .and_then(|(c, defaults)| defaults.under_special(c));
+                underlying_default = underlying.as_ref().map(|(_, key)| *key);
+                let underlying = underlying.as_ref().map(|(space, _)| space);
                 cs_obj
                     .clone()
-                    .and_then(|c| ColorSpace::new_allowing_tableless(c, cache))
+                    .and_then(|c| ColorSpace::new_allowing_tableless(c, cache, underlying))
                     // Inline images can also refer to color spaces by name.
                     .or_else(|| {
-                        let (space, key) = cs_obj
+                        let named = cs_obj
                             .and_then(|c| c.into_name())
                             .and_then(|n| resolve_cs(&n))?;
-                        default_space = key;
-                        Some(space)
+                        default_space = named.default;
+                        underlying_default = named.underlying_default;
+                        Some(named.space)
                     })
             }
         };
@@ -726,6 +739,7 @@ impl<'a> ImageXObject<'a> {
             plate: None,
             masks_picture,
             default_space,
+            underlying_default,
         })
     }
 
@@ -798,7 +812,7 @@ impl<'a> ImageXObject<'a> {
             is_stencil_mask: self.is_stencil_mask,
             interpolate: self.interpolate,
             // PdfCraft patch (#3018): the same image drawn in a default color space or without one.
-            default_space: self.default_space,
+            default_space: self.default_space.or(self.underlying_default),
             // PdfCraft patch (32): see `decode_reads_target`.
             target: if self.decode_reads_target() {
                 target_dimension
@@ -1998,7 +2012,12 @@ fn get_rgb_data_converted_once(
 
 impl CacheKey for ImageXObject<'_> {
     fn cache_key(&self) -> u128 {
-        let dict = self.stream.cache_key();
+        // Craft patch (default spaces): `default_color_space` doesn't report a default under the
+        // image's own space, so the key tells its draws apart.
+        let dict = match self.underlying_default {
+            Some(default) => crate::util::hash128(&(self.stream.cache_key(), default)),
+            None => self.stream.cache_key(),
+        };
         // PdfCraft patch: a stream's key is its dictionary's, which tells image XObjects apart by
         // their `/Length` and object. An inline image has neither of its own, so inline images of
         // the same size and encoding, such as the bitmap glyphs of a Type 3 font, had one key and
