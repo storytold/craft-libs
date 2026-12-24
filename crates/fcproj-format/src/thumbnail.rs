@@ -100,7 +100,7 @@ pub struct ThumbnailImage {
 }
 
 /// The JSON shape of a thumbnail.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 pub(crate) struct ThumbnailJson {
     format: ThumbnailFormat,
     width: u32,
@@ -196,17 +196,30 @@ impl Thumbnail {
 
     /// The thumbnail held in a JSON value (an envelope's `thumbnail`), or `None` when it cannot be read.
     pub fn from_value(v: serde_json::Value) -> Option<Self> {
-        serde_json::from_value::<ThumbnailJson>(v).ok().and_then(Self::from_json)
+        OptionalThumbnailJsonSeed.deserialize(v).ok().flatten().and_then(Self::from_json)
     }
 }
 
 /// Deserialize an optional envelope thumbnail, dropping invalid or out-of-limits values to `None`
 /// so a damaged thumbnail never stops a project from opening.
-pub(crate) fn deserialize_optional<'de, D>(deserializer: D) -> Result<Option<Thumbnail>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    deserializer.deserialize_any(ThumbnailVisitor)
+pub(crate) struct OptionalThumbnailSeed;
+
+impl<'de> DeserializeSeed<'de> for OptionalThumbnailSeed {
+    type Value = Option<Thumbnail>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        Ok(OptionalThumbnailJsonSeed.deserialize(deserializer)?.and_then(Thumbnail::from_json))
+    }
+}
+
+struct OptionalThumbnailJsonSeed;
+
+impl<'de> DeserializeSeed<'de> for OptionalThumbnailJsonSeed {
+    type Value = Option<ThumbnailJson>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(ThumbnailJsonVisitor)
+    }
 }
 
 fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
@@ -385,10 +398,10 @@ fn read_unique<'de, A: MapAccess<'de>, T: AcceptValue>(map: &mut A, slot: &mut O
     Ok(())
 }
 
-struct ThumbnailVisitor;
+struct ThumbnailJsonVisitor;
 
-impl<'de> Visitor<'de> for ThumbnailVisitor {
-    type Value = Option<Thumbnail>;
+impl<'de> Visitor<'de> for ThumbnailJsonVisitor {
+    type Value = Option<ThumbnailJson>;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("an optional thumbnail object")
@@ -461,7 +474,7 @@ impl<'de> Visitor<'de> for ThumbnailVisitor {
         let (Some(format), Some(width), Some(height), Some(DataString(data))) = (format, width, height, data) else {
             return Ok(None);
         };
-        Ok(Thumbnail::from_json(ThumbnailJson { format, width, height, data }))
+        Ok(Some(ThumbnailJson { format, width, height, data }))
     }
 }
 
@@ -549,7 +562,7 @@ fn find_decoded(bytes: &[u8], past_project: bool) -> Option<(Thumbnail, Thumbnai
             while let Some(key) = map.next_key::<String>()? {
                 match key.as_str() {
                     THUMBNAIL_KEY => {
-                        self.state.thumbnail = Some(map.next_value()?);
+                        self.state.thumbnail = map.next_value_seed(OptionalThumbnailJsonSeed)?;
                         if self.state.format_ok {
                             return Ok(());
                         }
@@ -692,12 +705,33 @@ mod tests {
                 Err(_) => panic!("round {round}: decoding a damaged thumbnail panicked"),
             }
         }
-        // a PNG claiming to be huge is refused by the limits before it allocates
-        let mut png = Vec::new();
-        image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut png), &[0u8; 4], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
-        png[16..20].copy_from_slice(&60000u32.to_be_bytes());
-        png[20..24].copy_from_slice(&60000u32.to_be_bytes());
-        assert!(Thumbnail { format: ThumbnailFormat::Png, width: 1, height: 1, data: png }.decode_rgba().is_err());
+        // a valid PNG one pixel wider than MAX_THUMBNAIL_SIDE is refused by the dimension limit
+        let over_w = MAX_THUMBNAIL_SIDE + 1;
+        let mut over_png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut over_png),
+            &vec![0u8; (over_w as usize) * 4],
+            over_w,
+            1,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        let err = Thumbnail { format: ThumbnailFormat::Png, width: over_w, height: 1, data: over_png }.decode_rgba().unwrap_err();
+        let msg = err.to_string().to_lowercase();
+        assert!(msg.contains("dimension") || msg.contains("limit"), "expected dimension-limit error, got: {err}");
+
+        // a valid PNG right at MAX_THUMBNAIL_SIDE still decodes
+        let mut at_limit_png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut at_limit_png),
+            &vec![0u8; (MAX_THUMBNAIL_SIDE as usize) * 4],
+            MAX_THUMBNAIL_SIDE,
+            1,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        let decoded = Thumbnail { format: ThumbnailFormat::Png, width: MAX_THUMBNAIL_SIDE, height: 1, data: at_limit_png }.decode_rgba().unwrap();
+        assert_eq!((decoded.width, decoded.height), (MAX_THUMBNAIL_SIDE, 1));
     }
 
     #[test]
@@ -742,6 +776,13 @@ mod tests {
         ] {
             assert_eq!(scan_thumbnail(junk), None);
         }
+        // array-form wire values are rejected by all readers, matching the full envelope decoder
+        let thumb_b64 = t.to_value()["data"].as_str().unwrap().to_owned();
+        let array_val = serde_json::json!(["jpeg", t.width, t.height, thumb_b64]);
+        assert_eq!(Thumbnail::from_value(array_val.clone()), None);
+        let array_doc = format!(r#"{{"format":"filmcraft.project","schema_version":22,"thumbnail":{array_val},"project":{{}}}}"#);
+        assert_eq!(scan_thumbnail(array_doc.as_bytes()), None);
+        assert_eq!(find_thumbnail(array_doc.as_bytes()), None);
         // every truncation of a document is handled
         for n in 0..doc.len() {
             let _ = scan_thumbnail(&doc.as_bytes()[..n]);

@@ -72,15 +72,120 @@ struct EnvelopeWithThumbnail<'a, P, V> {
 
 /// Parsed envelope. View and thumbnail parsing remain optional to preserve forward compatibility;
 /// an unreadable or out-of-limits thumbnail is dropped (`None`) rather than failing a load.
-#[derive(Deserialize)]
 pub struct EnvelopeIn<P> {
-    #[serde(default)]
     pub generator: Option<String>,
     pub project: P,
-    #[serde(default)]
     pub view: Option<Value>,
-    #[serde(default, deserialize_with = "thumbnail::deserialize_optional")]
     pub thumbnail: Option<Thumbnail>,
+}
+
+impl<'de, P: Deserialize<'de>> Deserialize<'de> for EnvelopeIn<P> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum Field {
+            Generator,
+            Project,
+            View,
+            Thumbnail,
+            Unknown,
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl serde::de::Visitor<'_> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("an envelope field name")
+                    }
+                    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "generator" => Field::Generator,
+                            "project" => Field::Project,
+                            "view" => Field::View,
+                            THUMBNAIL_KEY => Field::Thumbnail,
+                            _ => Field::Unknown,
+                        })
+                    }
+                    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            b"generator" => Field::Generator,
+                            b"project" => Field::Project,
+                            b"view" => Field::View,
+                            b"thumbnail" => Field::Thumbnail,
+                            _ => Field::Unknown,
+                        })
+                    }
+                }
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct EnvelopeVisitor<P>(std::marker::PhantomData<P>);
+        impl<'de, P: Deserialize<'de>> serde::de::Visitor<'de> for EnvelopeVisitor<P> {
+            type Value = EnvelopeIn<P>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a FilmCraft project envelope")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut generator: Option<Option<String>> = None;
+                let mut project: Option<P> = None;
+                let mut view: Option<Option<Value>> = None;
+                let mut thumbnail: Option<Thumbnail> = None;
+                let mut thumbnail_seen = false;
+
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::Generator => {
+                            if generator.is_some() {
+                                return Err(serde::de::Error::duplicate_field("generator"));
+                            }
+                            generator = Some(map.next_value()?);
+                        }
+                        Field::Project => {
+                            if project.is_some() {
+                                return Err(serde::de::Error::duplicate_field("project"));
+                            }
+                            project = Some(map.next_value()?);
+                        }
+                        Field::View => {
+                            if view.is_some() {
+                                return Err(serde::de::Error::duplicate_field("view"));
+                            }
+                            view = Some(map.next_value()?);
+                        }
+                        Field::Thumbnail => {
+                            if thumbnail_seen {
+                                map.next_value::<serde::de::IgnoredAny>()?;
+                                thumbnail = None;
+                            } else {
+                                thumbnail_seen = true;
+                                thumbnail = map.next_value_seed(thumbnail::OptionalThumbnailSeed)?;
+                            }
+                        }
+                        Field::Unknown => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let project = project.ok_or_else(|| serde::de::Error::missing_field("project"))?;
+                Ok(EnvelopeIn { generator: generator.flatten(), project, view: view.flatten(), thumbnail })
+            }
+        }
+
+        deserializer.deserialize_map(EnvelopeVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Fallback current-schema envelope that ignores `thumbnail` via `IgnoredAny`, preserving
+/// duplicate-key checks on `generator`, `project`, and `view`.
+#[derive(Deserialize)]
+struct EnvelopeIgnoringThumbnail<P> {
+    #[serde(default)]
+    generator: Option<String>,
+    project: P,
+    #[serde(default)]
+    view: Option<Value>,
 }
 /// Serialize the current envelope, with optional editor view and caller-provided generator.
 pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generator: String, pretty: bool) -> Vec<u8> {
@@ -117,8 +222,18 @@ pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
 pub fn decode<P: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(EnvelopeIn<P>, u32), FormatError> {
     let found = detect_bytes(bytes)?;
     if found == SCHEMA_VERSION {
-        let env = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
-        return Ok((env, found));
+        match serde_json::from_slice::<EnvelopeIn<P>>(bytes) {
+            Ok(env) => return Ok((env, found)),
+            Err(first_err) => {
+                // If parsing failed only because `thumbnail` held a token (such as an out-of-range
+                // number like `1e400`) that `deserialize_any` rejects before the visitor runs,
+                // re-parse while skipping `thumbnail` via `IgnoredAny` and drop the thumbnail.
+                if let Ok(env) = serde_json::from_slice::<EnvelopeIgnoringThumbnail<P>>(bytes) {
+                    return Ok((EnvelopeIn { generator: env.generator, project: env.project, view: env.view, thumbnail: None }, found));
+                }
+                return Err(FormatError::Corrupt(first_err.to_string()));
+            }
+        }
     }
     let doc: Value = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
     let doc = migrate_with(MIGRATIONS, doc, found)?;
@@ -628,5 +743,61 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION - 1);
         assert_eq!(env.project["sentinel"], sentinel);
         assert_eq!(env.project["items"]["1"]["meta"], sentinel);
+    }
+
+    #[test]
+    fn duplicate_envelope_thumbnail_keys_and_out_of_range_thumbnail_numbers_drop_to_none() {
+        let project = json!({"items": {}, "root": {}});
+        let thumb = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        let thumb_json = serde_json::to_string(&thumb.to_json()).unwrap();
+        let thumb_b64 = thumb.to_value()["data"].as_str().unwrap().to_owned();
+
+        // Repeated envelope-level `thumbnail` keys discard the thumbnail without failing decode.
+        for dup_doc in [
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":null,"thumbnail":null,"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{thumb_json},"thumbnail":{thumb_json},"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{thumb_json},"thumbnail":null,"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+        ] {
+            let (env, version): (EnvelopeIn<Value>, _) = decode(dup_doc.as_bytes()).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None, "{dup_doc}");
+            assert_eq!(env.project, project);
+        }
+
+        // Duplicate `project`, `generator`, and `view` keys remain rejected.
+        for bad_dup in [
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"project":{{"items":{{}},"root":{{}}}},"project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"generator":"a","generator":"b","project":{{"items":{{}},"root":{{}}}}}}"#
+            ),
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"view":null,"view":null,"project":{{"items":{{}},"root":{{}}}}}}"#),
+        ] {
+            assert!(matches!(decode::<Value>(bad_dup.as_bytes()), Err(FormatError::Corrupt(_))), "{bad_dup}");
+        }
+
+        // Out-of-range numbers as the whole thumbnail or a recognized field are dropped without failing decode.
+        for overflow_thumb in ["1e400".to_owned(), format!(r#"{{"format":"jpeg","width":1e400,"height":2,"data":"{thumb_b64}"}}"#)] {
+            let doc = format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{overflow_thumb},"project":{{"items":{{}},"root":{{}}}}}}"#
+            );
+            let (env, version): (EnvelopeIn<Value>, _) = decode(doc.as_bytes()).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None, "{overflow_thumb}");
+            assert_eq!(env.project, project);
+            assert_eq!(scan_thumbnail(doc.as_bytes()), None);
+        }
+
+        // Out-of-range numbers in `project` still fail decode.
+        let overflow_project =
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"project":{{"items":{{}},"root":{{}},"bad":1e400}}}}"#);
+        assert!(matches!(decode::<Value>(overflow_project.as_bytes()), Err(FormatError::Corrupt(_))));
     }
 }
