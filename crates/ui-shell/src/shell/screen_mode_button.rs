@@ -71,6 +71,7 @@ impl ScreenModeButton {
             .click(ScreenModeCommands::Cycle)
             .face_icon(mode_icon(self.mode))
             .click_key_on_rows()
+            .current(ScreenModeCommands::of(self.mode))
             .shift_click(ScreenModeCommands::CycleBack)
             .show(ui);
         ScreenModeButtonOutput { response: out.response }
