@@ -338,8 +338,7 @@ fn checked_entries_step_the_size_by_ten_with_shift() {
         for key in keys {
             fixture.key(*key, Modifiers::SHIFT).idle(4);
         }
-        let size = state.borrow().values.size;
-        size
+        state.borrow().values.size
     };
     assert_eq!(stepped(true, &[Key::ArrowUp]), Some(31.0));
     assert_eq!(stepped(true, &[Key::ArrowDown]), Some(11.0));
