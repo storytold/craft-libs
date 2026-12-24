@@ -17,7 +17,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use crate::primitives::{Dashes, FocusKind, FocusRing, PaintShape, Rule, StrokeWidth};
+use crate::primitives::{Dashes, FocusKind, FocusRing, PaintShape, Rule, dashed};
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
 use crate::runtime::keys;
@@ -687,7 +687,8 @@ impl Component for Guides<'_> {
                     if let Some(mesh) = pixel_dashes {
                         painter.painter.add(Shape::mesh(mesh));
                     } else {
-                        painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color);
+                        let clip = painter.painter.clip_rect();
+                        painter.painter.extend(dashed(&[a, b], Dashes::new(style.dash, style.gap), style.width, color, clip));
                     }
                 }
                 GuideLine::Dots => painter.painter.extend(Rule::dotted(&look, a, b, style.gap, ppp)),

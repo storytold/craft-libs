@@ -690,7 +690,7 @@ impl Component for GripBar {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let ink = if self.moving { cx.style.moving } else { cx.resolve(&cx.style.ink) };
-        let bar = Rect::from_center_size(cx.rect.center(), cx.style.size);
+        let bar = Rect::from_center_size(cx.content_rect.center(), cx.style.size);
         ui.draw().fill(&PaintShape::Rect(bar, UiTokens::corner(cx.style.size.x / 2.0)), ink);
     }
 

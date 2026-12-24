@@ -35,7 +35,7 @@ use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens};
+use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
@@ -656,11 +656,12 @@ impl<'a> CanvasScrollbars<'a> {
     /// right edge and, unless `bars` is [`ShownBars::Vertical`], the horizontal bar's along the bottom; an overflowing
     /// axis keeps its strip, as its bar shows once the view scrolls or zooms past the document. `document_chrome` is the
     /// bars' own flag. A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this
-    /// rect so the bars do not cover it.
+    /// rect so the bars do not cover it. It knows the bars' style in the scope of `ui`, not one instance's adjustments.
     pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, bars: ShownBars) -> Rect {
         let env = Env::of(ui);
-        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
-        let strip = thickness + margin;
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let style = resolve_style(&cx, CanvasScrollbarsStyleKey { document_chrome, floating: false }, ui.ctx(), CanvasScrollbars::style);
+        let strip = style.look.thickness + style.margin;
         let right = (rect.right() - strip).max(rect.left());
         let bottom = if bars == ShownBars::Vertical { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
         Rect::from_min_max(rect.min, pos2(right, bottom))

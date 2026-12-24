@@ -93,7 +93,7 @@ impl Paint for MeshShapes<'_, '_> {
 }
 
 /// Strokes `shape` in the path's colour, else `fallback`.
-pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: StrokeWidth, color: Option<Srgba>, fallback: StyleColor) {
+pub(super) fn stroke(mut draw: impl Paint, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: Option<Srgba>, fallback: StyleColor) {
     match color {
         Some(color) => draw.stroke(shape, width.into(), DataColor::new(color.into()).into()),
         None => draw.stroke(shape, width.into(), fallback.into()),
@@ -260,8 +260,8 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, 
         BezierHit::Segment { segment, t, .. } => {
             let Some(curve) = path.subpaths.get(segment.subpath).and_then(|sub| sub.segment(segment.knot)) else { return };
             for shape in run_shapes(view, &segment_path(curve)) {
-                draw.stroke(&shape, StrokeWidth::Thick, style.halo);
-                stroke(draw, &shape, StrokeWidth::Medium, color, style.line);
+                draw.stroke(&shape, DataWidth::points(style.segment_width), style.halo);
+                stroke(draw, &shape, DataWidth::points(style.line_width), color, style.line);
             }
             let at = view.to_screen(curve.eval(t.clamp(0.0, 1.0)));
             paint_handle(draw, &style.anchor, Halo::of(style), false, at, Fill::Style(style.anchor.fill.off.rest), color);

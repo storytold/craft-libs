@@ -16,9 +16,9 @@ use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, GestureSnap, Snap, canvas_snap, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
+    Props as _, Remember as _, Role, Styled as _, WordSetCx as _, style_of,
 };
-use craft_ui::primitives::{Draw, Handle, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Draw, Handle, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
@@ -476,7 +476,9 @@ pub struct TransformBoxStyle {
     pub halo: StyleColor,
     /// The frame, the handle rims and the rotate handle of the document look.
     pub neutral: StyleColor,
-    /// The hit radius of a corner or side handle.
+    /// `neutral` by the tokens, which `document_handle` starts from.
+    #[style(closed = "it tells a colour an adjustment gave `document_handle` from the shared one, which follows `neutral`")]
+    own_neutral: StyleColor,
     /// The hit radius of a corner or side handle, of a line's ends and of the rotate handle and knob: change it with
     /// their sizes. A host that gives handles a side of their own gets at least that side, and one that gives the
     /// bands a press takes a handle in gets those.
@@ -904,11 +906,11 @@ impl<'a> TransformBox<'a> {
 
     /// The side of a corner or side handle: the host's, else the theme's; a corner pin's in `TransformMode::Distort`.
     fn side_of_handles(&self, style: &TransformBoxStyle) -> f32 {
-        let theme = if self.rules.mode == TransformMode::Distort { style.pin_side } else { style.handle.side };
+        let theme = if self.rules.mode == TransformMode::Distort { style.pin_side } else { self.handle_look(style).side };
         self.host_handle_side().unwrap_or(theme)
     }
 
-    /// The hit radius of a corner or side handle: the theme's, or more for a host's larger handle.
+    /// The hit radius of a corner or side handle: the style's, or more for a larger handle of the host's.
     fn reach_of_handles(&self, style: &TransformBoxStyle) -> f32 {
         self.host_handle_side().map_or(style.handle_reach, |side| style.handle_reach.max(side * HANDLE_REACH_IN_HANDLES))
     }
@@ -1498,7 +1500,7 @@ impl TransformBox<'_> {
         if !within.contains(at) {
             return None;
         }
-        let look = transform_style(style);
+        let look = style_of(style, self);
         let mut shapes = Vec::new();
         self.screen_parts(state, view, within, &look, |reference, part, shape, priority| {
             shapes.push(
@@ -1718,13 +1720,21 @@ impl TransformBox<'_> {
             Some(part) => cx.resolve_part(part, &look.fill),
             None => cx.resolve(&look.fill),
         };
-        draw.fill(&square, fill);
-        draw.stroke(&square, StrokeWidth::Thin, self.ink(look.stroke));
+        // The document look's ink is one colour: what an app left alone on the handle follows `neutral`.
+        let style = cx.style;
+        let shared = |color: StyleColor| if self.look != BoxLook::Standard && color == style.own_neutral { style.neutral } else { color };
+        draw.fill(&square, shared(fill));
+        draw.stroke(&square, DataWidth::points(look.stroke_width), self.ink(shared(look.stroke)));
     }
 
     /// The handle of this look.
     fn handle_look<'s>(&self, style: &'s TransformBoxStyle) -> &'s HandleLook {
         if self.look == BoxLook::Standard { &style.handle } else { &style.document_handle }
+    }
+
+    /// The radius of the rotate handle's knob: a document look's is a handle wide, so the arrow inside it reads.
+    fn radius_of_rotate_handle(&self, style: &TransformBoxStyle) -> f32 {
+        if self.look == BoxLook::Standard { style.rotate_knob } else { style.document_handle.side / 2.0 }
     }
 
     /// The frame of the box whose corners are `corners` on the screen, as the look draws it.
@@ -1747,17 +1757,17 @@ impl TransformBox<'_> {
         let (base, knob) = rotate_handle(quad, style.rotate_stem);
         let stem = PaintShape::Path(vec![base, knob]);
         let look = &style.handle;
+        let radius = self.radius_of_rotate_handle(style);
         let fill = cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill);
         if self.look == BoxLook::Standard {
             draw.stroke(&stem, StrokeWidth::Thick, style.halo);
             draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
-            let circle = PaintShape::Circle(knob, style.rotate_knob);
+            let circle = PaintShape::Circle(knob, radius);
             draw.fill(&circle, fill);
-            draw.stroke(&circle, StrokeWidth::Thin, self.ink(look.stroke));
+            draw.stroke(&circle, DataWidth::points(look.stroke_width), self.ink(look.stroke));
             return;
         }
-        // The knob is a handle wide, so the arrow inside it reads; the stem stops at its edge.
-        let radius = look.side / 2.0;
+        // The stem stops at the knob's edge.
         let reach = (knob - base).length();
         let foot = if reach > radius { base + (knob - base) * ((reach - radius) / reach) } else { base };
         draw.stroke(&PaintShape::Path(vec![base, foot]), StrokeWidth::Thin, self.ink(style.neutral));
@@ -1890,13 +1900,16 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         }
         _ => (handle.sm / 2.0, hit.target, look.side),
     };
+    let mut document_handle = BoxLook::Document.handle_look(cx);
+    document_handle.side = look.side;
     TransformBoxStyle {
         metrics: Metrics::new(),
         handle: look,
-        document_handle: BoxLook::Document.handle_look(cx),
+        document_handle,
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
         neutral: document_ink(cx),
+        own_neutral: document_ink(cx),
         handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
         side_band: handle.md * SIDE_BAND_IN_HANDLES,
         hit: handle.md * HIT_IN_HANDLES,
@@ -1910,7 +1923,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         pin_side,
         rotate_stem: handle.md * STEM_IN_HANDLES,
         rotate_knob: handle.sm / 2.0,
-        widget: CornerStyle::from_cx(cx),
+        widget: cx.adjusted_style(CornerStyle::from_cx(cx)),
         alert: cx.color(cx.tokens.color.status.bad.solid),
         on_alert: cx.color(cx.tokens.color.text.on_status),
     }

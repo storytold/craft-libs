@@ -186,6 +186,15 @@ pub struct CanvasStyle {
     pub fit_margin: f32,
 }
 
+impl CanvasStyle {
+    /// The colour of a canvas at rest round its document, with the adjustments made app-wide or in a scope round `cx`, not
+    /// those of one canvas (`Props::adjust`): what a tool paints to match it.
+    pub fn ground(cx: &StyleCx<'_>) -> StyleColor {
+        let canvas = cx.adjusted_style(Canvas::style(cx, CanvasStyleKey));
+        canvas.surface.map_or_else(|| cx.color(cx.tokens.color.surface.canvas), |surface| surface.fill.off.rest)
+    }
+}
+
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]

@@ -21,7 +21,7 @@ use crate::contract::{
 };
 use crate::docking::divider::{self, Divider, Drag};
 use crate::docking::{DockSizes, Splitter};
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, PaintShape};
 use crate::runtime::env::{AppValues, EnvValue, Label, in_room};
 use crate::runtime::focus::KeyUse;
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
@@ -625,7 +625,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             && let Some(rect) = laid.panes.get(self.active_pane())
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);
-            ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, cx.style.active_edge);
+            ui.draw().stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), DataWidth::points(cx.style.edge), cx.style.active_edge);
         }
     }
 

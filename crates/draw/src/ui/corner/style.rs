@@ -13,7 +13,7 @@ const MIN_SIDE: f32 = 30.0;
 pub struct CornerStyle {
     /// The control takes its canvas's rect.
     #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
-    pub(super) metrics: Metrics,
+    metrics: Metrics,
     /// The widget's diameter.
     pub widget: f32,
     /// The inner dot's diameter.

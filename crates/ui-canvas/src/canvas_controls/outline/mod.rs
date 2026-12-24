@@ -269,8 +269,6 @@ pub struct OutlineStyle {
     pub dash: f32,
     /// The gap between a dashed line's dashes: `stroke.dash_gap`.
     pub gap: f32,
-    /// The line colour of a faint outline.
-    faint: StyleColor,
     /// The line colour of a selection outline given a tone: the tone's ink.
     pub tone: Option<StyleColor>,
 }
@@ -287,7 +285,6 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
         heavy: stroke.heavy,
         dash: stroke.dash,
         gap: stroke.dash_gap,
-        faint: cx.color(cx.tokens.color.overlay.grid),
         tone: tone.map(|t| cx.tone(t)),
     }
 }

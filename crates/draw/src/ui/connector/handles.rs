@@ -12,7 +12,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, StyleCx, grown};
 use egui::{Pos2, Rect, Response, Vec2};
 use kurbo::Point;
 
@@ -41,6 +41,13 @@ pub struct ConnectorHandlesStyle {
     /// still takes it, or further where `look` draws a larger handle.
     #[style(closed = "the Connector tool glues the ends it draws from the same `size.hit.target`; a `TokenAdjust` changes both")]
     reach: f32,
+}
+
+impl ConnectorHandlesStyle {
+    /// The style in the theme of `cx`.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        ConnectorHandlesStyle { metrics: Metrics::new(), look: ConnectorLook::of(cx), reach: cx.tokens.size.hit.target }
+    }
 }
 
 /// What a drag started from: the connector as it was when the press went down.
@@ -139,7 +146,7 @@ impl Component for ConnectorHandles<'_> {
     type Output = ConnectorHandlesOutput;
 
     fn style(cx: &StyleCx<'_>, _: ConnectorHandlesStyleKey) -> ConnectorHandlesStyle {
-        ConnectorHandlesStyle { metrics: Metrics::new(), look: ConnectorLook::of(cx), reach: cx.tokens.size.hit.target }
+        ConnectorHandlesStyle::of(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -154,7 +161,8 @@ impl Component for ConnectorHandles<'_> {
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (Some(space), Some(item)) = (canvas_space(&cx.env), cx.value()) else { return };
         let Some((_, _, points)) = geometry(self.targets, item) else { return };
-        let reach = cx.style.reach;
+        let (own, rim) = (cx.tokens.size.handle.sm, cx.tokens.stroke.medium);
+        let reach = cx.style.reach.max(grown(cx.style.look.handle / 2.0 + rim, own / 2.0 + rim));
         let ends = [points.first(), points.last()];
         for (at, end) in ends.into_iter().enumerate() {
             let Some(&end) = end else { continue };

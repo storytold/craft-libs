@@ -17,7 +17,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, DataWidth, Draw, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -126,6 +126,25 @@ pub struct SliceOverlayStyle {
     pub dash: f32,
     /// The gap between those dashes: `stroke.dash_gap`.
     pub dash_gap: f32,
+}
+
+impl SliceOverlayStyle {
+    /// The style in the theme of `cx`: the overlay's, and the line the tool draws a new slice in.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let colors = &cx.tokens.color;
+        SliceOverlayStyle {
+            metrics: Metrics::new(),
+            handle: cx.handle(),
+            line: cx.color(colors.overlay.line),
+            selected: cx.color(colors.status.warn.solid),
+            auto_fill: cx.color(colors.text.muted),
+            text: cx.color(colors.text.on_status),
+            gap: cx.tokens.space.gap.tight,
+            radius: cx.tokens.shape.radius.sm,
+            dash: cx.tokens.stroke.dash,
+            dash_gap: cx.tokens.stroke.dash_gap,
+        }
+    }
 }
 
 /// What the control reports: the events of the pass in order.
@@ -413,19 +432,7 @@ impl Component for SliceOverlay<'_> {
     type Output = SliceOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: SliceOverlayStyleKey) -> SliceOverlayStyle {
-        let colors = &cx.tokens.color;
-        SliceOverlayStyle {
-            metrics: Metrics::new(),
-            handle: cx.handle(),
-            line: cx.color(colors.overlay.line),
-            selected: cx.color(colors.status.warn.solid),
-            auto_fill: cx.color(colors.text.muted),
-            text: cx.color(colors.text.on_status),
-            gap: cx.tokens.space.gap.tight,
-            radius: cx.tokens.shape.radius.sm,
-            dash: cx.tokens.stroke.dash,
-            dash_gap: cx.tokens.stroke.dash_gap,
-        }
+        SliceOverlayStyle::of(cx)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -564,7 +571,7 @@ impl Component for SliceOverlay<'_> {
                     CornerRadius::ZERO,
                 );
                 draw.fill(&square, cx.resolve_part(HANDLE.at(index as u64), &look.fill));
-                draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+                draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
             }
         }
     }
