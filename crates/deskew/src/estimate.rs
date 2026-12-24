@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The two estimators: ink projection, and the edge vote for pages it cannot judge.
 
 use crate::grid::{EDGE_STEP, Grid, INK};
