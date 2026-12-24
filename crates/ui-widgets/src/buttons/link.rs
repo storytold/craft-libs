@@ -34,7 +34,7 @@ pub struct LinkStyle {
     underline: bool,
     /// A disabled link drops its underline, wherever it stands: at high contrast, where its color alone stands only a
     /// small step from an enabled one's.
-    bare_while_disabled: bool,
+    drops_underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.
@@ -141,7 +141,7 @@ impl Link {
     /// underlined.
     fn run<'a>(&self, style: &LinkStyle, enabled: bool, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
         let link = Span::new(label).link();
-        let bare = !enabled && style.bare_while_disabled;
+        let bare = !enabled && style.drops_underline;
         let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
         let spans = [Span::new(before), link, Span::new(after)];
         TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
@@ -193,8 +193,8 @@ impl Component for Link {
         };
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
         let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
-        let bare_while_disabled = cx.contrast() == craft_theme::Contrast::High;
-        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline, bare_while_disabled }
+        let drops_underline = cx.contrast() == craft_theme::Contrast::High;
+        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline, drops_underline }
     }
 
     /// A middle click opens the link in a new tab. In a sentence the node only hovers: its parts take the click.

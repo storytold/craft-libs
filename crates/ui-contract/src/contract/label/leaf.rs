@@ -43,7 +43,7 @@ pub(super) struct LabelStyle {
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     underline: Option<f32>,
     /// A disabled link label drops its underline: at high contrast.
-    bare_while_disabled: bool,
+    drops_underline: bool,
 }
 
 /// What the label leaf reports.
@@ -258,7 +258,7 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
-            bare_while_disabled: cx.contrast() == craft_theme::Contrast::High,
+            drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
     }
 
@@ -456,7 +456,7 @@ impl Component for LabelLeaf {
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
             // A disabled link is not underlined at high contrast, where its color stands only a small step from an
             // enabled one's.
-            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.bare_while_disabled);
+            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
             let named = if underlined && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])

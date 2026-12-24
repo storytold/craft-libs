@@ -210,7 +210,7 @@ fn a_disabled_wheel_is_outlined_as_a_circle() {
     let seen = shown.clone();
     let mut fixture = Fixture::new(move |ui| {
         let values = Bind::given(ModelValues::new("hsb", &[200.0, 50.0, 50.0]));
-        seen.set(ColorWheel::new("Color wheel", values).enabled(false).show(ui).response.rect);
+        seen.set(ColorWheel::new("Color wheel", values).enabled(false).show(ui).edit.response.rect);
     });
     fixture.theme(Mode::Dark, Contrast::High).room(vec2(420.0, 420.0)).settle();
     let ink = craft_ui::runtime::env::Env::of_root(fixture.ctx()).tokens.color.text.disabled;

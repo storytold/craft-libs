@@ -14,7 +14,7 @@ use crate::buttons::toggle_button::ToggleButtonStyleKey;
 use crate::buttons::{ActiveLook, Arrangement, ToggleButton};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
+    Pointer as _, Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape};

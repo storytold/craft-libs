@@ -294,7 +294,9 @@ fn a_disabled_toggle_has_no_plate_and_still_shows_whether_it_is_on() {
             })
         };
         let whole = |shapes: &[Shape], rect: Rect| {
-            let line = |shape: &&Shape| matches!(shape, Shape::Rect(shape) if shape.fill.a() == 0 && shape.stroke.width > 0.0 && rect.contains_rect(shape.rect));
+            let shown = |stroke: &egui::Stroke| stroke.width > 0.0 && stroke.color.a() > 0;
+            let line =
+                |shape: &&Shape| matches!(shape, Shape::Rect(shape) if shape.fill.a() == 0 && shown(&shape.stroke) && rect.contains_rect(shape.rect));
             shapes.iter().filter(line).count()
         };
         let (fixture, on, rect) = toggle(Mixed::Same(true));
@@ -307,6 +309,7 @@ fn a_disabled_toggle_has_no_plate_and_still_shows_whether_it_is_on() {
         assert_eq!(whole(&on, rect), 1, "{look:?}: a whole line while on");
         for value in [Mixed::Same(false), Mixed::Mixed] {
             let (_, off, rect) = toggle(value);
+            assert!(!dashes(&off, rect).is_empty(), "{look:?}: the broken outline while {value:?}");
             assert_eq!(whole(&off, rect), 0, "{look:?}: none while {value:?}");
         }
     }
@@ -471,14 +474,15 @@ fn a_disabled_row_of_segments_and_a_disabled_calendar_have_outlines() {
 fn february(max: Option<PickedDate>) -> Calendar {
     let day = |day: u8| PickedDate::day(2026, 2, day);
     let view = CalendarView::open(Some(day(1)), None, &[DatePrecision::Day], &DateFormat::from_tag("en-US"));
-    Calendar::new(NAME, view, None).today(Some(day(10))).max(max)
+    let page = Calendar::new(NAME, view, None).today(day(10));
+    if let Some(max) = max { page.max(max) } else { page }
 }
 
 /// The ring around today is broken while today cannot be picked.
 #[trial]
 fn the_ring_around_today_is_broken_on_a_day_that_cannot_be_picked() {
     let ring = |max: Option<PickedDate>| {
-        let (mut fixture, shapes, _) = frame(Mode::Dark, Contrast::High, NAME, move |ui| {
+        let (fixture, shapes, _) = frame(Mode::Dark, Contrast::High, NAME, move |ui| {
             let _ = february(max).show(ui);
         });
         let today = fixture.texts().iter().find(|run| run.text == "10").expect("the 10th").rect.center();
@@ -521,9 +525,9 @@ fn a_disabled_part_of_a_selected_row_reads_on_the_selection() {
     }
 }
 
-/// A list's separators and headings are no controls: a disabled list draws no outline around them.
+/// A separator is no control, so a disabled one has no outline, as a disabled row beside it has.
 #[trial]
-fn a_separator_of_a_disabled_list_has_no_outline() {
+fn a_disabled_separator_has_no_outline() {
     use craft_behavior::{DisplayOrder, ItemSource};
     struct Rows;
     impl DisplayOrder<usize> for Rows {
@@ -540,7 +544,7 @@ fn a_separator_of_a_disabled_list_has_no_outline() {
     impl ItemSource<usize> for Rows {}
     let (fixture, shapes, list) = frame(Mode::Dark, Contrast::High, NAME, |ui| {
         let row = |key: usize| if key == 0 { ListRow::new("Cyan") } else { ListRow::separator() };
-        let _ = List::new(NAME).enabled(false).show_items(ui, &Rows, &mut |key, _| row(*key));
+        let _ = List::new(NAME).show_items(ui, &Rows, &mut |key, _| row(*key).enabled(false));
     });
     let row = fixture.by_label("Cyan").expect("the row").rect;
     let below = |shape: &&Shape| match shape {
@@ -581,7 +585,7 @@ fn a_disabled_knob_has_the_outline() {
     assert!(count(false) > count(true) + 4, "{} dashes, {} while enabled", count(false), count(true));
 }
 
-/// A tinted button loses its tint while disabled at high contrast, and keeps it at standard contrast.
+/// A tinted button loses its tint while disabled at high contrast, and only dims it at standard contrast.
 #[trial]
 fn a_disabled_tinted_button_loses_its_tint_at_high_contrast() {
     let tint = Rgba::rgb(84, 56, 42);
@@ -596,7 +600,12 @@ fn a_disabled_tinted_button_loses_its_tint_at_high_contrast() {
     };
     assert_eq!(look(true, Contrast::High), (true, true, false), "enabled");
     assert_eq!(look(false, Contrast::High), (false, true, true), "disabled");
-    assert!(look(false, Contrast::Standard).0, "disabled at standard contrast");
+    let (_, shapes, rect) = frame(Mode::Dark, Contrast::Standard, NAME, move |ui| {
+        let _ = Button::new(NAME).tint(tint).enabled(false).show(ui);
+    });
+    let dimmed =
+        |shape: &Shape| matches!(shape, Shape::Rect(shape) if (1..255).contains(&shape.fill.a()) && shape.rect.contains_rect(rect.shrink(1.0)));
+    assert!(shapes.iter().any(dimmed), "disabled at standard contrast");
 }
 
 /// A disabled link drops the underline that marks a link, at high contrast only.

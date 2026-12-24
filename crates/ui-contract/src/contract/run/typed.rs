@@ -1117,7 +1117,7 @@ pub(crate) fn member_show<C: Show>(
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
-    // A separator, a spacer or a caption is no control, so it has no disabled look of its own.
+    // A separator, a spacer or a caption is no control, so it has no outline.
     let part_pressed = || cx.core.faded && decls.parts().iter().any(|part| part.sense.takes_press());
     if !enabled && (node.item_sense.takes_press() || part_pressed()) {
         steps::paint_disabled_outline(ui, env, cx.core, &*style, steps::own_shape(cx.core, decls.parts()), None);

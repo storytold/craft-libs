@@ -1324,7 +1324,8 @@ pub(crate) fn surface_look_shapes(
     // A kind's surface lies on the pixel grid, so the lines over it do too and a state line covers a bevel ring exactly.
     let outer = if style.is_some() { rect.round_to_pixels(ppp) } else { rect };
     let outer_radius = look.corners.apply(look.radius, direction);
-    if super::DisabledOutline::applies(tokens, state) && look.shows_edge(tokens, state, ppp) {
+    let broken = super::DisabledOutline::applies(tokens, state);
+    if broken && look.shows_edge(tokens, state, ppp) {
         let radius = style.map_or(outer_radius, |style| look.corners.apply(style.radius, direction));
         let mut shapes = super::StateLayer::shapes(super::StateLayerKind::Fill, fill, outer, radius, 0.0);
         // Neither line reads in the inner line's own color where a clear fill shows the host's.
@@ -1350,7 +1351,8 @@ pub(crate) fn surface_look_shapes(
     if let Some(border) = &look.border {
         shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, state.resolve(border), rect, radius, border_width));
     }
-    if let Some(inner) = look.inner.as_ref().map(|inner| state.resolve(inner)).filter(|inner| inner.egui().a() > 0) {
+    // A disabled look that reaches here at high contrast is not on, though a mixed value resolves to the inner line's color.
+    if let Some(inner) = look.inner.as_ref().filter(|_| !broken).map(|inner| state.resolve(inner)).filter(|inner| inner.egui().a() > 0) {
         shapes.extend(super::StateLayer::shapes(
             super::StateLayerKind::Outline,
             inner,

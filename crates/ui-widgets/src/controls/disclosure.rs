@@ -243,7 +243,7 @@ pub struct DisclosureStyle {
     #[style(icon)]
     glyph: IconLook,
     /// A disabled triangle is an outline: at high contrast.
-    hollow_while_disabled: bool,
+    hollows: bool,
     /// The side of the square the disclosure measures ([`Disclosure::side`]).
     side: f32,
 }
@@ -310,8 +310,8 @@ impl Component for Disclosure<'_> {
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
-        let hollow_while_disabled = cx.contrast() == craft_theme::Contrast::High;
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollow_while_disabled, side }
+        let hollows = cx.contrast() == craft_theme::Contrast::High;
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows, side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -346,7 +346,7 @@ impl Component for Disclosure<'_> {
         let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
         let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
         // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.
-        if cx.state().is_disabled() && cx.style.hollow_while_disabled {
+        if cx.state().is_disabled() && cx.style.hollows {
             ui.draw().stroke(&glyph, StrokeWidth::Thin, color);
         } else {
             ui.draw().fill(&glyph, color);
