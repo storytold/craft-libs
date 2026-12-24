@@ -750,6 +750,23 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
         .flatten()
     }
 
+    /// Where the tabs shown in `strip` end in reading direction, by the insertion spots the group's tabs registered in the
+    /// previous pass. `None` for a `strip` that is the boundary beside one tab, and where no tab shows.
+    pub(crate) fn tabs_end(ctx: &Context, dock: Id, strip: Rect, rtl: bool, in_group: impl Fn(&P) -> bool) -> Option<f32> {
+        if !strip.is_positive() {
+            return None;
+        }
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let boundaries = targets.targets.iter().filter_map(|target| match &target.spot {
+                DockSpot::Tab { anchor, .. } if in_group(anchor) && !target.applies.is_positive() => Some(target.applies.left()),
+                _ => None,
+            });
+            boundaries.filter(|x| strip.x_range().contains(*x)).reduce(if rtl { f32::min } else { f32::max })
+        })
+        .flatten()
+    }
+
     /// The tab strip of a group in the dock `dock` as the previous pass showed it, by the tab spots it registered: the
     /// widest rect one applies to (the spots at single tabs apply to the boundary beside the tab). `None` outside a
     /// pass and for a group without a strip, such as one in a column of icons.

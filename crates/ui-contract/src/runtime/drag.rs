@@ -105,7 +105,7 @@ pub enum DropMark {
     /// still shows in the area.
     #[non_exhaustive]
     Slot {
-        /// The rect the payload takes.
+        /// The rect the payload takes, or the room of the target where the payload's own rect is not known before the drop.
         area: Rect,
         /// The edge the payload goes in at, such as the side of the window a panel docks to.
         line: Option<[Pos2; 2]>,

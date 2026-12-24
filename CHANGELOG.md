@@ -2145,6 +2145,8 @@ Breaking (migrate as shown):
   float. `DockDropTarget::marks` is the same choice for a target an app builds itself.
 - `DropMark::Slot` is an area of which only a line is painted, or nothing. `DropMark::Tabs` is a group a payload joins:
   its frame, its tab strip and the place of the tab.
+- The line of a tab dropped on the free room of a tab strip shows after the last tab, where the tab goes in. It used to
+  show at the start of the strip.
 
 ## v0.1.0 — 2026-10-12
 

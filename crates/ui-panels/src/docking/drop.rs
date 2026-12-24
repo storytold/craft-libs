@@ -451,11 +451,14 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
                 let lines = (self.marks == super::DropMarks::Lines).then(|| self.line_mark((&spot, applies), &unit, at, region)).flatten();
                 let mark = match (lines, region) {
                     (Some(mark), _) => mark,
-                    (None, Some(area)) => match spot.tab_line(applies, self.rtl) {
+                    (None, Some(area)) => match self.tab_line(&spot, applies) {
                         Some([from, to]) => DropMark::region_at(area, from, to),
                         None => DropMark::region(area),
                     },
-                    (None, None) => spot.mark(applies, self.rtl)?,
+                    (None, None) => match self.tab_line(&spot, applies) {
+                        Some([from, to]) => DropMark::line(from, to),
+                        None => spot.mark(applies, self.rtl)?,
+                    },
                 };
                 // The column's edge band reaches past its icons, so keep the name off them and the pointer there too.
                 let beside = if matches!(spot, DockSpot::Column { .. }) && DockTargets::<P>::icons_at(self.ctx, self.dock, at).is_none() {
@@ -487,10 +490,20 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         Some(dropped)
     }
 
+    /// The line of a tab insertion at `spot`, which applies to `applies`: the boundary beside a tab, or for a drop on the
+    /// strip's free room, which adds the tab last, the end of the last tab shown. `None` for another spot.
+    fn tab_line(&self, spot: &DockSpot<P>, applies: Rect) -> Option<[Pos2; 2]> {
+        let line = spot.tab_line(applies, self.rtl)?;
+        let DockSpot::Tab { anchor, .. } = spot else { return None };
+        let end = DockTargets::<P>::tabs_end(self.ctx, self.dock, applies, self.rtl, |panel| panel == anchor);
+        Some(end.map_or(line, |x| line.map(|at| Pos2::new(x, at.y))))
+    }
+
     /// The mark of a drop of `unit` on `spot` at `at` with [`super::DropMarks::Lines`], where the unit takes `area`: the line of
-    /// the spot, as long as `area` along it, or for a tab join the group's frame and tab strip. `None` where the mark is
-    /// the one of [`super::DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip,
-    /// and a drop that gives the unit no `area` of its own.
+    /// the spot, as long as `area` along it, or for a tab join the group's frame and tab strip. A unit without an `area`
+    /// of its own, such as a tool rail, has the whole line of the band it lands on. `None` where the mark is the one of
+    /// [`super::DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip, and
+    /// a unit without an `area` beside a group.
     fn line_mark(&self, (spot, applies): (&DockSpot<P>, Rect), unit: &DragUnit<P>, at: Pos2, area: Option<Rect>) -> Option<DropMark> {
         if let DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, side: DockSide::Center } = spot {
             if on_unit(self.layout, spot, unit) {
@@ -501,10 +514,11 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             let strip = DockTargets::<P>::strip_rect(self.ctx, self.dock, in_group)?;
             // A minimized group shows its strip alone.
             let shown = DockTargets::<P>::group_rect(self.ctx, self.dock, in_group).unwrap_or(strip);
-            return Some(DropMark::tabs(shown, strip, spot.tab_line(applies, self.rtl)));
+            return Some(DropMark::tabs(shown, strip, self.tab_line(spot, applies)));
         }
-        let area = area?;
-        let (from, to) = match DockTargets::<P>::line_at(self.ctx, self.dock, at) {
+        let band = DockTargets::<P>::line_at(self.ctx, self.dock, at);
+        let Some(area) = area else { return band.map(|line| DropMark::slot(applies, Some([line.min, line.max]))) };
+        let (from, to) = match band {
             Some(line) => (line.min, line.max),
             None => match spot.mark(applies, self.rtl)? {
                 DropMark::Line { from, to, .. } => (from, to),

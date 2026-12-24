@@ -4,13 +4,13 @@
 use super::Numbered;
 use super::drop_preview::{Bed, Panels, ROOM, SLACK, Shown, drop_tab, group_rect, hold_tab_at, row, same, tab};
 use craft_behavior::Axis;
-use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, Tracked};
-use craft_ui::docking::{DockConfig, DropMarks};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_ui::contract::{Bind, PlainData, Tracked};
+use craft_ui::docking::{DockConfig, DockGrid, DropMarks, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::pointer::{moved, release};
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Pos2, Rect, Shape};
 use std::cell::RefCell;
@@ -19,10 +19,14 @@ use std::sync::Arc;
 
 /// `[1, 2]` beside `[3]`, under `[4]`, in a dock that marks drops with `marks`.
 fn bed_marking(marks: DropMarks) -> Bed {
-    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), Node::tabs(vec![4], 0), row());
+    bed_of(marks, Node::split(Axis::Y, SplitSize::Ratio(0.3), Node::tabs(vec![4], 0), row()), Numbered)
+}
+
+/// `root` with the panels of `specs`, in a dock that marks drops with `marks`.
+fn bed_of(marks: DropMarks, root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
     let shown: Shown = Rc::default();
-    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(Numbered));
+    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
@@ -102,14 +106,54 @@ fn a_dock_that_marks_lines_marks_a_joined_group_and_its_tab_strip() {
         );
         assert!((strip.width() - group.width()).abs() <= SLACK, "the whole strip: {strip:?}");
         assert_eq!(line.is_some(), over_strip, "the tab's place shows where the pointer picks it");
+        assert!(line.is_none_or(|[from, _]| (from.x - target.right()).abs() <= SLACK), "a tab added last goes in after {target:?}: {line:?}");
         assert_eq!((frame_bands(&mut bed, area), tinted(&mut bed, strip)), (4, true), "the frame and the tint over the strip are painted");
         bed.fixture.frame(vec![release(to)]).settle();
         assert_eq!(group_rect(&bed, 2), group_rect(&bed, 3), "the tab joined the group");
 
         let after = tab(&bed, 2);
         let mark = drop_tab(&mut bed, 3, Pos2::new(after.right() + 10.0, after.center().y));
-        assert!(matches!(mark, DropMark::Line { .. }), "a reorder marks its line only: {mark:?}");
+        let DropMark::Line { from, .. } = mark else { panic!("a reorder marks its line only: {mark:?}") };
+        assert!((from.x - after.right()).abs() <= SLACK, "after the last tab {after:?}: {from:?}");
     }
+}
+
+/// Panel 2 lays its content out in a grid, as a toolbar does; the others are panels with tabs.
+#[derive(PlainData)]
+struct Gridded;
+
+impl PanelSpecs<usize> for Gridded {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if *panel == 2 { spec.grid(DockGrid::new(40.0, 32.0, 6)) } else { spec }
+    }
+}
+
+/// With `DropMarks::Lines` a tool rail dropped at the layout's edge marks a line along that edge too, though its column
+/// has a width of its own that the mark does not know.
+#[trial]
+fn a_dock_that_marks_lines_marks_the_edge_a_tool_rail_docks_at() {
+    let rail = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![2], 0)]).with_steps(1)]);
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(120.0), rail, Node::tabs(vec![3], 0));
+    let mut bed = bed_of(DropMarks::Lines, root, Gridded);
+    let shown = |bed: &Bed| {
+        let groups = bed.shown.borrow();
+        (groups[&vec![2]], groups[&vec![3]])
+    };
+    let (rail, canvas) = shown(&bed);
+    let (from, to) = (Pos2::new(rail.center().x, rail.top() + 4.0), Pos2::new(ROOM.x - 2.0, canvas.center().y));
+    bed.fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
+    for step in 1..=4 {
+        bed.fixture.frame(vec![moved(from.lerp(to, step as f32 / 4.0))]);
+    }
+    bed.fixture.frame(Vec::new());
+    let mark = drag::mark(bed.fixture.ctx());
+    let Some(DropMark::Slot { line: Some([top, foot]), .. }) = mark else { panic!("the edge is marked with a line: {mark:?}") };
+    assert!((top.x - ROOM.x).abs() <= SLACK && top.x == foot.x, "along the layout's edge at {}: {top:?} {foot:?}", ROOM.x);
+    assert!(foot.y - top.y >= canvas.height() - SLACK, "as tall as the layout {canvas:?}: {top:?} {foot:?}");
+    bed.fixture.frame(vec![release(to)]).settle();
+    let (rail, canvas) = shown(&bed);
+    assert!(rail.left() >= canvas.right(), "the rail docked there: {rail:?}, canvas {canvas:?}");
 }
 
 /// With `DropMarks::Lines` a drop that floats the panel paints no mark; the panel's name still shows where it lands.
