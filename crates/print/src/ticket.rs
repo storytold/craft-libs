@@ -3,6 +3,7 @@
 //! `windows.rs`.
 
 mod konica;
+pub(crate) mod paper_sizes;
 
 use crate::Error;
 use crate::windows_paper::PAPER_TOLERANCE;
