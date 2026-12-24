@@ -161,8 +161,10 @@ impl PendingSignIn {
     pub fn wait(self, cancel: &CancelToken, on_change: &mut dyn FnMut(WaitState)) -> Result<UnconfirmedSignIn, SignInEnded> {
         let mut pace = Pace::new(self.interval, on_change);
         let mut answer_lost = false;
+        // A wait that starts this close to the end asks at once: the pause would end with the request.
+        let mut late = self.time_left() <= LAST_QUESTION;
         loop {
-            let pause = self.next_pause(pace.pause);
+            let pause = if std::mem::take(&mut late) { Duration::ZERO } else { self.next_pause(pace.pause) };
             self.core.clock.pause(pause, Some(cancel));
             if cancel.is_cancelled() {
                 return Err(if answer_lost { self.collect() } else { EndReason::Cancelled.into() });
