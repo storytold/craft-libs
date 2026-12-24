@@ -293,7 +293,7 @@ fn bare_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
                 }
             } else if let Some(q) = quote {
                 // A string also ends at a line break, as in CSS.
-                if c == q || c == '\n' {
+                if c == q || matches!(c, '\n' | '\r' | '\u{c}') {
                     quote = None;
                 }
             } else if in_url {
@@ -456,6 +456,16 @@ mod tests {
         for line_break in ["\n", "\r\n"] {
             let mut sheet = StyleSheet::default();
             parse(&format!("@font-face{{font-family:\"a\\{line_break}b\";}} .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{line_break:?}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_bare_line_break_of_any_kind_ends_a_string() {
+        for line_break in ["\n", "\r", "\r\n", "\u{c}"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@import \"a{line_break}; .a{{fill:red}}"), &mut sheet).unwrap();
             assert_eq!(sheet.rules.len(), 1, "{line_break:?}");
             assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
         }
