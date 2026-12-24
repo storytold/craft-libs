@@ -604,8 +604,8 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
-        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
-        let inserted = egui::TextBuffer::insert_text(self.text, text, at);
+        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units).to_owned();
+        let inserted = egui::TextBuffer::insert_text(self.text, &text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
         }
