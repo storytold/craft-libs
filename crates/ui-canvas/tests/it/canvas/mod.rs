@@ -25,6 +25,8 @@ pub(crate) mod modal_wheel;
 
 pub(crate) mod momentary_modifiers;
 
+pub(crate) mod momentary_other_window;
+
 pub(crate) mod navigate;
 
 #[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
@@ -52,6 +54,9 @@ pub(crate) mod pan_limit_rotated;
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
+
+#[path = "../../../src/canvas/pasteboard/selected_name_bold_tests.rs"]
+pub(crate) mod selected_name_bold_tests;
 
 pub(crate) mod raster;
 

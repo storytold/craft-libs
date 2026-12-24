@@ -99,6 +99,192 @@ fn each_choice_follows_the_previous_one() {
     }
 }
 
+/// A Save sheet on screen as macOS 27.3 takes names: one whose extension has the system type of the file is dropped.
+/// Extensions share a type as [`share_a_type`] says.
+struct Sheet {
+    shown: String,
+    /// What the panel's name field reads: the last name set, also one the sheet dropped.
+    field: String,
+    /// The extension the file has the type of: the shown name's, or the type's chosen first for a name without one.
+    file: String,
+    allowed: Vec<String>,
+    passed: Passed,
+}
+
+/// No passing name yet, on a panel for `filters`, with one spelling for a composed and a decomposed `é`.
+fn none_passed(filters: &[Filter]) -> Passed {
+    Passed::new(allowed(filters, &entries(filters), 0), |name| name.replace("e\u{301}", "é"), share_a_type)
+}
+
+/// Whether two extensions have one system type: `svg` and `svgz` do, as do `jpg` and `jpeg`.
+fn share_a_type(a: &str, b: &str) -> bool {
+    a == b || [["svg", "svgz"], ["jpg", "jpeg"]].iter().any(|shared| shared.contains(&a) && shared.contains(&b))
+}
+
+impl Sheet {
+    fn new(name: &str, file: &str, filters: &[Filter]) -> Self {
+        Self { shown: name.to_owned(), field: name.to_owned(), file: file.to_owned(), allowed: Vec::new(), passed: none_passed(filters) }
+    }
+
+    fn choose(&mut self, filters: &[Filter], at: usize) -> Option<String> {
+        let given = choose(&self.field.clone(), filters, &entries(filters), at, &self.passed, |allowed, name| {
+            self.allowed = allowed.to_vec();
+            self.field = name.to_owned();
+            if let Some(ext) = extension(name).filter(|ext| !share_a_type(ext, &self.file)) {
+                self.shown = name.to_owned();
+                self.file = ext;
+            }
+        })?;
+        self.passed.add(&given);
+        Some(given.name)
+    }
+}
+
+/// Two types whose extensions share a system type rename the file in both directions, from a third type too, and the
+/// extension a name passes through is neither shown nor allowed afterwards.
+#[trial]
+fn types_that_share_a_system_type_rename_the_file() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    for (opened, file, choices) in [
+        ("art.svg", "svg", &[(2, "art.svgz"), (1, "art.svg")][..]),
+        ("art.svgz", "svgz", &[(1, "art.svg"), (0, "art.ai"), (2, "art.svgz")]),
+        ("v1.2", "ai", &[(1, "v1.2.svg"), (2, "v1.2.svgz")]),
+        // The sheet counts a name without a listed extension as the type chosen before.
+        ("logo", "svg", &[(2, "logo.svgz")]),
+        ("art.v2", "svgz", &[(1, "art.v2.svg")]),
+    ] {
+        let mut sheet = Sheet::new(opened, file, &all);
+        for &(at, expected) in choices {
+            assert_eq!(sheet.choose(&all, at).as_deref(), Some(expected), "{opened}");
+            assert_eq!(sheet.shown, expected, "{opened}");
+            assert_eq!(sheet.allowed, allowed(&all, &entries(&all), at), "{opened}");
+        }
+    }
+}
+
+/// A choice that keeps the name, or gives it an extension of another system type, gives the panel one name; a position
+/// the menu doesn't have, none. A name between two extensions of one system type is passed through another.
+#[trial]
+fn a_name_passes_through_another_only_within_a_system_type() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let given = |name: &str, at: usize| {
+        let mut given = Vec::new();
+        let answer = choose(name, &all, &entries(&all), at, &none_passed(&all), |_, name| given.push(name.to_owned()));
+        let answered: Vec<String> = answer.into_iter().flat_map(|answer| answer.passing.into_iter().chain([answer.name])).collect();
+        assert_eq!(answered, given, "the answer has the names the panel was given");
+        given
+    };
+    assert_eq!(given("art.svg", 1), ["art.svg"], "kept");
+    assert_eq!(given("", 1), [""]);
+    assert_eq!(given("art.svg", 0), ["art.ai"], "another system type");
+    assert!(given("art.svg", 9).is_empty());
+    let through = given("art.svg", 2);
+    assert_eq!((through.len(), through[1].as_str()), (2, "art.svgz"));
+}
+
+/// A panel after `choices` (the text of its name field and the menu position chosen): the names the last one gave, and
+/// every passing name so far.
+fn after(choices: &[(&str, usize)]) -> (Given, Passed) {
+    let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
+    let mut passed = none_passed(&all);
+    let mut last = None;
+    for &(field, at) in choices {
+        let given = choose(field, &all, &entries(&all), at, &passed, |_, _| {}).expect("a position of the menu");
+        passed.add(&given);
+        last = Some(given);
+    }
+    (last.expect("a choice"), passed)
+}
+
+/// A name that kept the extension a choice passed it through is refused, whatever the field reads and the panel added.
+#[trial]
+fn a_name_the_menu_passed_through_is_refused() {
+    let (choice, passed) = after(&[("art.svg", 1)]);
+    let passing = choice.passing.expect("a name passed through");
+    for (returned, field) in [
+        (passing.clone(), "art.svgz"),
+        (format!("{passing}.svgz"), "art.svgz"),
+        (passing.to_ascii_uppercase(), "art.svgz"),
+        // The field shows the passing name.
+        (passing.clone(), passing.as_str()),
+        (format!("{passing}.svgz"), &passing),
+        // The field shows it with an extension the panel added; the same name typed by the user is refused too.
+        (format!("{passing}.svgz"), &format!("{passing}.svgz")),
+        // The user typed a name without an extension.
+        (format!("logo.{PASSING}"), "logo"),
+        // The user typed the extension once and the panel added it again.
+        (format!("logo.{PASSING}.{PASSING}"), &format!("logo.{PASSING}")),
+    ] {
+        assert!(passed.stopped_half_way(&returned, field), "{returned} with {field} in the field");
+    }
+    assert!(!passed.stopped_half_way("art.svgz", "art.svgz"));
+
+    // The same format chosen again passes through no name, and the earlier one still counts.
+    let (again, passed) = after(&[("art.svg", 1), ("art.svgz", 1)]);
+    assert!(again.passing.is_none() && passed.stopped_half_way(&passing, "art.svgz"));
+}
+
+/// `/` in the field is `:` on disk, and either name may have its accented letters decomposed.
+#[trial]
+fn a_passing_name_is_refused_in_another_spelling() {
+    let (_, passed) = after(&[("café 1/2.svg", 1)]);
+    let returned = format!("cafe\u{301} 1:2.{PASSING}");
+    assert!(passed.stopped_half_way(&returned, "café 1/2.svgz"));
+    assert!(passed.stopped_half_way(&returned, &format!("cafe\u{301} 1/2.{PASSING}")), "the field's own spelling changed");
+    // The name had its letters decomposed when the choice was made.
+    let (_, passed) = after(&[("cafe\u{301}.svg", 1)]);
+    let composed = format!("café.{PASSING}");
+    assert!(passed.stopped_half_way(&composed, &composed));
+}
+
+/// The panel may add the system's extension for a type (`jpeg`) where the app lists another one of it (`jpg`).
+#[trial]
+fn a_passing_name_is_refused_with_another_extension_of_an_allowed_type() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("Picture", &["jpg"])];
+    let mut passed = none_passed(&all);
+    let first = choose("logo", &all, &entries(&all), 1, &passed, |_, _| {}).expect("a position of the menu");
+    passed.add(&first);
+    let left = format!("{}.jpeg", first.passing.expect("a name passed through"));
+    assert!(passed.stopped_half_way(&left, &left));
+    let second = choose(&left, &all, &entries(&all), 0, &passed, |_, _| {}).expect("a position of the menu");
+    assert_eq!(second.name, "logo.ai");
+    // `png` is no allowed type's, so the user typed the name.
+    let typed = left.replace(".jpeg", ".png");
+    assert!(!passed.stopped_half_way(&typed, &typed));
+}
+
+/// A name the user typed with the extension choices pass through is saved, before and after a choice.
+#[trial]
+fn a_typed_name_with_the_passing_extension_is_saved() {
+    let (_, passed) = after(&[("art.svg", 1)]);
+    for typed in [format!("art.{PASSING}.final.svg"), format!("logo.{PASSING}")] {
+        assert!(!passed.stopped_half_way(&typed, &typed), "{typed}");
+    }
+    // The file the panel opened with has the extension: a choice keeps it in the name.
+    let opened = format!("art.{PASSING}.svg");
+    let (choice, passed) = after(&[(&opened, 1)]);
+    assert_eq!(choice.name, format!("art.{PASSING}.svgz"));
+    assert!(!passed.stopped_half_way(&choice.name, &choice.name));
+    assert!(passed.stopped_half_way(&choice.passing.expect("a name passed through"), &choice.name));
+    // No choice was made, or it renamed nothing.
+    assert!(!none_passed(&filters()).stopped_half_way(&opened, "art"));
+    assert!(!after(&[(&opened, 0)]).1.stopped_half_way(&opened, &opened));
+}
+
+/// A choice that finds the passing name of an earlier one in the field puts its own extension in that one's place, and
+/// one the user typed with the same extension keeps it.
+#[trial]
+fn a_choice_does_not_build_on_a_passing_name() {
+    let (first, _) = after(&[("art.v2.svg", 1)]);
+    let passing = first.passing.expect("a name passed through");
+    for left in [passing.clone(), format!("{passing}.svgz")] {
+        let (second, passed) = after(&[("art.v2.svg", 1), (&left, 0)]);
+        assert_eq!(second.name, "art.v2.svg", "{left}");
+        assert!(passed.stopped_half_way(&passing, &second.name), "{left}");
+    }
+    assert_eq!(after(&[("art.svg", 1), (&format!("logo.{PASSING}"), 0)]).0.name, format!("logo.{PASSING}.svg"));
+}
+
 /// The chosen type's extension comes first, so AppKit adds it to a bare name; the others stay allowed.
 #[trial]
 fn the_chosen_type_is_allowed_first() {
