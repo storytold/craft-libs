@@ -483,7 +483,9 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The serial number of a `t="d"` value: `2024-02-29`, `2024-02-29T13:45:30`, `13:45` (a time
-/// alone), a trailing `Z` or `+hh:mm`/`-hh:mm` ignored. Years 1900 (1904 in the 1904 system) to 9999;
+/// alone). A trailing `Z`, or a `+hh:mm`/`-hh:mm` offset after the time in a date-time or
+/// time-only value, is ignored; a date alone takes no numeric offset. Years 1900 (1904 in the
+/// 1904 system) to 9999;
 /// a day past the month's end counts on into the next month, as Excel's `DATE` does. In the
 /// 1900 system, dates before 1 March 1900 are one lower than the day count, for the 29 February
 /// 1900 that Excel counts.
