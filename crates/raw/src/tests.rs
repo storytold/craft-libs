@@ -324,9 +324,13 @@ fn gpr_results_describe_the_decoded_mosaic() {
         assert_eq!(described, !matches!(what, "three samples" | "32-bit"), "{what}: header");
     }
     // a pattern that isn't the 2 × 2 cell the stream is laid out by is damage, to the header probe too
-    let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &[(t::CFA_REPEAT_PATTERN_DIM, short(&[1, 4]))])]);
-    assert!(matches!(decode(&bytes), Err(RawError::Corrupt(_))));
-    assert!(matches!(probe_info(&bytes), Err(RawError::Corrupt(_))));
+    // (also beside a declaration that alone would only be unsupported)
+    let one_by_four = (t::CFA_REPEAT_PATTERN_DIM, short(&[1, 4]));
+    for tags in [vec![one_by_four.clone()], vec![one_by_four, (t::BITS_PER_SAMPLE, short(&[8]))]] {
+        let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &tags)]);
+        assert!(matches!(decode(&bytes), Err(RawError::Corrupt(_))), "{tags:?}");
+        assert!(matches!(probe_info(&bytes), Err(RawError::Corrupt(_))), "{tags:?}: header");
+    }
     // nor as the reduced copy of a LinearRaw image
     let mut main = gpr_ifd(stream(), [0, 1, 1, 2], &[(t::PHOTOMETRIC, short(&[t::photometric::LINEAR_RAW]))]);
     main.set(t::IMAGE_WIDTH, Value::Long(vec![128]));
