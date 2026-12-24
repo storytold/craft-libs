@@ -1008,9 +1008,10 @@ impl<K> Default for BrowserMemory<K> {
     }
 }
 
-/// The rows [`PresetBrowser::rekey_selection`] says have a new key, per browser, until the browser's next pass takes
-/// them.
-struct Rekeyed<K>(Vec<(Id, Moves<K>)>);
+/// The rows [`PresetBrowser::rekey_selection`] says have a new key, until the browser's next pass takes them. A session
+/// slot of the browser's `rekeyed_id`.
+#[derive(Clone)]
+struct Rekeyed<K>(Moves<K>);
 
 /// Old keys with the row's new one, `None` for a row that is gone.
 type Moves<K> = Vec<(K, Option<K>)>;
@@ -1019,6 +1020,11 @@ impl<K> Default for Rekeyed<K> {
     fn default() -> Self {
         Rekeyed(Vec::new())
     }
+}
+
+/// The slot of the moves the browser with the rows `rows` has not taken yet.
+fn rekeyed_id(rows: Id) -> Id {
+    rows.with("rekeyed")
 }
 
 /// Where `moves` takes `key`.
@@ -1076,10 +1082,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         if moves.is_empty() || !crate::runtime::measure::effect(ctx, "rekey_selection") {
             return;
         }
-        crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ctx, |all| match all.0.iter_mut().find(|(id, _)| *id == rows_id(browser)) {
-            Some((_, pending)) => chain_moves(pending, moves),
-            None => all.0.push((rows_id(browser), moves)),
-        });
+        crate::runtime::memory::with_session::<Rekeyed<K>, _>(ctx, rekeyed_id(rows_id(browser)), |pending| chain_moves(&mut pending.0, moves));
         ctx.request_repaint();
     }
 
@@ -1167,16 +1170,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             // A measuring run writes no memory back and may not read the moves: they wait for the pass that shows the browser.
             let measuring = ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx());
             let moves = if measuring {
-                None
+                Vec::new()
             } else {
-                crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ui.ctx(), |all| {
-                    let at = all.0.iter().position(|(id, _)| *id == list_id)?;
-                    Some(all.0.swap_remove(at).1)
-                })
+                crate::runtime::memory::with_session::<Rekeyed<K>, _>(ui.ctx(), rekeyed_id(list_id), |pending| std::mem::take(&mut pending.0))
             };
             let menu_target = {
                 let memory = cx.keep::<BrowserMemory<K>>();
-                if let Some(moves) = moves {
+                if !moves.is_empty() {
                     rekey_selection(&mut memory.host_selection, &moves);
                     rekey_selection(&mut memory.view_selection, &moves);
                     memory.menu_target = memory.menu_target.take().and_then(|key| rekeyed(&moves, key));
