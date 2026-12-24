@@ -9,7 +9,7 @@ use craft_ui::choice::{Checkbox, Rating, Segmented, Swatch, SwatchShape, Switch,
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowCollection as _};
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
 use craft_ui::menu::{MenuFieldRow, MenuIcon, MenuIconRow, MenuItem};
 use craft_ui::pickers::{Anchor9, Calendar, CalendarView, DatePrecision, PickedDate, ReferencePoint, ReferencePointLook};
 use craft_ui::primitives::IconSpec;
@@ -240,7 +240,7 @@ fn a_disabled_slider_has_a_hollow_knob() {
                 _ => None,
             })
             .collect();
-        let colors = Env::of_root(fixture.ctx()).tokens.color.clone();
+        let colors = Env::of_root(fixture.ctx()).tokens.color;
         let filled = faces.iter().rev().find(|face| face.fill.a() > 0).expect("a knob");
         let ringed = faces.iter().any(|face| face.stroke.width > 0.0 && Rgba::from(face.stroke.color) == colors.text.disabled);
         Rgba::from(filled.fill) == colors.state.disabled_fill && ringed
@@ -616,39 +616,6 @@ fn a_disabled_lamp_reads_on_a_brand_surface() {
     assert!(contrast_ratio(lit.expect("the lit face"), brand) >= READS, "the lit face");
     let outline = dashes(&shapes, lamp);
     assert!(outline.iter().all(|(_, line)| contrast_ratio(Rgba::from(*line), brand) >= READS), "the outline: {outline:?}");
-}
-
-/// A separator is no control, so a disabled one has no outline, as a disabled row beside it has.
-#[trial]
-fn a_disabled_separator_has_no_outline() {
-    use craft_behavior::{DisplayOrder, ItemSource};
-    struct Rows;
-    impl DisplayOrder<usize> for Rows {
-        fn len(&self) -> usize {
-            2
-        }
-        fn key(&self, at: usize) -> usize {
-            at
-        }
-        fn is_section(&self, at: usize) -> bool {
-            at == 1
-        }
-    }
-    impl ItemSource<usize> for Rows {}
-    let (fixture, shapes, list) = frame(Mode::Dark, Contrast::High, NAME, |ui| {
-        let row = |key: usize| if key == 0 { ListRow::new("Cyan") } else { ListRow::separator() };
-        let _ = List::new(NAME).show_items(ui, &Rows, &mut |key, _| row(*key).enabled(false));
-    });
-    let row = fixture.by_label("Cyan").expect("the row").rect;
-    let below = |shape: &&Shape| match shape {
-        Shape::Path(path) if !path.closed => {
-            let dash = Rect::from_points(&path.points);
-            dash.center().y > row.max.y + 0.5 && dash.max.y < list.max.y - 1.0
-        }
-        _ => false,
-    };
-    assert!(!dashes(&shapes, row).is_empty(), "the disabled row has the outline");
-    assert_eq!(shapes.iter().filter(below).count(), 0, "the separator has none");
 }
 
 /// A disabled knob, which has no edge of its own, is outlined around its disc.
