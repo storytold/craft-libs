@@ -21,59 +21,85 @@ const LEADING_LOOKED_AT: usize = 5;
 
 /// The sizes the script's parts take, from the tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Sizes {
-    /// The least height of a row, and the padding above and below its text.
+#[non_exhaustive]
+pub struct Sizes {
+    /// The least height of a row, and the height of its line number, scene label and page label.
     pub row_least: f32,
+    /// The padding above and below a row's text, unless the view sets a row spacing.
     pub row_pad: f32,
-    /// The width of a take's column, and of its candle's colour and halo.
+    /// The width of a take's column, unless the view sets a candle distance.
     pub take: f32,
-    pub candle: f32,
-    pub halo: f32,
+    /// The width of a candle's colour. A caller sets it with `ScriptView::candle_width`,
+    /// which keeps the halo's border round it and the column's room.
+    pub(super) candle: f32,
+    /// The width of a candle with the border round its colour, which follows the candle's.
+    pub(super) halo: f32,
     /// The height of the caps at a candle's ends.
     pub cap: f32,
-    /// The room between setups, and the room a setup's group takes past its thumbnail.
+    /// The room between setups.
     pub setup_gap: f32,
+    /// The room a setup's group takes past its thumbnail.
     pub setup_slack: f32,
-    /// The room under the setups above the first row, and the least the first row starts at.
+    /// The room under the setups above the first row.
     pub top_gap: f32,
+    /// The least the first row starts at, under leading blank rows.
     pub top_floor: f32,
-    /// The side of a take number's box, and the gap under it.
+    /// The height of a take number's box, and its width where the take's column is as wide. At least a caption line.
     pub number: f32,
+    /// The gap under a take number's box, and over the carets of the margin ruler.
     pub number_gap: f32,
-    /// The height of a thumbnail's caption chin.
+    /// The height of a thumbnail's caption chin, at least a caption line.
     pub chin: f32,
-    /// The margin ruler: its height, the step of its ticks, a long and a short tick, a caret and the caret's hit width.
+    /// The height of the margin ruler.
     pub ruler: f32,
+    /// The step of the ruler's ticks.
     pub tick_step: f32,
+    /// The length of every fourth tick.
     pub tick_long: f32,
+    /// The length of the other ticks.
     pub tick_short: f32,
+    /// The width and height of a margin's caret on the ruler.
     pub caret: f32,
+    /// The width of a caret's hit area: change it with `caret`.
     pub caret_hit: f32,
-    /// The height of a candle's end handle, and the width of a mark's triangles.
+    /// The height of the hit areas at a candle's ends and of its marks.
     pub edge: f32,
-    pub mark: f32,
-    /// The width of the page label at the wrap margin, the gap around the row labels and the widest scene label.
+    /// The width of a mark's triangles each side of the candle. A press takes the mark over its take's column, so
+    /// wider triangles would stand outside it.
+    pub(super) mark: f32,
+    /// The width of the page label at the wrap margin.
     pub page: f32,
+    /// The gap around the line numbers and scene labels, and at each side of a thumbnail's caption.
     pub label_gap: f32,
+    /// The widest a scene label is.
     pub label_most: f32,
     /// How far an off-screen zigzag swings either side of its candle.
     pub zigzag: f32,
-    /// The thickness of the scroll bars.
-    pub bar: f32,
-    wrap_least: f32,
-    setup_room: f32,
-    wrap_most: f32,
-    narrow_room: f32,
-    text_least: f32,
-    inset_least: f32,
-    inset_floor: f32,
-    inset_default: f32,
-    gutter: f32,
+    /// The thickness of the scroll bars: `LinedScriptStyle::bar`'s, set where the layout begins.
+    pub(super) bar: f32,
+    /// The least the wrap margin (where the text wraps) can be set to, in points; less in a view without the room.
+    pub wrap_least: f32,
+    /// The room a margin drag keeps right of the wrap margin for the setups.
+    pub setup_room: f32,
+    /// The widest the wrap margin is by default.
+    pub wrap_most: f32,
+    /// A view narrower than this gives the text a larger share of its width by default.
+    pub narrow_room: f32,
+    /// The least room for text between the inset margin and the wrap margin.
+    pub text_least: f32,
+    /// The least the inset margin (where the text starts) can be set to, while the text keeps its least room.
+    pub inset_least: f32,
+    /// The least the inset margin goes to when the text needs the room.
+    pub inset_floor: f32,
+    /// Where the text starts by default, from the left edge of the script.
+    pub inset_default: f32,
+    /// Between the default wrap margin and the first setup placed automatically.
+    pub gutter: f32,
 }
 
 impl Sizes {
-    /// The sizes of `tokens`, with scroll bars `bar` thick.
-    pub(super) fn of(tokens: &UiTokens, bar: f32) -> Sizes {
+    /// The sizes of `tokens`.
+    pub(super) fn of(tokens: &UiTokens) -> Sizes {
         let (size, gap) = (&tokens.size, &tokens.space.gap);
         Sizes {
             row_least: size.row.text,
@@ -101,7 +127,7 @@ impl Sizes {
             label_gap: gap.inline,
             label_most: size.length.number.sm,
             zigzag: size.handle.sm,
-            bar,
+            bar: 0.0,
             wrap_least: size.length.field.sm,
             setup_room: size.length.number.md,
             wrap_most: size.dialog.wrap,

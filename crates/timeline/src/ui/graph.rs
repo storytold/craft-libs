@@ -5,7 +5,7 @@ pub(crate) mod scale;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use scale::GraphScale;
+pub use scale::{GraphScale, GraphScaleStyle};
 
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -23,7 +23,9 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Dashes, GridInk, GridLines, IconSpec, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, TickRank};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{
+    ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, within,
+};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -474,45 +476,62 @@ enum Hold {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GraphEditorStyle {
+    /// The least size. The plot and the bottom bar cover the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    well: StyleColor,
-    /// A key; the on state is a selected key's.
-    key: Stateful<StyleColor>,
-    handle: StyleColor,
-    playhead: StyleColor,
-    marquee_fill: StyleColor,
-    marquee_edge: StyleColor,
-    bar_fill: StyleColor,
+    pub focus: FocusLook,
+    /// The plot's background: `surface.sunken`.
+    pub well: StyleColor,
+    /// A key at rest, and the on state's rest for a selected key. The pointer over a key does not change it.
+    pub key: Stateful<StyleColor>,
+    /// A selected key's tangent handles, their lines and dots: `data.yellow`.
+    pub handle: StyleColor,
+    /// The playhead's line: `data.playhead`, or `line.focus` under `GraphInks::Video`.
+    pub playhead: StyleColor,
+    /// The fill of the selection box dragged over keys: `accent.soft`.
+    pub marquee_fill: StyleColor,
+    /// The edge of that box: `accent.border`.
+    pub marquee_edge: StyleColor,
+    /// The background of the bottom bar: `surface.panel`.
+    pub bar_fill: StyleColor,
     /// The inks of the dimensions in order (`GraphInks`).
-    dimensions: [StyleColor; 4],
+    pub dimensions: [StyleColor; 4],
     /// The ink of a speed curve (`GraphInks`).
-    speed: StyleColor,
-    label: TextLook,
+    pub speed: StyleColor,
+    /// The value labels of the full editor's grid lines.
+    pub label: TextLook,
     /// A dragged key's value readout, in the scrubbable value's ink.
-    readout: TextLook,
+    pub readout: TextLook,
     /// Whether the editor draws a drag's keys where it puts them (`GraphKeyDrag::Preview`).
-    preview: bool,
+    pub preview: bool,
     /// The height of the bottom bar and the side of its buttons.
-    button: f32,
+    pub button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
-    plot: f32,
-    /// The control height, which an inline plot's height counts in ([`inline_plot`]).
+    pub plot: f32,
+    /// The control height, which an inline plot's height counts in ([`inline_plot`]) and the time lines are spaced by.
+    #[style(closed = "the scale beside an inline graph counts its height in the same token; a `TokenAdjust` changes both")]
     control: f32,
-    /// The side of a key's square, and the diameter of a handle's dot.
-    key_side: f32,
-    /// A key's and a handle's pointer reach.
-    hit: f32,
-    /// Between the buttons of a group, and between groups.
-    gap: f32,
-    section_gap: f32,
+    /// The side of a key's square, and the diameter of a handle's dot. The value range stands as much further inside the
+    /// plot as an app enlarged them, so the keys at its ends stay in the plot.
+    pub key_side: f32,
+    /// `key_side` by the tokens.
+    #[style(closed = "it is what `key_side` starts from, which tells keys an adjustment enlarged")]
+    own_key: f32,
+    /// The side of a key's and a handle's hit area: change it with `key_side`.
+    pub hit: f32,
+    /// Between the bottom bar's buttons of one group, and how far the rules between the groups stand in from the bar's
+    /// top and bottom.
+    pub gap: f32,
+    /// Between the bottom bar's groups of buttons: `space.gap.section`.
+    pub section_gap: f32,
     /// Between the plot's edge and a value label.
-    pad: f32,
+    pub pad: f32,
     /// The reference graph's dashes.
-    dash: f32,
-    dash_gap: f32,
+    pub dash: f32,
+    /// The gap between the reference graph's dashes: `stroke.dash_gap`.
+    pub dash_gap: f32,
 }
 
 /// The inks of a graph's dimensions in order, by the app's [`GraphInks`]: its curves' and its scale's legend's.
@@ -848,8 +867,10 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(plot: Rect, (low, high): (f64, f64)) -> Self {
-        Frame { plot, low, span: (high - low).max(f64::EPSILON) }
+    /// The range from `low` to `high` over the height of `plot`, less at each end what `style` enlarged a key by.
+    fn new(plot: Rect, style: &GraphEditorStyle, (low, high): (f64, f64)) -> Self {
+        let more = within((style.key_side - style.own_key) / 2.0, 0.0, plot.height() / 2.0);
+        Frame { plot: plot.shrink2(Vec2::new(0.0, more)), low, span: (high - low).max(f64::EPSILON) }
     }
 
     fn y_of(&self, value: f64) -> f32 {
@@ -950,6 +971,7 @@ impl Component for GraphEditor<'_> {
             plot: tokens.size.plot.height,
             control: cx.control().height,
             key_side: tokens.size.handle.sm,
+            own_key: tokens.size.handle.sm,
             hit: tokens.size.hit.target,
             gap: tokens.space.gap.inline,
             section_gap: tokens.space.gap.section,
@@ -985,7 +1007,7 @@ impl Component for GraphEditor<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (plot, bar) = self.split(rect, cx.style);
-        let frame = Frame::new(plot, self.shown_range(cx.value()));
+        let frame = Frame::new(plot, cx.style, self.shown_range(cx.value()));
         let hit = cx.style.hit;
         let selection = self.selection;
         cx.part(PLOT, plot).sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS).pointer_only("the keyframe lanes pick keys by keyboard");
@@ -1039,7 +1061,7 @@ impl Component for GraphEditor<'_> {
                 cx.set(next);
             }
         }
-        let frame = Frame::new(plot, shown_range);
+        let frame = Frame::new(plot, cx.style, shown_range);
         let left = plot.left();
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
         self.shown = self.selection.clone();
@@ -1123,7 +1145,7 @@ impl Component for GraphEditor<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let range = cx.value().copied().unwrap_or_default();
         let shown_range = self.shown_range(Some(&range));
-        let frame = Frame::new(plot, shown_range);
+        let frame = Frame::new(plot, cx.style, shown_range);
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
         let x_of = |time: Tick| axis.x_of(time, plot.left());
         let painter = ui.content_painter(cx);
@@ -1131,7 +1153,7 @@ impl Component for GraphEditor<'_> {
         // The grid: time lines at the ruler's labelled ticks, value lines at the nice step.
         let mut grid = GridLines::default();
         grid.extent = Some(kurbo::Rect::new(f64::from(plot.left()), f64::from(plot.top()), f64::from(plot.right()), f64::from(plot.bottom())));
-        let ladder = ruler_ladder(axis.format.rate.timecode_base(), style.button);
+        let ladder = ruler_ladder(axis.format.rate.timecode_base(), style.control);
         grid.x.major = ruler_ticks(&axis, plot.width(), ladder)
             .iter()
             .filter(|tick| matches!(tick.rank, TickRank::Major))

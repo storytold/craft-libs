@@ -263,39 +263,45 @@ fn shown<T: Value + Clone>(bind: Option<&mut Bind<'_, T>>, kept: Option<T>) -> O
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NodeGraphStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the wires and annotations lie from the graph's corner, which a padding would move the nodes off")]
     metrics: Metrics,
-    wire: Stateful<StyleColor>,
-    /// The wire a drag is making.
-    loose: StyleColor,
-    /// The edge of a backdrop.
-    backdrop_edge: Stateful<StyleColor>,
-    /// The type role of a node's title.
+    /// A wire: `line.mark` at rest, `text.normal` under the pointer and with the key focus, the accent when selected.
+    pub wire: Stateful<StyleColor>,
+    /// The wire a drag is making, and the outline of the marquee.
+    pub loose: StyleColor,
+    /// The edge of a backdrop, and in its selected look the outline of a selected marker.
+    pub backdrop_edge: Stateful<StyleColor>,
+    /// The type role of a backdrop's title. A node's is `NodeStyle::role`.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     title_role: TypeRole,
-    /// The type role of an annotation's text.
+    /// The type role of a backdrop's description, a note's text and a marker's label.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     text_role: TypeRole,
-    /// The ink of a note's text.
+    /// The ink of a note's text and of a backdrop's title and description.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     note_text: Stateful<StyleColor>,
-    /// The ink of a marker.
-    marker: StyleColor,
+    /// The ink of a marker's pin.
+    pub marker: StyleColor,
     /// The corners of a selected marker's outline.
-    marker_radius: CornerRadius,
+    pub marker_radius: CornerRadius,
     /// The ink of a backdrop's resize grip.
-    grip: StyleColor,
+    pub grip: StyleColor,
     /// The least size a backdrop resizes to.
-    backdrop_min: Vec2,
-    /// The side of a backdrop's resize grip.
-    grip_side: f32,
+    pub backdrop_min: Vec2,
+    /// The side of a backdrop's resize grip, and how far in from its edges the description stands.
+    pub grip_side: f32,
     /// The ink of a wire that touches a selected node and is not itself selected.
-    hot: StyleColor,
+    pub hot: StyleColor,
     /// The ink of a dimmed wire (`WireLook::dimmed`): the resting wire's tone, faded toward whatever lies under it.
-    dimmed: StyleColor,
-    /// How far an outside port name stands from its port, and the plate's margin around it.
-    label_gap: f32,
-    label_pad: f32,
-    /// The size of a footer's caption role, which `NodeTextBounds` keeps on screen.
-    caption_size: f32,
-    /// The ink of a footer's caption.
+    pub dimmed: StyleColor,
+    /// How far an outside port name ([`PortLabels::Outside`]) stands from its port.
+    pub label_gap: f32,
+    /// The margin of that plate around an outside port name: half the control's side padding.
+    pub label_pad: f32,
+    /// The ink of the caption of a footer below its card (`NodeFooter::below`).
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     caption: StyleColor,
 }
 
@@ -682,7 +688,6 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             dimmed: cx.color(color.line.mark.faded(Opacity::DISABLED)),
             label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
             label_pad: cx.control().pad_x / 2.0,
-            caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
             caption: cx.color(color.text.muted),
         }
     }
@@ -945,7 +950,8 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         let style = cx.style;
         {
             let draw = ui.draw();
-            let scale = self.text_bounds.scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            let size = ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(TypeRole::Caption).size);
+            let scale = self.text_bounds.scale(self.text_bounds.footer, size, self.zoom.scale);
             for (kind, rect) in self.kinds.iter().zip(self.positions) {
                 let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
                 let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));

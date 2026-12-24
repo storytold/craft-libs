@@ -33,37 +33,46 @@ pub(crate) const TRACK: PartKey = PartKey::new("track");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliderStyle {
+    /// The padding around the slider, and the least size: a control high.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The labels under labelled marks.
     #[style(text)]
-    mark_text: TextLook,
+    pub mark_text: TextLook,
     /// The track and the part of it from the start edge to the thumb.
-    track: TrackLook,
-    /// The hairline around a recessed fader groove, outside the groove's measured span.
-    rail_edge: Option<(StyleColor, f32)>,
+    pub track: TrackLook,
+    /// The hairline around a recessed fader groove, outside the groove's measured span: its colour and width.
+    pub rail_edge: Option<(StyleColor, f32)>,
     /// The room marks keep.
-    space: MarkSpace,
-    /// The thumb: the theme's knob.
-    knob: Stateful<SurfaceStyle>,
-    /// The shape of the drawn thumb: the theme's knob, a tab for a cap, round for a dot over a picture.
-    shape: KnobShape,
+    pub space: MarkSpace,
+    /// The thumb: the theme's knob. A cap or a tab takes `cap`.
+    pub knob: Stateful<SurfaceStyle>,
+    /// Whether a line crosses the middle of the thumb, as on a tab: the theme's knob, round for a dot over a picture.
+    /// The size is `thumb`, and the corners and the edge are `knob`'s. A cap or a tab always has the line.
+    pub shape: KnobShape,
     /// The ring round the thumb while a press at the pointer would move it.
-    ring: ThumbRing,
+    pub ring: ThumbRing,
     /// The size of the drawn thumb.
-    thumb: Vec2,
+    pub thumb: Vec2,
+    /// The size of the drawn thumb by the tokens.
+    #[style(closed = "it is what `thumb` starts from, which tells a thumb an adjustment enlarged")]
+    own_thumb: Vec2,
     /// Extra room on either end of a short cap for grabbing it.
-    grab: Vec2,
+    pub grab: Vec2,
     /// The thickness of a colour channel's band, the track face over a triangle pointer: `size.ramp.bar`.
+    #[style(closed = "the slider is as high as a control, which has the room for the token's band and the pointer under it")]
     band: f32,
-    /// The length a slider asks for along its axis.
-    length: f32,
+    /// The length a slider asks for along its axis. A horizontal one is shorter where a row shrinks it.
+    pub length: f32,
     /// The lines at the ends of a trimmed span.
-    trim: StyleColor,
-    cap: Stateful<SurfaceStyle>,
-    grip: Option<track::CapGrip>,
+    pub trim: StyleColor,
+    /// The knob of a `SliderThumb::Cap` or `SliderThumb::Tab`, filled in the accent while pressed.
+    pub cap: Stateful<SurfaceStyle>,
+    /// The three grip lines of a ridged cap ([`SliderCapLook`]); `None` draws a tab's centre line.
+    pub grip: Option<track::CapGrip>,
 }
 
 /// The running drag: where the thumb was along the track when it began, and what the press moves.
@@ -436,6 +445,22 @@ impl<'a> Slider<'a> {
         if self.axis == Axis::Y { (style.thumb.y, style.thumb.x) } else { (style.thumb.x, style.thumb.y) }
     }
 
+    /// What the thumb needs across the track where an adjustment enlarged it, else 0. The triangle hangs under the band it
+    /// points at, half as deep as it is long, and the band is in the middle.
+    fn grown_thumb(&self, style: &SliderStyle) -> f32 {
+        let (thumb, own) = (style.thumb, style.own_thumb);
+        let (along, across) = if self.axis == Axis::Y { ((thumb.y, own.y), (thumb.x, own.x)) } else { ((thumb.x, own.x), (thumb.y, own.y)) };
+        match self.thumb {
+            SliderThumb::Round => track::grown_thumb(&style.knob, across.0, across.1),
+            SliderThumb::Cap | SliderThumb::Tab => track::grown_thumb(&style.cap, across.0, across.1),
+            SliderThumb::Triangle => {
+                let band = if self.track_face.is_some() { style.band } else { style.track.thickness };
+                let thumb = crate::style::grown(along.0, along.1);
+                if thumb > 0.0 { band + thumb } else { 0.0 }
+            }
+        }
+    }
+
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
         let (thumb, across) = self.thumb_extent(style);
@@ -529,7 +554,7 @@ impl Component for Slider<'_> {
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new()
-                .min_size(if key.axis == Axis::X { Vec2::new(length, control.height) } else { Vec2::new(control.height, length) })
+                .min_size(if key.axis == Axis::X { Vec2::new(0.0, control.height) } else { Vec2::new(control.height, 0.0) })
                 .least_width(control.height),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
@@ -540,6 +565,7 @@ impl Component for Slider<'_> {
             shape,
             ring: ThumbRing::new(cx),
             thumb,
+            own_thumb: thumb,
             grab,
             band: cx.tokens.size.ramp.bar,
             length,
@@ -552,10 +578,11 @@ impl Component for Slider<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let labels = if self.axis == Axis::X { self.marks.least_width(&self.track_scale()) } else { 0.0 };
-        let along = if cx.proposal == Proposal::Min { labels } else { cx.style.length.max(labels) };
+        let along = if cx.proposal == Proposal::Min && self.axis == Axis::X { labels } else { cx.style.length.max(labels) };
         // Over its labels a slider keeps a control's height, so its groove lies on the line of a field beside it.
         let least = if self.axis == Axis::X { cx.style.thumb.y.max(cx.style.metrics.min_size.y) } else { cx.style.thumb.x };
-        let across = cx.icon().max(least) + self.marks.below(&cx.style.track, self.axis);
+        let groove = track::grown_groove(cx.tokens, &cx.style.track, self.track_face.is_some());
+        let across = cx.icon().max(least).max(groove).max(self.grown_thumb(cx.style)) + self.marks.below(&cx.style.track, self.axis);
         if self.axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
     }
 
@@ -567,7 +594,8 @@ impl Component for Slider<'_> {
         Sense::FOCUS | Sense::WHEEL_Y
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         if let Some(fallback) = &mut self.fallback_marks {
             fallback.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
@@ -631,7 +659,7 @@ impl Component for Slider<'_> {
         self.report_release(!dead && released);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
-        let along = self.along(cx.rect, cx.style, cx.flow);
+        let along = self.along(cx.content_rect, cx.style, cx.flow);
         let rtl = cx.flow.is_rtl();
         let length = along.length().max(1.0);
         // The drag runs over positions along the track, so every scale shares the maths.
@@ -896,7 +924,7 @@ impl Component for Slider<'_> {
         let style = cx.style;
         let flow = cx.flow;
         let scale = self.track_scale();
-        let along = self.along(cx.rect, style, flow);
+        let along = self.along(cx.content_rect, style, flow);
         let value = cx.value().copied();
         let faced = match &self.track_face {
             Some(face) => {
@@ -932,7 +960,7 @@ impl Component for Slider<'_> {
             track::paint(&draw, &style.track, along, unfilled, fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-        track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.rect, &ink);
+        track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.content_rect, &ink);
         let thumb_cross = self.thumb_extent(style).1;
         if let SliderFill::From(origin) = self.fill
             && (scale.min..=scale.max).contains(&origin)
@@ -952,7 +980,8 @@ impl Component for Slider<'_> {
             .find_map(|part| cx.hover_pos(part))
             .and_then(|at| along.pick(false).press(&[along.coord(centre)], along.coord(at)));
         let state = cx.core.part_state_lit(Self::THUMB.into(), track::lit(running, hovered, 0));
-        let (knob, ring) = (state.resolve(&style.knob), state.resolve(&style.ring.color));
+        let ring = state.resolve(&style.ring.color);
+        let knob = state.resolve(if matches!(self.thumb, SliderThumb::Cap | SliderThumb::Tab) { &style.cap } else { &style.knob });
         match self.thumb {
             SliderThumb::Round => {
                 let rect = Rect::from_center_size(centre, style.thumb);
@@ -977,12 +1006,11 @@ impl Component for Slider<'_> {
             SliderThumb::Cap | SliderThumb::Tab => {
                 let rect = Rect::from_center_size(centre, style.thumb);
                 style.ring.paint_round(&draw, rect, knob.radius, ring);
-                let cap = state.resolve(&style.cap);
                 if let Some(grip) = &style.grip {
-                    draw.surface_styled(rect, &cap);
+                    draw.surface_styled(rect, &knob);
                     grip.paint(&draw, along, centre, state.resolve(&grip.ink));
                 } else {
-                    track::paint_knob(&draw, rect, &cap, KnobShape::Tab, self.axis);
+                    track::paint_knob(&draw, rect, &knob, KnobShape::Tab, self.axis);
                 }
             }
         }

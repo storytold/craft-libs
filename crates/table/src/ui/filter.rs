@@ -58,17 +58,20 @@ impl Outcome for FilterButtonOutput {
 #[style(variants = [Variant::SECONDARY])]
 #[non_exhaustive]
 pub struct FilterButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, on top of `inset`, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The chevron, the funnel and the sort arrow.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The space between the glyphs and the button's edge.
-    inset: f32,
+    pub inset: f32,
 }
 
 /// The drop-down button of a header cell: a chevron, a funnel while the column is filtered, and beside it the sort
@@ -142,7 +145,7 @@ impl Component for FilterButton {
         let (side, rtl) = (cx.style.glyph.side, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
         let draw = ui.draw();
-        let inner = cx.rect.shrink(cx.style.inset);
+        let inner = cx.content_rect.shrink(cx.style.inset);
         // The chevron or funnel sits at the reading end; the sort arrow beside it, at the reading start.
         let (base_x, arrow_x) = if rtl { (inner.left(), inner.right() - side) } else { (inner.right() - side, inner.left()) };
         let slot = |x: f32| Rect::from_min_size(pos2(x, inner.center().y - side / 2.0), Vec2::splat(side));

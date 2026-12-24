@@ -14,27 +14,34 @@ const GRID_FADE: f32 = 0.6;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VanishingPointStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// The node squares and the pending corners.
-    pub(super) handle: HandleLook,
-    /// The side of the square that a press on a node reaches.
-    pub(super) reach: f32,
+    /// The node squares, by their `side` and `fill`: a node is outlined in its plane's colour. The pending corners take
+    /// the side alone.
+    pub handle: HandleLook,
+    /// The side of the square that a press on a node reaches: change it with `handle`.
+    pub reach: f32,
     /// How far a press may move and still be a click, in points.
+    #[style(closed = "the tools' own presses on the picture take the same `size.hit.slop`; a `TokenAdjust` changes both")]
     pub(super) slop: f32,
     /// The length of the source cross's arms, from its centre.
-    pub(super) arm: f32,
-    pub(super) valid: StyleColor,
-    pub(super) questionable: StyleColor,
-    pub(super) invalid: StyleColor,
-    pub(super) valid_grid: StyleColor,
-    pub(super) questionable_grid: StyleColor,
-    /// The fill of a node square.
-    pub(super) node_fill: StyleColor,
+    pub arm: f32,
+    /// The outline of a valid plane, and the corners and lines of a plane being drawn: `overlay.line`.
+    pub valid: StyleColor,
+    /// The outline of a questionable plane: the warning tone.
+    pub questionable: StyleColor,
+    /// The outline of an invalid plane, which shows no grid: the bad tone.
+    pub invalid: StyleColor,
+    /// The grid lines of a valid plane: `overlay.line`, faded.
+    pub valid_grid: StyleColor,
+    /// The grid lines of a questionable plane: `status.warn.text`, faded.
+    pub questionable_grid: StyleColor,
     /// The outline drawn under lines so they read on any image.
-    pub(super) halo: StyleColor,
+    pub halo: StyleColor,
     /// The ring's and the cross's own line.
-    pub(super) ink: StyleColor,
+    pub ink: StyleColor,
 }
 
 impl VanishingPointStyle {
@@ -52,7 +59,6 @@ impl VanishingPointStyle {
             invalid: cx.tone(Tone::Bad),
             valid_grid: cx.color(colors.overlay.line.faded(GRID_FADE)),
             questionable_grid: cx.color(colors.status.warn.text.faded(GRID_FADE)),
-            node_fill: cx.color(colors.overlay.handle_fill),
             halo: cx.color(colors.overlay.halo),
             ink: cx.color(colors.overlay.stroke),
         }

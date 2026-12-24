@@ -101,6 +101,7 @@ pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
 pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
+pub use items::{EmptyTextStyle, HeaderTextStyle};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
 pub use items::{measure_item, show_item, show_item_in_flow};
@@ -108,8 +109,8 @@ pub use items::{measure_item, show_item, show_item_in_flow};
 pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
-    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
-    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
+    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
@@ -137,6 +138,8 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
+#[doc(hidden)]
+pub use steps::style_of;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
@@ -841,6 +844,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// the column's own width. Zero (no strip) by default.
     fn column_lead(&self, _cx: &StyleCx<'_>) -> f32 {
         0.0
+    }
+
+    /// The indent of one level of a sub-row (`ItemSource::sub_row`), by which its toggles take presses: the control's
+    /// icon side by default. A collection whose rows draw them by a style returns the indent an app gave that style.
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        cx.control().icon
+    }
+
+    /// The part of the style's `metrics.padding`, on each side, that the collection counts itself: in `item_layout`,
+    /// `item_layout_in_room` and `ideal_width`, or because its layout does not depend on the room (a tab strip's lead, the
+    /// headers of a cell grid). The items step takes only the rest of the padding off the room it hands them. None by
+    /// default: a collection that takes its style's padding off its width itself returns that padding here, or the
+    /// padding comes off twice.
+    fn padding_in_layout(&self, _style: &Self::Style, _cx: &StyleCx<'_>) -> craft_behavior::Insets {
+        craft_behavior::Insets::default()
     }
 
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index

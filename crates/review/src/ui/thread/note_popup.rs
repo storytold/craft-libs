@@ -524,11 +524,12 @@ struct NoteLook {
 /// The style of the note window's layer: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct NoteWindowStyle {
+pub struct NoteWindowStyle {
+    /// Padding around the title band and the note, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Half the width of the connector wedge's base.
-    wedge: f32,
+    pub wedge: f32,
 }
 
 /// What the note window reports: its response, Close and the placement changes of this pass.
@@ -659,15 +660,16 @@ impl Container for NoteWindow {
 /// The style of the title band.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct NoteTitleStyle {
+pub struct NoteTitleStyle {
+    /// The least size. The text keeps `pad_x` from the ends; padding only makes the band larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The band's height.
-    height: f32,
+    pub height: f32,
     /// The padding at the start and the end.
-    pad_x: f32,
+    pub pad_x: f32,
     /// Between the title and the age.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// The title band of a note pop-up: the title (cut short to fit) at the start and the age at the end, in the ink that

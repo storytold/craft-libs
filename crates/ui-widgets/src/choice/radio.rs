@@ -12,7 +12,7 @@ use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::{Metrics, NavShape, Roving, Value};
 use craft_theme::Stateful;
-use egui::{CornerRadius, Rect, Vec2};
+use egui::{Rect, Vec2};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
@@ -54,8 +54,9 @@ impl<T: Value + 'static> Clone for GroupMemory<T> {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupStyle {
+    /// The padding around the members, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// A group of radio buttons over one value: one Tab stop, arrows move focus, Space or a click selects; Enter reaches the dialog's default button.
@@ -145,15 +146,18 @@ impl<T: Value + 'static> Container for RadioGroup<'_, T> {}
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RadioStyle {
+    /// The least size, and the padding around the circle.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    icon: f32,
-    /// The circle.
-    well: SurfaceLook,
+    pub focus: FocusLook,
+    /// The diameter of the circle, which the dot follows.
+    pub icon: f32,
+    /// The circle. Full corners are round, whatever the diameter.
+    pub well: SurfaceLook,
     /// The mark inside a selected radio.
-    dot: Stateful<StyleColor>,
+    pub dot: Stateful<StyleColor>,
 }
 
 /// A member of a `RadioGroup`: selected when the group's pick is its value.
@@ -193,7 +197,7 @@ impl<T: Value + 'static> Component for Radio<T> {
             metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)),
             focus: cx.focus_look(),
             icon: control.icon,
-            well: super::indicator(cx, CornerRadius::from(control.icon / 2.0)),
+            well: super::indicator(cx, super::round()),
             dot: super::mark(cx),
         }
     }
@@ -203,7 +207,7 @@ impl<T: Value + 'static> Component for Radio<T> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.icon())
+        Vec2::splat(cx.style.icon)
     }
 
     /// Reads "selected" and "invalid" from the group and registers with it.
@@ -223,10 +227,10 @@ impl<T: Value + 'static> Component for Radio<T> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let center = cx.rect.center();
+        let center = cx.content_rect.center();
         let draw = ui.draw();
         // A rectangle with full corner radius strokes inside its bounds, so the ring keeps the cell's width.
-        draw.surface_look(Rect::from_center_size(center, Vec2::splat(cx.style.icon)), &cx.style.well, cx.state());
+        draw.surface_look(Rect::from_center_size(center, Vec2::splat(cx.style.icon)), &super::rounded(&cx.style.well, cx.style.icon), cx.state());
         if self.checked {
             draw.fill(&glyph::dot(center, cx.style.icon), cx.resolve(&cx.style.dot));
         }

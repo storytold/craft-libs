@@ -193,27 +193,33 @@ impl Outcome for PageViewRulersOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PageViewRulersStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the rulers are shown over the page view's rect, whatever the padding and the least size say")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The strips' thickness and the corner's side: the canvas rulers'.
+    #[style(closed = "the page view keeps the strips free by the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
-    /// Between a tick and its label.
-    pad: f32,
-    /// How far a vertical label's next character sits below the one before.
+    /// Between a tick and its label, and the least between two labels.
+    pub pad: f32,
+    /// How far a vertical label's next character sits below the one before: the size of the `Caption` role.
+    #[style(closed = "the strips are as thick as the same role needs")]
     pitch: f32,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strips and the corner.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The centred face's bar.
-    well: StyleColor,
-    /// The tick numbers and the corner's unit.
+    pub well: StyleColor,
+    /// The tick numbers and the corner's unit. One that does not fit its strip is left out. The
+    /// characters of a vertical number stand the `Caption` role's size apart, whatever the role here.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The pointer marker.
-    marker: StyleColor,
+    pub marker: StyleColor,
 }
 
 /// Where the units menu hangs from.
@@ -518,7 +524,9 @@ impl Component for PageViewRulers<'_> {
 
         // The corner names the unit the rulers count.
         let symbol = draw.layout(&TextRun::new(text.unit_name(&numbers)).role(style.label.role).color(color), f32::INFINITY);
-        if symbol.size().x <= corner.width() {
+        // The corner is made for the caption role, whose line may be as high as the strips are thick.
+        let fits = style.label.role == LABEL_ROLE || symbol.size().y <= style.thickness;
+        if symbol.size().x <= corner.width() && fits {
             draw.galley(corner.center() - symbol.size() / 2.0, &symbol);
         }
 

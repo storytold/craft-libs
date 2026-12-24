@@ -64,11 +64,32 @@ pub enum ColorWarningArrangement {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorWarningChipStyle {
+    /// The least size. `gap` spaces the icon and the swatch, and padding only makes the chip larger.
     #[style(metrics)]
-    metrics: Metrics,
-    icon: f32,
-    chip: f32,
-    gap: f32,
+    pub metrics: Metrics,
+    /// The side of the icon: `size.icon.sm` over the swatch, `size.icon.md` beside it.
+    pub icon: f32,
+    /// The side of the swatch of the nearest passing colour: `size.icon.sm`.
+    pub chip: f32,
+    /// The gap between the icon and the swatch.
+    pub gap: f32,
+}
+
+impl ColorWarningChipStyle {
+    /// The size of the icon and the swatch in `arrangement`.
+    pub(super) fn size(&self, arrangement: ColorWarningArrangement) -> Vec2 {
+        let (along, across) = (self.icon + self.gap + self.chip, self.icon.max(self.chip));
+        match arrangement {
+            ColorWarningArrangement::Stacked => Vec2::new(across, along),
+            ColorWarningArrangement::Beside => Vec2::new(along, across),
+        }
+    }
+
+    /// The size the whole chip takes in `arrangement`: the parts, the padding round them and the least size.
+    pub(super) fn outer(&self, arrangement: ColorWarningArrangement) -> Vec2 {
+        let around = self.metrics.padding;
+        (self.size(arrangement) + Vec2::new(around.start + around.end, around.top + around.bottom)).max(self.metrics.min_size)
+    }
 }
 
 /// What a [`ColorWarningChip`] reports.
@@ -149,11 +170,7 @@ impl Component for ColorWarningChip<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let style = cx.style;
-        match self.arrangement {
-            ColorWarningArrangement::Stacked => Vec2::new(style.icon.max(style.chip), style.icon + style.gap + style.chip),
-            ColorWarningArrangement::Beside => Vec2::new(style.icon + style.gap + style.chip, style.icon.max(style.chip)),
-        }
+        cx.style.size(self.arrangement)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

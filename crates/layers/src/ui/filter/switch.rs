@@ -16,20 +16,24 @@ use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
 /// The pill at 100 % UI scale.
 const PILL: Vec2 = Vec2::new(10.0, 19.0);
 
+/// The style of the layer filter's on/off switch.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(crate) struct FilterSwitchStyle {
+#[non_exhaustive]
+pub struct FilterSwitchStyle {
+    /// The least size of the click target: the pill stands in its middle at its own size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The pill: the track with its border, faded while disabled.
-    track: Stateful<SurfaceStyle>,
+    pub track: Stateful<SurfaceStyle>,
     /// Between the pill's edge and the knob.
-    inset: f32,
+    pub inset: f32,
     /// The knob while filtering by a criterion, faded while disabled.
-    knob_on: Stateful<Color32>,
+    pub knob_on: Stateful<Color32>,
     /// The knob otherwise: darker than the track in a light theme, lighter in a dark one; faded while disabled.
-    knob_neutral: Stateful<Color32>,
+    pub knob_neutral: Stateful<Color32>,
 }
 
 /// `knob` in every state but disabled, where it is mixed toward the disabled fill.

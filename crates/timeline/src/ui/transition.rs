@@ -17,7 +17,7 @@ use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
@@ -596,14 +596,14 @@ impl<'a> TransitionSpans<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TransitionLaneStyle {
+    /// The gap between the lane's three rows, and the least size. The rows start at the lane's top edge whatever the
+    /// padding is.
     #[style(metrics)]
-    metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
-    clip: ClipLook,
-    row_height: f32,
-    row_step: f32,
-    height: f32,
+    pub metrics: Metrics,
+    /// The colours of the lane's clips and transition box.
+    pub clip: ClipLook,
+    /// The height of each of the lane's three rows, in points: a control's height.
+    pub row_height: f32,
 }
 
 /// What a transition lane reports in a pass.
@@ -667,7 +667,7 @@ impl<'a> TransitionLane<'a> {
     fn rows(rect: Rect, style: &TransitionLaneStyle) -> [Rect; 3] {
         let height = style.row_height;
         std::array::from_fn(|i| {
-            let top = rect.top() + style.row_step * i as f32;
+            let top = rect.top() + (height + style.metrics.gap) * i as f32;
             Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + height))
         })
     }
@@ -679,16 +679,7 @@ impl Component for TransitionLane<'_> {
     type Output = TransitionLaneOutput;
 
     fn style(cx: &StyleCx<'_>, _key: TransitionLaneStyleKey) -> TransitionLaneStyle {
-        let row_height = cx.control().height;
-        let gap = cx.tokens.space.gap.tight;
-        TransitionLaneStyle {
-            metrics: Metrics::new(),
-            focus: cx.focus_look(),
-            clip: ClipLook::of(cx),
-            row_height,
-            row_step: row_height + gap,
-            height: row_height * 3.0 + gap * 2.0,
-        }
+        TransitionLaneStyle { metrics: Metrics::new().gap(cx.tokens.space.gap.tight), clip: ClipLook::of(cx), row_height: cx.control().height }
     }
 
     fn sense(&self) -> Sense {
@@ -700,7 +691,7 @@ impl Component for TransitionLane<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.height)
+        Vec2::new(0.0, cx.style.row_height * 3.0 + cx.gap() * 2.0)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {

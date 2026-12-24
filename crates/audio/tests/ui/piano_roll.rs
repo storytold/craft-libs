@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_audio::ui::piano_keys::PianoKeys;
-use craft_audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll};
+use craft_audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollStyle};
 use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
@@ -15,6 +15,7 @@ use craft_ui::contract::CommandSet;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, focus, input, pointer, trial};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, pos2, vec2};
 
@@ -79,6 +80,8 @@ struct Setup {
     edit_keys: EditKeys,
     /// The roll takes its own row height: the host gives none.
     own_rows: bool,
+    /// An app's change to the look.
+    look: Option<&'static Adjust<PianoRollStyle>>,
     /// The tool a press on the grid uses.
     tool: NoteTool,
 }
@@ -94,6 +97,8 @@ struct Host {
     roll: Option<Id>,
     release_keyboard: bool,
     note_rows: Vec<Option<egui::Rangef>>,
+    /// The row heights the roll asked its host to keep.
+    asked_rows: Vec<f32>,
     /// Asks for a second pass in the next frame's first pass.
     rerun: bool,
     edits: Vec<EditEvent<NoteEdit>>,
@@ -200,6 +205,10 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                         };
                         let roll = if setup.fit_keyboard { roll.sizing(Sizing::Fill) } else { roll };
                         let roll = if setup.own_rows { roll } else { roll.key_height(0.0) };
+                        let roll = match setup.look {
+                            Some(look) => roll.adjust(look),
+                            None => roll,
+                        };
                         let roll = match &setup.gutter {
                             Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone()).held(&setup.held)),
                             None => roll,
@@ -235,7 +244,8 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                 let Some(out) = out else { return };
                 host.roll = Some(out.response.id);
                 host.release_keyboard |= out.release_keyboard;
-                if setup.fit_keyboard {
+                host.asked_rows.extend(out.key_height);
+                if setup.fit_keyboard || setup.look.is_some() {
                     host.note_rows = setup.notes.iter().map(|note| out.key_row(note.key)).collect();
                 }
                 host.edits.extend(out.edit.clone());
@@ -1052,4 +1062,37 @@ fn the_wheel_or_a_step_past_an_end_requests_free_rows() {
     let host = wheel.host.borrow();
     assert!(host.release_keyboard);
     assert!(host.top < setup.top && host.top > 61.0, "the wheel starts where free scrolling left off");
+}
+
+/// A row height above `size.plot.key_row_most`, and less than the grid shows.
+const TALL: f32 = 100.0;
+/// One below `size.plot.key_row_least`.
+const FLAT: f32 = 3.0;
+
+static TALL_LEAST: Adjust<PianoRollStyle> = Adjust::new("test.tall-least", |style, _| style.row_least = TALL);
+static FLAT_MOST: Adjust<PianoRollStyle> = Adjust::new("test.flat-most", |style, _| (style.row_least, style.row_most) = (FLAT, FLAT));
+
+/// An app's limit holds the roll's own row height and the zoom's, also where it crosses the other limit.
+#[trial]
+fn an_adjusted_row_height_limit_holds_the_rows_and_the_zoom() {
+    let zoom = |dy| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers { alt: true, ..Modifiers::COMMAND },
+        source: egui::MouseWheelSource::Wheel,
+    };
+    for (look, limit) in [(&TALL_LEAST, TALL), (&FLAT_MOST, FLAT)] {
+        let note = PianoNote::new(1, beats(1), BEAT, 60);
+        let mut roll = Roll::new(Setup { notes: vec![note], top: 60.0, own_rows: true, look: Some(look), ..Setup::default() });
+        let row = roll.host.borrow().note_rows[0].expect("the note's row is in view");
+        assert!((row.span() - limit).abs() < 0.5, "{look:?}: a row is {} high, not {limit}", row.span());
+        let grid = roll.part(PartKey::new("grid"));
+        roll.fixture.frame(vec![pointer::moved(grid.center())]);
+        for dy in [120.0, -120.0] {
+            roll.fixture.frame(vec![zoom(dy)]).settle();
+        }
+        let host = roll.host.borrow();
+        assert!(host.asked_rows.iter().all(|height| (height - limit).abs() < 0.5), "{look:?}: the zoom asked for {:?}", host.asked_rows);
+    }
 }

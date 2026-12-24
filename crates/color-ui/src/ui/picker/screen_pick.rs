@@ -13,14 +13,16 @@ use super::ScreenPickGesture;
 /// The style of the screen-pick button: the glyph and the focus ring.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct ScreenPickButtonStyle {
+pub struct ScreenPickButtonStyle {
+    /// Padding and the least size, a control high; the glyph stands in the middle of the room the padding leaves.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The glyph: its side, and its colour per state.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
 }
 
 /// What the button reports.
@@ -91,7 +93,7 @@ impl Component for ScreenPickButton {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let glyph = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         let icon = IconSpec::svg(IconId::new("eyedropper")).color(cx.resolve(&cx.style.glyph.color));
         ui.draw().icon(glyph, &icon);
     }

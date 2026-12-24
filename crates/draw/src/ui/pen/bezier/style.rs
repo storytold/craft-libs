@@ -8,28 +8,32 @@ use craft_ui::style::{ComponentStyle, FocusLook, HandleLook, StyleColor, StyleCx
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BezierStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// The outline of a path that has no colour of its own, and the fill of a selected anchor.
-    pub(crate) line: StyleColor,
+    /// The outline of a path that has no colour of its own, and the fill of a selected anchor and of a solid handle end.
+    pub line: StyleColor,
     /// The halo under a segment the hover mark shows, and the ring just outside an anchor's or a handle end's rim.
-    pub(crate) halo: StyleColor,
+    pub halo: StyleColor,
     /// The width of the ring around an anchor or a handle end: with it the white fill reads on a light canvas and the
     /// rim on a dark one, so the marks show on any colour (photocraft#22332).
-    pub(crate) halo_width: f32,
-    /// An anchor: a hollow square.
-    pub(crate) anchor: HandleLook,
-    /// The end of a direction handle: its size and outline. Its fill follows the Path Options' handle style.
-    pub(crate) control: HandleLook,
-    /// The anchor or handle end under the pointer, which a click would take.
-    pub(crate) close: HandleLook,
-    pub(crate) focus: FocusLook,
+    pub halo_width: f32,
+    /// An anchor: a hollow square, or a circle in the Curvature tool's look.
+    pub anchor: HandleLook,
+    /// The end of a direction handle. The Path Options' handle style sets whether it shows its fill at rest and its
+    /// outline, and their anchor size, when given, its side.
+    pub control: HandleLook,
+    /// The anchor or handle end under the pointer, which a click would take; its side is a large handle end's too.
+    pub close: HandleLook,
+    /// The focus ring.
+    pub focus: FocusLook,
     /// The width of an outline.
-    pub(crate) line_width: f32,
-    /// The width of the selected segment and of the hover mark's line.
-    pub(crate) segment_width: f32,
-    /// How far from a part's centre a press still takes it.
-    pub(crate) reach: f32,
+    pub line_width: f32,
+    /// The width of the selected segment, and of the halo under the hover mark's line.
+    pub segment_width: f32,
+    /// How far from an anchor's or a handle end's centre a press still takes it, however large they are drawn: change
+    /// it with `anchor`, `control` and `close`.
+    pub reach: f32,
 }
 
 impl BezierStyle {

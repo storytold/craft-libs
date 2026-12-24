@@ -72,23 +72,34 @@ pub struct AngleSecondary {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AngleGridStyle {
+    /// The least size. The grid paints over its whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    caption: StyleColor,
-    chip: StyleColor,
-    hover: StyleColor,
-    warn: StyleColor,
-    bad: StyleColor,
-    inset: f32,
-    chip_padding: f32,
-    chip_margin: f32,
+    pub focus: FocusLook,
+    /// Each angle's name: `text.normal`.
+    pub caption: StyleColor,
+    /// The fill behind each angle's name and behind the Record control: `surface.sunken`.
+    pub chip: StyleColor,
+    /// The outline of the hovered angle: `overlay.line`.
+    pub hover: StyleColor,
+    /// The outline of the active angle: `status.warn.solid`.
+    pub warn: StyleColor,
+    /// The outline of the active angle while recording: `status.bad.solid`.
+    pub bad: StyleColor,
+    /// How far the hovered and active outlines stand inside an angle's cell, in points.
+    pub inset: f32,
+    /// Between a name chip's edge and its text, on every side.
+    pub chip_padding: f32,
+    /// Between a name chip and the room the active outline takes.
+    pub chip_margin: f32,
     /// How far the Record chip stands in from the view's top start corner: the regular pad, as a monitor's overlay
     /// controls stand in from its picture area.
+    #[style(closed = "the Record chip is placed by the same token; a `TokenAdjust` changes both")]
     record_inset: f32,
-    chip_horizontal_padding: f32,
-    radius: CornerRadius,
+    /// The corners of the name chips and of the plate behind the Record control.
+    pub radius: CornerRadius,
 }
 
 /// What [`AngleGrid`] returns.
@@ -262,11 +273,12 @@ fn picture_rect(rect: Rect, picture: Option<(TextureId, Vec2)>) -> Rect {
 
 impl AngleCells<'_> {
     fn sample() -> Self {
-        let cells = Cow::Owned(vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
+        // One angle: the story's cell is small, and half of it has no room for a name's chip in larger margins.
+        let cells = Cow::Owned(vec![AngleCell::new("Camera 1")]);
         Self {
             common: Common::new(),
             cells,
-            cols: 2,
+            cols: 1,
             rows: 1,
             picture: None,
             active: None,
@@ -311,7 +323,6 @@ impl Component for AngleCells<'_> {
             chip_padding: t.space.gap.tight,
             chip_margin: t.space.gap.tight,
             record_inset: t.space.pad.regular,
-            chip_horizontal_padding: 2.0 * t.space.gap.tight,
             radius: cx.field().radius,
         }
     }
@@ -400,11 +411,9 @@ impl Component for AngleCells<'_> {
             let caption = cx.env.resolve(&cell.caption);
             let run = TextRun::new(caption.as_str()).role(TypeRole::Caption).color(cx.style.caption).elide();
             let room = r.shrink(outline + cx.style.chip_margin);
-            let layout = draw.layout(&run, (room.width() - cx.style.chip_horizontal_padding).max(0.0));
-            let chip = Rect::from_min_size(
-                pos2(room.left(), room.bottom() - layout.size().y - cx.style.chip_horizontal_padding),
-                layout.size() + Vec2::splat(cx.style.chip_horizontal_padding),
-            );
+            let padding = 2.0 * cx.style.chip_padding;
+            let layout = draw.layout(&run, (room.width() - padding).max(0.0));
+            let chip = Rect::from_min_size(pos2(room.left(), room.bottom() - layout.size().y - padding), layout.size() + Vec2::splat(padding));
             draw.fill(&PaintShape::Rect(chip, cx.style.radius), cx.style.chip);
             draw.galley(chip.min + Vec2::splat(cx.style.chip_padding), &layout);
         }

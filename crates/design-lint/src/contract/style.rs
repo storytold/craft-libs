@@ -1,21 +1,24 @@
 //! `style/*`: looks come from style parts built in `fn style` (spec 4.2, 4.3, 4.5). Component code never picks a colour from
-//! response state, matches on `State` or `ControlSize`, holds per-state fields, reads tokens, or takes a per-instance style.
+//! response state, matches on `State` or `ControlSize`, holds per-state fields, reads tokens, or has a style setter of its
+//! own (`Props::adjust` changes the style of one instance). A component's style is open to apps, or says why it is closed.
 //!
 //! The rules read layers 3 to 8; `craft_ui::style` is layer 2 and craft-theme layer 0, so the resolver and the
 //! caches are outside them.
+
+use std::path::Path;
 
 use proc_macro2::TokenStream;
 use quote::ToTokens as _;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ImplItem, Item, ItemImpl, ItemStruct, Type};
+use syn::{Attribute, Expr, ImplItem, Item, ItemImpl, ItemStruct, Type, Visibility};
 
 use crate::report::Finding;
 use crate::rules::is_test_attr;
 
 use super::Cx;
 use super::sites::summarize;
-use super::types::{derives, flat_items, self_name};
+use super::types::{derives, flat_items, flat_items_in, self_name};
 
 /// A colour chosen with an `if` on response state.
 pub const STATE_PICK: &str = "style/state-pick";
@@ -27,10 +30,12 @@ pub const STATES_FIELD: &str = "style/states-field";
 pub const SIZE_ARM: &str = "style/size-arm";
 /// A token read outside a function that takes a `StyleCx`.
 pub const TOKEN_READ: &str = "style/token-read";
-/// A builder method that sets a style on one instance.
+/// A component's own builder method that sets a style; an app has `Props::adjust` for one instance.
 pub const INSTANCE_SETTER: &str = "style/instance-setter";
 /// `.to_egui()` in a style builder.
 pub const TO_EGUI: &str = "style/to-egui";
+/// A component style an app can't change: a private struct or field with no reason.
+pub const OPEN: &str = "style/open";
 
 /// Response queries a hand-written colour pick branches on: hover, press and focus (not events such as `clicked`).
 const RESPONSE_STATE: [&str; 6] = ["hovered", "is_hovered", "contains_pointer", "highlighted", "is_pointer_button_down_on", "has_focus"];
@@ -77,8 +82,58 @@ pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
             _ => {}
         }
     }
+    if !shows_samples(cx.path) {
+        for item in flat_items_in(&cx.file.items, &|module| !holds_samples(&module.ident.to_string())) {
+            if let Item::Struct(s) = item {
+                open(cx, s, out);
+            }
+        }
+    }
     let mut walk = Walk { cx, out, in_style: false };
     walk.visit_file(cx.file);
+}
+
+/// Whether the file holds stories, trials or test support, whose components no app shows.
+fn shows_samples(path: &Path) -> bool {
+    path.with_extension("").components().any(|part| holds_samples(&part.as_os_str().to_string_lossy()))
+}
+
+/// Whether a module, folder or file of this name holds them.
+fn holds_samples(name: &str) -> bool {
+    name == "testing" || ["stories", "trials"].iter().any(|kind| name == *kind || name.ends_with(&format!("_{kind}")))
+}
+
+/// Whether `#[style(closed = "why")]` is among `attrs`; the derive rejects an empty reason.
+fn closed(attrs: &[Attribute]) -> bool {
+    attrs.iter().filter(|a| a.path().is_ident("style")).any(|a| {
+        let mut found = false;
+        let _ = a.parse_nested_meta(|meta| {
+            found |= meta.path.is_ident("closed");
+            if meta.input.peek(syn::Token![=]) {
+                meta.value()?.parse::<Expr>()?;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+/// An app changes a style with an `Adjust`, so it has to name the struct and write its fields.
+fn open(cx: &Cx<'_>, s: &ItemStruct, out: &mut Vec<Finding>) {
+    if !derives(&s.attrs).iter().any(|d| d == "ComponentStyle") || closed(&s.attrs) {
+        return;
+    }
+    if !matches!(s.vis, Visibility::Public(_)) {
+        let message = format!("`{}` is private, so no app can change it: make it `pub`, or say why with `#[style(closed = \"why\")]`", s.ident);
+        cx.flag_span(out, OPEN, OPEN, s.ident.span(), message);
+        return;
+    }
+    for f in s.fields.iter().filter(|f| !matches!(f.vis, Visibility::Public(_)) && !closed(&f.attrs)) {
+        let name = f.ident.as_ref().map(ToString::to_string).unwrap_or_default();
+        let message =
+            format!("`{}::{name}` is private, so no app can change it: make it `pub`, or say why with `#[style(closed = \"why\")]`", s.ident);
+        cx.flag_span(out, OPEN, OPEN, f.span(), message);
+    }
 }
 
 fn is_style_type(s: &ItemStruct) -> bool {
@@ -147,7 +202,9 @@ fn instance_setters(cx: &Cx<'_>, imp: &ItemImpl, out: &mut Vec<Finding>) {
                 INSTANCE_SETTER,
                 INSTANCE_SETTER,
                 m.sig.ident.span(),
-                format!("`{owner}::{name}` sets a style on one instance; styles come from `fn style(cx, key)` and `Looks`"),
+                format!(
+                    "`{owner}::{name}` sets a style on one instance; a style comes from `fn style(cx, key)`, and an app changes it with an `Adjust`"
+                ),
             );
         }
     }

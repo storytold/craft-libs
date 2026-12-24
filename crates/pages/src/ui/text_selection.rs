@@ -10,7 +10,7 @@ use std::ops::{Range, RangeInclusive};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, Metrics, Sense};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role, style_of};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Response, Vec2, pos2};
@@ -256,15 +256,20 @@ pub struct TextSelectState {
 
 /// The colours and radii of the selection and the find marks.
 #[derive(Clone, Debug, PartialEq)]
-struct MarkLook {
-    selection: StyleColor,
-    found: StyleColor,
-    current: StyleColor,
-    radius: CornerRadius,
+#[non_exhaustive]
+pub struct MarkLook {
+    /// The fill over selected text: `state.text_selection`.
+    pub selection: StyleColor,
+    /// The fill over a find match other than the current one: `state.match`.
+    pub found: StyleColor,
+    /// The fill over the current find match and over spoken text: `state.match_current`.
+    pub current: StyleColor,
+    /// The corners of every mark's fill.
+    pub radius: CornerRadius,
     /// How far the current match grows past its glyphs.
-    current_grow: f32,
+    pub current_grow: f32,
     /// The accent stroke: the column selection's outline and the underline of spoken text.
-    column_outline: StyleColor,
+    pub column_outline: StyleColor,
 }
 
 impl MarkLook {
@@ -619,7 +624,8 @@ impl CanvasTool for TextSelectTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(style) = cx.style() else { return };
-        let look = MarkLook::of(style);
+        // The marks' own look, so a selection is the same under the tool and under `TextMarks`.
+        let look = style_of(style, &TextMarks::over(&[])).look.clone();
         for placed in self.pages {
             let Some(text) = self.texts.page(placed.page) else { continue };
             paint_marks(draw, &look, placed, Some(text), self.state.selection.as_ref(), &[], &[]);
@@ -663,9 +669,12 @@ fn line_step(text: &dyn PageTextSource, head: usize, forward: bool) -> usize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextMarksStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    look: MarkLook,
+    /// The fills of the find matches, the marked areas and the text selection, the [`TextSelectTool`]'s included.
+    pub look: MarkLook,
 }
 
 /// The find marks of the document's pages, one fill per match and a stronger one for the current match, painted over

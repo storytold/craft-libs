@@ -104,10 +104,12 @@ const LARGER_ICON: &str = "grid";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ThumbnailSliderStyle {
+    /// Padding, the least size and the gap between the buttons and the track.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// Where the thumbnail slider's controls lie: the smaller and larger buttons, when it has them, and the track.
@@ -189,7 +191,8 @@ impl Component for ThumbnailSlider<'_> {
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), height)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         if self.ends == Ends::Bare {
             self.placed = Some(Placed { buttons: None, track: rect });
             return;

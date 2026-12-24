@@ -207,27 +207,34 @@ impl<P: Value + Hash + 'static> Outcome for IconicColumnOutput<P> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct IconicColumnStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the chevron, the icon cell or the edge divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The sizes of the column bar, the icon cells and the grips, and of the room between two icon groups.
+    #[style(closed = "the dock sizes the column and its floating window from the same tokens; a `TokenAdjust` changes both")]
     sizes: IconicSizes,
     /// The ink of a panel's name in a wide column.
-    name: StyleColor,
+    pub name: StyleColor,
     /// The ink of the name of the panel whose flyout is open.
-    name_open: StyleColor,
+    pub name_open: StyleColor,
     /// The room between an icon and its name.
-    name_gap: f32,
+    pub name_gap: f32,
     /// The marks of a group's grip.
-    grip: GripMarks,
+    pub grip: GripMarks,
     /// What marks the icon groups apart.
+    #[style(closed = "the groups are spaced by the same value; an app sets `IconGroupSeparator` in the values of a scope")]
     separator: IconGroupSeparator,
     /// How far short of the column's sides a [`IconGroupSeparator::Rule`] stops.
-    rule_inset: f32,
+    pub rule_inset: f32,
     /// The card of a column shown as one ([`card`](IconicColumn::card)).
+    #[style(closed = "every column of the dock takes the same card, expanded or collapsed to icons; a `TokenAdjust` changes them all")]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs.
+    #[style(closed = "every column of the dock takes the same card, expanded or collapsed to icons; a `TokenAdjust` changes them all")]
     card_bar: SurfaceStyle,
 }
 

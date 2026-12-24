@@ -8,10 +8,10 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
     Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens, grown, within};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -114,37 +114,43 @@ impl PairWell {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchPairStyle {
+    /// The least size. The wells and the buttons stand at its start edge, spaced by `step`: padding only makes the
+    /// pair's rect larger, and `gap` is the front well's.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of a well: `size.icon.lg`.
-    well: f32,
+    pub well: f32,
     /// The offset of the secondary well from the primary one on both axes: `size.icon.sm`.
-    step: f32,
-    /// The corners of a well at its own side: the swatch's, or half the side where the theme's wells are round
-    /// (`shape.wells`). A drawn well takes [`SwatchPairStyle::corners`].
-    radius: CornerRadius,
+    pub step: f32,
+    /// The corners of a square well: the swatch's. A round one (`round`) is a circle whatever they are.
+    pub radius: CornerRadius,
     /// Whether the wells are round (`shape.wells`): they take the pointer inside their circle only.
-    round: bool,
-    /// The gap in the panel's colour round the front well: `space.gap.tight`.
-    gap: f32,
-    /// The side of a button: the icon slot of a control.
-    buttons: f32,
+    pub round: bool,
+    /// The gap in the panel's colour round the front well, and between a framed well and its frame: `space.gap.tight`.
+    pub gap: f32,
+    /// `gap` by the tokens.
+    #[style(closed = "it is what `gap` starts from, which tells a gap an adjustment enlarged")]
+    own_gap: f32,
+    /// The side of a button, the icon slot of a control; its glyph keeps the icon button's size.
+    pub buttons: f32,
     /// The outline just outside a well.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The outline's width: `stroke.thin`.
-    outline: f32,
+    pub outline: f32,
     /// The frame round the active well where the pair frames it (`frame_active`).
-    frame: StyleColor,
+    pub frame: StyleColor,
     /// The light line just inside a well's edge, so any colour reads against the surface.
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// A swatch's look, for the lines that stand out from a ring well's colour.
+    #[style(closed = "it is the swatch's own style; an `Adjust` of `SwatchStyle` changes both")]
     swatch: SwatchStyle,
     /// The No Color well's fill: the paint chip's.
-    none_fill: StyleColor,
+    pub none_fill: StyleColor,
     /// The No Color well's diagonal: the paint chip's.
-    none_mark: StyleColor,
+    pub none_mark: StyleColor,
 }
 
 impl SwatchPairStyle {
@@ -400,7 +406,7 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
 
     /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
     fn width_in(&self, style: &SwatchPairStyle, room: f32) -> f32 {
-        if room.is_finite() { room.clamp(0.0, self.most_width(style)) } else { self.wells(style).x }
+        if room.is_finite() { within(room, 0.0, self.most_width(style)) } else { self.wells(style).x }
     }
 
     /// The pair's width in `size`: height limits growth after the buttons and the edges, but never shrinks the wells.
@@ -436,9 +442,10 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         (style.well * scale, style.step * scale)
     }
 
-    /// The room round a well's edge: its outline, and the frame a gap outside it where the pair frames the active well.
+    /// The room round a well's edge: its outline, or a gap an app enlarged, and the frame a gap outside the outline where
+    /// the pair frames the active well.
     fn edge(&self, style: &SwatchPairStyle) -> f32 {
-        if self.frame_active { 2.0 * style.outline + style.gap } else { style.outline }
+        if self.frame_active { 2.0 * style.outline + style.gap } else { style.outline.max(grown(style.gap, style.own_gap)) }
     }
 
     /// The size of the two wells with the room round their edges.
@@ -500,6 +507,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             radius,
             round,
             gap: cx.tokens.space.gap.tight,
+            own_gap: cx.tokens.space.gap.tight,
             buttons: cx.control().icon,
             edge: cx.color(colors.line.control_edge),
             outline: cx.tokens.stroke.thin,
@@ -507,7 +515,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             mark: cx.color(colors.text.normal),
             none_fill: cx.color(colors.surface.sunken),
             none_mark: cx.color(colors.status.bad.solid),
-            swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
+            swatch: cx.adjusted_style(Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key())),
         }
     }
 
@@ -745,7 +753,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 if shown.paint.same().is_none() || !shown.ring {
                     let draw = ui.draw();
                     draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
-                    draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);
+                    draw.stroke(&outline(at, style), DataWidth::points(style.outline), style.edge);
                 }
                 if self.frame_active && well == active {
                     ui.draw().stroke(&frame(at, style), StrokeWidth::Thin, style.frame);

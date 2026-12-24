@@ -81,40 +81,44 @@ impl StaleMark {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct HistogramStyle {
+    /// The least size, which holds the plot's height. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The marker captions.
+    pub focus: FocusLook,
+    /// The marker captions; the quarter guides' labels are in its role.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The stale mark.
     #[style(icon)]
-    stale: IconLook,
-    /// The colours of the bars.
-    inks: HistogramInks,
-    /// The plot's well and edge.
-    frame: PlotFrame,
-    /// The selected range's band: `accent.indicator` at [`SELECTION_ALPHA`].
-    selection: Color32,
+    pub stale: IconLook,
+    /// The colours of the bars and of the outlines, and the plot behind ribbons.
+    pub inks: HistogramInks,
+    /// The plot's well, which ribbons replace with the scope of `inks`, and its edge.
+    pub frame: PlotFrame,
+    /// The selected range's band: `accent.indicator` at 35 % alpha.
+    pub selection: Color32,
     /// The transfer line: `accent.indicator`.
-    transfer: Color32,
+    pub transfer: Color32,
     /// The colour of the quarter guides' labels: `text.muted`.
-    guide_label: StyleColor,
-    /// The height of the label row under the plot: a caption row with [`QuarterGuides::Labelled`], else none.
+    pub guide_label: StyleColor,
+    /// The height of the label row under the plot: a control's with [`QuarterGuides::Labelled`], else none.
+    #[style(closed = "the least height in `metrics` holds the plot and this row; a `TokenAdjust` changes both")]
     label_row: f32,
     /// Over the bins outside the kept range: `surface.scrim`.
-    scrim: Color32,
+    pub scrim: Color32,
     /// The distance between the diagonals that hatch the unused levels: `space.gap.inline`.
-    hatch: f32,
+    pub hatch: f32,
     /// The ink of the markers and their ticks: `text.normal`, or the sum of the ribbons on the scope.
-    marker: Color32,
-    /// Width of a marker tick and of the selection's edges: `stroke.medium`.
-    marker_width: f32,
+    pub marker: Color32,
+    /// Width of a marker tick, a cut, the transfer line and the selection's edges: `stroke.medium`.
+    pub marker_width: f32,
     /// Height of a marker tick, from the bottom of the plot: `size.icon.sm`.
-    marker_height: f32,
-    /// The room between a tick and its caption, and between the stale mark and the plot's corner.
-    gap: f32,
+    pub marker_height: f32,
+    /// The room between a tick and its caption, between the stale mark and the plot's corner, and the least between two
+    /// guide labels.
+    pub gap: f32,
 }
 
 /// The sizes of the marks on the plot, copied out of the style so `parts` can place them while it declares.

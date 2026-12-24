@@ -7,9 +7,10 @@ pub(crate) mod stories;
 use super::{NumberField, NumberOutput};
 use crate::buttons::ToggleButton;
 use crate::contract::{
-    Bind, BindMut, ColumnLead, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi,
-    Props as _, Remember as _, Role, SideLabel, WordSetCx as _,
+    Bind, BindMut, ColumnLead, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, LabelStyle, MeasureCx, Outcome,
+    PaintUi, Props as _, Remember as _, Role, SideLabel, WordSetCx as _,
 };
+use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
@@ -86,8 +87,12 @@ pub fn link_toggle<'a>(label: impl Into<Label>, linked: Bind<'a, bool>) -> Toggl
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinkedFieldsStyle {
+    /// The gap between the fields, their captions and the link, the padding around them, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The height of a caption beside its field where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
+    caption_height: f32,
 }
 
 /// What linked fields remember between passes: the values a gesture began with, so every value it reports is built
@@ -484,7 +489,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     type Output = LinkedOutput<N>;
 
     fn style(cx: &StyleCx<'_>, _: LinkedFieldsStyleKey<N>) -> LinkedFieldsStyle {
-        LinkedFieldsStyle { metrics: Metrics::new().gap(cx.control().gap) }
+        LinkedFieldsStyle { metrics: Metrics::new().gap(cx.control().gap), caption_height: grown_caption(cx, &LabelStyle::caption(cx)) }
     }
 
     fn sense(&self) -> Sense {
@@ -535,11 +540,11 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let (lead, room) = if gutter { (link_room, 0.0) } else { (0.0, link_room) };
         // A caption beside its field adds its label column and the gap; a field without one in the gutter, the lead.
         let cell = fields.iter().fold(Vec2::new(0.0, side), |cell, (size, caption)| {
-            let beside = match caption {
-                Some((caption, label, key)) => cx.label_column(*key, caption, label, lead) + gap,
-                None => lead,
+            let (beside, caption) = match caption {
+                Some((caption, label, key)) => (cx.label_column(*key, caption, label, lead) + gap, cx.style.caption_height),
+                None => (lead, 0.0),
             };
-            cell.max(Vec2::new(size.x + beside, size.y))
+            cell.max(Vec2::new(size.x + beside, size.y.max(caption)))
         });
         let count = self.field_count(lines);
         let n = count as f32;
@@ -590,9 +595,9 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let mode = self.mode;
         // Read once: the link child below may write the link's binding.
         let lines = self.lines();
-        let (cells, link_cell) = arrange(self.layout, self.field_count(lines), self.link_room(), cx.rect.size(), cx.style.metrics.gap);
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let (cells, link_cell) = arrange(self.layout, self.field_count(lines), self.link_room(), cx.content_rect.size(), cx.style.metrics.gap);
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
         let lead = if self.layout == LinkedLayout::Gutter && self.link_room() { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
         let bare = |cell: Rect| Rect::from_min_max(pos2((cell.min.x + lead).min(cell.max.x), cell.min.y), cell.max);

@@ -887,6 +887,35 @@ fn a_column_of_the_grids_column_width_holds_one_card_at_its_picture_side() {
     assert!(narrow.width() < first.width(), "a narrower column shrinks the card: {narrow:?} {first:?}");
 }
 
+/// A grid with a padding asks for a column that holds the padding beside a card at its full size.
+#[craft_ui::testing::trial]
+fn the_grids_column_width_holds_its_padding() {
+    use craft_ui::tile_grid::TileGridStyle;
+    static PADDED: craft_ui::style::Adjust<TileGridStyle> = craft_ui::style::Adjust::new("test.grid-padding", |style, _| {
+        style.metrics.padding = craft_behavior::Insets::new(30.0, 20.0, 0.0, 0.0);
+    });
+    let seen = Rc::new(Cell::new([Vec2::ZERO; 2]));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let show = |ui: &mut egui::Ui, padded: bool| {
+            let grid = || if padded { TileGrid::new("Library").adjust(&PADDED) } else { TileGrid::new("Library") };
+            let room = Vec2::new(grid().column_width(ui), 300.0);
+            let mut card = Vec2::ZERO;
+            ui.allocate_ui(room, |ui| {
+                let _ = grid().id_salt(padded).show_items(ui, &keyed(&[0_usize], |key: &usize| *key), &mut |_, icx| {
+                    card = icx.rect.size();
+                    Tile::new("Card")
+                });
+            });
+            card
+        };
+        seen.set([show(ui, false), show(ui, true)]);
+    });
+    fixture.room(Vec2::new(800.0, 800.0)).settle();
+    let [plain, padded] = out.get();
+    assert!(plain.x > 50.0 && (plain - padded).abs().max_elem() < 0.5, "the card is {padded:?} beside the padding, {plain:?} without");
+}
+
 /// Tiles of the shown grids: enough rows to scroll several views.
 const TILES: usize = 120;
 

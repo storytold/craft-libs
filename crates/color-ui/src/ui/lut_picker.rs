@@ -108,8 +108,9 @@ impl Outcome for LutPickerOutput {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LutPickerStyle {
+    /// The least size of the select, which fills the picker's rect: padding only makes it larger, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// A row of the select: Load 3D LUT… or a choice.

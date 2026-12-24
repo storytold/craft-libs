@@ -19,12 +19,13 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UnitSelectStyle {
+    /// The gap between the field and the select, the padding around the two, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The width of the number field; the select has the room after it.
-    number: f32,
+    pub number: f32,
     /// The width of the number field of a content-sized unit select: one number cell.
-    cell: f32,
+    pub cell: f32,
 }
 
 /// The output of a unit select: the number's edit, the unit's edit when a unit was picked, and the number field's
@@ -206,9 +207,9 @@ impl Component for UnitSelect<'_> {
     /// is adopted as the component's own.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let group = cx.label();
-        let (number_rect, select_rect) = arrange(cx.rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let (number_rect, select_rect) = arrange(cx.content_rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         let kind = match self.unit.reborrow().get() {
             Some(Mixed::Same(kind)) => Some(kind),
             _ => None,

@@ -14,7 +14,9 @@ use crate::contract::{
     Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
     Props as _, Rename, Role, Show as _,
 };
-use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround};
+use crate::primitives::{
+    Checker, CheckerArea, DataStrokeWidth, DataWidth, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround,
+};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::Remember as _;
@@ -170,33 +172,40 @@ impl PageFrame {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PasteboardStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The pasteboard unless the canvas sets a colour, before the pattern preference is applied.
-    surround: SurroundLook,
-    /// A page's drop shadow: the floating surface's shadow alone, blurred under a page of an unturned view.
-    shadow: SurfaceStyle,
+    pub surround: SurroundLook,
+    /// A page's drop shadow: the floating surface's shadow, blurred under a page of an unturned view. The page covers
+    /// the rest of the surface.
+    pub shadow: SurfaceStyle,
     /// The shadow's colour and offset, for the plain offset copy under a page of a turned view.
-    turned_shadow: StyleColor,
-    shadow_offset: Vec2,
-    /// A page's outline, and the edge of an artboard that is not the active one.
-    outline: StyleColor,
-    /// The edge of the active artboard.
-    active_edge: StyleColor,
+    pub turned_shadow: StyleColor,
+    /// How far the plain shadow copy is offset from a page of a turned view, in points: the floating shadow's offset.
+    pub shadow_offset: Vec2,
+    /// A page's outline, and the edge of an artboard that is not the active one ([`ArtboardEdge::Accent`]).
+    pub outline: StyleColor,
+    /// The edge of the active artboard ([`ArtboardEdge::Accent`]).
+    pub active_edge: StyleColor,
     /// The width of a page or artboard edge.
-    edge: f32,
-    /// A page name in the muted ink, and in the normal ink for the active artboard.
-    name: StyleColor,
-    name_active: StyleColor,
-    /// The same two inks moved to read on the surround.
-    name_on_surround: StyleColor,
-    name_active_on_surround: StyleColor,
+    pub edge: f32,
+    /// A page's name, and an inactive artboard's, on a pasteboard colour the canvas sets: `text.muted`. On the theme's
+    /// surround it is `name_on_surround`.
+    pub name: StyleColor,
+    /// The active artboard's name on such a colour, and the other names' where `name` is too close to it: `text.normal`.
+    pub name_active: StyleColor,
+    /// `name` on the theme's surround: `text.muted`, moved to read on it.
+    pub name_on_surround: StyleColor,
+    /// `name_active` on the theme's surround: `text.normal`, or white or black where that does not read on it.
+    pub name_active_on_surround: StyleColor,
     /// A page name on a pasteboard colour the canvas sets, where `name_active` is too close to it: white and black.
-    name_extremes: [StyleColor; 2],
-    /// The least contrast of a page name against the pasteboard.
-    name_contrast: f64,
+    pub name_extremes: [StyleColor; 2],
+    /// The least contrast of a page name against a pasteboard colour the canvas sets.
+    pub name_contrast: f64,
     /// Between a page's top edge and its name.
-    name_gap: f32,
+    pub name_gap: f32,
 }
 
 /// What the pasteboard reports: its response, the page name clicked and the pasteboard menu request.
@@ -589,7 +598,8 @@ impl Component for Pasteboard<'_> {
                     edges.painter.extend(Rule::shapes(&look, from, to, edges.pixels_per_point()));
                 }
             } else {
-                draw.stroke(&polygon(quad), if hairline { StrokeWidth::Hairline } else { StrokeWidth::Thin }, color);
+                let width = if hairline { StrokeWidth::Hairline.into() } else { DataStrokeWidth::from(DataWidth::points(style.edge)) };
+                draw.stroke(&polygon(quad), width, color);
             }
         };
         let shown = |page: &PageFrame| page.name.is_some() || bounds(&view.quad(page.rect)).intersects(view.rect);

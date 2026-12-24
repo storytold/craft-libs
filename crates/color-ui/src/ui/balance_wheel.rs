@@ -34,20 +34,32 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BalanceWheelStyle {
+    /// The least size. The wheel fills its rect: padding only makes it larger, and `gap` spaces its parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    ring_min: f32,
-    ring_max: f32,
-    inset: f32,
-    slider_width: f32,
-    gap: f32,
-    most: f32,
-    cross_size: f32,
-    well: StyleColor,
-    cross: StyleColor,
-    knob: MarkerLook,
+    pub focus: FocusLook,
+    /// The least width of the hue ring, `size.icon.sm`, up to `ring_max`.
+    pub ring_min: f32,
+    /// The largest width of the hue ring: `size.control.md`.
+    pub ring_max: f32,
+    /// The gap between the wheel's area and the ring: `space.gap.tight`.
+    pub inset: f32,
+    /// The width of the lightness slider's column: the control's icon side.
+    pub slider_width: f32,
+    /// The gap between the lightness slider and the wheel.
+    pub gap: f32,
+    /// The largest height the wheel asks for: `size.plot.width`.
+    pub most: f32,
+    /// The length of the centre cross's two lines: `size.icon.sm`.
+    pub cross_size: f32,
+    /// The disc inside the ring: `surface.sunken`.
+    pub well: StyleColor,
+    /// The centre cross: `text.faint`.
+    pub cross: StyleColor,
+    /// The puck that marks the offset.
+    pub knob: MarkerLook,
 }
 
 /// The edits reported by a balance wheel.

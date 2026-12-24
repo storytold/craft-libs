@@ -7,15 +7,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, Flow, Insets, ItemSource, Proposal, Selection, SpanLayout};
-use craft_ui::buttons::{Button, ButtonOutput};
+use craft_ui::buttons::{Button, ButtonOutput, ButtonStyle};
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, NoValue, Outcome, PaintUi,
-    Props as _, Role, SelectMode, Sizing, Styled as _, clicked,
+    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, Meta as _, NoValue, Outcome,
+    PaintUi, Props as _, Role, SelectMode, Sizing, Styled as _, clicked,
 };
 use craft_ui::display::Progress;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Metrics, Stateful, StyleCx, TextLook, TypeRole, Variant};
+use craft_ui::style::{ComponentStyle, Metrics, Stateful, StyleCx, TextLook, TypeRole, Variant, grown};
 use egui::{Pos2, Rect, Response, Vec2};
 
 use super::{CancelFocus, DetailsWords};
@@ -162,12 +162,13 @@ pub(super) enum Pressed {
     Apply,
 }
 
-/// The style of the list: no look of its own.
+/// The style of the list of a family's styles.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct StyleListStyle {
+pub struct FontStyleListStyle {
+    /// Padding around the rows, none by default; the least size and the gap do nothing.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The style rows of one family.
@@ -195,11 +196,11 @@ impl StyleList {
 
 impl Component for StyleList {
     const ROLE: Role = Role::LIST;
-    type Style = StyleListStyle;
+    type Style = FontStyleListStyle;
     type Output = CollectionResponse<LineKey, Pressed>;
 
-    fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> StyleListStyle {
-        StyleListStyle::default()
+    fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> FontStyleListStyle {
+        FontStyleListStyle::default()
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -223,20 +224,44 @@ impl Collection for StyleList {
     }
 }
 
-/// The style of a row.
+/// The style of a row of the details sheet: one style of the font family, its action and its sample.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct StyleRowStyle {
+pub struct FontStyleRowStyle {
+    /// The least size. The row draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The style's name.
     #[style(text)]
-    name: TextLook,
-    /// The name line and the buttons' height.
-    height: f32,
-    pad: f32,
-    /// Space between the pieces at the end.
-    gap: f32,
+    pub name: TextLook,
+    /// The height of each line of the style's name and its buttons. A button an app made higher, or a name in a higher type,
+    /// makes the lines as high.
+    pub height: f32,
+    /// The height of the button where an app made it higher than the tokens do, else 0.
+    #[style(closed = "it is the button's; an `Adjust` of `ButtonStyle` changes both")]
+    button: f32,
+    /// The room at each side of the style's name: the control's side padding.
+    pub pad: f32,
+    /// The room before each piece at the end of the line, and between the lines where the pieces stand under the name.
+    pub gap: f32,
+}
+
+/// The type role of a style's name.
+const NAME_ROLE: TypeRole = TypeRole::Label;
+
+/// The height of the higher of the rows' buttons where an app's adjustment makes it higher than the tokens do, else 0.
+fn grown_button(cx: &StyleCx<'_>) -> f32 {
+    let height = |cx: &StyleCx<'_>, style: &ButtonStyle| {
+        let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+        (line + padding.top + padding.bottom).max(style.metrics.min_size.y)
+    };
+    let of = |variant: Variant| {
+        let cx = &cx.with_variant(variant);
+        let own = Button::style(cx, Button::new(Label::default()).style_key());
+        let tokens = height(cx, &own);
+        grown(height(cx, &cx.adjusted_style(own)), tokens)
+    };
+    of(Variant::SECONDARY).max(of(Variant::DANGER))
 }
 
 /// What a row returns.
@@ -277,6 +302,8 @@ pub(super) struct StyleRow<'r> {
     pieces: Vec<(Piece, f32)>,
     /// How many of `pieces` sit on each line under the name; empty while all of them fit beside it.
     under: Vec<usize>,
+    /// The height of the name's line where an app gave it a higher type, else 0, from the pass's measure step.
+    name_height: f32,
 }
 
 impl<'r> StyleRow<'r> {
@@ -289,8 +316,20 @@ impl<'r> StyleRow<'r> {
         words: &'r DetailsWords,
         cancel_focus: &'r CancelFocus,
     ) -> Self {
-        StyleRow { common: Common::new(), line, family, sample, points, words, cancel_focus, pressed: None, pieces: Vec::new(), under: Vec::new() }
-            .label(line.label.clone())
+        StyleRow {
+            common: Common::new(),
+            line,
+            family,
+            sample,
+            points,
+            words,
+            cancel_focus,
+            pressed: None,
+            pieces: Vec::new(),
+            under: Vec::new(),
+            name_height: 0.0,
+        }
+        .label(line.label.clone())
     }
 
     /// What the row has at its end, in reading order.
@@ -305,16 +344,26 @@ impl<'r> StyleRow<'r> {
         self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
     }
 
+    /// The height of each line of the name and the pieces: the style's, or that of the name or of the buttons among them where
+    /// an app made those higher.
+    fn line_height(&self, style: &FontStyleRowStyle) -> f32 {
+        let buttons = self.pieces.iter().any(|(piece, _)| *piece != Piece::Progress);
+        let height = style.height.max(self.name_height);
+        if buttons { height.max(style.button) } else { height }
+    }
+
     /// The height of the name and the lines of pieces under it.
-    fn top(&self, style: &StyleRowStyle) -> f32 {
-        style.height + self.under.len() as f32 * (style.gap + style.height)
+    fn top(&self, style: &FontStyleRowStyle) -> f32 {
+        let height = self.line_height(style);
+        height + self.under.len() as f32 * (style.gap + height)
     }
 
     /// The room of the name, and where the pieces sit in `rect`, in reading order: the order Tab goes through them.
-    fn place(&self, rect: Rect, style: &StyleRowStyle, rtl: bool) -> (Flow, Vec<(Piece, Rect)>) {
+    fn place(&self, rect: Rect, style: &FontStyleRowStyle, rtl: bool) -> (Flow, Vec<(Piece, Rect)>) {
+        let height = self.line_height(style);
         let line = |at: usize| {
-            let top = rect.top() + at as f32 * (style.gap + style.height);
-            Flow::new(Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), style.height)), rtl)
+            let top = rect.top() + at as f32 * (style.gap + height);
+            Flow::new(Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), height)), rtl)
         };
         let mut name = line(0);
         let mut slots = Vec::with_capacity(self.pieces.len());
@@ -378,15 +427,16 @@ impl<'r> StyleRow<'r> {
 
 impl Component for StyleRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
-    type Style = StyleRowStyle;
+    type Style = FontStyleRowStyle;
     type Output = RowOut;
 
-    fn style(cx: &StyleCx<'_>, _: StyleRowStyleKey) -> StyleRowStyle {
+    fn style(cx: &StyleCx<'_>, _: StyleRowStyleKey) -> FontStyleRowStyle {
         let control = cx.control();
-        StyleRowStyle {
+        FontStyleRowStyle {
             metrics: Metrics::new(),
-            name: TextLook::new(TypeRole::Label, Stateful::new(cx.color(cx.tokens.color.text.muted))),
+            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             height: control.height,
+            button: grown_button(cx),
             pad: control.pad_x,
             gap: cx.tokens.space.gap.inline,
         }
@@ -394,7 +444,10 @@ impl Component for StyleRow<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let name = cx.layout(&TextRun::new(self.line.label.as_str())).size().x + 2.0 * style.pad;
+        let role = style.name.role;
+        let name = cx.layout(&TextRun::new(self.line.label.as_str()).role(role)).size().x + 2.0 * style.pad;
+        let line_height = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+        self.name_height = grown(line_height(role), line_height(NAME_ROLE));
         let pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
             .map(|piece| {
                 let id = ("end", piece as u8);

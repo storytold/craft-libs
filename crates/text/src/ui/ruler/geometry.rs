@@ -149,14 +149,15 @@ impl Shapes {
     }
 }
 
+/// A bar stop's stem, as a share of a stop's.
+pub(super) const BAR_STEM: f32 = 1.4;
+
 /// The glyph of a stop of `kind` as lines standing on `base` at `x` with a dot: segments, and the decimal
 /// dot's centre. A right-to-left paragraph mirrors the foot.
 pub(super) fn glyph(shapes: &Shapes, x: f32, base: f32, kind: TabAlign, right_to_left: bool) -> (Vec<[egui::Pos2; 2]>, Option<egui::Pos2>) {
     /// A decimal stop's dot sits this share of the foot along, and this share of the stem up.
     const DOT_ALONG: f32 = 0.7;
     const DOT_UP: f32 = 0.7;
-    /// A bar stop's stem, as a share of a stop's.
-    const BAR_STEM: f32 = 1.4;
     let foot = if right_to_left { -shapes.foot } else { shapes.foot };
     let stem = |height: f32| [pos2(x, base - height), pos2(x, base)];
     let along = |a: f32, b: f32| [pos2(x + a, base), pos2(x + b, base)];

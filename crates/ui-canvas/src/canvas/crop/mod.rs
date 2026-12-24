@@ -9,7 +9,7 @@ mod shield;
 pub(crate) mod stories;
 
 use super::words::CanvasWords;
-use super::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
+use super::{CanvasSpace, CanvasStyle, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, WordSetCx as _,
@@ -58,30 +58,33 @@ const SWAP: Chord = Chord::plain(Key::X);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CropStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The frame line, corner brackets and edge bars: the white of the handles on the document.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The Straighten line while it is drawn.
-    straighten: StyleColor,
+    pub straighten: StyleColor,
     /// Under the line, the brackets and the Straighten line.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
-    guide: StyleColor,
+    pub guide: StyleColor,
     /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
-    invalid: StyleColor,
+    pub invalid: StyleColor,
     /// The focus line round a picked part.
-    focus: StyleColor,
+    pub focus: StyleColor,
     /// Reach of the corners and edges, in screen points.
-    reach: f32,
-    /// A corner bracket's arm, in screen points.
-    arm: f32,
+    pub reach: f32,
+    /// A corner bracket's arm and the most an edge bar takes, in screen points.
+    pub arm: f32,
     /// How far the focus line sits outside the frame.
-    focus_gap: f32,
+    pub focus_gap: f32,
     /// The side of the Grid guide's and the turn grid's square cells: 48 points.
-    grid_step: f32,
+    pub grid_step: f32,
 }
 
 /// The Grid guide's most lines per axis.
@@ -661,7 +664,7 @@ impl Component for CropOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: CropOverlayStyleKey) -> CropStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
-        let (canvas, line, halo) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill), cx.color(overlay.halo));
+        let (canvas, line, halo) = (CanvasStyle::ground(cx), cx.color(overlay.handle_fill), cx.color(overlay.halo));
         let reach = tokens.size.hit.target;
         CropStyle {
             metrics: Metrics::new().min_size(Vec2::splat(reach)),

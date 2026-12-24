@@ -19,7 +19,7 @@ use craft_ui::primitives::{IconSpec, Mirror, PaintShape, StrokeWidth};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, grown, held};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::context_menu;
@@ -145,27 +145,44 @@ const KEY: PartKey = PartKey::new("keyframe");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct KeyframeLaneStyle {
+    /// The least size. The keys stand across the lane's whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: craft_ui::style::FocusLook,
+    pub focus: craft_ui::style::FocusLook,
     /// A key.
-    key: StyleColor,
+    pub key: StyleColor,
     /// A selected key.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// A key on a disabled lane.
-    disabled: StyleColor,
-    /// The side of a key's hit area.
-    glyph: f32,
+    pub disabled: StyleColor,
+    /// The side of a key's hit area, and the lane's height. Both hold a `mark` an app enlarged.
+    pub glyph: f32,
     /// The side of a key's drawn mark, inside its hit area: the hit area's own, or FilmCraft's small grey diamonds
-    /// (`KeyframeLook::Video`).
-    mark: f32,
+    /// (`KeyframeLook::Video`). In a lane shown in a row, at most as large as the row is high.
+    pub mark: f32,
+    /// `mark` by the tokens.
+    #[style(closed = "it is what `mark` starts from, which tells a mark an adjustment enlarged")]
+    own_mark: f32,
     /// How near the playhead or another key a Shift-dragged key snaps, in points.
-    snap_reach: f32,
+    pub snap_reach: f32,
     /// The marquee's fill, on a lane shown on its own.
-    marquee_fill: StyleColor,
+    pub marquee_fill: StyleColor,
     /// The marquee's outline, on a lane shown on its own.
-    marquee_edge: StyleColor,
+    pub marquee_edge: StyleColor,
+}
+
+impl KeyframeLaneStyle {
+    /// The side of a key's mark in a lane `room` high.
+    fn mark_in(&self, room: f32) -> f32 {
+        held(self.mark, self.own_mark, room)
+    }
+
+    /// The side of a key's hit area in a lane `room` high.
+    fn side_in(&self, room: f32) -> f32 {
+        self.glyph.max(grown(self.mark_in(room), self.own_mark))
+    }
 }
 
 /// A key drag under way: the keys it moves and the press it measures from.
@@ -331,6 +348,7 @@ impl Component for KeyframeLane<'_> {
 
     fn style(cx: &StyleCx<'_>, _: KeyframeLaneStyleKey) -> KeyframeLaneStyle {
         let tokens = cx.tokens;
+        let mark = if cx.env::<KeyframeLook>() == KeyframeLook::Video { tokens.size.icon.sm } else { tokens.size.icon.md };
         KeyframeLaneStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -338,7 +356,8 @@ impl Component for KeyframeLane<'_> {
             selected: cx.color(tokens.color.accent.text),
             disabled: cx.color(tokens.color.text.disabled),
             glyph: tokens.size.icon.md,
-            mark: if cx.env::<KeyframeLook>() == KeyframeLook::Video { tokens.size.icon.sm } else { tokens.size.icon.md },
+            mark,
+            own_mark: mark,
             snap_reach: tokens.size.hit.target,
             marquee_fill: cx.color(tokens.color.accent.soft),
             marquee_edge: cx.color(tokens.color.accent.border),
@@ -355,13 +374,13 @@ impl Component for KeyframeLane<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.glyph)
+        Vec2::new(0.0, cx.style.side_in(f32::INFINITY))
     }
 
     /// The keys, above the lane's own press: a drag that starts on a key moves it.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let glyph = cx.style.glyph;
+        let glyph = cx.style.side_in(rect.height());
         let keys = self.sorted();
         for key in keys {
             let at = Self::glyph_rect(key.time, &axis, rect, glyph);
@@ -381,8 +400,8 @@ impl Component for KeyframeLane<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let (glyph, reach) = (cx.style.glyph, cx.style.snap_reach);
         let lane = cx.rect;
+        let (glyph, reach) = (cx.style.side_in(lane.height()), cx.style.snap_reach);
         let sorted = self.sorted();
         let mut out = Report::default();
         let mut seen = Seen::default();
@@ -523,6 +542,7 @@ impl Component for KeyframeLane<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (style, lane) = (cx.style, cx.rect);
+        let (glyph, mark) = (style.side_in(lane.height()), style.mark_in(lane.height()));
         let seen = cx.recall::<Seen>();
         let enabled = cx.resolved.enabled;
         let draw = ui.draw();
@@ -535,8 +555,8 @@ impl Component for KeyframeLane<'_> {
             } else {
                 Tick::ZERO
             };
-            let at = Self::glyph_rect(key.time + delta, &axis, lane, style.glyph);
-            if !lane.expand(style.glyph / 2.0).intersects(at) {
+            let at = Self::glyph_rect(key.time + delta, &axis, lane, glyph);
+            if !lane.expand(glyph / 2.0).intersects(at) {
                 continue;
             }
             let color = match (enabled, on) {
@@ -544,7 +564,7 @@ impl Component for KeyframeLane<'_> {
                 (true, true) => style.selected,
                 (true, false) => style.key,
             };
-            draw.icon(Rect::from_center_size(at.center(), vec2(style.mark, style.mark)), &keyframe_icon(key.interpolation).color(color));
+            draw.icon(Rect::from_center_size(at.center(), vec2(mark, mark)), &keyframe_icon(key.interpolation).color(color));
         }
         if let Some(area) = seen.marquee {
             let shape = PaintShape::Rect(area, CornerRadius::ZERO);

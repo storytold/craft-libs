@@ -23,7 +23,7 @@ Read first:
 | Port | One task at a time: plan, write, prune, compare, tests, review, merge | [6](#6-porting-one-task) |
 | Integrate | Repin, the app's full test run, a check on each platform | [7](#7-integration) |
 
-Framework work found on the way (a missing component, a missing option) is its own craft-libs task targeting `main`. Merge it before the app adopts it.
+A look or a detail only your app needs is app code: change the shared component from the app (craft-framework.md 4.6). A port waits for craft-libs only when a component several apps will use is missing, or when no step of 4.6 reaches what you need. That work is its own craft-libs task targeting `main`; merge it before the app adopts it.
 
 ## 2. Branches and pins
 
@@ -49,7 +49,7 @@ For each inventoried part, decide what it becomes. Record:
 | Field | Meaning |
 |---|---|
 | Framework replacement | The component(s) that replace it, from components-index.md |
-| Fit | `direct` (use as is), `needs props` (the component lacks options; list them), `missing component` (describe it), `app-only` (stays app code, built from framework components) |
+| Fit | `direct` (use as is), `adjusted` (use it and change it in the app; name the step of craft-framework.md 4.6), `app-only` (your own component, built from shared pieces), `missing component` (several apps need it; describe it) |
 | Gaps | Framework changes the part needs, each a craft-libs task targeting `main` |
 | App glue | What the app still does: commands it sends, state it owns, settings it saves |
 | Test verdicts | Per test file: `delete` (the framework now owns the behaviour, or the code goes), `table` (event-to-command mapping, folded into a few table-driven tests per event family), `keep` (the app's own decisions: command ids, engine effects, saved settings), `new` |
@@ -61,16 +61,12 @@ Gaps that several parts share are listed once, as shared framework gaps, so they
 
 ### Reuse before adding
 
-Before marking a part `missing component`, walk this ladder and stop at the first step that works:
+Search components-index.md by purpose and by shape, and look at the component's stories in the gallery. When a component is close, change it from the app: [craft-framework.md 4.6](craft-framework.md#46-customization-ladder) lists the ways, down to a component of your own. If it does the job and only lacks a shown state, add the story (authoring.md, "Stories"): a story is a state of an existing type, not a new type.
 
-1. **An existing component as is.** Search components-index.md by purpose and by shape, and look at the component's stories in the gallery.
-2. **An existing component with a new story or variant.** If the component already does the job and only lacks a shown state, add the story (authoring.md, "Stories"). A story is a state of an existing type, not a new type.
-3. **A builder option on an existing component.** A structural difference gets a new option on the component, not a new component (craft-framework.md 4.6, step 3).
-4. **Density or size overrides.** Visual differences an app needs are tokens and size overrides, never a theme value for one component (craft-framework.md 4.6, steps 1–2).
-5. **Per-app colour overrides** in the theme file (craft-framework.md 4.6, step 4).
-6. **A family component** in the crate that owns the document concept, when the part names one (layer, colour model, path): craft-framework.md 4.3.
-7. **A new library component**, when its inputs are general data and no existing component fits. Place it in the lowest crate of its layer (craft-framework.md 4.3).
-8. **A one-off app component**, built from shared pieces, as a last resort.
+Mark a part `missing component` only when two apps need it. It is then one of:
+
+1. **A family component** in the crate that owns the document concept, when the part names one (layer, colour model, path): craft-framework.md 4.3.
+2. **A new library component**, when its inputs are general data. Place it in the lowest crate of its layer (craft-framework.md 4.3).
 
 If two apps need the same family component, it moves down to the library once its inputs are general.
 

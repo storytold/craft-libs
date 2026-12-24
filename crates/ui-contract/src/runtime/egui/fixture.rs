@@ -611,6 +611,46 @@ fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
     }
 }
 
+/// A shape in a layer's paint list, as its component drew it.
+#[cfg(feature = "suite")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    /// Its visual bounds, of a text what lies in its lines, whether or not its clip shows all of them.
+    pub rect: Rect,
+    pub clip: Rect,
+    /// Half its stroke width: how far its edge may overshoot a rect it was drawn to.
+    pub overshoot: f32,
+    /// The text of a text run and the rect of its lines.
+    pub text: Option<(String, Rect)>,
+}
+
+/// The shapes `ui`'s layer got since its paint list was `from` long. A shape with no extent or no colour and a shadow
+/// are none.
+#[cfg(feature = "suite")]
+pub(crate) fn drawn_since(ui: &Ui, from: usize) -> Vec<Drawn> {
+    ui.ctx().graphics(|layers| {
+        let mut flat = Vec::new();
+        for clipped in layers.get(ui.layer_id()).into_iter().flat_map(|list| list.all_entries().skip(from)) {
+            flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, &mut flat);
+        }
+        flat.into_iter()
+            .filter(|(shape, ..)| !is_shadow(shape))
+            .filter_map(|(shape, transform, clip, _)| {
+                let bounds = shape.visual_bounding_rect();
+                let rect = transform * bounds;
+                let text = match shape {
+                    Shape::Text(text) => Some((text.galley.job.text.clone(), transform * text.galley.rect.translate(text.pos.to_vec2()))),
+                    _ => None,
+                };
+                // A large face's ink reaches past its line, whoever draws it: the line is what a layout can hold.
+                let rect = text.as_ref().map_or(rect, |(_, lines): &(String, Rect)| rect.intersect(*lines));
+                let shown = bounds.is_finite() && rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y;
+                shown.then(|| Drawn { rect, clip, overshoot: stroke_width(shape) * transform.scaling.abs() / 2.0, text })
+            })
+            .collect()
+    })
+}
+
 /// A blurred rect: the shadow of a surface.
 fn is_shadow(shape: &Shape) -> bool {
     matches!(shape, Shape::Rect(rect) if rect.blur_width > 0.0)

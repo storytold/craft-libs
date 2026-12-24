@@ -315,32 +315,41 @@ struct EditorOpen(bool);
 const TRANSPORT_ITEM: PartKey = PartKey::new("item");
 const TRANSPORT_MORE: PartKey = PartKey::new("more");
 
+/// The style of a transport row's buttons: the gaps between them, and the capsule of [`TransportLook::Sequencer`]. Each button
+/// has its own style.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct TransportItemsStyle {
+#[non_exhaustive]
+pub struct TransportItemsStyle {
+    /// The least size, and the gap between two buttons while all of them fit: `space.pad.control` in the media
+    /// look, else `space.gap.inline`.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The gap between two buttons once the roomy one leaves some out: the media look's.
-    tight: f32,
+    pub metrics: Metrics,
+    /// The gap between two buttons once the roomy one leaves some out, never more than that one: the media look's.
+    pub tight: f32,
     /// The sequencer capsule's sunken well: the field surface.
-    well: StyleColor,
-    /// The well's corners: the control radius.
-    well_corner: CornerRadius,
-    /// The rule between two parts of the capsule: the divider line, `stroke.thin` wide.
-    divider: StyleColor,
-    thin: f32,
-    /// How far the dividers stop short of the well's top and bottom.
-    divider_inset: f32,
-    /// The lit half of the pattern/song switch, and its word: the strong accent and the text on it.
-    lit: Stateful<StyleColor>,
-    on_lit: Stateful<StyleColor>,
+    pub well: StyleColor,
+    /// The corners of the well and of the lit half of the pattern/song switch: the control radius.
+    pub well_corner: CornerRadius,
+    /// The rule between two parts of the capsule.
+    pub divider: StyleColor,
+    /// The width of that rule: `stroke.thin`.
+    pub thin: f32,
+    /// How far the dividers stop short of the well's top and bottom, at most a quarter of its height.
+    pub divider_inset: f32,
+    /// The lit half of the pattern/song switch: the strong accent.
+    pub lit: Stateful<StyleColor>,
+    /// The lit half's word: the text on the strong accent.
+    pub on_lit: Stateful<StyleColor>,
     /// The unlit half's word.
-    unlit: Stateful<StyleColor>,
-    /// Minimum heights of the stacked switch and its neighbouring keys on a tall bar.
-    capsule_height: f32,
-    key_height: f32,
-    /// How far the switch's halves stand in from its cell, and the room beside its words.
-    switch_inset: Vec2,
-    switch_pad: f32,
+    pub unlit: Stateful<StyleColor>,
+    /// The least height of the stacked switch: `size.bar.options` on a tall bar, else 0.
+    pub capsule_height: f32,
+    /// The least height of the keys beside the switch: a control's padding less than the switch's on a tall bar, else 0.
+    pub key_height: f32,
+    /// How far the switch's halves stand in from its cell.
+    pub switch_inset: Vec2,
+    /// The room at each side of the switch's words.
+    pub switch_pad: f32,
 }
 
 /// A word of the pattern/song switch, centred in its half.

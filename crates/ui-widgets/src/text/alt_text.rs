@@ -100,12 +100,15 @@ impl Codec for AltCodec {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AltTextFieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between the box and the check.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// An alt text editor: a multi-line description box and a Mark as decorative check. While the check is on, the box
@@ -150,8 +153,8 @@ impl Component for AltTextField<'_> {
     type Output = EditResponse<AltText>;
 
     fn style(cx: &StyleCx<'_>, _: AltTextFieldStyleKey) -> AltTextFieldStyle {
-        let field = FieldStyle::at(cx);
-        AltTextFieldStyle { surface: field.surface, metrics: field.metrics.gap(cx.control().gap), focus: cx.focus_look() }
+        let field = cx.adjusted_style(FieldStyle::at(cx));
+        AltTextFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look() }
     }
 
     fn sense(&self) -> Sense {

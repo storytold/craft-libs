@@ -82,21 +82,28 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SlipMonitorStyle {
+    /// The least size. The room at the monitor's edge is `inset`; padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
-    caption: TextLook,
-    warn: StyleColor,
-    bad: StyleColor,
-    edge: StyleColor,
+    pub metrics: Metrics,
+    /// An empty picture's caption, the neighbouring clips' names and their timecodes' type.
+    pub caption: TextLook,
+    /// The offset's frame count: the warn tone.
+    pub warn: StyleColor,
+    /// The offset's frame count at the slip's limit: the bad tone.
+    pub bad: StyleColor,
+    /// The outline of a picture that has no frame: `text.muted`.
+    pub edge: StyleColor,
     /// The ink of the clip's name.
-    strong: StyleColor,
-    /// The ink of the four timecodes, which stand over the pictures: the ink text takes on an accent fill, as an
-    /// over-picture button's glyph does, so it reads on any frame in every theme.
-    over_picture: StyleColor,
-    accent: StyleColor,
-    line: f32,
+    pub strong: StyleColor,
+    /// The ink of the four timecodes, which stand over the pictures: `text.on_picture`, which reads on
+    /// any frame in every theme.
+    pub over_picture: StyleColor,
+    /// The offset timecode in the offset bar: the accent tone.
+    pub accent: StyleColor,
+    /// The height of a timecode, name or offset row, in points: the heading's line height.
+    pub line: f32,
     /// The room between the monitor's edge and its pictures and offset bar.
-    inset: f32,
+    pub inset: f32,
 }
 
 /// Display only, on a black plate across the monitor: the new In and Out large, the neighbours half size over the outer

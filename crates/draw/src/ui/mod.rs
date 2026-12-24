@@ -57,8 +57,8 @@ pub mod stroke;
 pub mod symmetry;
 pub mod transform;
 
-pub use add_beside::{AddBesideHandles, AddBesideOutput, AddBesideWords, AddSide, add_beside_places};
-pub use adjust_handles::AdjustHandles;
+pub use add_beside::{AddBesideHandles, AddBesideOutput, AddBesideStyle, AddBesideWords, AddSide, add_beside_places};
+pub use adjust_handles::{AdjustHandles, AdjustHandlesStyle};
 pub use artboard::ArtboardBarTarget;
 pub use artboard::{
     ArtboardBackground, ArtboardBar, ArtboardBarOutput, ArtboardEvent, ArtboardItem, ArtboardPreset, ArtboardProperties, ArtboardPropertiesOutput,
@@ -68,7 +68,7 @@ pub use brush_presets::{BrushPick, BrushPickerSettings, BrushPickerState, BrushP
 pub use brush_presets::{BrushesPanel, BrushesPanelOutput};
 pub use brush_settings::{
     BrushPanelAction, BrushSection, BrushSectionEvent, BrushSectionKind, BrushSectionList, BrushSettingsPanel, BrushSettingsPanelOutput,
-    BrushSizeField, BrushStrokeStrip, DynamicControl, TipEllipse,
+    BrushSizeField, BrushStrokeStrip, BrushStrokeStripStyle, DynamicControl, TipEllipse, TipEllipseStyle,
 };
 pub use connector::{
     ConnectionSite, ConnectionTarget, ConnectorBar, ConnectorBarOutput, ConnectorDraft, ConnectorEnd, ConnectorEndKind, ConnectorEvent,
@@ -83,16 +83,17 @@ pub use crop::{
 pub use crop::{
     CropPresetList, CropPresetListOutput, CropSizeTarget, PerspectiveCropBar, PerspectiveCropBarOutput, PerspectiveCropPass, PerspectiveInput,
 };
-pub use crop::{PerspectiveCropQuad, PerspectiveQuad};
+pub use crop::{PerspectiveCropQuad, PerspectiveCropStyle, PerspectiveQuad};
 pub use gradient::{
-    FocusOutline, GradientGroup, GradientItem, GradientLine, GradientMap, GradientMapEditor, GradientMapOutput, GradientOverlay, GradientPalette,
-    GradientRef, GradientSwatch, GradientTile, LineGradient, LinePart, RampSampler,
+    FocusOutline, GradientGroup, GradientItem, GradientLine, GradientMap, GradientMapEditor, GradientMapOutput, GradientOverlay,
+    GradientOverlayStyle, GradientPalette, GradientRef, GradientSwatch, GradientSwatchStyle, GradientTile, LineGradient, LinePart, RampSampler,
 };
 pub use gradient::{GradientFill, GradientFillEditor, GradientFillEditorOutput, GradientFillWords, GradientStyle};
 pub use measure::{
-    MIN_LINE, RulerBar, RulerBarOutput, RulerLine, RulerOverlay, RulerPass, RulerTool, RulerWords, box_distances, ruler_line_form, show_ruler,
+    MIN_LINE, RulerBar, RulerBarOutput, RulerLine, RulerOverlay, RulerOverlayStyle, RulerPass, RulerTool, RulerWords, box_distances, ruler_line_form,
+    show_ruler,
 };
-pub use offset::{OffsetHandle, OffsetHandles, OffsetHandlesOutput, OffsetMark, OffsetPlace};
+pub use offset::{OffsetHandle, OffsetHandles, OffsetHandlesOutput, OffsetHandlesStyle, OffsetMark, OffsetPlace};
 pub use paint_bar::{
     EraserMode, MIXER_COMBINATIONS, MIXER_GROUP_STARTS, MixerLoad, MixerValues, PaintBar, PaintBarOutput, PaintBarWords, PaintTool, PaintValues,
     Smoothing,
@@ -124,13 +125,17 @@ pub use shape_drag::{
 pub use shape_presets::{ShapeMenu, ShapePresetWords};
 pub use slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceBarOutput, SliceCellAlign, SliceCellVAlign, SliceCommand, SliceEvent,
-    SliceItem, SliceKind, SliceMode, SliceOptions, SliceOptionsDialog, SliceOverlay, SliceTool, SliceToolSettings,
+    SliceItem, SliceKind, SliceMode, SliceOptions, SliceOptionsDialog, SliceOverlay, SliceOverlayStyle, SliceTool, SliceToolSettings,
 };
-pub use stroke::{DashAlign, DashUnit, LineCap, LineJoin, LineStyle, StrokeAlign, StrokeButton, StrokeEditor, StrokePreview, StrokeStyle};
-pub use symmetry::{Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryMenu, SymmetryMode, SymmetryOverlay, SymmetryTransform};
+pub use stroke::{
+    DashAlign, DashUnit, LineCap, LineJoin, LineStyle, StrokeAlign, StrokeButton, StrokeButtonStyle, StrokeEditor, StrokePreview, StrokeStyle,
+};
+pub use symmetry::{
+    Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryMenu, SymmetryMode, SymmetryOverlay, SymmetryOverlayStyle, SymmetryTransform,
+};
 pub use transform::{
-    ApplyBy, BoxLook, FieldArrangement, HandlePlacement, OverflowMark, RotateZone, SizeUnit, TransformBox, TransformField, TransformFields,
-    TransformGroups, TransformRow, TransformSource,
+    ApplyBy, BoxLook, FieldArrangement, HandlePlacement, OverflowMark, RotateZone, SizeUnit, TransformBox, TransformBoxStyle, TransformField,
+    TransformFields, TransformGroups, TransformRow, TransformSource,
 };
 pub use transform::{
     Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,

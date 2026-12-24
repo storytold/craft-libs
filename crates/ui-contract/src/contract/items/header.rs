@@ -22,7 +22,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::words::HeaderWords;
-use crate::style::{ComponentStyle, ResizeLineLook, StateSet, StyleColor, StyleCx, TypeRole, resize_line_look, scroll_bar_thickness};
+use crate::style::{ComponentStyle, ResizeLineLook, StateSet, StyleColor, StyleCx, TypeRole, held, resize_line_look, scroll_bar_thickness, within};
 use craft_behavior::grid::resolve_columns;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, DropOperation, Flow, HitLevel, HitPriority, IconId, Insets, Intent, Metrics, NavMove, NavShape,
@@ -235,8 +235,8 @@ fn hash_of(key: &ColumnKey) -> u64 {
 
 /// The part of `rect` inside `into` across: a span outside it keeps its place at the nearer edge with no width.
 fn clamp_x(rect: Rect, into: Rect) -> Rect {
-    let x = rect.min.x.clamp(into.min.x, into.max.x);
-    Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, into.max.x), rect.y_range())
+    let x = within(rect.min.x, into.min.x, into.max.x);
+    Rect::from_x_y_ranges(x..=within(rect.max.x, x, into.max.x), rect.y_range())
 }
 
 impl Header {
@@ -577,10 +577,7 @@ impl Header {
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
         let flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, area.height())), rtl);
         let (_, mut flow) = flow.take_start(self.lead);
-        let shown = |rect: Rect| {
-            let x = rect.min.x.clamp(area.min.x, area.max.x);
-            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, area.max.x), rect.y_range())
-        };
+        let shown = |rect: Rect| clamp_x(rect, area);
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -1166,14 +1163,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 /// The style of a header label: the sort mark's size and its gap after the text, the label's ink (the sorted
 /// column's reads stronger) and the column edge's line.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct HeaderTextStyle {
+#[non_exhaustive]
+pub struct HeaderTextStyle {
+    /// Padding and the least size: none. The header row sets each cell's rect, and the label's inset is the list's.
     #[style(metrics)]
-    metrics: Metrics,
-    mark: f32,
-    gap: f32,
-    ink: StyleColor,
-    sorted: StyleColor,
-    edge: ResizeLineLook,
+    pub metrics: Metrics,
+    /// The side of the sort arrow, of a column's icon and of its remove cross: `size.icon.sm`, at most the header's height.
+    pub mark: f32,
+    /// Between the label and the sort arrow: `space.gap.stack`.
+    pub gap: f32,
+    /// The label of a column the list is not sorted by: `text.muted`.
+    pub ink: StyleColor,
+    /// The label of the column the list is sorted by: `text.normal`.
+    pub sorted: StyleColor,
+    /// The line at a resizable column's end edge, under the pointer, while dragged and while the keyboard resizes the column.
+    pub edge: ResizeLineLook,
 }
 
 /// The resize grip at a column's end edge, as the header cell paints it.
@@ -1328,7 +1332,8 @@ impl Component for HeaderText<'_> {
         let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
-        let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));
+        let own = ui.with_style(cx.core.resolved.variant, |scx| scx.tokens.size.icon.sm);
+        let mark = self.sort.map(|descending| (descending, held(cx.style.mark, own, cx.rect.height()), cx.style.gap));
         // The remove control sits at the cell's end: the label and the mark keep clear of it.
         let width = inner.rect().width() - self.remove.map_or(0.0, |remove| remove.rect.width());
         let room = (width - mark.map_or(0.0, |(_, side, gap)| side + gap)).max(0.0);

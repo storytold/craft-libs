@@ -114,44 +114,53 @@ impl SwatchMetrics {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchStyle {
+    /// The least size. Padding makes the well larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The side of the square well, or of the cell.
-    side: f32,
-    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
-    width: f32,
+    pub focus: FocusLook,
+    /// The height of the well or cell, and the width of every one but a lone square well.
+    pub side: f32,
+    /// The width of a lone square well (`SwatchWidth`).
+    pub width: f32,
     /// The well's corners; square in a cell.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The ring on the well's outline: the accent for a selected or checked well, the focus colour on the lead cell of
     /// a table (a member runs no focus step of its own, so its outline carries the ring); clear while it is off.
-    ring: Stateful<StyleColor>,
+    pub ring: Stateful<StyleColor>,
     /// The thin edge just inside the outline of a marked well, the ink of the cell marks, and the glyph of an icon cell.
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// The extent of a corner or centre cell mark: `size.icon.sm`.
-    mark_size: f32,
+    pub mark_size: f32,
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
-    glyph: f32,
+    pub glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
+    #[style(
+        closed = "the well draws its checkerboard from the same tokens, and this only picks the inks that read on it; a `TokenAdjust` changes both"
+    )]
     checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
+    #[style(closed = "the mixed well is drawn from the same token, and this only picks the inks that read on it; a `TokenAdjust` changes both")]
     mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
-    bar: Vec2,
+    pub bar: Vec2,
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
     /// colour; `None` without a bar.
-    channel_bar_color: Option<DataColor>,
+    pub channel_bar_color: Option<DataColor>,
     /// The height of the channel bar: `stroke.heavy`.
-    channel_bar_height: f32,
+    pub channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
-    channel_bar_inset: f32,
+    pub channel_bar_inset: f32,
     /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
-    caption_clear: f32,
-    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
-    dot: f32,
+    pub caption_clear: f32,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell. The cell grows with a larger one.
+    pub dot: f32,
+    /// The side of a dot's round well by the tokens, and the room its cell keeps around it for the selection ring.
+    #[style(closed = "they are what `dot` and `side` start from, which tells a dot an adjustment enlarged")]
+    own_dot: (f32, f32),
 }
 
 impl SwatchStyle {
@@ -759,7 +768,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
             caption_clear: cx.tokens.stroke.thin,
-            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
+            dot: cx.tokens.size.icon.sm,
+            own_dot: (cx.tokens.size.icon.sm, (cx.tokens.size.control.sm - cx.tokens.size.icon.sm).max(0.0)),
         }
     }
 
@@ -768,10 +778,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        if self.dot {
+            let ((own, room), dot) = (cx.style.own_dot, cx.style.dot);
+            return Vec2::splat(if dot > own { side.max(dot + room) } else { side });
+        }
+        // Only a lone square well widens; a round or hexagon well and a table's cell keep their shape. A
         // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
         // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
-        if self.shape != SwatchShape::Square || self.cell || self.dot {
+        if self.shape != SwatchShape::Square || self.cell {
             return Vec2::splat(side);
         }
         // Text grows with the text size and a control height does not, so a long caption widens its well.
@@ -906,6 +920,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: if self.dot { SwatchShape::Round } else { self.shape },
+            dot: self.dot,
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -947,6 +962,8 @@ struct Face<'a> {
     marks: CellMarks,
     glyph: Option<&'a IconId>,
     shape: SwatchShape,
+    /// The well is a radio dot's, small in the middle of its cell.
+    dot: bool,
     mixed_mark: MixedMark,
     rtl: bool,
 }
@@ -955,7 +972,7 @@ impl Face<'_> {
     fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
         // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
-        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
+        let well = if self.dot { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = match self.fill {
             SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
@@ -999,7 +1016,7 @@ impl Face<'_> {
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
             self.paint_marks(draw, well);
-            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            let ring = if self.dot { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
@@ -1317,6 +1334,7 @@ impl SwatchFace {
             marks: CellMarks::default(),
             glyph: None,
             shape: SwatchShape::Square,
+            dot: false,
             mixed_mark: MixedMark::Dash,
             rtl: false,
         };

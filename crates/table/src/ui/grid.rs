@@ -32,7 +32,7 @@ pub(crate) mod stories;
 pub use geometry::{GridLayout, HEADER_MIN_ZOOM, SheetGeometry, SheetMetrics};
 pub use model::{CellEdit, CellProblem, ColumnFilter, GridEdit, GridMenuTarget, GridModel, GridState};
 pub use reference::{SHEET_COLUMNS, SHEET_ROWS, absolute_range_reference, absolute_reference, column_letters};
-pub use row::GridRow;
+pub use row::{GridRow, GridRowStyle};
 
 pub(crate) use geometry::{digits_of, header_insets, row_digits};
 pub(crate) use reference::edges;
@@ -120,34 +120,58 @@ pub(crate) struct PassOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CellGridStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the padding holds the headers and the outline bands, which `sheet` and `OutlineBandStyle` size")]
     metrics: Metrics,
-    pub(crate) sheet: SheetMetrics,
-    pub(crate) bands: Vec2,
-    pub(crate) background: StyleColor,
-    pub(crate) header: Stateful<StyleColor>,
-    pub(crate) header_text: Stateful<StyleColor>,
+    /// The sizes of the row and column headers at 100 % zoom.
+    pub sheet: SheetMetrics,
+    /// The room the outline bands take before the row headers (x) and above the column headers (y), in points at the shown zoom.
+    #[style(closed = "the outline bands stand in this room; an `Adjust` of `OutlineBandStyle` changes both")]
+    bands: Vec2,
+    /// The fill of a merged cell: `GridRowStyle::background`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    background: StyleColor,
+    /// The fill of the row and column headers and their corner: `surface.chrome`, `state.selected` over a selection.
+    pub header: Stateful<StyleColor>,
+    /// The letters and numbers in the headers and the corner's mark: `text.muted`, `text.on_selected` over a selection.
+    pub header_text: Stateful<StyleColor>,
     /// The line along the frozen panes' edge.
-    pub(crate) freeze_line: StyleColor,
-    pub(crate) accent: StyleColor,
+    pub freeze_line: StyleColor,
+    /// The outlines of the selection and the active cell, the copy marks and the bar on a selected line's header:
+    /// `accent.indicator`.
+    pub accent: StyleColor,
     /// The thickness of the accent bar on a selected line's header edge.
-    pub(crate) accent_bar: f32,
-    pub(crate) preview: StyleColor,
-    /// The tint of a merged cell by its flags, the look a row tints its cells with.
-    pub(crate) tint: Stateful<StyleColor>,
-    pub(crate) handle_fill: StyleColor,
-    pub(crate) handle_ring: StyleColor,
-    pub(crate) edit_fill: StyleColor,
-    pub(crate) edit_edge: StyleColor,
-    pub(crate) handle: f32,
-    pub(crate) mark: f32,
-    pub(crate) pad: f32,
-    pub(crate) border_reach: f32,
-    /// The room between a filter button and its header cell's end edge.
-    pub(crate) inset: f32,
-    pub(crate) gap: f32,
+    pub accent_bar: f32,
+    /// The dashed outline of where a fill or a move of cells would land: `text.muted`.
+    pub preview: StyleColor,
+    /// The tint of a merged cell by its flags: `GridRowStyle::tint`.
+    #[style(closed = "the rows paint every other cell by `GridRowStyle`; an `Adjust` of it changes both")]
+    tint: Stateful<StyleColor>,
+    /// The fill handle at the selection's corner: `accent.indicator`.
+    pub handle_fill: StyleColor,
+    /// The hairline around the fill handle: `surface.background`.
+    pub handle_ring: StyleColor,
+    /// The fill of the cell being edited: `surface.raised`.
+    pub edit_fill: StyleColor,
+    /// The outline and the caret of the cell being edited: `line.focus`.
+    pub edit_edge: StyleColor,
+    /// The side of the fill handle.
+    pub handle: f32,
+    /// The length of a dash, and of the gap after it, in the copy marks and the `preview` outline.
+    pub mark: f32,
+    /// Between the sides of the cell being edited and its text.
+    pub pad: f32,
+    /// How far either side of the selection's outline a press still drags the cells: `size.hit.slop`.
+    pub border_reach: f32,
+    /// The room between a filter button and its header cell's end edge, and between the error tag and its cell.
+    pub inset: f32,
+    /// How far from a header's edge the line that marks hidden lines stands, and the corner's mark from the corner's
+    /// edges.
+    pub gap: f32,
 }
 
 /// The cell grid: a sheet of cells with headers, frozen panes, merged cells, a selection of ranges, an in-cell editor,
@@ -284,6 +308,13 @@ impl craft_ui::contract::Component for CellGrid<'_> {
         header_insets(style.sheet, self.headings, self.zoom, self.digits_at(rect), style.bands)
     }
 
+    /// What an adjusted `sheet` adds to the headers the style's padding holds.
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        let (style, held) = (cx.style, cx.style.metrics.padding);
+        let headers = header_insets(style.sheet, self.headings, f32::from(self.percent) / 100.0, digits_of(0), style.bands);
+        Vec2::new(headers.start - held.start, headers.top - held.top)
+    }
+
     fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
         self.declare_parts(rect, cx);
     }
@@ -389,6 +420,11 @@ impl Collection for CellGrid<'_> {
     /// its cells, as it is as tall as its rows with the natural height.
     fn ideal_width(&self, _: Option<Vec2>, _: craft_ui::contract::Line, _: &StyleCx<'_>) -> f32 {
         self.model.columns().total() as f32 * self.zoom
+    }
+
+    /// The whole padding: it holds the headers and the outline bands, and the sheet's lines stand where they do in any room.
+    fn padding_in_layout(&self, style: &CellGridStyle, _: &StyleCx<'_>) -> Insets {
+        style.metrics.padding
     }
 
     fn item_layout(&self, _: &dyn ItemSource<u32>, _: f32, _: &StyleCx<'_>) -> SheetLayout {

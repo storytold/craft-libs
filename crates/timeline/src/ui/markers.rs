@@ -63,8 +63,8 @@ pub enum MarkerPlacement {
 }
 
 /// The marker strip's height under the app's [`MarkerNames`]: a control high with names beside the flags, a small icon
-/// with flags only. The ruler's marker row under [`MarkerPlacement::InRuler`] is as high.
-pub(crate) fn strip_height(cx: &StyleCx<'_>) -> f32 {
+/// with flags only.
+fn strip_height(cx: &StyleCx<'_>) -> f32 {
     match cx.env::<MarkerNames>() {
         MarkerNames::Beside => cx.control().height,
         MarkerNames::Tooltip => cx.tokens.size.icon.sm,
@@ -196,35 +196,46 @@ const MARKER_RANGE: PartKey = PartKey::new("markerRange");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarkerStripStyle {
+    /// The least size. The flags stand across the strip's whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The marker's name.
-    name: StyleColor,
+    pub name: StyleColor,
     /// The box behind a name.
-    name_fill: StyleColor,
+    pub name_fill: StyleColor,
     /// The outline of that box.
-    name_edge: StyleColor,
+    pub name_edge: StyleColor,
     /// The name in a flag's tag over a lane, on the marker's colour.
-    tag_text: StyleColor,
-    /// The bin's glyph, idle and while a marker is dragged out of it.
-    bin_idle: StyleColor,
-    bin_hot: StyleColor,
+    pub tag_text: StyleColor,
+    /// The bin's glyph at rest.
+    pub bin_idle: StyleColor,
+    /// The bin's glyph while it is hovered or a marker is being dragged: `accent.indicator`.
+    pub bin_hot: StyleColor,
     /// Where the names show.
+    #[style(closed = "the strip's height follows it: set `MarkerNames`")]
     names: MarkerNames,
-    /// The flag's width and the strip's height.
-    flag_width: f32,
-    height: f32,
-    /// How far from a marker's time a press still takes it, and how near a snap target a dragged time snaps.
-    reach: f32,
-    /// The room around a name, and the gap before a range marker's end cap.
-    pad: f32,
-    cap_gap: f32,
+    /// The width of a marker's flag: `size.handle.md`.
+    pub flag_width: f32,
+    /// The strip's height, and, changed app-wide or in a scope, the ruler's marker row under
+    /// [`MarkerPlacement::InRuler`]: a control's under `MarkerNames::Beside`, `size.icon.sm` under `MarkerNames::Tooltip`.
+    pub height: f32,
+    /// `height` by the tokens.
+    #[style(closed = "it is what `height` starts from: a flag an adjustment made higher keeps the shape of its point")]
+    own_height: f32,
+    /// The width of the hit area at a marker's time and at its end, and how near a snap target a dragged time snaps:
+    /// change it with `flag_width`.
+    pub reach: f32,
+    /// The room at each side of a name in its box, and between a marker's time and its name box: `space.gap.inline`.
+    pub pad: f32,
+    /// Between a range marker's end and a name box moved past it: `space.gap.tight`.
+    pub cap_gap: f32,
     /// The width of a range marker's end cap.
-    cap: f32,
-    radius: CornerRadius,
+    pub cap: f32,
+    /// The corners of a name's box.
+    pub radius: CornerRadius,
     /// The flag's point: its sides at 45 degrees under [`TimelineLook::Video`](super::TimelineLook::Video), as
-    /// production's flags, else at [`MARKER_POINT`] of the height.
-    square_tip: bool,
+    /// production's flags, else at [`MARKER_POINT`] of the height; a flag an app made higher keeps the point it had.
+    pub square_tip: bool,
 }
 
 /// A marker drag under way: which marker, whether it sets the duration, and the marker's start and duration when it
@@ -451,11 +462,18 @@ impl<'a> MarkerStrip<'a> {
         Rect::from_min_max(pos2(x, rect.top() + style.cap_gap), pos2(x + text + 2.0 * style.pad, rect.bottom() - style.cap_gap))
     }
 
-    /// The flag's outline: a tab `width` wide pointing down at `x`, `height` tall from `top`, its point at
-    /// [`MARKER_POINT`] of the height, or with `square_tip` with sides at 45 degrees.
-    fn flag(x: f32, top: f32, width: f32, height: f32, square_tip: bool) -> Vec<Pos2> {
-        let half = width / 2.0;
-        let point = if square_tip { top + (height - half).max(0.0) } else { top + height * MARKER_POINT };
+    /// The flag's outline: a tab `flag_width` wide pointing down at `x`, `height` tall from `top`, its point at
+    /// [`MARKER_POINT`] of the height, or with `square_tip` with sides at 45 degrees. A flag higher than the tokens make
+    /// it keeps the point of one that is not: a longer one is so sharp that its soft edge reaches out of the strip.
+    fn flag(x: f32, top: f32, height: f32, style: &MarkerStripStyle) -> Vec<Pos2> {
+        let half = style.flag_width / 2.0;
+        let point = if style.square_tip {
+            top + (height - half).max(0.0)
+        } else if height > style.own_height {
+            top + (height - style.own_height * (1.0 - MARKER_POINT))
+        } else {
+            top + height * MARKER_POINT
+        };
         vec![pos2(x - half, top), pos2(x + half, top), pos2(x + half, point), pos2(x, top + height), pos2(x - half, point)]
     }
 
@@ -487,6 +505,7 @@ impl Component for MarkerStrip<'_> {
             metrics: Metrics::new(),
             names,
             height: strip_height(cx),
+            own_height: strip_height(cx),
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
@@ -757,7 +776,7 @@ impl Component for MarkerStrip<'_> {
                 draw.data_fill(&PaintShape::Polygon(end_half), color);
                 continue;
             }
-            draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height, style.square_tip)), color);
+            draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), height, style)), color);
             if length > Tick::ZERO {
                 let end = axis.x_of(start + length, rect.left());
                 let cap = Rect::from_min_max(pos2(end - style.cap / 2.0, rect.top()), pos2(end + style.cap / 2.0, rect.top() + height));
@@ -771,10 +790,7 @@ impl Component for MarkerStrip<'_> {
             draw.icon(bin, &IconSpec::svg(craft_behavior::IconId::new("flag")).color(if hot { style.bin_hot } else { style.bin_idle }));
             if let Some(at) = pulled.at {
                 let x = axis.x_of(at, rect.left());
-                draw.data_fill(
-                    &PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height, style.square_tip)),
-                    DataColor::new(tint(MarkerColor::default())),
-                );
+                draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), height, style)), DataColor::new(tint(MarkerColor::default())));
             }
         }
     }

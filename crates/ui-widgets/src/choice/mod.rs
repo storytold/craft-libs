@@ -13,7 +13,7 @@ pub(crate) mod swatch_table;
 pub use check::{Checkbox, CheckboxStyle};
 pub use radio::{GroupStyle, Radio, RadioGroup, RadioKind, RadioStyle};
 pub use rating::{Rating, RatingStyle};
-pub use segmented::{Segmented, SegmentedLayout, SegmentedLook, SegmentedStyle};
+pub use segmented::{SegmentStyle, Segmented, SegmentedLayout, SegmentedLook, SegmentedStyle};
 pub use switch::{Switch, SwitchLook, SwitchStyle};
 pub use words::ChoiceWords;
 
@@ -55,6 +55,18 @@ fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
     let (line, width) = if well_only { (field_edge(cx), cx.tokens.stroke.thin) } else { (outline(cx).on(on_fill(cx).off), cx.tokens.stroke.medium) };
     let line = line.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
     SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border(cx.kind_edge(SurfaceKind::Sunken, line), width).border_replaces_edge()
+}
+
+/// The corners of a round well: full, which [`rounded`] paints as half the well's side.
+fn round() -> egui::CornerRadius {
+    crate::style::UiTokens::corner(craft_theme::Radius::Full.px())
+}
+
+/// `look` as a well `side` high paints it: full corners are half the side in whole points, so they follow a side an app
+/// changes; other corners are the app's own.
+fn rounded(look: &crate::style::SurfaceLook, side: f32) -> crate::style::SurfaceLook {
+    let radius = if look.radius == round() { egui::CornerRadius::from(side / 2.0) } else { look.radius };
+    look.clone().radius(radius)
 }
 
 /// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,

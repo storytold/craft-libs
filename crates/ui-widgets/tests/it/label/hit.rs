@@ -176,10 +176,10 @@ fn arrows_move_through_a_radio_group_without_picking_and_space_picks() {
     assert_eq!(picked.get(), 2, "Space picks the focused radio");
 }
 
-/// A quiet check box (a thumbnail tile's) is a smaller box than the standard one.
+/// A quiet check box (a thumbnail tile's) is a smaller box than the standard one, and as wide to press.
 #[trial]
 fn a_quiet_check_box_is_smaller_than_the_standard_one() {
-    let side = |quiet: bool| {
+    let size = |quiet: bool| {
         let mut frames = Frames::new();
         let shown = Cell::new(Rect::NOTHING);
         let mut show = |ui: &mut Ui| {
@@ -187,9 +187,10 @@ fn a_quiet_check_box_is_smaller_than_the_standard_one() {
         };
         frames.frame(vec![], &mut show);
         frames.frame(vec![], &mut show);
-        shown.get().height()
+        shown.get().size()
     };
-    assert!(side(true) < side(false), "quiet {} against standard {}", side(true), side(false));
+    let (quiet, standard) = (size(true), size(false));
+    assert!(quiet.y < standard.y && quiet.x == standard.x, "quiet {quiet} against standard {standard}");
 }
 
 /// A click on a field's label focuses its one control when the control sits in an unlabelled row beside text that

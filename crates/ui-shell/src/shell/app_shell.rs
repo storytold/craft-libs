@@ -229,8 +229,10 @@ fn show_page<S>(ui: &mut Ui, room: Rect, content_extent: bool, scope: CommandSco
 
 /// The style of a shell region: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a plain wrapper, one for the window and one for each pane in it, which the shell places by its slots' sizes")]
 #[non_exhaustive]
 pub struct ShellRegionStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }

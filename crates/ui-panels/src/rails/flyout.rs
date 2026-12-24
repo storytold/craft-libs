@@ -5,7 +5,7 @@ use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
-    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
+    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::TargetMark;
@@ -53,19 +53,27 @@ const BAR: PartKey = PartKey::new("bar");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FlyoutButtonStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(
+        closed = "the dock sizes the rail's column and its steps from the tokens, whatever an `Adjust` gives a button; a `TokenAdjust` changes both"
+    )]
     metrics: Metrics,
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
     /// either side.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     mark: f32,
     /// The side of the painted triangle with its inset from the corner: the corner square never shrinks below it.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     painted: f32,
     /// The side of the glyph the face draws in the button's middle, which the corner square's padding stays clear of.
+    #[style(closed = "it is the side of the glyph the face draws; an `Adjust` of `IconButtonStyle` changes both")]
     glyph: f32,
     /// The button's glyph role, which its face shows the icon in.
+    #[style(closed = "the corner square keeps clear of the glyph of the same role, which the rail sets for its buttons")]
     glyphs: GlyphRole,
 }
 
@@ -401,12 +409,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn style(cx: &StyleCx<'_>, _: FlyoutButtonStyleKey<T>) -> FlyoutButtonStyle {
         let side = cx.env::<RailDensity>().button(cx.tokens);
+        let face = IconButton::new(IconId::new("more"));
+        let face = cx.adjusted_style(IconButton::style(cx, face.style_key()));
         FlyoutButtonStyle {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            mark: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight * 2.0,
-            painted: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight,
-            glyph: PopupMark::glyph_side(cx),
+            mark: face.mark + face.mark_inset * 2.0,
+            painted: face.mark + face.mark_inset,
+            glyph: face.glyph.side,
             glyphs: cx.glyph_role(),
         }
     }
@@ -723,14 +733,18 @@ enum FlyoutRow {
 /// The style of a tear-off bar: a large handle's width, its grip in the faint ink.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TearOffBarStyle {
+pub struct TearOffBarStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    width: f32,
-    /// The grip's lines: their length, the gap between them and their ink.
-    grip: f32,
-    gap: f32,
-    ink: StyleColor,
+    pub metrics: Metrics,
+    /// The bar's width: `size.handle.md`.
+    pub width: f32,
+    /// The length of the grip's three lines.
+    pub grip: f32,
+    /// Between two of the grip's lines: `stroke.thick`. Change `width` with it, so the bar holds the three lines.
+    pub gap: f32,
+    /// The grip's lines: `text.faint`.
+    pub ink: StyleColor,
 }
 
 /// What a tear-off bar reports.
@@ -818,7 +832,7 @@ impl Component for TearOffBar {
     /// Three short lines across the middle of the bar.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let centre = cx.rect.center();
+        let centre = cx.content_rect.center();
         for step in [-1.0, 0.0, 1.0] {
             let x = centre.x + step * style.gap;
             let line = vec![Pos2::new(x, centre.y - style.grip / 2.0), Pos2::new(x, centre.y + style.grip / 2.0)];

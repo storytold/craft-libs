@@ -23,7 +23,7 @@ use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, RuleKind, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook,
-    SurfaceStyle, TextLook, UiTokens,
+    SurfaceStyle, TextLook, UiTokens, grown,
 };
 use craft_behavior::{
     AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
@@ -175,41 +175,53 @@ const CAPTION_TIP: PartKey = PartKey::new("caption_tip");
 const CHECK_REASON: &str = "In a tile grid with checks, Space toggles the lead tile's check";
 const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate the selected tiles";
 
-/// The sizes a tile takes from its control size and the tokens.
+/// The sizes a tile takes from its control size and the tokens. An app changes the public ones: the grid sizes its tiles
+/// by the others from the same tokens, before a tile has its style, so a `TokenAdjust` changes them in both.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sizes {
-    card: bool,
-    text: CardText,
+#[non_exhaustive]
+pub struct Sizes {
+    /// Whether the tile is a framed card (`TileGrid::card`).
+    pub(super) card: bool,
+    /// How a card sets its name and detail.
+    pub(super) text: CardText,
     /// The caption is one line under the picture (`CaptionPlace::BelowInline`), set from the reading start.
-    inline: bool,
-    inset: f32,
-    tight: f32,
+    pub(super) inline: bool,
+    /// The room above a card's caption, beside the marks in the badge bar and the offline band, and between the picture's edge
+    /// and the badges over it. The tile's own padding is in [`TileStyle::metrics`].
+    pub(super) inset: f32,
+    /// The small gap, above a plain caption and between neighbouring badges and action buttons: `space.gap.tight`.
+    pub(super) tight: f32,
     /// How far under the picture a selection ring reaches: its stand-off and width, or 0 when there is none. A caption
     /// below the picture starts under it.
-    ring_out: f32,
-    bar: f32,
-    glyph: f32,
-    /// A mark under a start caption: a glyph that reads below the caption's cap height.
-    mark: f32,
-    band: f32,
-    dot: f32,
-    range_bar: f32,
-    face: f32,
-    /// The side of a glyph badge on a plate.
-    plate_badge: f32,
+    pub(super) ring_out: f32,
+    /// The height of the badge bar, and of the bands above and below the picture that hold the check box and the actions: the
+    /// control height.
+    pub(super) bar: f32,
+    /// The padding beside the picture of a tile whose actions stand in a band: the control's icon side.
+    pub(super) glyph: f32,
+    /// The height of the offline band: `size.icon.md`.
+    pub band: f32,
+    /// The diameter of the colour label's dot, and the side of its swatch beside an inline caption: `size.handle.md`.
+    pub dot: f32,
+    /// The height of the in and out bar along the picture's bottom: `size.handle.sm`.
+    pub range_bar: f32,
+    /// The side of a glyph badge on a plate (`BadgeLook::Plate`).
+    pub plate_badge: f32,
     /// The side of an icon face that `Tile::large_icon` asks for: the large thumbnail step.
-    face_large: f32,
-    /// The lines the caption keeps for the name, and their height.
-    name_lines: u8,
-    name_line: f32,
-    detail_line: f32,
-    start: f32,
+    pub face_large: f32,
+    /// The lines the caption keeps for the name.
+    pub(super) name_lines: u8,
+    /// The height of all the name's lines together.
+    pub(super) name_line: f32,
+    /// The height of the detail's line: the caption type's line height.
+    pub(super) detail_line: f32,
+    /// The width of the caption's column before the picture under `CaptionPlace::Start`: the control height.
+    pub(super) start: f32,
     /// The picture width of a tile measured on its own: least, and ideal (a grid's card thumbnail at zoom 1).
-    thumbs: [f32; 2],
-    /// How far each sheet of a stack shown as sheets lies from the one in front of it.
-    sheet: f32,
-    /// What the picture gives up at its reading end and bottom for the two sheets behind it.
-    sheet_room: f32,
+    pub thumbs: [f32; 2],
+    /// How far each sheet of a stack shown as sheets lies from the one in front of it. The picture gives up twice that at
+    /// its reading end and bottom for the two sheets behind it.
+    pub sheet: f32,
 }
 
 /// What a tile adds around its picture for each caption arrangement, from the sizes: the grid sizes its cards with it.
@@ -321,11 +333,9 @@ impl Sizes {
             ring_out: 0.0,
             bar: control.height,
             glyph: control.icon,
-            mark: tokens.size.icon.glyph_sm,
             band: tokens.size.icon.md,
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
-            face: tokens.size.icon.lg,
             plate_badge: tokens.size.icon.md,
             face_large: tokens.size.thumb.lg,
             name_lines,
@@ -334,7 +344,6 @@ impl Sizes {
             start: control.height,
             thumbs: [tokens.size.thumb.sm, tokens.size.thumb.card],
             sheet: tokens.space.gap.tight,
-            sheet_room: 2.0 * tokens.space.gap.tight,
         }
     }
 
@@ -376,89 +385,118 @@ impl Sizes {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TileStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The padding around the picture and its caption.
     #[style(metrics)]
+    #[style(closed = "the grid sizes its tiles by the same padding before they have a style; a `TokenAdjust` changes both")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The name.
+    pub focus: FocusLook,
+    /// The name. The grid keeps the lines of the shared role for it, so a larger role runs into what lies under the name.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// The text face in the picture area.
     #[style(text)]
-    glyph: TextLook,
-    /// The name of an offline tile.
+    pub glyph: TextLook,
+    /// The name of an offline tile, in the room `name` has.
     #[style(text)]
-    name_failed: TextLook,
-    /// The detail line.
+    pub name_failed: TextLook,
+    /// The detail line. The grid keeps a line of the shared role for it, so a larger role runs past the caption.
     #[style(text)]
-    detail: TextLook,
-    /// The text of the offline band.
+    pub detail: TextLook,
+    /// The text of the offline band, whose height is `sizes.band`.
     #[style(text)]
-    band_text: TextLook,
-    /// The glyph of the offline band.
+    pub band_text: TextLook,
+    /// The glyph of the offline band: change it with `sizes.band`, the band's height.
     #[style(icon)]
-    band_icon: IconLook,
+    pub band_icon: IconLook,
     /// A mark under a start caption.
     #[style(icon)]
-    mark: IconLook,
-    /// The stars of the badge bar, which the rating face reads as its host ink.
+    pub mark: IconLook,
+    /// The stars of the badge bar, which the rating face reads as its host ink. Their ink only: the rating sizes its stars.
     #[style(icon)]
-    stars: IconLook,
-    /// The pick flag.
+    pub stars: IconLook,
+    /// The pick flag in the badge bar, which stands a control high.
     #[style(icon)]
-    picked: IconLook,
-    /// The reject flag.
+    pub picked: IconLook,
+    /// The reject flag, in the same place.
     #[style(icon)]
-    rejected: IconLook,
-    /// The glyph in the picture area of a folder tile or a tile with an icon face.
+    pub rejected: IconLook,
+    /// The glyph in the picture area of a folder tile or a tile with an icon face. Under `Tile::large_icon` its side is
+    /// `sizes.face_large`.
     #[style(icon)]
-    face: IconLook,
+    pub face: IconLook,
     /// The glyph of a glyph badge.
     #[style(icon)]
-    pill_icon: IconLook,
-    /// The glyph of a glyph badge on a plate (`BadgeLook::Plate`).
+    pub pill_icon: IconLook,
+    /// The glyph of a glyph badge on a plate (`BadgeLook::Plate`): change it with `sizes.plate_badge`, the plate's side.
     #[style(icon)]
-    plate_icon: IconLook,
+    pub plate_icon: IconLook,
     /// The glyph ink of a glyph badge in each tone of `Tone::ALL`, in its order: a badge in a tone other than the
     /// neutral one draws its glyph in that tone's ink ([`TileBadge::tone`]); a lamp lights in its tone's.
-    tone_glyphs: [StyleColor; 6],
+    pub tone_glyphs: [StyleColor; 6],
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
-    placeholder: StyleColor,
-    placeholder_on_sunken: StyleColor,
+    pub placeholder: StyleColor,
+    /// The fill of a picture that shows nothing yet on a sunken surface: `surface.raised`.
+    pub placeholder_on_sunken: StyleColor,
     /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
     /// framed picture the surface under the grid, which the picture fades into.
-    dim: StyleColor,
-    dim_on_sunken: StyleColor,
+    pub dim: StyleColor,
+    /// The veil over a dimmed, rejected or hidden picture on a sunken surface.
+    pub dim_on_sunken: StyleColor,
     /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
     /// line at rest round a framed picture.
-    ring: Stateful<StyleColor>,
+    pub ring: Stateful<StyleColor>,
     /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
     /// picture).
+    #[style(closed = "the grid keeps the ring's room outside the picture from the same tokens; a `TokenAdjust` changes both")]
     ring_width: Stateful<f32>,
     /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
-    ring_radius: Stateful<f32>,
+    pub ring_radius: Stateful<f32>,
     /// How far the ring stands off the picture: a tight gap while a framed picture is selected or current, else none.
+    #[style(closed = "the grid keeps the ring's room outside the picture from the same tokens; a `TokenAdjust` changes both")]
     ring_gap: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
+    #[style(closed = "the halo lies in the room the grid keeps outside the ring, from the tokens; a `TokenAdjust` changes both")]
     halo_width: Stateful<f32>,
     /// The fill under the badge bar and the check box, over the picture.
-    plate: StyleColor,
-    pill: StyleColor,
-    band: StyleColor,
-    range: StyleColor,
-    scrub: StyleColor,
-    dot_edge: StyleColor,
+    pub plate: StyleColor,
+    /// The fill under a glyph badge (`BadgeLook::Pill`): the neutral badge's.
+    pub pill: StyleColor,
+    /// The fill of the offline band: `status.bad.solid`.
+    pub band: StyleColor,
+    /// The in and out bar along the picture's bottom, and the action text of a compact action card: `accent.indicator`.
+    pub range: StyleColor,
+    /// The line over the picture at the scrubbed position: `accent.indicator`.
+    pub scrub: StyleColor,
+    /// The edge of the colour label's dot: `line.mark`.
+    pub dot_edge: StyleColor,
     /// The fill of the sheets behind a stack shown as sheets.
-    sheet: StyleColor,
+    pub sheet: StyleColor,
     /// The edge of those sheets: the frame a picture has.
-    sheet_edge: StyleColor,
-    pill_radius: CornerRadius,
-    plate_radius: CornerRadius,
-    sizes: Sizes,
+    pub sheet_edge: StyleColor,
+    /// The corners of a glyph badge (`BadgeLook::Pill`): `shape.radius.pill`.
+    pub pill_radius: CornerRadius,
+    /// The corners of the plates under the check box, the actions and a glyph badge on a plate, and of the colour label's
+    /// swatch: `shape.radius.sm`.
+    pub plate_radius: CornerRadius,
+    /// The sizes of the tile's parts and the room between them.
+    pub sizes: Sizes,
+}
+
+impl TileStyle {
+    /// The look of `flag` in the badge bar.
+    fn flag(&self, flag: TileFlag) -> &IconLook {
+        match flag {
+            TileFlag::Picked => &self.picked,
+            TileFlag::Rejected => &self.rejected,
+        }
+    }
 }
 
 /// The paper of a page picture (`Tile::page`): a document's blank page, which is data, not a theme surface.
@@ -894,7 +932,8 @@ impl<'a> Tile<'a> {
         }
     }
 
-    fn place(&self, sizes: &Sizes, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
+    fn place(&self, style: &TileStyle, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
+        let sizes = &style.sizes;
         let flow = Flow::new(area, rtl);
         let column = sizes.column(self.caption);
         let band_height = sizes.caption(self.caption, self.has_detail_line());
@@ -927,10 +966,11 @@ impl<'a> Tile<'a> {
             CaptionPlace::Start => {
                 let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), sizes.name_line));
                 let first = name.bottom() + sizes.tight;
+                let side = style.mark.side;
                 let marks = (0..self.marks.len())
                     .map(|at| {
-                        let top = first + at as f32 * (sizes.mark + sizes.tight);
-                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.mark / 2.0), Vec2::splat(sizes.mark))
+                        let top = first + at as f32 * (side + sizes.tight);
+                        Rect::from_center_size(egui::pos2(start.center().x, top + side / 2.0), Vec2::splat(side))
                     })
                     .collect();
                 (start, name, None, marks)
@@ -968,7 +1008,10 @@ impl<'a> Tile<'a> {
                 })
             };
             stars = self.rating.and_then(|_| take(faces.stars.x, false));
-            flag = self.flag.and_then(|_| take(sizes.glyph, false)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.glyph)));
+            flag = self.flag.and_then(|flag| {
+                let side = style.flag(flag).side;
+                take(side, false).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(side)))
+            });
             dot = self
                 .label_color
                 .filter(|_| self.dot_on_bar())
@@ -1032,16 +1075,17 @@ impl<'a> Tile<'a> {
         Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, swatch, check, pills, actions }
     }
 
-    /// The picture and the sheets behind it: with `StackLook::Sheets` on a stack the picture gives up `sheet_room` at
-    /// its reading end and bottom, and the sheets sit one and two `sheet` steps toward them, farthest first.
+    /// The picture and the sheets behind it: with `StackLook::Sheets` on a stack the picture gives up two `sheet` steps
+    /// at its reading end and bottom, and the sheets sit one and two of them toward there, farthest first.
     fn stacked(&self, picture: Rect, sizes: &Sizes, rtl: bool) -> (Rect, Vec<Rect>) {
         if self.stack.is_none() || self.stack_look != StackLook::Sheets {
             return (picture, Vec::new());
         }
-        let (front, _) = Flow::new(picture, rtl).take_start((picture.width() - sizes.sheet_room).max(0.0));
-        let front = Rect::from_min_max(front.min, egui::pos2(front.max.x, (front.max.y - sizes.sheet_room).max(front.min.y)));
+        let room = 2.0 * sizes.sheet;
+        let (front, _) = Flow::new(picture, rtl).take_start((picture.width() - room).max(0.0));
+        let front = Rect::from_min_max(front.min, egui::pos2(front.max.x, (front.max.y - room).max(front.min.y)));
         let toward_end = if rtl { -1.0 } else { 1.0 };
-        let sheets = [sizes.sheet_room, sizes.sheet].into_iter().map(|by| front.translate(Vec2::new(toward_end * by, by))).collect();
+        let sheets = [room, sizes.sheet].into_iter().map(|by| front.translate(Vec2::new(toward_end * by, by))).collect();
         (front, sheets)
     }
 }
@@ -1226,7 +1270,7 @@ impl Component for Tile<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
-            mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
+            mark: IconLook::new(tokens.size.icon.glyph_sm, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
             stars: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
@@ -1234,7 +1278,7 @@ impl Component for Tile<'_> {
             face: if key.card && key.card_text == CardText::Source {
                 IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
             } else {
-                IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
+                IconLook::new(tokens.size.icon.lg, fixed(text.muted)).on(fixed(colors.surface.sunken))
             },
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             plate_icon: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
@@ -1267,7 +1311,10 @@ impl Component for Tile<'_> {
         let sizes = &cx.style.sizes;
         if self.summary_action.is_some() {
             let width = cx.room.map_or(sizes.thumbs[1], |room| room.min(sizes.thumbs[1]));
-            return Vec2::new(width, sizes.face + sizes.name_line + 2.0 * sizes.detail_line + 3.0 * sizes.tight);
+            // A `Source` card's summary keeps room for the standard icon.
+            let source = self.card && self.card_text == CardText::Source;
+            let icon = if source { cx.tokens.size.icon.lg } else { cx.style.face.side };
+            return Vec2::new(width, icon + sizes.name_line + 2.0 * sizes.detail_line + 3.0 * sizes.tight);
         }
         let ratio = self.aspect.of(1.0);
         let caption = sizes.caption(self.caption, self.has_detail_line());
@@ -1314,7 +1361,7 @@ impl Component for Tile<'_> {
         };
         let glyph_side = match self.badge_look {
             BadgeLook::Plate => sizes.plate_badge,
-            _ => faces.pill,
+            _ => faces.pill.max(grown(cx.style.pill_icon.side, cx.icon())),
         };
         let pill_sizes: Vec<Vec2> =
             self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(glyph_side), |face| cx.face(face))).collect();
@@ -1324,7 +1371,7 @@ impl Component for Tile<'_> {
                 BadgeVisibility::Never => false,
                 _ => cx.hovered() || cx.resolved.selected == Some(true) || self.has_bar_values(),
             };
-        let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
+        let mut placed = self.place(cx.style, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
         if self.summary_action.is_some() {
             placed.picture = cx.content_rect;
         }
@@ -1553,7 +1600,7 @@ impl Component for Tile<'_> {
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
                 let max_side = picture.width().min(picture.height()).max(0.0);
                 let source = source_card;
-                let face_side = if self.large_icon || source { style.sizes.face_large } else { style.face.side };
+                let face_side = if self.large_icon { style.sizes.face_large } else { style.face.side };
                 let side = (face_side * zoom).min(max_side);
                 // A source card's glyph leads the card from the picture's top corner at the reading start, the room under it
                 // left open above the name; any other icon is centred.
@@ -1836,11 +1883,11 @@ impl Tile<'_> {
         }
         let draw = ui.draw();
         if let (Some(flag), Some(rect)) = (self.flag, placed.flag) {
-            let (id, look) = match flag {
-                TileFlag::Picked => ("flag", &style.picked),
-                TileFlag::Rejected => ("ban", &style.rejected),
+            let id = match flag {
+                TileFlag::Picked => "flag",
+                TileFlag::Rejected => "ban",
             };
-            draw.icon(rect, &IconSpec::svg(IconId::new(id)).color(cx.resolve(&look.color)));
+            draw.icon(rect, &IconSpec::svg(IconId::new(id)).color(cx.resolve(&style.flag(flag).color)));
         }
         if let (Some(color), Some(rect)) = (self.label_color, placed.dot) {
             let shape = PaintShape::Circle(rect.center(), rect.width() / 2.0);

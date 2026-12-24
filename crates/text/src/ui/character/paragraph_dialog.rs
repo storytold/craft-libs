@@ -1015,14 +1015,15 @@ impl StackDialog for ParagraphDialog {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ParagraphPreviewStyle {
+    /// The least size. The well fills its whole rect: a padding only makes it larger. `pad` is the room round the lines.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The edited paragraph's lines.
-    subject: StyleColor,
+    pub subject: StyleColor,
     /// The lines around it.
-    context: StyleColor,
+    pub context: StyleColor,
     /// Between the well's edge and the lines.
-    pad: f32,
+    pub pad: f32,
 }
 
 /// The paragraph preview: three sample paragraphs laid out with the format's indents, spacing and line spacing, as

@@ -10,7 +10,7 @@ use crate::contract::{
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::NavShape;
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
@@ -48,6 +48,18 @@ const DEFAULT_STEP: f64 = 1.0;
 const TURN_TOLERANCE: f64 = 1e-9;
 /// The dial's side in standard control heights (the old dial: 42 at a 24 control).
 const SIDE_IN_CONTROLS: f32 = 1.75;
+/// The side of the face, without the ring of a scale, of a dial of `size`.
+fn face_side(size: DialSize, tokens: &UiTokens) -> f32 {
+    let (icon, pad) = (&tokens.size.icon, tokens.space.pad.control);
+    match size {
+        DialSize::Panel => icon.lg + 2.0 * pad,
+        DialSize::Small => icon.md + 2.0 * pad,
+        DialSize::Control => tokens.size.control.md,
+        DialSize::Icon => icon.md,
+        DialSize::Standard => tokens.size.control.md * SIDE_IN_CONTROLS,
+    }
+}
+
 /// The dead zone's radius in standard control heights (the old `DEAD_ZONE_IN_CONTROLS`).
 const DEAD_ZONE_IN_CONTROLS: f32 = 0.1;
 
@@ -212,46 +224,55 @@ pub enum DialFill {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AngleDialStyle {
-    /// The face, painted by the dial inside the room the scale's ring leaves.
-    surface: SurfaceLook,
+    /// The face: fill, border and corners, painted by the dial inside the room `scale_ring` and `disc_inset` leave.
+    pub surface: SurfaceLook,
+    /// The least size, the dial's with the ring its scale has by the tokens: change `surface.radius` with it, or its corners stay as round
+    /// as before. The dial fills its rect, so padding has no effect of its own.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The needle.
-    needle: Stateful<StyleColor>,
+    pub needle: Stateful<StyleColor>,
     /// The needle's line width.
-    needle_width: StrokeWidth,
-    /// The sweep's arc, when the look draws it.
-    arc: Option<Stateful<StyleColor>>,
-    /// The lit stretch of the sweep's arc (`DialFill`), drawn where the look draws the arc.
-    lit: Option<Stateful<StyleColor>>,
-    /// The scale's dots.
-    scale_mark: Stateful<StyleColor>,
-    /// The radius of a scale dot.
-    scale_dot: f32,
-    /// The width of the ring the scale takes outside the face (0 without a scale): a gap and a dot's width.
-    scale_ring: f32,
-    /// The dot at the centre.
-    hub_fill: Stateful<StyleColor>,
-    /// A knob's raised face sits just above the darker lower lip, inside the sweep.
-    raised_face: Option<Stateful<StyleColor>>,
-    /// Space the sweep takes outside a knob's disc.
-    disc_inset: f32,
-    /// Distance from the outer edge to the sweep's centre line.
-    track_inset: f32,
-    track_width: StrokeWidth,
-    lit_width: StrokeWidth,
+    pub needle_width: StrokeWidth,
+    /// The arc of a dial with a `sweep`; `None` draws none.
+    pub arc: Option<Stateful<StyleColor>>,
+    /// The lit stretch of the sweep's arc ([`DialFill`]); `None` draws none.
+    pub lit: Option<Stateful<StyleColor>>,
+    /// The scale's dots: `line.mark`.
+    pub scale_mark: Stateful<StyleColor>,
+    /// The radius of a scale dot: `stroke.thin`. A larger one widens the ring it lies in.
+    pub scale_dot: f32,
+    /// Between the face and the dots of its scale: `space.gap.tight`.
+    pub scale_gap: f32,
+    /// The least width of the ring the scale takes outside the face: `scale_gap` and a dot's width, which it always holds (0
+    /// without a scale). The face keeps its side inside a wider one.
+    pub scale_ring: f32,
+    /// The dot at the centre, where `hub` gives it a size.
+    pub hub_fill: Stateful<StyleColor>,
+    /// The raised face of a [`DialLook::Knob`], which sits just above the darker lower lip that `surface` shows, inside
+    /// the sweep; `None` draws none.
+    pub raised_face: Option<Stateful<StyleColor>>,
+    /// The room the sweep takes outside a knob's disc, at most a quarter of its radius.
+    pub disc_inset: f32,
+    /// From the face's edge to the sweep's centre line.
+    pub track_inset: f32,
+    /// The line width of `arc`.
+    pub track_width: StrokeWidth,
+    /// The line width of `lit`.
+    pub lit_width: StrokeWidth,
     /// From the disc's edge to the needle's tip.
-    needle_inset: f32,
-    /// Where along its radius the needle begins.
-    needle_start: f32,
-    /// The radius of the dot at the centre.
-    hub: f32,
+    pub needle_inset: f32,
+    /// Where the needle begins, as a share of the way from the centre to its tip.
+    pub needle_start: f32,
+    /// The radius of the dot at the centre; 0 draws none.
+    pub hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
-    dead_zone: f32,
-    /// The points a relative drag takes over the whole range (`DialTravel`).
-    travel: f32,
+    pub dead_zone: f32,
+    /// How far a drag travels, in points, to run through the whole range under [`DialDrag::Relative`] ([`DialTravel`]).
+    pub travel: f32,
 }
 
 /// An angle in degrees: a dial whose needle points where the pointer is.
@@ -415,6 +436,11 @@ impl<'a> AngleDial<'a> {
         if self.reverse_sweep { 1.0 - share } else { share }
     }
 
+    /// The width of the ring outside the face: the style's, and at least what the dots of a scale take.
+    fn ring(&self, style: &AngleDialStyle) -> f32 {
+        if self.scale > 0 { style.scale_ring.max(style.scale_gap + 2.0 * style.scale_dot) } else { style.scale_ring }
+    }
+
     /// Paints a swept dial's track, its lit stretch from the fill's start to the value and its scale, on a face
     /// `radius` round `center`. The track and the lit stretch share one path.
     fn paint_sweep(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, center: Pos2, radius: f32, sweep: f64) {
@@ -438,7 +464,7 @@ impl<'a> AngleDial<'a> {
             return;
         }
         // On the ring outside the face: the dots touch the dial's rect on their outer side.
-        let at = radius + style.scale_ring - style.scale_dot;
+        let at = radius + self.ring(style) - style.scale_dot;
         let last = f64::from(self.scale.saturating_sub(1).max(1));
         let ink = cx.resolve(&style.scale_mark);
         for i in 0..self.scale {
@@ -568,15 +594,9 @@ impl Component for AngleDial<'_> {
         let control = cx.control();
         let colors = &cx.tokens.color;
         let standard = cx.tokens.size.control.md;
-        let side = match cx.env::<DialSize>() {
-            DialSize::Panel => cx.tokens.size.icon.lg + 2.0 * cx.tokens.space.pad.control,
-            DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
-            DialSize::Control => standard,
-            DialSize::Icon => cx.tokens.size.icon.md,
-            _ => standard * SIDE_IN_CONTROLS,
-        };
-        let scale_dot = cx.tokens.stroke.thin;
-        let scale_ring = if key.scale > 0 { cx.tokens.space.gap.tight + 2.0 * scale_dot } else { 0.0 };
+        let side = face_side(cx.env::<DialSize>(), cx.tokens);
+        let (scale_gap, scale_dot) = (cx.tokens.space.gap.tight, cx.tokens.stroke.thin);
+        let scale_ring = if key.scale > 0 { scale_gap + 2.0 * scale_dot } else { 0.0 };
         let disabled = colors.state.disabled_fill;
         let states = |rest, hover, pressed, off| {
             Stateful::new(cx.color(rest)).off(States::new(cx.color(rest), cx.color(hover), cx.color(pressed), cx.color(off)))
@@ -645,6 +665,7 @@ impl Component for AngleDial<'_> {
             scale_mark: states(mark, mark, mark, colors.text.disabled),
             // A scale dot is as wide as a thin line is thick each side of its centre: a point, not a disc.
             scale_dot,
+            scale_gap,
             scale_ring,
             hub_fill: muted,
             raised_face,
@@ -663,8 +684,11 @@ impl Component for AngleDial<'_> {
         }
     }
 
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::ZERO
+    /// The least size is the dial's; a ring an app made wider goes round a face of the same side.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let own = if self.scale > 0 { cx.tokens.space.gap.tight + 2.0 * cx.tokens.stroke.thin } else { 0.0 };
+        let ring = self.ring(cx.style);
+        if ring > own { cx.style.metrics.min_size + Vec2::splat(2.0 * (ring - own)) } else { Vec2::ZERO }
     }
 
     fn sense(&self) -> Sense {
@@ -837,7 +861,7 @@ impl Component for AngleDial<'_> {
         let style = cx.style;
         let draw = ui.draw();
         // The scale's ring lies outside the face, which the dial paints itself inside it.
-        let face = cx.rect.shrink(style.scale_ring);
+        let face = cx.rect.shrink(self.ring(style));
         let (center, radius) = (face.center(), face.width().min(face.height()) / 2.0);
         // Keep the smaller rack knobs legible without changing their pointer target.
         let inset = style.disc_inset.min(radius.max(0.0) / 4.0);

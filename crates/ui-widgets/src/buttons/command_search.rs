@@ -3,14 +3,14 @@
 use super::ButtonOutput;
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role};
-use crate::display::Kbd;
+use crate::display::{Kbd, KbdStyle};
 use crate::primitives::{HAlign, IconSpec};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
 use crate::text::FieldStyle;
 use craft_behavior::{Flow, IconId, Metrics, PartKey, Sense};
-use craft_theme::{Stateful, States};
+use craft_theme::{Flags, Stateful, States};
 use egui::{Rect, Vec2};
 
 /// The part the opener shows its command's chord in.
@@ -21,19 +21,27 @@ const CHORD: PartKey = PartKey::new("chord");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CommandSearchStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The placeholder.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The search glyph.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
+    /// What the shared button face takes. The chord takes its ink from [`Kbd`]'s style.
+    #[style(closed = "the sizes of a stacked face and of a trailing arrow, which the opener has none of")]
     face: FaceLook,
+    /// The height of the chord where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the chord's; an `Adjust` of `KbdStyle` changes both")]
+    chord: f32,
 }
 
 /// The command-search opener: a search field's face showing the search glyph, a placeholder and the chord of its
@@ -62,13 +70,13 @@ impl CommandSearch {
         if chord > 0.0 { Flow::new(content, rtl).take_end(chord + gap).1.rect() } else { content }
     }
 
-    fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, style: &CommandSearchStyle) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: Arrangement::Inline,
             label,
             detail: None,
             chord: None,
-            role: Some(TypeRole::Body),
+            role: Some(style.text.role),
             lead: Some(&self.glyph),
             picture: None,
             trail: None,
@@ -86,25 +94,31 @@ impl Component for CommandSearch {
     type Output = ButtonOutput;
 
     fn style(cx: &StyleCx<'_>, _: CommandSearchStyleKey) -> CommandSearchStyle {
-        let field = FieldStyle::at(cx);
+        let field = cx.adjusted_style(FieldStyle::at(cx));
+        // The opener carries no value, so it is never invalid or recording: the field's surface without those edges.
+        let mut surface = field.surface;
+        if let Some(edge) = &mut surface.border {
+            edge.when.retain(|(flags, _)| !flags.0.intersects(Flags::INVALID | Flags::RECORDING));
+        }
+        surface.inner = None;
         let text = &cx.tokens.color.text;
         let (faint, off) = (cx.color(text.faint), cx.color(text.disabled));
         CommandSearchStyle {
-            // The opener carries no value, so it is never invalid: the well without the field's failure edge.
-            surface: cx.text_well(),
-            metrics: field.metrics(),
+            surface,
+            metrics: field.metrics,
             focus: face::focus(cx),
             text: TextLook::new(TypeRole::Body, Stateful::new(faint).off(States::new(faint, faint, faint, off))),
-            icon: field.glyph().clone(),
+            icon: field.glyph,
             face: FaceLook::of(cx),
+            chord: KbdStyle::grown_height(cx, None),
         }
     }
 
     /// The chord's room is kept at the least width too: the placeholder is cut first.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let size = face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side);
+        let size = face::measure(cx, &self.spec(cx.resolved.label, cx.style), cx.style.icon.side);
         let chord = cx.face(Kbd::command(self.chord.clone())).x;
-        if chord > 0.0 { Vec2::new(size.x + cx.style.face.gap + chord, size.y) } else { size }
+        if chord > 0.0 { Vec2::new(size.x + cx.style.metrics.gap + chord, size.y.max(cx.style.chord)) } else { size }
     }
 
     fn sense(&self) -> Sense {
@@ -130,8 +144,8 @@ impl Component for CommandSearch {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let chord = cx.part_if_declared(CHORD).map_or(0.0, |part| part.rect.width());
-        let area = Self::face_area(cx.content_rect, cx.flow.is_rtl(), chord, cx.style.face.gap);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label), area);
+        let area = Self::face_area(cx.content_rect, cx.flow.is_rtl(), chord, cx.style.metrics.gap);
+        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, cx.style), area);
         if chord > 0.0 {
             ui.face(CHORD, Kbd::command(self.chord.clone()));
         }

@@ -1007,6 +1007,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
     let shown_clip = ui.clip_rect();
+    #[cfg(feature = "suite")]
+    let drawing = crate::testing::suite::adjusted::drawn::open(ui, p.resolved.id);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
         let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
@@ -1019,6 +1021,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         content_step(p, ui, env, &h);
         paint_over_step(p, ui, env, &h);
         report_steps(p, ui, env, &h);
+        #[cfg(feature = "suite")]
+        note_drawing(p, ui, &h, drawing);
         if let Some(installed) = installed {
             Env::restore(ui.ctx(), installed);
         }
@@ -1030,6 +1034,22 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
     }
+}
+
+/// Notes what the component drew, for the suite's check of adjusted looks.
+#[cfg(feature = "suite")]
+#[inline(never)]
+fn note_drawing(p: &Pass<'_, '_, '_>, ui: &Ui, h: &HostStep, drawing: Option<crate::testing::suite::adjusted::drawn::Open>) {
+    use crate::testing::suite::adjusted::drawn;
+    if drawing.is_none() {
+        return;
+    }
+    let padding = steps::padding(p.p.padding(h.rect), p.resolved.pad);
+    let (name, style, on_canvas) = (p.facts.name, p.style.as_any().type_id(), p.facts.canvas_control);
+    // A container's measure is held to its room, and the rest is its overflow.
+    let asked = p.measured.max(p.uncapped) + Vec2::new(p.p.overflow(), 0.0);
+    let ended = drawn::Ended { name, style, on_canvas, rect: h.rect, asked, padding, rtl: h.rtl };
+    drawn::close(drawing, ui, ended);
 }
 
 /// Opens the component's focus scope, outside a sizing pass. Returns the context to close it with.

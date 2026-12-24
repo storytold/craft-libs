@@ -13,11 +13,11 @@ use crate::display::{Elide, Shade, TargetMark, Text};
 use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
-use crate::layout_components::{Row, Stack};
+use crate::layout_components::{LayoutStyle, Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label};
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
+use crate::style::{Adjust, ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
 use craft_behavior::{IconId, Metrics, NavShape, Proposal, Roving, Sense, Value};
@@ -123,11 +123,17 @@ pub struct RailFooter {
 
 /// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the dock sizes the rail's column and its steps from the tokens its buttons read; a `TokenAdjust` changes them all")]
 #[non_exhaustive]
 pub struct ToolRailStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }
+
+/// The rows and stacks of a rail have no padding, whatever an app gives its own: the dock sizes the rail's column from the
+/// tokens.
+const FLUSH: &Adjust<LayoutStyle> = &Adjust::new("ui-panels.tool-rail", |style, _| style.metrics = Metrics::new());
 
 /// What a tool rail reports.
 #[derive(Debug)]
@@ -495,6 +501,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
         let Some(mut footer) = self.footer.take() else { return self.run(ui, events) };
         let (columns, mut ran) = (self.columns, None);
         Stack::new()
+            .adjust(FLUSH)
             .fill_width()
             // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
             // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
@@ -574,19 +581,19 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
     // The grid of buttons sits at the centre of the rail's width.
-    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+    Row::new().adjust(FLUSH).fill_width().align(RowAlign::Center).show(ui, |ui, _| {
         // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
         // are the ones shown.
         (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
-        Stack::new().gap(Gap::Inline).show(ui, |ui, _| {
+        Stack::new().adjust(FLUSH).gap(Gap::Inline).show(ui, |ui, _| {
             for group in row_groups(slots, &at, cells, columns) {
                 let caption = captions.then(|| caption_of(&group)).flatten();
-                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                Stack::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| {
                     if let Some(caption) = caption.clone() {
                         Text::new(caption).id_salt(("caption", group[0])).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).show(ui);
                     }
                     for &first in &group {
-                        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                        Row::new().adjust(FLUSH).gap(Gap::Tight).show(ui, |ui, _| {
                             for k in first..(first + columns).min(cells) {
                                 match visible.get(k) {
                                     Some((index, tools)) => {

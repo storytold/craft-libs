@@ -116,6 +116,9 @@ pub struct Probe {
     /// `#[component(sample = ..)]`.
     #[cfg(feature = "testing")]
     pub sample: Option<fn() -> Box<dyn Any>>,
+    /// The repository of the package that declares the type, as its manifest gives it.
+    #[cfg(feature = "suite")]
+    pub repository: &'static str,
     /// The story that shows `sample`; the suite runs its cases over it for a type with no story of its own.
     #[cfg(feature = "testing")]
     pub sample_story: Option<fn() -> crate::testing::Story>,
@@ -187,6 +190,8 @@ impl Probe {
             purpose: "",
             #[cfg(feature = "testing")]
             sample: None,
+            #[cfg(feature = "suite")]
+            repository: "",
             #[cfg(feature = "testing")]
             sample_story: None,
             #[cfg(feature = "testing")]
@@ -200,6 +205,14 @@ impl Probe {
     #[must_use]
     pub const fn with_purpose(mut self, purpose: &'static str) -> Self {
         self.purpose = purpose;
+        self
+    }
+
+    /// The probe of a type whose package names `repository` as its own.
+    #[cfg(feature = "suite")]
+    #[must_use]
+    pub const fn in_repository(mut self, repository: &'static str) -> Self {
+        self.repository = repository;
         self
     }
 
@@ -411,6 +424,7 @@ macro_rules! __register_probe {
                 $crate::contract::Registration::component(
                     $crate::contract::Probe::$shape::<$ty>(env!("CARGO_PKG_NAME"), env!("CARGO_CRATE_NAME"), module_path!(), $overlay, EXEMPT)
                         .with_purpose($purpose)
+                        .in_repository(env!("CARGO_PKG_REPOSITORY"))
                         $($with)*,
                 )
             }

@@ -8,18 +8,22 @@ pub(crate) mod locate;
 pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
+
+use craft_theme::Size;
+use craft_ui::buttons::IconButtonStyle;
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
 use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
-use craft_ui::docking::{FloatingGroup, GroupDrag};
+use craft_ui::docking::{DockSizes, FloatingGroup, GroupDrag};
 use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
-use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::env::{Overrides, RootEnv, ThemeScope, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::{Adjust, StyleCx, TokenAdjust};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -1006,4 +1010,92 @@ fn double_open_keeps_drag_context_row_and_tear_off_release_routing() {
     torn.fixture.frame(vec![moved(at)]).release_at(at).idle(3);
     assert_eq!(*torn.torn.borrow(), [at], "the same opening press can still tear off over its bar");
     assert_eq!(*torn.selected.borrow(), selected);
+}
+
+/// A change of a scope's settings.
+type Change = fn(&mut Overrides);
+
+/// Rail buttons twice as large.
+static LARGE_BUTTONS: TokenAdjust = TokenAdjust::new("test.large-buttons", |tokens| tokens.size.rail.button *= 2.0);
+
+/// A rail with a scope of its own counts its columns at the tokens the scopes around it changed.
+#[trial]
+fn a_rail_with_its_own_scope_counts_columns_at_the_tokens_around_it() {
+    let columns = |adjusted: bool| {
+        let slots = Tracked::new((0..6).map(|id| ToolSlot::new(id, tools(&[UNDO, REDO]))).collect::<Vec<_>>());
+        let last = Tracked::new(LastUsed::default());
+        let seen = Rc::new(Cell::new(0));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = |ui: &mut Ui| {
+                ToolRail::new("Tools", &slots, &UNDO, &last).theme(ThemeScope::new()).show_rail(ui, |_, footer| out.set(footer.columns));
+            };
+            if adjusted {
+                with_env(ui, |scope| _ = scope.adjust_tokens(&LARGE_BUTTONS), rail);
+            } else {
+                rail(ui);
+            }
+        });
+        fixture.room(egui::vec2(200.0, 600.0)).settle();
+        seen.get()
+    };
+    let (plain, large) = (columns(false), columns(true));
+    assert!(large >= 1 && large < plain, "{large} columns of large buttons against {plain}");
+}
+
+/// Code that asks for the dock sizes of a scope and code that asks for the root's each get their own: neither answer is
+/// kept for the other, whichever is asked first.
+#[trial]
+fn dock_sizes_asked_for_in_a_scope_leave_the_roots_alone() {
+    let heights = [false, true].map(|scope_first| {
+        let seen = Rc::new(Cell::new([0.0_f32; 2]));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let scope = ThemeScope::new().density(Size::Compact);
+            let inside = || StyleCx::with_root_scoped(ui.ctx(), &scope, DockSizes::style).title_row;
+            let root = || DockSizes::of(ui.ctx()).title_row;
+            out.set(if scope_first {
+                let first = inside();
+                [first, root()]
+            } else {
+                let first = root();
+                [inside(), first]
+            });
+        });
+        fixture.density(Size::Comfortable).settle();
+        seen.get()
+    });
+    assert_eq!(heights[0], heights[1], "whichever is asked first");
+    assert!(heights[0][0] < heights[0][1], "{heights:?}");
+}
+
+static LARGE_MARK: Adjust<IconButtonStyle> = Adjust::new("test.large-mark", |style, _| style.mark = 9.0);
+static FAR_MARK: Adjust<IconButtonStyle> = Adjust::new("test.far-mark", |style, _| style.mark_inset = 4.0);
+static SMALL_GLYPH: Adjust<IconButtonStyle> = Adjust::new("test.small-glyph", |style, _| style.glyph.side = 8.0);
+
+/// The corner square that opens a flyout has the size of the mark the face paints: a larger or farther mark makes it larger, and
+/// so does a smaller glyph, which leaves it more room.
+#[trial]
+fn the_corner_square_follows_the_mark_and_the_glyph_of_the_face() {
+    let side = |change: Change| {
+        let owner = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            let all = tools(&[UNDO, REDO]);
+            let out = with_env(ui, change, |ui| FlyoutButton::new(&all, &UNDO).show(ui));
+            seen.set(Some(out.response.id));
+        });
+        fixture.density(Size::Compact).settle();
+        fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark").width()
+    };
+    let shared = side(|_| {});
+    let rows: [(&str, Change); 3] = [
+        ("a larger mark", |scope| _ = scope.adjust(&LARGE_MARK)),
+        ("a mark farther in", |scope| _ = scope.adjust(&FAR_MARK)),
+        ("a smaller glyph", |scope| _ = scope.adjust(&SMALL_GLYPH)),
+    ];
+    for (name, change) in rows {
+        let side = side(change);
+        assert!(side > shared + 0.5, "{name}: the square is {side} wide, {shared} without the change");
+    }
 }

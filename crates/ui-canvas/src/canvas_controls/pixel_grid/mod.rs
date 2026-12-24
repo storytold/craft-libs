@@ -94,8 +94,10 @@ fn outside(segment: &GridSegment, dirty: PixelRect) -> impl Iterator<Item = Grid
 
 /// The style of the pixel grid: the control's lines are data-derived, so only the metrics.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "each line is a pixel wide and takes its colour from the picture under it")]
 #[non_exhaustive]
 pub struct PixelGridStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }

@@ -34,19 +34,19 @@ pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
 pub struct HistogramInks {
     /// The tone look's colour per [`ChannelColor`], in [`ChannelColor::ALL`] order: the data tokens, `text.muted` for
     /// neutral.
-    tones: [Color32; ChannelColor::ALL.len()],
+    pub tones: [Color32; ChannelColor::ALL.len()],
     /// The colour of each [`ChannelColor`] on the scope, in [`ChannelColor::ALL`] order: its data token, `data.luma`
     /// for neutral.
-    inks: [Color32; ChannelColor::ALL.len()],
+    pub inks: [Color32; ChannelColor::ALL.len()],
     /// The plot behind ribbons: `data.scope`, dark in every theme.
-    scope: Color32,
+    pub scope: Color32,
     /// The tone look's outline in the neutral channel: `text.normal`, so it stands out from the `text.muted` neutral
     /// fill.
-    outline_neutral: Color32,
+    pub outline_neutral: Color32,
     /// The tone look behind a curve, in every channel: `text.muted` at half opacity.
-    backdrop: Color32,
+    pub backdrop: Color32,
     /// Width of the outlines: `stroke.thin`.
-    line: f32,
+    pub line: f32,
 }
 
 impl HistogramInks {
@@ -103,10 +103,10 @@ impl HistogramInks {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PlotFrame {
-    /// The sunken surface with square corners: its fill and its edge.
-    surface: SurfaceStyle,
+    /// The sunken surface: its fill and its edge. The corners are square whatever its radius says.
+    pub surface: SurfaceStyle,
     /// The ink that hatches the levels the data does not reach.
-    edge: Color32,
+    pub edge: Color32,
 }
 
 impl PlotFrame {
@@ -139,7 +139,9 @@ pub fn paint_frame(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame
 
 /// Paints the edge of a plot over `rect`, over what the plot drew, as wide as the border of a field.
 pub fn paint_edge(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame) {
-    painter.with_draw(|draw| draw.surface_styled(rect, &SurfaceStyle { fill: Color32::TRANSPARENT, shadow: None, ..frame.surface }));
+    painter.with_draw(|draw| {
+        draw.surface_styled(rect, &SurfaceStyle { fill: Color32::TRANSPARENT, shadow: None, radius: CornerRadius::ZERO, ..frame.surface })
+    });
 }
 
 /// The bin axis and ink multiplier.

@@ -5,7 +5,7 @@ use crate::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Resolved,
     Role, Styled as _,
 };
-use crate::display::Kbd;
+use crate::display::{Kbd, KbdStyle};
 use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
@@ -78,7 +78,7 @@ fn shared_width(ctx: &Context, column: &ColumnKey, own: f32) -> f32 {
 /// The metrics of a menu row. Its content sits `space.pad.regular` in from the popup's own padding, so a label starts
 /// clear of the edge; under [`MenuGutters::Both`] the slots at the row's two ends are that inset. The text line sets a
 /// `compact` row's height, as in a classic menu; any other row stands a menu row high.
-pub(super) fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
+fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
     let pad = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { cx.tokens.space.pad.regular };
     let mut metrics = cx.control().metrics();
     metrics.padding = Insets::new(pad, pad, metrics.padding.top, metrics.padding.bottom);
@@ -200,30 +200,39 @@ enum Mark {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuItemStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
-    // The command highlight can be as quiet as a pointer hover. Keep key focus distinct.
+    pub surface: SurfaceLook,
+    /// The focus ring. The command highlight can be as quiet as a pointer hover, so the key focus has a look of its own.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// Padding, the least size, and the gap after a mark or an icon and before the end slot. The field rows and the icon rows
+    /// of a menu take their side padding from here. A row stands as much higher than the least height as its icon's side
+    /// exceeds the control's icon.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The label and the marks.
     #[style(text)]
-    text: TextLook,
-    /// The row's icon, the check and radio marks and the submenu arrow.
+    pub text: TextLook,
+    /// The row's icon, the check and radio marks and the submenu arrow, and their side.
     #[style(icon)]
-    icon: IconLook,
-    /// The detail line under the label, in `text.muted`.
+    pub icon: IconLook,
+    /// The detail, in `text.muted`: a line under the label in this type, or after the label in the label's type
+    /// ([`MenuDetailPlace::After`]).
     #[style(text)]
-    detail: TextLook,
-    /// The least space between the label and the shortcut, and between the label and a sample: `space.gap.section`.
-    shortcut_gap: f32,
+    pub detail: TextLook,
+    /// The least space between the label and the shortcut, a sample or a detail after it: `space.gap.section`.
+    pub shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
-    submenu_gap: f32,
-    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
-    shortcut_in_label_type: bool,
+    pub submenu_gap: f32,
+    /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`] and
+    /// [`MenuShortcutType::Slanted`].
+    pub shortcut_in_label_type: bool,
     /// The shortcut is slanted: [`MenuShortcutType::Slanted`].
-    shortcut_slanted: bool,
+    pub shortcut_slanted: bool,
+    /// The height of the shortcut where an adjustment made it higher than the tokens do, else 0.
+    #[style(closed = "it is the shortcut's; an `Adjust` of `KbdStyle` changes both")]
+    shortcut: f32,
 }
 
 /// What a row reports.
@@ -892,13 +901,10 @@ impl Component for MenuItem<'_> {
         };
         let control = cx.control();
         let side = cx.env::<MenuIconScale>().side(control.icon);
-        // A larger icon keeps the margin above and below it that the control's icon has.
-        let mut metrics = row_metrics(cx, key.compact);
-        metrics.min_size.y += (side - control.icon).max(0.0);
         MenuItemStyle {
             surface,
             focus: cx.focus_look(),
-            metrics,
+            metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(side, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
@@ -906,6 +912,7 @@ impl Component for MenuItem<'_> {
             submenu_gap: tokens.space.gap.tight,
             shortcut_in_label_type: cx.env::<MenuShortcutType>().in_label_type(),
             shortcut_slanted: cx.env::<MenuShortcutType>() == MenuShortcutType::Slanted,
+            shortcut: KbdStyle::grown_height(cx, cx.env::<MenuShortcutType>().in_label_type().then_some(TypeRole::Body)),
         }
     }
 
@@ -921,9 +928,14 @@ impl Component for MenuItem<'_> {
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
         let padding = metrics.padding;
+        // A larger icon keeps the margin above and below it that the control's icon has. The style's least height leaves
+        // this out, as the menu's rows without an icon copy that.
+        let least = metrics.min_size.y + (cx.style.icon.side - cx.icon()).max(0.0);
         // The label line paint finds (`label_line`): the row is at least its least height, and the sample is as high
         // as that line.
-        let line = label.y.max(cx.style.icon.side).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
+        let line = label.y.max(cx.style.icon.side).max(least - padding.top - padding.bottom - detail.y);
+        let shortcut = cx.style.shortcut > 0.0 && !self.submenu && !self.heading && self.keys(cx.command(), &level, cx.style, &cx.env).is_some();
+        let line = if shortcut { line.max(cx.style.shortcut) } else { line };
         let columns = self.columns(cx, &level, line);
         let gap = cx.gap();
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };

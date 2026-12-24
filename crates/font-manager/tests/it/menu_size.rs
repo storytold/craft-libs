@@ -10,9 +10,11 @@ use craft_font_manager::picker::{
     HostFontRow, IndicFontPreset,
 };
 use craft_theme::{Size, TextSize};
+use craft_ui::buttons::IconButtonStyle;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::runtime::env::{Label, Overrides, Scale, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
@@ -47,6 +49,7 @@ struct Menu {
     family: &'static str,
     layout: FilterLayout,
     kind: FontPickerKind,
+    change: fn(&mut Overrides),
     /// The host binds the filters.
     filtered: bool,
     /// The scripts the toolbar's Script select offers; without any it shows none.
@@ -72,6 +75,7 @@ impl Menu {
             family: "Plain 01",
             layout: FilterLayout::Toolbar,
             kind: FontPickerKind::Library,
+            change: |_| {},
             filtered: true,
             scripts: &[FontScript::Latin, FontScript::Devanagari],
             text: "Sample",
@@ -89,7 +93,7 @@ impl Menu {
 
     /// The open menu, and the filters it binds.
     fn open(self) -> (Fixture, Rc<RefCell<FontFilters>>) {
-        let Menu { catalog, family, layout, kind, filtered, scripts, text, preview, window, density, text_size, scale, .. } = self;
+        let Menu { catalog, family, layout, kind, change, filtered, scripts, text, preview, window, density, text_size, scale, .. } = self;
         let served: Vec<String> = self.served.iter().map(|family| (*family).to_owned()).collect();
         let actions: Vec<Label> = self.actions.iter().map(|action| Label::from(*action)).collect();
         let host: Vec<HostFontRow> = self.host.iter().map(|name| HostFontRow::face(*name, *name, None)).collect();
@@ -114,7 +118,7 @@ impl Menu {
             if filtered {
                 picker = picker.filters(Bind::bound(&mut *filters));
             }
-            picker.show(ui);
+            with_env(ui, change, |ui| picker.show(ui));
         });
         fx.density(density).text_size(text_size).scale(Scale::new(scale)).window(window);
         fx.settle();
@@ -446,4 +450,19 @@ fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
         assert!(sample.height() > smaller_sample.height(), "{larger:?}'s sample {sample:?} is taller than {smaller:?}'s {smaller_sample:?}");
         assert!(row.height() >= smaller_row.height(), "{larger:?}'s row {row:?} is as tall as {smaller:?}'s {smaller_row:?}");
     }
+}
+
+static BIG_BUTTONS: Adjust<IconButtonStyle> = Adjust::new("test.big-buttons", |style, _| style.metrics.min_size = Vec2::splat(50.0));
+
+/// The filter area keeps the room of the button that ends Show Similar Fonts, however large an app makes its icon
+/// buttons, so the list stays where it is when the view turns on.
+#[trial]
+fn the_list_stays_in_place_beside_larger_buttons_when_similar_fonts_show() {
+    let change = |scope: &mut Overrides| _ = scope.adjust(&BIG_BUTTONS);
+    let (mut fx, filters) = Menu { layout: FilterLayout::Chips, change, ..Menu::new(families(12)) }.open();
+    let list = |fx: &Fixture| fx.by_role(Role::LIST_BOX)[0].rect;
+    let before = list(&fx);
+    filtered(&mut fx, &filters, |filters| filters.similar = Some("Plain 01".to_owned()));
+    let after = list(&fx);
+    assert!((after.top() - before.top()).abs() < 0.5, "{before:?} then {after:?}");
 }

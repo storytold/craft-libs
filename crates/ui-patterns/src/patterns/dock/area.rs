@@ -1085,6 +1085,7 @@ struct RevealedDock {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a layer fixed at the revealed dock's rect; the dock's columns in it have their own styles")]
 struct RevealedDockStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -3794,7 +3795,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let compact = !specs.is_empty() && specs.iter().all(|spec| spec.compact_window);
             let ruled = !scene.config.floating_grip && !compact;
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
-            let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
+            let sizes = scene.sizes.titled(named_by_window(scene.config, &window.column) && !scene.config.floating_grip);
+            let os_chrome = os_scale.map_or(sizes, |scale| sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
             // The window's column lays out as it was measured at that width.
             let bare = self.bare_rail(ui, &window.column, width);
@@ -3802,7 +3804,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 *moving = None;
             }
             let scale = opening.spec.as_ref().and(os_scale);
-            let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
+            let window_sizes = scale.map_or(sizes, |scale| sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.

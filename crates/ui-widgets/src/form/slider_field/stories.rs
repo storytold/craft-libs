@@ -1,14 +1,17 @@
 //! Stories of `SliderField`.
 
-use super::SliderField;
+use super::{SliderField, SliderFieldLayout};
+use crate::choice::{Checkbox, CheckboxStyle};
 use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
 use crate::layout_components::Stack;
-use crate::runtime::env::{Message, UnitKind};
-use crate::style::{DataChannel, Hue};
+use crate::runtime::env::{Message, UnitKind, with_env};
+use crate::style::{Adjust, DataChannel, Hue, Stateful, States, SurfaceEdge};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use crate::value_drag::{SliderScale, TrackPress};
+use crate::text::NumberStyle;
+use crate::value_drag::{SliderScale, SliderStyle, TrackPress};
 use craft_behavior::Mixed;
-use egui::Ui;
+use craft_theme::{Contrast, Rgba};
+use egui::{Stroke, Ui, Vec2};
 
 const PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 const CAP: f64 = 80.0;
@@ -83,4 +86,83 @@ fn slider_field_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn slider_field_with_reason(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tooltip = data.tooltip("The layer's opacity");
     SliderField::new("Opacity", data.bind("value", 40.0), PERCENT).tooltip(tooltip).show(ui).into()
+}
+
+/// How far a compact track reaches, in points.
+const SHORT_TRACK: f32 = 90.0;
+
+/// A hollow ring for a knob, on a short track filled in the accent.
+static RING_KNOB: Adjust<SliderStyle> = Adjust::new("story.ring-knob", |style, cx| {
+    let color = &cx.tokens.color;
+    let ring = |ink: Rgba| Stroke::new(cx.tokens.stroke.thick, cx.color(ink).egui());
+    let knob = &mut style.knob.off;
+    for (look, ink) in [
+        (&mut knob.rest, color.text.normal),
+        (&mut knob.hover, color.accent.indicator_hover),
+        (&mut knob.pressed, color.accent.indicator_pressed),
+        (&mut knob.disabled, color.text.disabled),
+    ] {
+        look.fill = cx.color(color.surface.panel).egui();
+        look.edge = SurfaceEdge::Border(ring(ink));
+        look.shadow = None;
+    }
+    style.thumb = Vec2::splat(cx.tokens.size.handle.md);
+    style.length = SHORT_TRACK;
+    let (on, off) = (cx.color(color.accent.indicator), cx.color(color.text.disabled));
+    style.track.filled = Stateful::new(on).off(States::new(on, on, on, off));
+});
+
+/// The number as plain text, with no box round it. High contrast keeps the box.
+static PLAIN_NUMBER: Adjust<NumberStyle> = Adjust::new("story.plain-number", |style, cx| {
+    if cx.contrast() == Contrast::Standard {
+        style.surface.kind = None;
+        style.surface.border = None;
+        style.surface.fill = Stateful::new(cx.color(Rgba::TRANSPARENT));
+    }
+});
+
+/// A small box that keeps its fill when on, with its tick in the accent and no edge. High contrast keeps the edge.
+static TICK: Adjust<CheckboxStyle> = Adjust::new("story.tick", |style, cx| {
+    let color = &cx.tokens.color;
+    let (well, tick, off) = (cx.color(color.surface.sunken), cx.color(color.accent.text), cx.color(color.text.disabled));
+    style.well.fill = Stateful::new(well);
+    if cx.contrast() == Contrast::Standard {
+        style.well.border = None;
+    }
+    style.mark = Stateful::new(tick).off(States::new(tick, tick, tick, off));
+    style.side = cx.tokens.size.icon.sm;
+});
+
+/// The same rows in the shared look and in an app's own, which starts from the shared one and changes a few values.
+#[story(SliderField<'static>, covers = [], drive = Drive::Never)]
+fn slider_field_adjusted_by_an_app(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    fn rows(ui: &mut Ui, data: &mut StoryData, key: &'static str) -> StoryOutput {
+        let [size, flow, on] = match key {
+            "shared" => ["shared_size", "shared_flow", "shared_on"],
+            _ => ["app_size", "app_flow", "app_on"],
+        };
+        Stack::new()
+            .show(ui, |ui, _| {
+                let first = SliderField::new("Size", data.bind(size, 12.0), PERCENT).layout(SliderFieldLayout::Inline).show(ui);
+                SliderField::new("Flow", data.bind(flow, 60.0), PERCENT).layout(SliderFieldLayout::Inline).show(ui);
+                Checkbox::new(data.bind(on, true)).label("Follow path").show(ui);
+                StoryOutput::from(first)
+            })
+            .inner
+            .unwrap_or_default()
+    }
+    Stack::new()
+        .show(ui, |ui, _| {
+            let shared = rows(ui, data, "shared");
+            with_env(
+                ui,
+                |app| {
+                    app.adjust(&RING_KNOB).adjust(&PLAIN_NUMBER).adjust(&TICK);
+                },
+                |ui| rows(ui, data, "app"),
+            );
+            shared
+        })
+        .inner
+        .unwrap_or_default()
 }

@@ -22,7 +22,7 @@ use craft_ui::contract::{
     Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
-use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun, steps};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
@@ -521,28 +521,35 @@ impl<'a> ClipContent<'a> {
     }
 }
 
-/// The fills, strokes and sizes of a clip lane, built in the style hook of the row that hosts the lane.
+/// The fills, strokes and sizes of a clip lane, built in the style hook of the row that hosts the lane. An app changes
+/// the colours. The sizes are private: the panel takes the edge zones and the snap reach of the moves it holds from the
+/// tokens, and the clips, their value lines and their transitions share the name band and the pad; a `TokenAdjust`
+/// changes them for all.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ClipLook {
-    /// The outline of a selected clip, and of a transition's box.
-    pub(super) outline: StyleColor,
+    /// The outline of a selected clip, and the outline and the name of a transition's box.
+    pub outline: StyleColor,
     /// The line at a clip's start.
-    separator: StyleColor,
-    /// The surface and label opacity under a music clip's notes, waveform or automation curve.
-    preview: (StyleColor, f32),
-    /// The stripes of a locked track.
-    hatch: StyleColor,
+    pub separator: StyleColor,
+    /// Under a music clip's notes, waveform or automation curve: the surface, and the opacity of the clip's colour over it.
+    pub preview: (StyleColor, f32),
+    /// The stripes of a locked track and of a transition's box.
+    pub hatch: StyleColor,
     /// The shade over a video editor's locked caption lane, at `Opacity::SPAN`: its captions stay readable under it.
-    locked_shade: StyleColor,
-    /// The clip's name; the disabled state is a disabled clip's.
-    name: Stateful<StyleColor>,
+    pub locked_shade: StyleColor,
+    /// The clip's name; the disabled state is a disabled clip's. Until an app changes it, the name and the menu arrow of a
+    /// [`TimelineLook::Music`] clip are the black or white that stands out on the clip's fill; so with `neutral_name`.
+    pub name: Stateful<StyleColor>,
     /// The body of a clip in a [`ClipFill::Neutral`] lane.
-    pub(super) neutral: StyleColor,
+    pub neutral: StyleColor,
     /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
-    neutral_name: Stateful<StyleColor>,
-    /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one.
-    caption: (StyleColor, StyleColor),
+    pub neutral_name: Stateful<StyleColor>,
+    /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one. The first is
+    /// also the badge of a caption track with no label under `HeaderLayout::LabelTarget`.
+    pub caption: (StyleColor, StyleColor),
+    /// `name` and `neutral_name` by the tokens, which tells a name an app changed.
+    own_names: [Stateful<StyleColor>; 2],
     /// The hit sizes of the edges.
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
@@ -562,19 +569,19 @@ pub struct ClipLook {
     /// The side of the menu arrow in a clip's name band: a small icon's.
     menu_arrow: f32,
     /// The bracket of a ripple edit point.
-    ripple: StyleColor,
+    pub ripple: StyleColor,
     /// The bracket of a roll or trim edit point.
-    trim: StyleColor,
+    pub trim: StyleColor,
     /// The fill of the selected gap.
-    gap: StyleColor,
+    pub gap: StyleColor,
     /// The wash over the In/Out range, painted at `Opacity::WASH`.
-    wash: StyleColor,
+    pub wash: StyleColor,
     /// The bow-tie of a through edit, and its dashed line down the cut at `Opacity::SECONDARY`.
-    through_mark: StyleColor,
+    pub through_mark: StyleColor,
     /// The outline of the bow-tie, so it reads over a light clip.
-    through_outline: StyleColor,
+    pub through_outline: StyleColor,
     /// The Razor's line across the track where a press would cut.
-    cut: StyleColor,
+    pub cut: StyleColor,
     /// The dashes of the through-edit line and the gaps between them.
     dash: (f32, f32),
     /// The value lines the lane hosts.
@@ -643,6 +650,11 @@ impl ClipLook {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         let music = cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard;
         let (base, tint) = Self::music_preview(cx);
+        let ink = |color| {
+            let color = cx.color(color);
+            Stateful::new(color).off(States::new(color, color, color, cx.color(tokens.color.text.disabled)))
+        };
+        let (name, neutral_name) = (ink(tokens.color.text.on_picture), ink(tokens.color.text.normal));
         ClipLook {
             name_band: caption_line + 2.0 * tokens.space.gap.tight,
             bend_inset: (tokens.size.handle.sm - tokens.stroke.thin).max(0.0) / 2.0,
@@ -669,17 +681,10 @@ impl ClipLook {
             preview: (cx.color(base), tint),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),
-            name: {
-                let on_picture = cx.color(tokens.color.text.on_picture);
-                let disabled = cx.color(tokens.color.text.disabled);
-                Stateful::new(on_picture).off(States::new(on_picture, on_picture, on_picture, disabled))
-            },
+            name: name.clone(),
             neutral: cx.color(if cx.mode() == Mode::Dark { NEUTRAL_CLIP.1 } else { NEUTRAL_CLIP.0 }),
-            neutral_name: {
-                let normal = cx.color(tokens.color.text.normal);
-                let disabled = cx.color(tokens.color.text.disabled);
-                Stateful::new(normal).off(States::new(normal, normal, normal, disabled))
-            },
+            neutral_name: neutral_name.clone(),
+            own_names: [name, neutral_name],
             caption: (cx.color(CAPTION_CLIP.0), cx.color(CAPTION_CLIP.1)),
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
@@ -2374,10 +2379,11 @@ impl<'a> ClipLane<'a> {
             (ClipFill::Caption, _, None) if self.selection.contains(&clip.id) => DataColor::new(look.caption.1.egui()),
             (ClipFill::Caption, _, None) => DataColor::new(look.caption.0.egui()),
         };
-        let name_look = match self.fill {
-            ClipFill::Label | ClipFill::Caption => &look.name,
-            ClipFill::Neutral => &look.neutral_name,
+        let (name_look, own_name) = match self.fill {
+            ClipFill::Label | ClipFill::Caption => (&look.name, &look.own_names[0]),
+            ClipFill::Neutral => (&look.neutral_name, &look.own_names[1]),
         };
+        let on_fill = music && name_look == own_name;
         let geometry = self.geometry(axis, lane, look);
         if let Some(label) = self.track_label {
             let tint = palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH);
@@ -2437,7 +2443,7 @@ impl<'a> ClipLane<'a> {
                     Some(arrow) => Rect::from_min_max(room.min, pos2(room.right().min(arrow.left()), room.bottom())),
                     None => room,
                 };
-                let band_ink = (music && show_name && clip.enabled).then(|| ui.with_style(Variant::SECONDARY, |style| style.ink_on(face.fill)));
+                let band_ink = (on_fill && show_name && clip.enabled).then(|| ui.with_style(Variant::SECONDARY, |style| style.ink_on(face.fill)));
                 if show_name && room.width() > 0.0 {
                     let name_color = if let Some(ink) = band_ink {
                         ink
@@ -2558,11 +2564,9 @@ impl<'a> ClipLane<'a> {
             let centre = mark.center();
             if dash > 0.0 {
                 draw.faded(Opacity::SECONDARY, |draw| {
-                    let mut y = body.top();
-                    while y < body.bottom() {
+                    for y in steps(body.top(), body.bottom(), dash + gap.max(0.0)) {
                         let end = (y + dash).min(body.bottom());
                         draw.stroke(&PaintShape::Path(vec![pos2(centre.x, y), pos2(centre.x, end)]), StrokeWidth::Hairline, look.through_mark);
-                        y += dash + gap;
                     }
                 });
             }
@@ -2657,10 +2661,13 @@ struct OwnGesture {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClipLaneStyle {
+    /// The least size. The lane covers its whole rect: padding only makes it taller, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
-    clip: ClipLook,
-    height: f32,
+    pub metrics: Metrics,
+    /// The colours of the lane's clips.
+    pub clip: ClipLook,
+    /// The lane's height in points: a control's height.
+    pub height: f32,
 }
 
 /// Where the pointer is over a clip lane shown on its own ([`ClipLaneOutput::hover`]), for a readout of the time and
@@ -2826,12 +2833,8 @@ fn bracket(draw: &Draw<'_>, x: f32, edge: ClipEdge, lane: Rect, look: &ClipLook,
 
 /// The locked stripes over `body` (a locked track's lane): diagonal lines `look.hatch_step` apart, cut at its sides.
 pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &ClipLook) {
-    if look.hatch_step <= 0.0 {
-        return;
-    }
     let height = body.height();
-    let mut x = body.left() - height;
-    while x < body.right() {
+    for x in steps(body.left() - height, body.right(), look.hatch_step) {
         let (from, to) = (x.max(body.left()), (x + height).min(body.right()));
         if from < to {
             draw.stroke(
@@ -2840,7 +2843,6 @@ pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &
                 look.hatch,
             );
         }
-        x += look.hatch_step;
     }
 }
 

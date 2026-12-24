@@ -603,7 +603,7 @@ impl<'a> Draw<'a> {
             }
             Some(super::IconMark::Bar { color: bar, weight }) => {
                 // The bar lies inside the square at its bottom, so it never leaves the icon's box.
-                let thickness = weight.unwrap_or_else(|| self.width(StrokeWidth::Thick)).clamp(0.0, side);
+                let thickness = weight.unwrap_or_else(|| self.width(StrokeWidth::Thick)).clamp(0.0, side.max(0.0));
                 let strip = Rect::from_min_max(Pos2::new(square.min.x, square.max.y - thickness), square.max);
                 self.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), bar);
             }

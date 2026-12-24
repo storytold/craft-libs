@@ -9,12 +9,12 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
-use craft_ui::canvas::{CanvasSpace, CropShield, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, paint_outside};
+use craft_ui::canvas::{CanvasSpace, CanvasStyle, CropShield, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, paint_outside};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
@@ -56,35 +56,45 @@ fn outside_mods(at: u64) -> Mods {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PerspectiveCropStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// The corner squares.
-    handle: HandleLook,
+    /// The squares at the corners and at the middles of the edges.
+    pub handle: HandleLook,
     /// The outline of a quad that can be committed.
-    line: StyleColor,
+    pub line: StyleColor,
     /// Under the outline.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The outline of a quad that cannot be committed.
-    invalid: StyleColor,
+    pub invalid: StyleColor,
     /// A perspective grid line: the white of the handles on the document, faded towards the canvas.
-    grid: StyleColor,
-    /// Reach of a corner in screen points.
-    reach: f32,
+    pub grid: StyleColor,
+    /// Reach of a corner and of an edge's middle in screen points: change it with `handle`.
+    pub reach: f32,
     /// Screen points of the longest side per grid step.
-    grid_step: f32,
+    pub grid_step: f32,
     /// The canvas colour the shield may match.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
 }
 
-/// Screen points of the longest side per grid step: the one scale of the quad's grid and the tool's preview grid.
-pub(super) fn grid_step(cx: &StyleCx<'_>) -> f32 {
-    cx.tokens.size.handle.md * GRID_CELL
-}
-
-/// A perspective grid line: the white of the handles on the document, faded towards the canvas.
-pub(super) fn grid_color(cx: &StyleCx<'_>) -> StyleColor {
-    let tokens = cx.tokens;
-    craft_theme::Mix::mix(cx.color(tokens.color.overlay.handle_fill), cx.color(tokens.color.surface.canvas), GRID_FADE)
+impl PerspectiveCropStyle {
+    /// The style in the theme of `cx`: the quad's, and the tool's preview of it.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let tokens = cx.tokens;
+        let handle = cx.handle();
+        PerspectiveCropStyle {
+            metrics: Metrics::new().min_size(Vec2::splat(handle.side)),
+            handle,
+            line: cx.color(tokens.color.overlay.line),
+            halo: cx.color(tokens.color.overlay.halo),
+            invalid: cx.tone(Tone::Bad),
+            grid: craft_theme::Mix::mix(cx.color(tokens.color.overlay.handle_fill), cx.color(tokens.color.surface.canvas), GRID_FADE),
+            reach: tokens.size.hit.target,
+            grid_step: tokens.size.handle.md * GRID_CELL,
+            canvas: CanvasStyle::ground(cx),
+        }
+    }
 }
 
 /// What a drag does to the quad.
@@ -555,20 +565,7 @@ impl Component for PerspectiveCropQuad<'_> {
     type Output = PerspectiveCropOutput;
 
     fn style(cx: &StyleCx<'_>, _: PerspectiveCropQuadStyleKey) -> PerspectiveCropStyle {
-        let tokens = cx.tokens;
-        let handle = cx.handle();
-        let (canvas, line) = (cx.color(tokens.color.surface.canvas), cx.color(tokens.color.overlay.line));
-        PerspectiveCropStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(handle.side)),
-            handle,
-            line,
-            halo: cx.color(tokens.color.overlay.halo),
-            invalid: cx.tone(Tone::Bad),
-            grid: grid_color(cx),
-            reach: tokens.size.hit.target,
-            grid_step: grid_step(cx),
-            canvas,
-        }
+        PerspectiveCropStyle::of(cx)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -584,6 +581,7 @@ impl Component for PerspectiveCropQuad<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let space = space_of(&cx.env, rect);
         let Some(quad) = shown(cx.value()) else { return };
+        let reach = cx.style.reach;
         let screen = quad.map(|p| space.view.to_screen(p));
         cx.part(INSIDE, HitShape::Polygon(screen.to_vec()))
             .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
@@ -592,7 +590,7 @@ impl Component for PerspectiveCropQuad<'_> {
             .focusable()
             .selected();
         for (at, corner) in screen.into_iter().enumerate() {
-            cx.part(CORNER.at(at as u64), HitShape::circle(corner, cx.style.reach))
+            cx.part(CORNER.at(at as u64), HitShape::circle(corner, reach))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(PaintedCursor::arrow(false))
@@ -601,7 +599,7 @@ impl Component for PerspectiveCropQuad<'_> {
         // Below the corners, so a corner wins where both reach.
         for at in 0..CORNERS {
             let mid = space.view.to_screen(edge_mid(&quad, at as usize));
-            cx.part(EDGE.at(at), HitShape::circle(mid, cx.style.reach))
+            cx.part(EDGE.at(at), HitShape::circle(mid, reach))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(PaintedCursor::arrow(false))
@@ -708,13 +706,13 @@ impl Component for PerspectiveCropQuad<'_> {
         for (at, corner) in screen.into_iter().enumerate() {
             let square = PaintShape::Rect(Rect::from_center_size(corner, Vec2::splat(look.side)), CornerRadius::ZERO);
             draw.fill(&square, cx.resolve_part(CORNER.at(at as u64), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
         }
         for at in 0..CORNERS {
             let mid = view.to_screen(edge_mid(&quad, at as usize));
             let square = PaintShape::Rect(Rect::from_center_size(mid, Vec2::splat(look.side)), CornerRadius::ZERO);
             draw.fill(&square, cx.resolve_part(EDGE.at(at), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
         }
     }
 

@@ -47,21 +47,23 @@ const FACE: PartKey = PartKey::new("face");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's. A quiet or caption select that is not a number cell is at least
-    /// `size.length.short` wide where it takes its own width, and narrows to its least face only where a row shrinks it.
+    pub surface: SurfaceLook,
+    /// No padding of its own: the face, which fills the box, carries the field's (`SelectFaceStyle::metrics`). A quiet
+    /// or caption select that is not a number cell is at least `size.length.short` wide where it takes its own width, and
+    /// narrows to its least face only where a row shrinks it.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The face's text.
+    pub metrics: Metrics,
+    /// The ink of the face's text; its type role is `SelectFaceStyle::text`'s.
     #[style(text)]
-    text: TextLook,
-    /// The face's placeholder text.
+    pub text: TextLook,
+    /// The ink of the face's placeholder text; its type role is `SelectFaceStyle::placeholder`'s.
     #[style(text)]
-    muted: TextLook,
+    pub muted: TextLook,
     /// The width of one number cell at the control's size (`size.length.number`), which a
     /// [`number_cell`](Select::number_cell) box takes.
-    cell: f32,
+    pub cell: f32,
 }
 
 /// How a select's closed box looks and how wide it is.
@@ -387,15 +389,16 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         self.look.fits_pick() || fits(sizing, in_bar)
     }
 
-    /// The face of `text`, with the room before it of the face icon, else of the entry's own `icon`, and of the picture,
-    /// or the picture alone, when the select has a picture.
-    fn sized_face(&self, text: Label, icon: Option<IconSpec<'static>>, picture: bool, fit: bool) -> SelectFace<'static> {
+    /// The face of `text`, a `pick` or a placeholder, with the room before it of the face icon, else of the entry's own
+    /// `icon`, and a pick's with the picture's or as the picture alone when the select has a picture.
+    fn sized_face(&self, text: Label, icon: Option<IconSpec<'static>>, pick: bool, fit: bool) -> SelectFace<'static> {
         let face = self.marked(SelectFace::new(text).fit(fit).role(self.look.role()));
+        let face = if pick { face } else { face.placeholder() };
         let face = match self.face_icon.clone().or(icon) {
             Some(icon) => face.leading(icon),
             None => face,
         };
-        if self.picture.is_some() && picture { face.thumb(self.picture_aspect, |_, _| {}).name(!self.picture_only) } else { face }
+        if self.picture.is_some() && pick { face.thumb(self.picture_aspect, |_, _| {}).name(!self.picture_only) } else { face }
     }
 
     /// `face` with the glyph in place of its chevron: the mark of a [`SelectLook::Mark`] select.
@@ -545,7 +548,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
-        let face = |(text, icon, picture): (Label, Option<IconSpec<'static>>, bool)| cx.face(self.sized_face(text, icon, picture, fit));
+        let face = |(text, icon, pick): (Label, Option<IconSpec<'static>>, bool)| cx.face(self.sized_face(text, icon, pick, fit));
         let size = if self.look.fits_pick() {
             let (text, muted) = self.shown(cx.value(), &mixed);
             let icon = self.position(cx.value()).and_then(|at| self.entries[at].icon_spec()).cloned();
@@ -556,10 +559,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), icon(entry), true));
             let (unlisted, muted) = self.unlisted_face();
             let texts = entries.chain(unlisted.map(|text| (text, None, !muted))).chain(std::iter::once((&mixed, None, false)));
-            let faces: Vec<(Label, Option<IconSpec<'static>>, bool)> =
-                texts.map(|(text, icon, picture)| (cx.env.resolve(text), icon, picture)).collect();
+            let faces: Vec<(Label, Option<IconSpec<'static>>, bool)> = texts.map(|(text, icon, pick)| (cx.env.resolve(text), icon, pick)).collect();
             let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
-            let texts = faces.iter().map(|(text, icon, picture)| (text.as_str(), icon.is_some(), *picture)).collect::<Vec<_>>();
+            let texts = faces.iter().map(|(text, icon, pick)| (text.as_str(), icon.is_some(), *pick)).collect::<Vec<_>>();
             let key = (texts, fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };

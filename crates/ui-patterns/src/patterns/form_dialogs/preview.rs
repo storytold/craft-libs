@@ -6,7 +6,7 @@ use crate::contract::{
     Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _,
 };
-use crate::display::{Progress, Shade, Text};
+use crate::display::{Progress, ProgressStyle, Shade, Text};
 use crate::layout_components::Row;
 use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::access::Access;
@@ -75,10 +75,12 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewPaneStyle {
+    /// The least size. The picture fills the whole pane, so padding only makes the pane larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What a preview pane shows in its well.
@@ -705,11 +707,11 @@ impl Component for PreviewPane<'_> {
             }
             inside
         };
-        let (track, thickness, gap) =
-            ui.with_style(cx.resolved.variant, |style| (style.tokens.size.length.track, style.track().thickness, style.tokens.space.gap.inline));
+        let (track, gap) = ui.with_style(cx.resolved.variant, |style| (style.tokens.size.length.track, style.tokens.space.gap.inline));
         let rendering = ui.env.words::<PreviewWords>().rendering.clone();
         match &self.state {
             PreviewState::Pending(done) => {
+                let thickness = ui.with_style(cx.resolved.variant, |style| style.track().thickness.max(ProgressStyle::grown_height(style)));
                 let bar = Rect::from_center_size(inside.center(), Vec2::new(track.min(inside.width()), thickness));
                 match done {
                     Some(fraction) => ui.child(PROGRESS, bar, Progress::new(*fraction).label(rendering)),
