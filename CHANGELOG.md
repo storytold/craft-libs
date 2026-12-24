@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: the Keyboard Shortcuts dialog can open in a window of its own
+
+- `shortcuts::Options::own_window` opens the dialog in an OS window of its own, which the user can move off the app's
+  window. It is off by default, so apps that don't set it see no change. The dialog stays modal, closing its window is
+  Cancel, and its place and size are remembered. Where no OS window can open (the web, or over a full-screen app window)
+  the dialog is the layer in the app's window, as before.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
