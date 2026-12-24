@@ -6,10 +6,10 @@
 use crate::Error;
 use crate::bytes::Reader;
 use crate::visits::Counted;
-use craft_xml::{is_name, push_esc, push_esc_attr};
+use craft_xml::{XML_NS, is_name, is_xml_char, push_esc, push_esc_attr};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const RES_STRING_POOL: u16 = 0x0001;
 pub const RES_XML: u16 = 0x0003;
@@ -744,6 +744,29 @@ fn xml_name(name: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The namespace of `xmlns` itself, which XML lets no document declare.
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// `uri` as a namespace that can be declared. What XML cannot carry is escaped as in [`xml_name`],
+/// since leaving it out could make the URI empty or two URIs the same, and so is the start of
+/// [`XMLNS_NS`].
+fn xml_uri(uri: &str) -> Cow<'_, str> {
+    let reserved = uri == XMLNS_NS;
+    let escaped = |i: usize, c: char| (i == 0 && reserved) || !is_xml_char(c) || (c == '_' && looks_escaped(&uri[i + 1..]));
+    if !uri.char_indices().any(|(i, c)| escaped(i, c)) {
+        return Cow::Borrowed(uri);
+    }
+    let mut out = String::with_capacity(uri.len());
+    for (i, c) in uri.char_indices() {
+        if escaped(i, c) {
+            out.push_str(&format!("_x{:04X}_", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// The prefixes an element binds, each with the URI it was bound to before.
 type Rebound<'a> = Vec<(&'a str, Option<&'a str>)>;
 
@@ -792,6 +815,68 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// Prefixes for the namespaces that a name is in while no prefix is bound to them: `ns0`, `ns1`
+/// and so on, leaving out those the document binds itself.
+struct MadePrefixes<'a> {
+    taken: Counted<HashSet<&'a str>>,
+    /// The prefix of each URI and the element that last declared it.
+    by_uri: Counted<HashMap<&'a str, (String, Option<usize>)>>,
+    next: usize,
+}
+
+impl<'a> MadePrefixes<'a> {
+    fn new(nodes: &'a [Node]) -> Self {
+        let mut taken: Counted<HashSet<&str>> = Counted::default();
+        for n in nodes {
+            if let Node::Namespace { prefix, .. } = n {
+                taken.insert(prefix);
+            }
+        }
+        MadePrefixes { taken, by_uri: Counted::default(), next: 0 }
+    }
+
+    /// The prefix for `uri`, and whether `element` has still to declare it.
+    fn get(&mut self, uri: &'a str, element: usize) -> (String, bool) {
+        let (prefix, declared) = self.by_uri.or_default(uri);
+        while prefix.is_empty() || self.taken.contains(prefix) {
+            *prefix = format!("ns{}", self.next);
+            self.next += 1;
+        }
+        (prefix.clone(), declared.replace(element) != Some(element))
+    }
+}
+
+/// The prefix, as written, that puts a name of `element` in the namespace `uri`, and whether
+/// `element` has still to declare it.
+fn name_prefix<'a>(uri: &'a str, in_scope: &Scope<'a>, made: &mut MadePrefixes<'a>, element: usize) -> (Cow<'a, str>, bool) {
+    if uri == XML_NS {
+        return (Cow::Borrowed("xml"), false);
+    }
+    match in_scope.prefix_for(uri) {
+        Some(p) => (xml_name(p), false),
+        None => {
+            let (p, declare) = made.get(uri, element);
+            (Cow::Owned(p), declare)
+        }
+    }
+}
+
+/// Can a file's binding of `prefix` to `uri` be declared? XML keeps the prefix `xml` and its
+/// namespace for each other, and has no declaration that unbinds a named prefix.
+fn can_declare(prefix: &str, uri: &str) -> bool {
+    prefix != "xml" && uri != XML_NS && (prefix.is_empty() || !uri.is_empty())
+}
+
+/// ` xmlns:prefix="uri"`, or ` xmlns="uri"` for the empty prefix.
+fn push_declaration(out: &mut String, prefix: &str, uri: &str) {
+    out.push_str(" xmlns");
+    if !prefix.is_empty() {
+        out.push(':');
+        out.push_str(&xml_name(prefix));
+    }
+    push_value(out, &xml_uri(uri));
+}
+
 /// Written after the last event `to_xml` had room for.
 const XML_TRUNCATED: &str = "<!-- truncated -->\n";
 
@@ -804,19 +889,26 @@ impl Document {
     /// `xmlns` and an underscore that would read as the start of such an escape. An empty name is
     /// written `_`.
     ///
+    /// Each element and attribute is written in the namespace the file records for it. Where no
+    /// prefix is bound to that namespace, the element declares one named `ns0`, `ns1` and so on.
+    /// An element in no namespace declares `xmlns=""` where a default namespace is in scope. A
+    /// character of a URI that XML cannot carry is written as `_xHHHH_` too.
+    ///
     /// The output ends with a comment once it is longer than `max_bytes`; it can pass that length
-    /// by the last name, value or text written.
+    /// by the last name, value or text written and the declaration of that name's namespace.
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         // `in_scope` maps each prefix to the URI declared for it on the
         // current element or an ancestor. `pending` holds the bindings opened
         // since the last start element, and `undo` records, per open element,
-        // what to restore when it closes. Each element therefore costs only
-        // the namespace events that belong to it.
+        // what to restore when it closes and the prefix its name was written
+        // with. Each element therefore costs only the namespace events that
+        // belong to it.
         let mut in_scope = Scope::default();
+        let mut made = MadePrefixes::new(&self.nodes);
         let mut pending: Counted<Vec<(&str, &str)>> = Counted::default();
-        let mut undo: Counted<Vec<Rebound<'_>>> = Counted::default();
-        for n in &self.nodes {
+        let mut undo: Counted<Vec<(Rebound<'_>, Option<Cow<'_, str>>)>> = Counted::default();
+        for (element, n) in self.nodes.iter().enumerate() {
             if out.len() > max_bytes {
                 out.push_str(XML_TRUNCATED);
                 break;
@@ -825,7 +917,7 @@ impl Document {
                 Node::Namespace { prefix, uri } => {
                     pending.push((prefix, uri));
                 }
-                Node::Start { depth, name, attributes, .. } => {
+                Node::Start { depth, name, namespace, attributes, .. } => {
                     // Keep the last binding for each prefix opened here, so a
                     // re-bound prefix resolves to its innermost URI.
                     let mut index: Counted<HashMap<&str, usize>> = Counted::default();
@@ -843,14 +935,30 @@ impl Document {
                     let mut to_declare: Vec<(&str, &str)> = Vec::new();
                     let mut restore = Rebound::new();
                     for (p, u) in opened.drain() {
-                        if in_scope.get(p) != Some(u) {
+                        if can_declare(p, u) && in_scope.get(p) != Some(u) {
                             restore.push((p, in_scope.bind(p, u)));
                             to_declare.push((p, u));
                         }
                     }
+                    let namespace = namespace.as_deref().unwrap_or("");
+                    let default = in_scope.get("").unwrap_or("");
+                    if namespace.is_empty() && !default.is_empty() {
+                        // The name has no namespace, so the default one ends here.
+                        restore.push(("", in_scope.bind("", "")));
+                        to_declare.retain(|(p, _)| !p.is_empty());
+                        to_declare.push(("", ""));
+                    }
+                    let prefix = (!namespace.is_empty() && namespace != default).then(|| name_prefix(namespace, &in_scope, &mut made, element));
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push('<');
+                    if let Some((p, _)) = &prefix {
+                        out.push_str(p);
+                        out.push(':');
+                    }
                     out.push_str(&xml_name(name));
+                    if let Some((p, true)) = &prefix {
+                        push_declaration(&mut out, p, namespace);
+                    }
                     // One element can hold a file's worth of attributes, each with the same long
                     // prefix, so the length is checked for each of them.
                     let mut cut = false;
@@ -859,23 +967,21 @@ impl Document {
                         if cut {
                             break;
                         }
-                        out.push_str(" xmlns");
-                        if !p.is_empty() {
-                            out.push(':');
-                            out.push_str(&xml_name(p));
-                        }
-                        push_value(&mut out, u);
+                        push_declaration(&mut out, p, u);
                     }
                     for a in attributes {
                         cut = cut || out.len() > max_bytes;
                         if cut {
                             break;
                         }
+                        let uri = a.namespace.as_deref().unwrap_or("");
+                        let prefix = (!uri.is_empty()).then(|| name_prefix(uri, &in_scope, &mut made, element));
+                        if let Some((p, true)) = &prefix {
+                            push_declaration(&mut out, p, uri);
+                        }
                         out.push(' ');
-                        // Use a prefix bound to this URI in the current scope; the
-                        // smallest one keeps the output deterministic.
-                        if let Some(p) = a.namespace.as_deref().and_then(|u| in_scope.prefix_for(u)) {
-                            out.push_str(&xml_name(p));
+                        if let Some((p, _)) = &prefix {
+                            out.push_str(p);
                             out.push(':');
                         }
                         out.push_str(&xml_name(&a.name));
@@ -886,12 +992,13 @@ impl Document {
                         out.push_str(XML_TRUNCATED);
                         break;
                     }
-                    undo.push(restore);
+                    undo.push((restore, prefix.map(|(p, _)| p)));
                 }
                 Node::End { depth, name } => {
                     // Namespace events left over inside this element bind nothing.
                     pending.clear();
-                    for (p, old) in undo.pop().unwrap_or_default().into_iter().rev() {
+                    let (restore, prefix) = undo.pop().unwrap_or_default();
+                    for (p, old) in restore.into_iter().rev() {
                         match old {
                             Some(u) => {
                                 in_scope.bind(p, u);
@@ -901,6 +1008,10 @@ impl Document {
                     }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push_str("</");
+                    if let Some(p) = prefix {
+                        out.push_str(&p);
+                        out.push(':');
+                    }
                     out.push_str(&xml_name(name));
                     out.push_str(">\n");
                 }
@@ -1540,21 +1651,144 @@ mod tests {
 
     #[test]
     fn to_xml_declares_an_empty_prefix_as_the_default_namespace() {
+        let start = |depth, name: &str| Node::Start {
+            depth,
+            name: name.into(),
+            namespace: Some("urn:1".into()),
+            line: 0,
+            attributes: vec![ns_attr("urn:1")],
+        };
         let doc = Document {
             nodes: vec![
                 Node::Namespace { prefix: String::new(), uri: "urn:1".into() },
-                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![ns_attr("urn:1")] },
+                start(0, "root"),
                 Node::Namespace { prefix: "p".into(), uri: "urn:1".into() },
-                Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![ns_attr("urn:1")] },
+                start(1, "child"),
                 Node::End { depth: 1, name: "child".into() },
                 Node::End { depth: 0, name: "root".into() },
             ],
             ..Default::default()
         };
         let xml = doc.to_xml(usize::MAX);
-        // A default namespace does not apply to an attribute, so only a named prefix is written.
-        assert!(xml.contains("<root xmlns=\"urn:1\" k=\"v\">"), "{xml}");
+        // A default namespace does not apply to an attribute, so it gets a prefix of its own.
+        assert!(xml.contains("<root xmlns=\"urn:1\" xmlns:ns0=\"urn:1\" ns0:k=\"v\">"), "{xml}");
         assert!(xml.contains("<child xmlns:p=\"urn:1\" p:k=\"v\">"), "{xml}");
+    }
+
+    /// `xml` read by a strict parser, each name with the prefix `namespaces` has for its URI.
+    fn read_strict(xml: &str, namespaces: &[(&str, &str)]) -> craft_xml::El {
+        craft_xml::Options::canonical(&craft_xml::Canonical::new(namespaces)).strict().parse(xml.as_bytes()).unwrap()
+    }
+
+    fn attr_names(el: &craft_xml::El) -> Vec<&str> {
+        el.attrs.iter().map(|(k, _)| k.as_str()).collect()
+    }
+
+    #[test]
+    fn to_xml_keeps_the_namespace_of_attributes_no_prefix_is_bound_to() {
+        let start = |depth, name: &str, attributes| Node::Start { depth, name: name.into(), namespace: Some("urn:1".into()), line: 0, attributes };
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: String::new(), uri: "urn:1".into() },
+                // The document's own `ns0` must keep its meaning, here and in the child.
+                Node::Namespace { prefix: "ns0".into(), uri: "urn:2".into() },
+                // `urn:1` has only the default binding and `urn:3` has none. An empty URI is no namespace.
+                start(0, "root", vec![ns_attr(""), ns_attr("urn:1"), ns_attr("urn:2"), ns_attr("urn:3")]),
+                start(1, "child", vec![ns_attr("urn:3"), ns_attr("urn:2"), ns_attr(XML_NS)]),
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(usize::MAX);
+        let root = read_strict(&xml, &[("one", "urn:1"), ("two", "urn:2"), ("three", "urn:3")]);
+        assert_eq!(attr_names(&root), ["k", "one:k", "two:k", "three:k"], "{xml}");
+        let child = root.child("one:child").unwrap();
+        assert_eq!(attr_names(child), ["three:k", "two:k", "xml:k"], "{xml}");
+    }
+
+    #[test]
+    fn to_xml_keeps_namespaces_that_xml_cannot_declare_apart() {
+        // Each is a different URI, though dropping what XML cannot carry would make some equal.
+        let uris = ["\u{1}", "urn:1", "urn:1\u{1}", "urn:1_x0001_", "http://www.w3.org/XML/1998/namespace\u{1}", XMLNS_NS];
+        let doc = Document {
+            nodes: vec![
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: uris.map(ns_attr).to_vec() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(usize::MAX);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let declared: BTreeSet<&str> = root.ns_decls().map(|(_, uri)| uri).collect();
+        assert_eq!(declared.len(), uris.len(), "{xml}");
+        assert!(["", XML_NS, XMLNS_NS].iter().all(|uri| !declared.contains(uri)), "{xml}");
+        assert!(declared.contains("urn:1"), "{xml}");
+    }
+
+    #[test]
+    fn to_xml_keeps_the_namespace_of_elements() {
+        let start = |depth, name: &str, uri: Option<&str>, attributes| Node::Start {
+            depth,
+            name: name.into(),
+            namespace: uri.map(str::to_string),
+            line: 0,
+            attributes,
+        };
+        let bind = |prefix: &str, uri: &str| Node::Namespace { prefix: prefix.into(), uri: uri.into() };
+        let end = |depth, name: &str| Node::End { depth, name: name.into() };
+        let doc = Document {
+            nodes: vec![
+                bind("", "urn:1"),
+                bind("p", "urn:2"),
+                start(0, "root", Some("urn:1"), vec![]),
+                start(1, "named", Some("urn:2"), vec![]),
+                end(1, "named"),
+                start(1, "none", None, vec![]),
+                // The parent ended the default namespace, so this name needs a prefix.
+                start(2, "inner", Some("urn:1"), vec![ns_attr("urn:1")]),
+                end(2, "inner"),
+                end(1, "none"),
+                // XML cannot unbind `p` or bind `xml` to another URI.
+                bind("p", ""),
+                bind("xml", "urn:3"),
+                start(1, "last", Some("urn:3"), vec![]),
+                end(1, "last"),
+                // The default namespace is back after `none`.
+                start(1, "after", Some("urn:1"), vec![]),
+                end(1, "after"),
+                end(0, "root"),
+            ],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(usize::MAX);
+        let root = read_strict(&xml, &[("one", "urn:1"), ("two", "urn:2"), ("three", "urn:3")]);
+        let names: Vec<_> = root.elements().map(|e| e.name.as_str()).collect();
+        assert_eq!((root.name.as_str(), names.as_slice()), ("one:root", ["two:named", "none", "three:last", "one:after"].as_slice()), "{xml}");
+        let inner = root.child("none").and_then(|e| e.child("one:inner")).unwrap();
+        assert_eq!(attr_names(inner), ["one:k"], "{xml}");
+        assert_eq!(xml.matches("urn:1").count(), 2, "one declaration for the root and one for `inner`: {xml}");
+        assert!(xml.contains("\n  <after>\n") && !xml.contains("xmlns:p=\"\"") && !xml.contains("xmlns:xml="), "{xml}");
+    }
+
+    #[test]
+    fn to_xml_cost_of_made_prefixes_does_not_grow_with_earlier_elements() {
+        let visits = |n: usize| {
+            // Every prefix the document binds is one that would be made next.
+            let mut nodes: Vec<Node> = (0..n).map(|i| Node::Namespace { prefix: format!("ns{i}"), uri: "urn:own".into() }).collect();
+            nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
+            for i in 0..n {
+                let uri = format!("urn:{i}");
+                nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![ns_attr(&uri)] });
+                nodes.push(Node::End { depth: 1, name: "child".into() });
+            }
+            nodes.push(Node::End { depth: 0, name: "root".into() });
+            let doc = Document { nodes, ..Default::default() };
+            let (xml, visits) = crate::visits::count(|| doc.to_xml(usize::MAX));
+            assert!(xml.contains(&format!("<child xmlns:ns{n}=\"urn:0\" ns{n}:k=\"v\">")));
+            visits
+        };
+        assert_linear_visits(visits(250), visits(2_000));
     }
 
     #[test]
