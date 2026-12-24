@@ -19,6 +19,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-imaging: the layer style "+" is on unused effects and always adds a ticked one
+
+- In the Layer Style effect list, the rows of effects the layer does not have now show the "+" when the effect allows
+  several. It adds a ticked, selected instance and, if the effect's instance limit has room, an unticked one too, both
+  with the starting values.
+- "+" on a selected, switched-off Stroke, Inner Shadow or Drop Shadow adds a copy that is switched on. The source stays
+  off.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

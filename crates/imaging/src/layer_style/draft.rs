@@ -240,23 +240,43 @@ impl LayerStyleDraft {
         id
     }
 
-    /// Copies an instance above its source and selects the copy.
+    /// `+` on an effect the layer lacks: an instance with the spec's defaults, left off, and a copy of it, turned on and
+    /// selected, where `+` on a row of its kind puts one. A spec whose limit has room for one only adds it turned on.
+    #[cfg(feature = "ui")]
+    pub(crate) fn add_beside_unused(&mut self, spec: &EffectSpec) {
+        let Some(source) = self.try_add_instance(spec) else { return };
+        if !self.can_add(spec) {
+            return;
+        }
+        if let Some(effect) = self.style.effect_mut(source) {
+            effect.on = false;
+        }
+        if spec.kind == EffectKind::DropShadow {
+            self.add_copy(source);
+        } else {
+            self.copy_instance(source);
+        }
+    }
+
+    /// Copies an instance above its source, turned on, and selects the copy.
     #[cfg(feature = "ui")]
     pub(crate) fn copy_instance(&mut self, source: EffectId) {
         let Some(at) = self.style.effects.iter().position(|effect| effect.id == source) else { return };
         let mut copy = self.style.effects[at].clone();
         copy.id = self.next_id();
+        copy.on = true;
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
         self.end_left_pattern_drag();
     }
 
-    /// Adds a copy of instance `source`, with all its values and a new id, where [`Self::add_instance`] puts a new
+    /// Adds a copy of instance `source`, with all its values and a new id, turned on, where [`Self::add_instance`] puts a new
     /// instance of its kind (after the last one), and selects the copy.
     #[cfg(feature = "ui")]
     pub(crate) fn add_copy(&mut self, source: EffectId) {
         let Some(mut copy) = self.style.effect(source).cloned() else { return };
         copy.id = self.next_id();
+        copy.on = true;
         let at = self.style.effects.iter().rposition(|e| e.kind == copy.kind).map_or(self.style.effects.len(), |i| i + 1);
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);

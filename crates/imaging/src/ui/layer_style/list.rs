@@ -39,6 +39,8 @@ pub(super) enum ListAction {
     CheckAbsent(EffectKind, bool),
     /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::try_add_instance`].
     Add(EffectKind),
+    /// `+` or the `+` key on the row of an effect the layer lacks: [`LayerStyleDraft::add_beside_unused`].
+    AddUnused(EffectKind),
     /// The selected Stroke or Inner Shadow row’s plus button or key command: [`LayerStyleDraft::copy_instance`].
     Copy(EffectId),
     /// The selected Drop Shadow row's plus button or key command: [`LayerStyleDraft::add_copy`].
@@ -137,7 +139,7 @@ fn instance_name(draft: &LayerStyleDraft, words: &LayerStyleWords, units: &Units
 
 /// Draws the list: the Styles and Blending Options rows, a spacer, then one row per instance in `specs` order (several
 /// instances of a kind in the style's order) and one dimmed row per kind the layer lacks (a click or Space adds it,
-/// turned on).
+/// turned on; its `+` adds it twice, see [`LayerStyleDraft::add_beside_unused`]).
 ///
 /// Each effect row has a check box in a toggle column, and its name is muted while the effect is off. A kind that
 /// allows several has a `+` trailing part and, while it has more than one instance, a `−` before it; both keep the
@@ -193,10 +195,18 @@ pub(super) fn effect_list(
             EffectRow::Gap => ListRow::spacer(),
             EffectRow::Styles => ListRow::new(words.styles.clone()).cells(icx.cells()),
             EffectRow::Blending => ListRow::new(words.blending_options.clone()).cells(icx.cells()),
-            EffectRow::Absent(kind) => ListRow::new(words.effect(*kind).clone())
-                .cells(icx.cells())
-                .toggle(ToggleCell::check(CHECK, ToggleState::of(false), words.effect(*kind).clone()))
-                .ink(RowInk::Dimmed),
+            EffectRow::Absent(kind) => {
+                let name = words.effect(*kind);
+                let mut row = ListRow::new(name.clone())
+                    .cells(icx.cells())
+                    .toggle(ToggleCell::check(CHECK, ToggleState::of(false), name.clone()))
+                    .ink(RowInk::Dimmed);
+                if kind.allows_several() {
+                    let add = Label::from(words.add_instance.fill(&[("effect", name.as_str())]));
+                    row = row.trailing_part(ADD, TrailingFace::Icon(IconSpec::svg(IconId::new("plus"))), add).part_enabled(ADD, can_add(*kind));
+                }
+                row
+            }
             EffectRow::Instance(id) => {
                 let Some(instance) = draft.style.effect(*id) else { return ListRow::new(Label::Empty) };
                 let name = instance_name(draft, words, units, instance.kind, *id);
@@ -281,6 +291,7 @@ pub(super) fn effect_list(
                 Some(ListAction::Copy(*id))
             }
             EffectRow::Instance(id) if kind == EffectKind::DropShadow && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::AddCopy(*id)),
+            EffectRow::Absent(_) => Some(ListAction::AddUnused(kind)),
             _ => Some(ListAction::Add(kind)),
         }
     };
@@ -297,7 +308,7 @@ pub(super) fn effect_list(
                 _ => None,
             },
             CollectionEvent::Item(row, RowEvent::Trailing { part, .. }) => match (row, *part) {
-                (EffectRow::Instance(_), ADD) => add(row),
+                (EffectRow::Instance(_) | EffectRow::Absent(_), ADD) => add(row),
                 (EffectRow::Instance(id), REMOVE) => Some(ListAction::Remove(*id)),
                 _ => None,
             },
