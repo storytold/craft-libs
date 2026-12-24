@@ -69,7 +69,8 @@ fn encoding(label: &str) -> Option<&'static Encoding> {
 /// Does [`decode`] know the character set `label` names? An unknown one is read as UTF-8; a
 /// caller with a better fallback (detection, a container's own default) asks first.
 pub fn is_known(label: &str) -> bool {
-    encoding(&label.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase()).is_some()
+    let label = label.trim().trim_matches(['"', '\'']).trim().to_ascii_lowercase();
+    dos(&label).is_some() || encoding(&label).is_some()
 }
 
 /// Text from bytes that don't say what they are: UTF-8 when they are valid UTF-8, else Windows-1252.
@@ -140,10 +141,26 @@ mod tests {
 
     #[test]
     fn known_and_unknown_names() {
-        for known in ["utf-8", " GBK ", "\"Shift_JIS\"", "latin-9", "cp-1250", "windows-1251", "koi8-r", "utf-16le"] {
+        for known in [
+            "utf-8",
+            " GBK ",
+            "\"Shift_JIS\"",
+            "latin-9",
+            "cp-1250",
+            "windows-1251",
+            "koi8-r",
+            "utf-16le",
+            // DOS pages decode() knows beyond the standard's sets.
+            "IBM437",
+            "cp850",
+            "857",
+            "ibm-852",
+            "\"IBM437\"",
+            " 'CP850' ",
+        ] {
             assert!(is_known(known), "{known}");
         }
-        for unknown in ["", "x-unknown", "iso-2022-kr", "hz-gb-2312", "utf-99"] {
+        for unknown in ["", "x-unknown", "iso-2022-kr", "hz-gb-2312", "utf-99", "ibm999"] {
             assert!(!is_known(unknown), "{unknown}");
         }
     }
