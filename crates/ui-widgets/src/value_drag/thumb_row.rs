@@ -18,7 +18,7 @@ use crate::primitives::{DataWidth, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, TextLook, TrackLook};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, TextLook, TrackLook, grown};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
@@ -80,6 +80,9 @@ pub struct ThumbRowStyle {
     pub series: [DataColor; 8],
     /// Between a thumb and the value beside it: `space.gap.tight`.
     pub caption_gap: f32,
+    /// The height of a thumb's triangle by the tokens.
+    #[style(closed = "it is what `thumb` starts from, which tells a triangle an adjustment enlarged")]
+    own_thumb: f32,
 }
 
 /// How a thumb's value is kept among the row's other values.
@@ -1088,9 +1091,32 @@ fn all_mixed<const N: usize>() -> [Mixed<f64>; N] {
     std::array::from_fn(|_| Mixed::Mixed)
 }
 
-/// The part of `rect` the thumbs use: all of it, less the groove of a track face above them.
-fn band(rect: Rect, groove: Option<f32>) -> Rect {
-    Rect::from_min_max(pos2(rect.left(), rect.top() + groove.unwrap_or(0.0)), rect.max)
+/// The part of `rect` the thumbs use: all of it, less the groove of a track face above them and the `drop` of their tips.
+fn band(rect: Rect, groove: Option<f32>, drop: f32) -> Rect {
+    Rect::from_min_max(pos2(rect.left(), rect.top() + groove.unwrap_or(0.0) + drop), rect.max)
+}
+
+impl ThumbRowStyle {
+    /// The room over the thumbs for their tips where an adjustment makes the triangles higher, else 0, at any display scale: a
+    /// component that gives the row a height of its own adds it to `thumb`. `split` tells whether a thumb of the row is split.
+    pub fn tip_room(&self, split: bool) -> f32 {
+        self.tip_drop(split, 1.0)
+    }
+
+    /// How much lower the tips stand where an adjustment makes the triangles higher, else 0. A triangle's edge fades out over
+    /// a pixel, which reaches further past a finer tip; that of `split` halves is the finest.
+    fn tip_drop(&self, split: bool, pixels_per_point: f32) -> f32 {
+        if self.thumb.y <= self.own_thumb {
+            return 0.0;
+        }
+        let half = self.thumb.x / 2.0;
+        let reach = |height: f32| {
+            let whole = half.atan2(height);
+            let halved = if split { whole / 2.0 } else { whole };
+            0.5 / pixels_per_point / halved.sin()
+        };
+        (reach(self.thumb.y) - reach(self.own_thumb)).max(0.0)
+    }
 }
 
 /// The accessible name of a thumb: the row's label, then the thumb's own.
@@ -1135,6 +1161,10 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
         self.ltr_axis()
     }
 
+    fn tip_drop(&self, style: &ThumbRowStyle, pixels_per_point: f32) -> f32 {
+        style.tip_drop(self.thumbs.iter().any(|thumb| thumb.split), pixels_per_point)
+    }
+
     /// What the values of this row may be.
     pub fn rules(&self) -> RowRules<'_, N> {
         let wrapping = self.wrap || self.anchor.is_some();
@@ -1156,12 +1186,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     fn style(cx: &StyleCx<'_>, _: ThumbRowStyleKey<N>) -> ThumbRowStyle {
         let control = cx.control();
         let (colors, handle) = (&cx.tokens.color, &cx.tokens.size.handle);
-        let length = cx.tokens.size.length.track;
         let fixed = |rest: Rgba, disabled: Rgba| {
             Stateful::new(cx.color(rest)).off(States::new(cx.color(rest), cx.color(rest), cx.color(rest), cx.color(disabled)))
         };
         ThumbRowStyle {
-            metrics: Metrics::new().min_size(Vec2::new(length, control.height)),
+            metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)),
             focus: cx.focus_look(),
             face: fixed(colors.surface.knob, colors.state.disabled_fill),
             edge: fixed(colors.text.muted, colors.text.disabled),
@@ -1169,7 +1198,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             hit: cx.tokens.size.hit.target,
             thumb: Vec2::new(handle.md + handle.sm * THUMB_WIDTH_IN_SMALL_HANDLES, handle.md),
             track: TrackLook { thickness: cx.tokens.size.ramp.bar, ..cx.track() },
-            length,
+            length: cx.tokens.size.length.track,
             span_faint: cx.color(colors.text.faint),
             span_muted: cx.color(colors.text.muted),
             span: cx.tokens.size.ramp.groove,
@@ -1181,6 +1210,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             caption: track::mark_text(cx),
             series: colors.data.series.map(|color| DataColor::new(egui::Color32::from(craft_theme::Srgba::from(color.faded(Opacity::SPAN))))),
             caption_gap: cx.tokens.space.gap.tight,
+            own_thumb: handle.md,
         }
     }
 
@@ -1195,7 +1225,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
             })
             .fold(0.0_f32, f32::max);
-        let height = cx.icon().max(caption_height);
+        let size = &cx.tokens.size;
+        let drop = self.tip_drop(cx.style, cx.ui.ctx().pixels_per_point());
+        let parts = (grown(cx.style.thumb.y, cx.style.own_thumb) + drop).max(grown(cx.style.span, size.ramp.groove));
+        let height = cx.icon().max(caption_height).max(parts);
         let height = if self.span_face == SpanFace::Blocks { height.max(cx.style.block) } else { height };
         Vec2::new(cx.style.length, height + groove)
     }
@@ -1210,7 +1243,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         Sense::WHEEL_Y_FOCUSED
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let rules = self.rules();
         debug_assert!(
             rules.anchored.is_none() || rules.thumbs.iter().all(|t| t.order == Order::Free),
@@ -1226,7 +1260,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let layout = Layout::new(rules, rect, size, cx.flow.is_rtl(), 0.0, false, self.off_thumbs);
         let xs = layout.xs(&shown);
         let groove = self.track_face.is_some().then_some(cx.style.track.thickness);
-        let thumbs = band(rect, groove);
+        let thumbs = band(rect, groove, self.tip_drop(cx.style, cx.ui.ctx().pixels_per_point()));
         let top = thumbs.top();
         let halves = rules.halves(&shown);
         if let Some(thickness) = groove {
@@ -1276,7 +1310,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         // `rules` borrows `self`, so the press is collected here and stored once the rules are done.
         let mut pressed = self.pressed;
         let rules = self.rules();
-        let (rect, rtl, reach, off) = (cx.rect, cx.flow.is_rtl(), cx.style.hit, self.off_thumbs);
+        let (rect, rtl, reach, off) = (cx.content_rect, cx.flow.is_rtl(), cx.style.hit, self.off_thumbs);
         let size = cx.style.thumb;
         let row = cx.value().cloned().unwrap_or_else(all_mixed);
         let parts: Vec<PartRef> = std::iter::once(PartRef::from(ROW)).chain((0..N).map(|i| Thumb::PART.at(i as u64))).collect();
@@ -1448,14 +1482,15 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let row = cx.value().cloned().unwrap_or_else(all_mixed);
         let shown = rules.placed(&row);
         let size = style.thumb;
-        let layout = Layout::new(rules, cx.rect, size, cx.flow.is_rtl(), style.hit, false, self.off_thumbs);
+        let layout = Layout::new(rules, cx.content_rect, size, cx.flow.is_rtl(), style.hit, false, self.off_thumbs);
         let xs = layout.xs(&shown);
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);
         let hovered = std::iter::once(PartRef::from(ROW))
             .chain((0..N).map(|i| Thumb::PART.at(i as u64)))
             .find_map(|part| cx.hover_pos(part))
             .and_then(|at| layout.press(&shown, at.x));
-        let thumbs = band(cx.rect, self.track_face.is_some().then_some(style.track.thickness));
+        let groove = self.track_face.is_some().then_some(style.track.thickness);
+        let thumbs = band(cx.content_rect, groove, self.tip_drop(style, cx.response.ctx.pixels_per_point()));
         let top = thumbs.top();
         let halves = rules.halves(&shown);
         let span_height = self
@@ -1525,8 +1560,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 // beside a blocks thumb's line, beside a triangle's edge otherwise
                 let half = if blocks { 0.0 } else { style.thumb.x / 2.0 };
                 let after = xs[i] + half + style.caption_gap;
-                let x = if after + size.x <= cx.rect.right() { after } else { xs[i] - half - style.caption_gap - size.x };
-                let x = x.clamp(cx.rect.left(), (cx.rect.right() - size.x).max(cx.rect.left()));
+                let x = if after + size.x <= cx.content_rect.right() { after } else { xs[i] - half - style.caption_gap - size.x };
+                let x = x.clamp(cx.content_rect.left(), (cx.content_rect.right() - size.x).max(cx.content_rect.left()));
                 draw.text(Rect::from_min_size(pos2(x, top), size), &run);
             }
         }
@@ -1534,11 +1569,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> ThumbRowOutput<N> {
         let running = cx.gesture().is_some();
-        let travel = travel(cx.rect, cx.style.thumb.x);
+        let travel = travel(cx.content_rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
         let rules = self.rules();
         let row = cx.value().cloned().unwrap_or_else(all_mixed);
-        let layout = Layout::new(rules, cx.rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
+        let layout = Layout::new(rules, cx.content_rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
         let xs = layout.xs(&rules.placed(&row));
         let edit = cx.edit_response();
         let moved: Vec<usize> = self.pressed.map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect());
