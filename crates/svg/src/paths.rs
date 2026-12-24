@@ -1008,7 +1008,7 @@ fn stroke_paint(style: &StyleMap) -> Option<String> {
     } else {
         paint
     };
-    if paint.is_empty() || paint == "none" || paint.eq_ignore_ascii_case("transparent") {
+    if paint.is_empty() || paint.eq_ignore_ascii_case("none") || paint.eq_ignore_ascii_case("transparent") {
         return None;
     }
     Some(paint.to_string())
@@ -1317,6 +1317,25 @@ const SUPPORTED_STYLE_PROPERTIES: &[&str] =
 /// Whether the cascade tracks `property`: the properties above and [`Kind::PROPERTIES`].
 fn supported(extra: &[&str], property: &str) -> bool {
     SUPPORTED_STYLE_PROPERTIES.contains(&property) || extra.contains(&property)
+}
+
+/// A CSS declaration value with its keywords in the lowercase form the readers compare
+/// against. CSS keyword identifiers are ASCII case-insensitive, so `display:NONE` and
+/// `stroke:URL(#paint) red` mean what their lowercase forms mean. Only the tracked
+/// properties are touched, and only their keyword parts: a `url(…)` fragment, a colour
+/// and a caller [`Kind::PROPERTIES`] value keep their case. Presentation attributes are
+/// not CSS declarations and do not pass through here.
+fn normalize_css_keyword(property: &str, value: &str) -> String {
+    let value = value.trim();
+    match property {
+        // Keyword-only properties: every value is a keyword.
+        "display" | "visibility" | "fill-rule" => value.to_ascii_lowercase(),
+        "fill" | "stroke" | "clip-path" | "mask" | "filter" if value.eq_ignore_ascii_case("none") => "none".to_string(),
+        "fill" | "stroke" | "clip-path" if value.get(..4).is_some_and(|head| head.eq_ignore_ascii_case("url(")) => {
+            format!("url({}", &value[4..])
+        }
+        _ => value.to_string(),
+    }
 }
 
 type CssPriority = (bool, u32, u32, u32, usize);
@@ -1766,7 +1785,7 @@ fn parse_declarations(raw: &str, extra: &[&str], path_name: &str) -> Result<(Sty
         if is_important {
             important.insert(property.clone());
         }
-        declarations.insert(property, value.trim().to_string());
+        declarations.insert(property.clone(), normalize_css_keyword(&property, value));
     }
     Ok((declarations, important))
 }
@@ -1811,7 +1830,7 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
             }
             let (value, important) = strip_important(value.trim());
             if inline_winners.get(&property).is_none_or(|(old_important, _)| important || !old_important) {
-                inline_winners.insert(property, (important, value.to_string()));
+                inline_winners.insert(property.clone(), (important, normalize_css_keyword(&property, value)));
             }
         }
     }
@@ -1842,7 +1861,7 @@ fn style_properties(node: roxmltree::Node<'_, '_>, extra: &[&str]) -> StyleMap {
                 let property = property.trim().to_ascii_lowercase();
                 if supported(extra, property.as_str()) {
                     let (value, _) = strip_important(value.trim());
-                    properties.insert(property, value.trim().to_string());
+                    properties.insert(property.clone(), normalize_css_keyword(&property, value));
                 }
             }
         }
@@ -2521,6 +2540,18 @@ mod tests {
         );
         assert_eq!(got.shapes.len(), 1);
         assert_eq!(got.shapes[0].kind, Tag::Engrave);
+    }
+
+    #[test]
+    fn css_keyword_values_are_ascii_case_insensitive() {
+        // CSS keyword identifiers are ASCII case-insensitive: hidden art stays hidden,
+        // and the paint-server fallback is still found, whatever case the author used.
+        let got = read(
+            r#"<svg viewBox="0 0 20 20"><style>.gone { visibility: HIDDEN; }</style><rect width="4" height="4" style="display:NONE"/><rect class="gone" width="4" height="4"/><rect width="4" height="4" style="fill-rule:EVENODD;stroke:URL(#paint) red"/></svg>"#,
+        );
+        assert_eq!(got.shapes.len(), 1, "{:?}", got.shapes.iter().map(|s| &s.label).collect::<Vec<_>>());
+        assert_eq!(got.shapes[0].fill_rule, FillRule::EvenOdd);
+        assert_eq!(got.shapes[0].stroke.as_deref(), Some("red"));
     }
 
     #[test]
