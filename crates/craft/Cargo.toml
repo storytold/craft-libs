@@ -274,6 +274,7 @@ craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
 craft-font-instructions = { workspace = true, optional = true }
 craft-font-marks = { workspace = true, optional = true }
+craft-haptics = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -644,6 +645,8 @@ gridcraft-format = ["dep:craft-gridcraft-format"]
 
 gzip = ["dep:craft-gzip"]
 
+haptics = ["dep:craft-haptics"]
+
 har = ["dep:craft-har"]
 
 hdr = ["dep:craft-hdr"]
@@ -797,6 +800,7 @@ mesh-ops = ["dep:craft-mesh-ops"]
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
+metafile-clip-ops = ["metafile", "craft-metafile/clip-ops"]
 metafile-write = ["metafile", "craft-metafile/write"]
 
 midi = ["dep:craft-midi"]

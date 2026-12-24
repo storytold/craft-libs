@@ -94,6 +94,9 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {
 /// - **Drag**: alpha and spot rows reorder, before or after another one or before Quick Mask
 ///   ([`Reorder`](ChannelsEvent::Reorder); Cmd/Ctrl+] and [ too). Any row drops on the footer's New and Load buttons,
 ///   and a deletable row on Delete. A drop acts on the row grabbed.
+/// - **Delete and Backspace**: on a targeted alpha or spot row, or a lone process colour the app lets go,
+///   [`Command`](ChannelsEvent::Command) with `Delete`; other rows take the keys and report nothing. With Quick Mask
+///   targeted the list leaves both keys to the app's own shortcuts.
 /// - **Menus**: a right-click or the Menu key opens the row's context menu; [`panel_rows`](super::panel_rows) is the
 ///   panel menu's fixed list, each command greyed by [`states`](super::states).
 /// - **Right to left**: the list and the footer mirror; the chord sits at the trailing end.
@@ -187,7 +190,10 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                 }
 
                 let order = Order { rows };
-                let lead = targeted_row(rows).map(|row| row.key.clone());
+                let lead_row = targeted_row(rows);
+                // The key never deletes Quick Mask: the list leaves it to the app, as if the canvas had the focus.
+                let takes_delete = !lead_row.is_some_and(|row| matches!(row.kind, ChannelKind::QuickMask(_)));
+                let lead = lead_row.map(|row| row.key.clone());
                 let mut selection = Selection::new(rows.iter().filter(|row| row.targeted).map(|row| row.key.clone()).collect(), lead.clone(), lead);
                 let kinds: Vec<(K, ChannelKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();
                 let payload_rows: Vec<K> = rows.iter().map(|row| row.key.clone()).collect();
@@ -203,7 +209,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                     .allow_empty(false)
                     .rename(true)
                     .rename_column(NAME)
-                    .deletable(true)
+                    .deletable(takes_delete)
                     .columns(columns)
                     .selection(Bind::bound(&mut selection))
                     .can_rename(|key| kind_of(key).is_some_and(ChannelKind::renames))

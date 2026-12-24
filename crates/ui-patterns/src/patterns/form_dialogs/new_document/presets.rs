@@ -500,13 +500,14 @@ pub(crate) fn push_recent<S: DocumentSettings>(recent: &mut Vec<S>, settings: S,
 }
 
 /// The size line of a card or a saved preset: "1800 x 1200 px @ 300 ppi", or inches for a print preset
-/// ("6 x 4 in @ 300 ppi"), numbers in the user's format with at most two decimals.
+/// ("6 x 4 in @ 300 ppi"), the resolution in the settings' own unit, numbers in the user's format with at most two
+/// decimals.
 pub(crate) fn size_line(options: &DocumentOptions, words: &NewDocumentWords, units: &Units) -> String {
     let unit = if SIZE_UNITS.contains(&options.unit) { options.unit } else { UnitKind::Pixels };
     let mut linked = options.linked(units.points_per_inch());
     linked.set_unit(unit);
     let (width, height) = (units.number_ungrouped(linked.width(), 0..=2), units.number_ungrouped(linked.height(), 0..=2));
-    let resolution = units.show(UnitKind::PixelsPerInch, options.pixels_per_inch);
+    let resolution = units.show(linked.resolution_unit(), linked.resolution());
     words.size_line.fill(&[("width", &width), ("height", &height), ("unit", &units.symbol(unit)), ("resolution", &resolution)])
 }
 
