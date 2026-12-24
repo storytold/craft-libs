@@ -481,6 +481,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
   nothing by default.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can keep only the first line of entered text
+
+- `LineBreaks::FirstLine` is new: a single-line field takes only the first line of typed, pasted, composed or dictated
+  text, so no line break gets in. Text that starts with a line break gets spaces for its breaks.
+- `LayersPanel::rename_first_line(true)` switches it on for the name field, and `rename_first_line` does so for the rename
+  editor of a `List`, a `Table` or a `TileGrid`. Without the call nothing changes.
+
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while

@@ -430,7 +430,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
 
     /// Who splits and joins lines at the field's edges ([`LineBreaks`]): under `Host` the single-line field edits one
     /// line of the host's document, and Enter, Backspace at the start and a pasted line break come back as
-    /// `EditResponse::line_break` instead of editing the text.
+    /// `EditResponse::line_break` instead of editing the text. Under `FirstLine` entered text of several lines keeps its first.
     #[must_use]
     pub fn line_breaks(mut self, breaks: LineBreaks) -> Self {
         self.options.breaks = breaks;

@@ -8,12 +8,13 @@ use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
-use crate::runtime::text_budget::utf16_insert;
+use crate::runtime::text_budget::{first_line, utf16_insert};
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::{Arc, Weak};
 
 /// How a typing run ended, as the adapter saw it.
@@ -364,6 +365,19 @@ pub(crate) struct AdapterOut {
 /// part's Up and Down move its caret between lines. The keys it keeps and the key step both read this.
 fn reports_up_down(options: &TextOptions) -> bool {
     options.up_down_reports && !options.multiline()
+}
+
+/// The part of entered text that `options` take: all of it, or under `LineBreaks::FirstLine` on a single-line part its
+/// first line, which never holds a line break.
+pub(crate) fn entered<'a>(text: &'a str, options: &TextOptions) -> Cow<'a, str> {
+    if options.breaks == LineBreaks::FirstLine && !options.multiline() { first_line(text) } else { Cow::Borrowed(text) }
+}
+
+/// Has the input method's text waiting for `widget` enter as `options` take it ([`entered`]).
+pub(crate) fn enter_ime(ctx: &Context, widget: Id, options: &TextOptions) {
+    if options.breaks == LineBreaks::FirstLine && !options.multiline() {
+        ime::map_waiting(ctx, widget, |text| first_line(text).into_owned());
+    }
 }
 
 /// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
@@ -891,6 +905,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *line_break = Some(LineBreak::Paste { text: pasted.to_string(), selection });
                         continue;
                     }
+                    let pasted = entered(&pasted, input.options);
                     let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
                         ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
@@ -1223,6 +1238,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         .flatten()
         .map(|(mv, _)| mv == NavMove::Up);
     let dragged = drag_before_edits(ctx, widget, state, &input, &base);
+    enter_ime(ctx, widget, input.options);
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
@@ -1352,6 +1368,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         filter,
         char_limit: input.options.limit,
         max_utf16_units: input.options.max_utf16_units,
+        first_line: input.options.breaks == LineBreaks::FirstLine && !input.options.multiline(),
         preedit: preedit.clone(),
         rtl: input.rtl,
         centred: input.options.centred,
@@ -1564,6 +1581,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
             max_utf16_units: None,
+            first_line: false,
             preedit: None,
             rtl: false,
             centred: false,

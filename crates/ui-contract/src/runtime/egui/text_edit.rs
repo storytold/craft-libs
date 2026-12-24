@@ -2,7 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
-use crate::runtime::text_budget::utf16_insert;
+use crate::runtime::text_budget::{first_line, utf16_insert};
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -42,6 +42,8 @@ pub(crate) struct Edit<'a> {
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
     pub max_utf16_units: Option<usize>,
+    /// Typed text of several lines enters only its first line (`LineBreaks::FirstLine`).
+    pub first_line: bool,
     /// The bytes of `text` that are IME preedit, underlined.
     pub preedit: Option<Range<usize>>,
     pub rtl: bool,
@@ -128,6 +130,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         filter,
         char_limit,
         max_utf16_units,
+        first_line,
         preedit,
         rtl,
         centred,
@@ -330,7 +333,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, removed: String::new(), refused: &mut refused };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, first_line, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -599,6 +602,7 @@ struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
     max_utf16_units: Option<usize>,
+    first_line: bool,
     /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
     /// then an insertion.
     removed: String,
@@ -622,7 +626,8 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
         let removed = std::mem::take(&mut self.removed);
         *self.refused = None;
-        let Some(text) = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units) else {
+        let text = if self.first_line { first_line(text) } else { text.into() };
+        let Some(text) = utf16_insert(self.text, at.0..at.0, &text, self.max_utf16_units) else {
             // Nothing fits: the deletion before it is taken back.
             let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
             if kept != 0 {

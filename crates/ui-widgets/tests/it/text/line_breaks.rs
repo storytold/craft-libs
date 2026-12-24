@@ -106,3 +106,60 @@ fn a_host_line_field_reports_enter_backspace_at_start_and_multiline_paste_withou
     assert!(erased.is_empty(), "Backspace past the start is no line break");
     assert_eq!(line.text(), before, "Backspace past the start deletes the character before the caret");
 }
+
+/// What a field with `breaks` over the selected text "Old" holds after `event`, Enter and a click into another field, which
+/// ends a composition that Enter leaves open.
+fn entered(breaks: LineBreaks, event: impl FnOnce(egui::Id) -> Event) -> String {
+    let text = Rc::new(RefCell::new("Old".to_owned()));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown, field) = (text.clone(), id.clone());
+    let mut other = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextField::new("Name", Bind::bound(&mut *shown.borrow_mut())).select_on_focus().line_breaks(breaks).show(ui);
+        field.set(out.response.id);
+        TextField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.frame(vec![event(id.get())]).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let other = fixture.by_label("Other").expect("the other field");
+    fixture.click(&other).settle();
+    text.take()
+}
+
+/// An event that brings `text` to the field `id`.
+type Entry = fn(egui::Id, &str) -> Event;
+
+fn access(id: egui::Id, action: egui::accesskit::Action, text: &str) -> Event {
+    Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: id.accesskit_id(),
+        data: Some(egui::accesskit::ActionData::Value(text.into())),
+    })
+}
+
+/// Under `LineBreaks::FirstLine` every way text comes in keeps the first line alone, with its tabs. Text that starts with
+/// a break has spaces for its breaks.
+#[trial]
+fn a_first_line_field_takes_the_first_line_however_text_comes_in() {
+    use egui::accesskit::Action;
+    let ways: [(&str, Entry); 5] = [
+        ("typed", |_, text| Event::Text(text.to_owned())),
+        ("pasted", |_, text| Event::Paste(text.to_owned())),
+        ("composed", |_, text| Event::Ime(egui::ImeEvent::Commit(text.to_owned()))),
+        ("set by assistive technology", |id, text| access(id, Action::SetValue, text)),
+        ("inserted by assistive technology", |id, text| access(id, Action::ReplaceSelectedText, text)),
+    ];
+    for (way, event) in ways {
+        for (text, kept) in [("one\ntwo\nthree", "one"), ("one\r\ntwo", "one"), ("a\tb\nc", "a\tb"), ("\ntwo\nthree", " two three")] {
+            assert_eq!(entered(LineBreaks::FirstLine, |id| event(id, text)), kept, "{text:?} {way}");
+        }
+    }
+    let composing = |text: &str| Event::Ime(egui::ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
+    let (cut, plain) = (entered(LineBreaks::FirstLine, |_| composing("one\ntwo")), entered(LineBreaks::Field, |_| composing("one")));
+    assert_eq!(cut, plain, "text still composed when the field ends");
+    let pasted = entered(LineBreaks::Field, |_| Event::Paste("one\ntwo".to_owned()));
+    assert_eq!(pasted, "one two", "without the option a paste keeps every line");
+}

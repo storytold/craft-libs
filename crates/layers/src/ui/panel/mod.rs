@@ -286,6 +286,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     eye_alt: EyeAlt,
     rename_on: RenameOn,
     rename_max_utf16_units: Option<usize>,
+    rename_first_line: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -390,6 +391,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
             rename_max_utf16_units: None,
+            rename_first_line: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -615,6 +617,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The name field keeps only the first line of typed, pasted or dictated text. Off, a pasted line break becomes a
+    /// space.
+    pub fn rename_first_line(mut self, on: bool) -> Self {
+        self.rename_first_line = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -710,6 +719,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_max_utf16_units,
+            rename_first_line,
             label_colors,
             reveal,
             rename,
@@ -751,6 +761,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_max_utf16_units,
+            rename_first_line,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

@@ -931,6 +931,38 @@ fn a_rename_limit_cuts_entered_text_at_whole_characters_and_keeps_a_longer_name(
     assert!(renamed(None).is_empty(), "leaving a longer name unchanged does not cut it");
 }
 
+/// With `rename_first_line` the name field keeps the first line of a paste; without it the lines are joined by spaces.
+#[trial]
+fn a_first_line_rename_keeps_the_first_line_of_a_paste() {
+    for (first_line, expected) in [(true, "one"), (false, "one two")] {
+        let mut tree = FakeLayers::default();
+        let layer = tree.add(None, LayerInfo::new("Old".to_owned(), LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut request = Some(LayerRowKey::Layer(layer));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panel = LayersPanel::new(&tree).rename_first_line(first_line);
+            if let Some(row) = request.clone() {
+                panel = panel.start_rename(row);
+            }
+            let out = panel.show(ui);
+            if out.requests_taken {
+                request = None;
+            }
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        fixture.frame(vec![egui::Event::Paste("one\ntwo".to_owned())]).settle();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let seen = seen.borrow();
+        let names: Vec<&str> =
+            seen.iter().filter_map(|event| if let LayersEvent::Rename { text, .. } = event { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(names, [expected], "rename_first_line({first_line})");
+    }
+}
+
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
 /// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
 #[trial]

@@ -182,10 +182,11 @@ pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
 }
 
 /// The [`rename_field`] of a collection's `rename_editor`, with what its `items` set for the rename: the part of the name
-/// it selects and the length the text may grow to.
+/// it selects, the length the text may grow to and whether text of several lines enters only its first.
 pub(crate) fn collection_rename_field<'a>(draft: Bind<'a, String>, name: &str, items: &crate::contract::CollectionProps) -> TextField<'a> {
     let field = rename_field(draft, name);
     let field = if items.rename_selects_name { field.select_name_on_focus() } else { field };
+    let field = if items.rename_first_line { field.line_breaks(crate::primitives::LineBreaks::FirstLine) } else { field };
     match items.rename_max_utf16_units {
         Some(units) => field.max_utf16_units(units),
         None => field,
