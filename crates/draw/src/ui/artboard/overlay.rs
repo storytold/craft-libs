@@ -5,8 +5,8 @@ use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Board
 use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
-use crate::ui::slice::{Run, handle_point, snapped_move, whole};
-use craft_behavior::geometry::{Directions, SnapLine, lock_direction};
+use crate::ui::slice::{EdgeSnap, Run, handle_point, snapped_handle, snapped_move, whole};
+use craft_behavior::geometry::{Directions, SnapKinds, SnapLine, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{
@@ -107,7 +107,7 @@ struct ShiftLock {
 impl ShiftLock {
     /// The move of `rect` for the pointer's offset `by`, in whole pixels: locked while Shift is held, then snapped
     /// through `snap` along the axes it is free on.
-    fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &dyn Fn(Axis, f64) -> f64) -> DocVec {
+    fn moved(&mut self, on_label: bool, rect: DocRect, by: DocVec, shift: bool, snap: &EdgeSnap<'_>) -> DocVec {
         self.armed |= on_label && !shift;
         if !(self.armed && shift) {
             self.locked = None;
@@ -259,7 +259,11 @@ impl<'a> ArtboardOverlay<'a> {
         let rules = self.press_rules();
         let mut held: Held = cx.press_slot::<Held>().clone().unwrap_or_default();
         let mut live = cx.press_slot::<Held>().is_some();
-        let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
+        let snapping = |mods: Mods| {
+            move |along: Axis, position: f64, across: (f64, f64)| {
+                snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
+            }
+        };
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {
             let contents = (0..items[index].content.len()).map(move |k| (index, CONTENT.at(content_part(index, k))));
@@ -558,9 +562,9 @@ fn lines_up(rect: DocRect, line: &SnapLine) -> bool {
 }
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`, measured from the handle's own point.
-fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &dyn Fn(Axis, f64) -> f64) -> DocRect {
+fn resize_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, mods: Mods, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
-    let to = Point::new(snap(Axis::Y, doc.x), snap(Axis::X, doc.y));
+    let to = snapped_handle(rect, handle, doc, snap);
     resized(rect, handle, to - handle_point(rect, handle), mods)
 }
 
