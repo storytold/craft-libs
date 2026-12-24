@@ -21,7 +21,7 @@ pub use words::ChoiceWords;
 pub use swatch::ring_band;
 pub use swatch::{
     CellMarks, RING_SHARE, RingWell, Swatch, SwatchCorners, SwatchFace, SwatchFill, SwatchImage, SwatchMetrics, SwatchOutput, SwatchShape,
-    SwatchStyle, SwatchWidth, WIDE_WELL, paint_mixed_ring, paint_ring, paint_ring_edges,
+    SwatchStyle, SwatchWidth, WIDE_WELL, paint_mixed_ring, paint_mixed_ring_in, paint_ring, paint_ring_edges,
 };
 pub use swatch_table::{
     RowDrawn, RowMarks, SwatchArrangement, SwatchRoom, SwatchRoomStyle, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle,

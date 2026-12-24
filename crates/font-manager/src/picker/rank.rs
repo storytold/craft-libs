@@ -754,7 +754,7 @@ fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8]))
     let thai = ['\u{0E01}', '\u{0E32}'].into_iter().all(&mapped);
     let scripts = [(FontScript::Latin, latin), (FontScript::EastAsian, east_asian), (FontScript::Japanese, japanese), (FontScript::Thai, thai)];
     let indic = INDIC_BLOCKS.into_iter().map(|(script, block)| {
-        let at = |offset: u32| char::from_u32(block + offset).is_some_and(&mapped);
+        let at = |offset: u32| char::from_u32(block + offset).is_some_and(mapped);
         (script, at(INDIC_KA) && at(INDIC_AA))
     });
     Some(scripts.into_iter().chain(indic).filter_map(|(script, covered)| covered.then_some(script)).collect())
@@ -868,7 +868,7 @@ fn stroke_ratio(boxes: &[Box2]) -> Option<f32> {
     let clearances = [inner[0] - outer[0], outer[2] - inner[2], inner[1] - outer[1], outer[3] - inner[3]];
     let thin = clearances.iter().copied().fold(f32::INFINITY, f32::min);
     let thick = clearances.iter().copied().fold(0.0, f32::max);
-    (thin > 0.0).then(|| thick / thin)
+    (thin > 0.0).then_some(thick / thin)
 }
 
 /// The contrast grade a PANOSE contrast digit states for a Latin text face: 2 to 4 low, 5 to 7 medium, 8 and 9 high.

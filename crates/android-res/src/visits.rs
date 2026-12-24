@@ -2,7 +2,7 @@
 //! the input must cost about 8x the visits, however busy the machine is. The bindings are held in
 //! [`Counted`], which counts each one read. Outside tests the count is nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 thread_local! {
@@ -62,7 +62,7 @@ impl<T> Counted<Vec<T>> {
     }
 }
 
-impl<V> Counted<HashMap<String, V>> {
+impl<'a, V> Counted<HashMap<&'a str, V>> {
     pub(crate) fn get(&self, key: &str) -> Option<&V> {
         visits(1);
         self.0.get(key)
@@ -74,7 +74,7 @@ impl<V> Counted<HashMap<String, V>> {
     }
 
     /// The value of `key`, added as the default when it has none.
-    pub(crate) fn or_default(&mut self, key: String) -> &mut V
+    pub(crate) fn or_default(&mut self, key: &'a str) -> &mut V
     where
         V: Default,
     {
@@ -82,7 +82,7 @@ impl<V> Counted<HashMap<String, V>> {
         self.0.entry(key).or_default()
     }
 
-    pub(crate) fn insert(&mut self, key: String, value: V) -> Option<V> {
+    pub(crate) fn insert(&mut self, key: &'a str, value: V) -> Option<V> {
         visits(1);
         self.0.insert(key, value)
     }
@@ -90,5 +90,17 @@ impl<V> Counted<HashMap<String, V>> {
     pub(crate) fn remove(&mut self, key: &str) -> Option<V> {
         visits(1);
         self.0.remove(key)
+    }
+}
+
+impl<'a> Counted<HashSet<&'a str>> {
+    pub(crate) fn insert(&mut self, key: &'a str) {
+        visits(1);
+        self.0.insert(key);
+    }
+
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        visits(1);
+        self.0.contains(key)
     }
 }

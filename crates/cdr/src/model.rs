@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::records::TileSize;
+
 /// A point in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pt {
@@ -147,7 +149,11 @@ pub enum Blend {
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
+    /// The color of a uniform fill. `None` for a shape without a fill, and for one filled with
+    /// `tiles`.
     pub fill: Option<Color>,
+    /// A two-color pattern, a color bitmap or a texture that fills the shape.
+    pub tiles: Option<Tiles>,
     pub outline: Option<Outline>,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
@@ -161,8 +167,28 @@ pub struct Shape {
 impl Shape {
     /// An opaque, shown shape filled even-odd.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
-        Shape { geometry, matrix, fill, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
+        Shape { geometry, matrix, fill, tiles: None, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
     }
+}
+
+/// A fill that repeats a picture in rows and columns of tiles without gaps, each the size of the
+/// first one (R89, R90). A tile may be far smaller than the shape: a caller that draws the tiles
+/// one by one bounds their number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiles {
+    /// The picture on each tile, shared by every shape whose fill shows it.
+    pub raster: Arc<Raster>,
+    /// Places the first tile, whose bottom left corner is the one of the shape's box in the
+    /// drawing: from pixel space, as [`Image::matrix`], to the drawing. The shape's own matrix
+    /// does not apply to it.
+    pub matrix: Matrix,
+    /// The colors of a 1-bit picture's pixels: a two-color pattern's two colors, or black and
+    /// white. `None` for other color models.
+    pub mono: Option<Mono>,
+    /// The size the file gives each tile, and whether the tiles change with the shape: what places
+    /// the tiles of a shape in linked groups once those have placed it (R95).
+    pub(crate) size: TileSize,
+    pub(crate) transforms: bool,
 }
 
 /// How a paragraph's lines line up.
@@ -350,7 +376,12 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Fountain, pattern, texture and PostScript fills.
+    /// Fountain, PostScript and vector pattern fills. Two-color pattern, color bitmap and texture
+    /// fills are read as [`Shape::tiles`] from version 6, and give this warning for what is not:
+    /// tiles that start away from the corner of the shape's box, whose next row or column is moved
+    /// along, that are mirrored or that turned or scaled with the shape, which read as plain tiles; a
+    /// texture or bitmap the file does not hold or in a color model not read; tiles whose place is
+    /// past what an f64 holds; and such a fill on text, on a bitmap or in versions before 6.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
