@@ -1780,6 +1780,11 @@ even when the embedding binary disables defaults.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
 
+### craft-ui-canvas: a plain round brush shows small up to 5 points
+
+- `BrushCursor::round_brush(true)` marks the tip as a plain round brush: under Normal Brush Tip it shows inside the small
+  tip's arms while its diameter is under 5 points on screen. Without it the limit stays at `PaintedCursor::SMALL_TIP`.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
