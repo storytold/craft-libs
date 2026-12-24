@@ -234,6 +234,19 @@ fn a_card_with_no_room_past_a_pointers_picture_stands_by_its_hot_spot() {
     let high = Pos2::new(MIDDLE.x, card.height() + 2.0);
     let above = painted_card(high, tall, Vec2::ZERO, 1.0);
     assert!(above.bottom() <= high.y, "over the picture, nearer than usual: {above:?}");
+
+    // The same below the picture, which reaches up from its hot spot to the top of the window.
+    let low = Pos2::new(MIDDLE.x, WINDOW.y - card.height() - 2.0);
+    let below = painted_card(low, Vec2::new(LARGE.x, low.y), Vec2::new(0.0, low.y), 1.0);
+    // Half a point is the pixel a card's place rounds to.
+    assert!(below.top() >= low.y && below.bottom() <= WINDOW.y + 0.5, "under the picture, nearer than usual: {below:?}");
+}
+
+/// A drag that leaves its panel upward takes the pointer above the panel's clip.
+#[trial]
+fn a_card_whose_pointer_is_above_the_clip_stays_at_the_clips_top() {
+    let card = painted_card(Pos2::new(MIDDLE.x, -LARGE.y * 2.0), LARGE, Vec2::ZERO, 1.0);
+    assert!(card.top().abs() < 1.0, "at the edge nearest the pointer: {card:?}");
 }
 
 /// Where the card of a [`Readout`] at `at` stands, both on the screen, painted in a layer of `scale` that fills the

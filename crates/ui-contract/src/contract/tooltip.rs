@@ -635,10 +635,13 @@ impl TipStyle {
         let pointer = to_screen.inverse() * ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), to_screen * at);
         let stand = |over: f32, under: f32| if under + size.y > clip.bottom() { over - size.y } else { under };
         let (over, under) = (at.y - self.below, at.y + self.below);
-        let mut top = stand(over.min(pointer.top()), under.max(pointer.bottom()));
+        let clear_under = under.max(pointer.bottom());
+        let mut top = stand(over.min(pointer.top()), clear_under);
         if top < clip.top() && clip.top() + size.y > pointer.top() {
-            // Whole on neither side of the picture: it stands by the hot spot alone.
-            top = stand(over, under);
+            // The card may still fit whole below the picture, nearer than `clear_under`. Otherwise it is whole on neither
+            // side and stands by the hot spot alone.
+            let lowest = clip.bottom() - size.y;
+            top = if lowest >= pointer.bottom() { lowest.min(clear_under) } else { stand(over, under) };
         }
         let left = at.x.min(clip.right() - size.x).max(clip.left());
         let top = top.min(clip.bottom() - size.y).max(clip.top());

@@ -10,7 +10,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   there is no room below. It used to hang at the control's lower edge, or start at the pointer with
   `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
   A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
-  pointer too.
+  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
+  can cover part of it.
 - `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
   host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
 - `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
