@@ -235,6 +235,40 @@ fn a_whole_size_paints_without_trailing_zeros() {
     assert!(!painted.iter().any(|text| text.contains(&*padded)), "no trailing zeros ({padded}): {painted:?}");
 }
 
+/// The bar in pixels at 600 ppi, where its 0.01 pt minimum is 0.08333... px: the size field paints the sizes it shows
+/// at two decimals, as it does at 300 ppi, and not at the ten decimals that would write the minimum inside its range.
+/// Only the clamp report names its ends at a count that keeps both inside the range.
+#[trial]
+fn the_size_field_in_pixels_at_600_ppi_paints_two_decimals() {
+    let unit = DocUnit::new(UnitKind::Pixels, 600.0);
+    for (size, text) in [(10.0, "83.33"), (11.0, "91.67"), (14.0, "116.67")] {
+        let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let mut fixture = bar(size, unit, &edits, &reports);
+        fixture.idle(10);
+        let painted: Vec<String> = fixture.texts().iter().map(|text| text.text.clone()).collect();
+        assert!(painted.iter().any(|painted| painted == text), "{size} pt paints as {text} px, at two decimals: {painted:?}");
+    }
+}
+
+/// The same bar's clamp report, in pixels at 600 ppi: both ends are named at one count of decimals that writes each
+/// inside the range, which is more than the two the field paints.
+#[trial]
+fn a_clamped_size_in_pixels_at_600_ppi_is_reported_inside_its_range() {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(10.0, DocUnit::new(UnitKind::Pixels, 600.0), &edits, &reports);
+    fixture.idle(10);
+    type_into(&mut fixture, "Set font size", "0");
+    let reports = reports.borrow();
+    assert_eq!(reports.len(), 1, "one report");
+    let report = &reports[0];
+    let places = *report.decimals.end();
+    assert_eq!(report.decimals, places..=places, "both ends are named at one count of decimals");
+    let start = *report.range.start();
+    let scale = 10f64.powi(places as i32);
+    assert!((start * scale).round() / scale >= start * (1.0 - 1e-9), "the minimum {start} written at {places} decimals is not below the range");
+    assert!(!report.whole, "an end is a fraction");
+}
+
 /// storytold/photocraft#16814: a drag on the bar's size field selects its text and leaves the size; a drag on its
 /// tT glyph scrubs. The Character panel's size field still scrubs from its body.
 #[trial]

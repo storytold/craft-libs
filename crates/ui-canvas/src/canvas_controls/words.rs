@@ -32,6 +32,8 @@ craft_ui::words! {
         hardness: "brushResize.hardness" = "Hardness:";
         opacity: "brushResize.opacity" = "Opacity:";
         density: "brushResize.density" = "Density:";
+        flow: "brushResize.flow" = "Flow:";
+        angle: "brushResize.angle" = "Angle:";
 
         task_bar_move: "taskBar.move" = "Move bar";
         task_bar_more: "taskBar.more" = "More options";

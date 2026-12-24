@@ -8,7 +8,7 @@ use common::{Member, members};
 use std::collections::BTreeMap;
 
 /// Crate features forwarded by their own rule, not as `<crate>-<feature>`.
-const SHARED: &[&str] = &["ui", "screen-testing", "suite"];
+const SHARED: &[&str] = &["ui", "screen-testing", "suite", "js"];
 
 /// Facade features that do not build for `wasm32-unknown-unknown`, noted on their line.
 const NATIVE_ONLY: &[(&str, &str)] = &[
@@ -53,6 +53,13 @@ fn forwarded_to_all(members: &[Member], feature: &str) -> Vec<String> {
     members.iter().filter(|m| m.features.contains_key(feature)).map(|m| forward(m, feature)).collect()
 }
 
+/// Whether `m` depends on `craft-<dep>` on every target. A dependency `m` has only on some targets stays out of the
+/// facade feature of `m`: the facade's own dependency on it is not target-specific, so enabling it there would build it
+/// on every target, and `m` enables its own where it builds.
+fn on_every_target(m: &Member, dep: &str) -> bool {
+    m.manifest.get("dependencies").and_then(|d| d.as_table()).is_some_and(|deps| deps.contains_key(&format!("craft-{dep}")))
+}
+
 fn expected(members: &[Member]) -> String {
     let optional = |dir: &str| members.iter().any(|m| m.dir == dir && !m.always_on());
     let mut out = String::from("[features]\n");
@@ -69,6 +76,10 @@ fn expected(members: &[Member]) -> String {
     let mut suite = vec!["screen-testing".to_owned(), "craft-ui/suite".to_owned()];
     suite.extend(forwarded_to_all(members, "suite").into_iter().filter(|entry| entry != "craft-ui?/suite"));
     out += &line("suite", &suite, None);
+    out += "\n";
+
+    // Browser services can be selected directly or through platform-browser.
+    out += &line("js", &forwarded_to_all(members, "js"), None);
     out += "\n";
 
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -93,7 +104,9 @@ fn expected(members: &[Member]) -> String {
             let mut items = vec![format!("dep:craft-{}", m.dir)];
             for entry in m.features.get("ui").into_iter().flatten() {
                 match common::crate_of(entry) {
-                    Some(dep) if dep != m.dir && optional(dep) && dep != "ui" && !items.contains(&dep.to_owned()) => items.push(dep.to_owned()),
+                    Some(dep) if dep != m.dir && optional(dep) && dep != "ui" && on_every_target(m, dep) && !items.contains(&dep.to_owned()) => {
+                        items.push(dep.to_owned())
+                    }
                     _ => {}
                 }
             }
@@ -164,7 +177,7 @@ fn add_missing_members(members: &[Member], manifest_path: &std::path::Path) {
 fn features_table_matches_member_manifests() {
     let members = members();
     let want = expected(&members);
-    let path = common::workspace_root().join("crates/craft/Cargo.toml");
+    let path = common::crates_dir().join("craft/Cargo.toml");
     let manifest = std::fs::read_to_string(&path).unwrap();
     let (start, end) = checked_in(&manifest);
     if std::env::var_os("UPDATE_FACADE").is_some() {

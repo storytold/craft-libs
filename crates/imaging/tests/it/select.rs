@@ -826,21 +826,49 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
 }
 
-// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
-// first vertex it is an ordinary vertex.
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes.
 #[trial]
 fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (300.0, 100.0), NONE);
     hold(&mut rig, Modifiers::COMMAND);
-    click(&mut rig, (300.0, 100.0), Mods::CMD);
-    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
     click(&mut rig, (300.0, 300.0), Mods::CMD);
     hold(&mut rig, Modifiers::NONE);
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
+// photocraft#21652: with only the first vertex set, Cmd shows the close badge and the Cmd-click ends the outline
+// without a vertex, away from the first vertex and on it. A New outline deselects; the others leave the selection.
+#[trial]
+fn a_cmd_click_on_a_lone_first_vertex_ends_a_polygonal_lasso() {
+    use craft_behavior::CursorBadge;
+    let selected = || Fake::selected(Rect::new(400.0, 300.0, 500.0, 400.0));
+    let deselects = [SelectEvent::Deselect];
+    for (probe, first, at, expected) in [
+        (selected(), Modifiers::NONE, (300.0, 100.0), &deselects[..]),
+        (selected(), Modifiers::NONE, (100.0, 100.0), &deselects[..]),
+        (selected(), Modifiers::SHIFT, (300.0, 100.0), &[]),
+        (selected(), Modifiers::ALT, (300.0, 100.0), &[]),
+        (Fake::empty(), Modifiers::NONE, (300.0, 100.0), &[]),
+    ] {
+        let case = format!("first click with {first:?}, Cmd-click at {at:?}");
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, first);
+        click(&mut rig, (100.0, 100.0), Mods { shift: first.shift, alt: first.alt, ..NONE });
+        assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 1 }, "{case}");
+        hold(&mut rig, Modifiers::COMMAND);
+        drag_to(&mut rig, at, Mods::CMD);
+        assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "{case}: the cursor");
+        click(&mut rig, at, Mods::CMD);
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{case}: the outline ended");
+        assert_eq!(rig.tool_mut().events(), expected, "{case}");
+    }
 }
 
 // photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does

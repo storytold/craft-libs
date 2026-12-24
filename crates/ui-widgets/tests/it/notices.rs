@@ -2,19 +2,21 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
-use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::runtime::toast::ToastId;
 use craft_ui::style::TypeRole;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer;
+use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
@@ -165,6 +167,63 @@ fn disabled_notice_actions_stay_visible_and_cannot_be_taken() {
         fixture.click(&locate).settle();
         assert_eq!(taken.get(), Some(0), "enabling the action restores activation");
     }
+}
+
+/// Why the trial's Bake action is disabled.
+const BAKE_RUNNING: &str = "A bake is already running";
+
+/// Guards a disabled notice action losing its reason: the action is disabled and its description says why; enabled,
+/// it carries its own hover text instead.
+#[trial]
+fn a_disabled_notice_action_says_why() {
+    let running = Rc::new(Cell::new(true));
+    let busy = running.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let bake = NoticeAction::new("Bake").tooltip("Bake this map now");
+        let bake = if busy.get() { bake.disabled_reason(BAKE_RUNNING) } else { bake };
+        let _ = Notice::new(Tone::Warn, "Normal map not baked").action(bake).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(fixture.tree().is_disabled_key(bake.node), "the reason disables the action");
+    assert_eq!(fixture.tree().description_of(bake.node), Some(BAKE_RUNNING), "and the action says why");
+    running.set(false);
+    fixture.settle();
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(!fixture.tree().is_disabled_key(bake.node), "without the reason the action is enabled");
+    let described = fixture.tree().description_of(bake.node).map(str::to_owned);
+    assert!(described.is_some_and(|text| text != BAKE_RUNNING), "the enabled action describes itself, not the reason");
+}
+
+/// Guards the line layout showing what it keeps in its tooltip: the title and bullet lines are not painted, the
+/// message and the action share one line, the line's description holds the title and the lines, and the pointer
+/// resting on the message shows them.
+#[trial]
+fn a_line_notice_keeps_its_title_and_lines_in_its_tooltip() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Notice::new(Tone::Warn, "Normal map out of date")
+            .layout(NoticeLayout::Line)
+            .title("Bake needed")
+            .lines(["The mesh changed."])
+            .action(NoticeAction::new("Bake"))
+            .id_salt("line")
+            .show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
+    let message = painted(&fixture, "Normal map out of date").expect("the message shows");
+    assert!(painted(&fixture, "Bake needed").is_none() && painted(&fixture, "The mesh changed.").is_none(), "the title and lines stay off");
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(bake.rect.top() < message.bottom() && message.top() < bake.rect.bottom(), "the action sits on the message's line");
+    let line = fixture.by_label("Normal map out of date").expect("the line is named by its message");
+    let described = fixture.tree().description_of(line.node).map(str::to_owned).unwrap_or_default();
+    assert!(described.contains("Bake needed") && described.contains("The mesh changed."), "its description holds the rest: {described:?}");
+
+    fixture.frame(vec![moved(message.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let shown = fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(shown.contains("Bake needed") && shown.contains("The mesh changed."), "resting on the message shows the tooltip: {shown:?}");
 }
 
 #[trial]
@@ -480,18 +539,25 @@ fn a_centred_notice_spaces_its_parts_by_the_stack_and_section_gaps() {
     assert!(action.min.y - message.max.y >= section - 0.5, "message {message:?} and action {action:?} are a section gap apart");
 }
 
-/// Background senders share the shown center, which applies the policy at delivery and consumes each post once.
+/// Background senders share the shown center, which applies the policy at delivery and consumes each post once. The
+/// id `enqueue` returns is reported once with the toast it produced, which is the toast its ends name; a silenced
+/// notice produces no toast and is never reported.
 #[trial]
 fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     let center = NoticeCenter::new();
     let sender = center.clone();
     let deliver = Rc::new(Cell::new(false));
-    let actions = Rc::new(Cell::new(0_usize));
-    let (shown, ended) = (deliver.clone(), actions.clone());
+    let actions = Rc::new(RefCell::new(Vec::<ToastId>::new()));
+    let reported = Rc::new(RefCell::new(Vec::<(NoticeId, ToastId)>::new()));
+    let (shown, ended, listed) = (deliver.clone(), actions.clone(), reported.clone());
     let mut fixture = Fixture::new(move |ui| {
         if shown.get() {
             let output = center.clone().show(ui);
-            ended.set(ended.get() + output.ends.iter().filter(|end| matches!(end, NoticeEnd::Action(_))).count());
+            ended.borrow_mut().extend(output.ends.iter().filter_map(|end| match end {
+                NoticeEnd::Action(id) => Some(*id),
+                _ => None,
+            }));
+            listed.borrow_mut().extend(output.delivered.iter().copied());
         }
         ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
         if ui.ctx().current_pass_index() == 0 {
@@ -504,10 +570,12 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     let suppressed = "Background format reminder";
     let action = "Review export";
     let key = "background-format";
-    sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
-    sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    let first = sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
+    let second = sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    assert_ne!(first, second, "each queued notice has its own id");
     fixture.settle();
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+    assert!(reported.borrow().is_empty(), "nothing is delivered before the center shows");
 
     // The preference changes after enqueueing, before the center can deliver either notice.
     set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, vec![key.to_owned()]);
@@ -515,15 +583,56 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     fixture.settle();
     assert_eq!(fixture.texts().iter().filter(|text| text.text == delivered).count(), 1);
     assert!(!fixture.texts().iter().any(|text| text.text == suppressed));
+    let toast = {
+        let reported = reported.borrow();
+        let ids: Vec<ToastId> = reported.iter().filter(|(id, _)| *id == first).map(|&(_, toast)| toast).collect();
+        assert_eq!(ids.len(), 1, "the delivered notice is reported once across both passes: {reported:?}");
+        assert!(!reported.iter().any(|(id, _)| *id == second), "the silenced notice produced no toast: {reported:?}");
+        ids[0]
+    };
     let review = fixture.by_label(action).expect("the delivered notice's action");
     fixture.click(&review).settle();
-    assert_eq!(actions.get(), 1);
+    assert_eq!(*actions.borrow(), vec![toast], "the action ends the toast reported for the first notice");
     assert!(!fixture.texts().iter().any(|text| text.text == delivered));
 
     set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, Vec::<String>::new());
     fixture.settle();
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
-    assert_eq!(actions.get(), 1);
+    assert_eq!(actions.borrow().len(), 1);
+    assert!(!reported.borrow().iter().any(|(id, _)| *id == second), "a consumed post is never delivered later");
+}
+
+/// A notice posted with its own timeout lasts that long instead of the center's: a shorter one leaves before a notice on
+/// the center's timeout, a longer one stays after it.
+#[trial]
+fn a_notice_with_its_own_timeout_outlasts_or_leaves_before_the_centers() {
+    use craft_ui::runtime::toast;
+    let center = NoticeCenter::new();
+    let sender = center.clone();
+    let delivered = Rc::new(RefCell::new(Vec::<(NoticeId, ToastId)>::new()));
+    let listed = delivered.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        listed.borrow_mut().extend(center.clone().show(ui).delivered.iter().copied());
+        ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).motion(craft_behavior::MotionMode::Off).settle();
+
+    let default = f64::from(toast::TIMEOUT);
+    let short = sender.enqueue(PostedNotice::new("Layer renamed").timeout(Some(toast::TIMEOUT / 3.0)));
+    let plain = sender.enqueue(PostedNotice::new("Project saved"));
+    let long = sender.enqueue(PostedNotice::new("Resources changed on disk").timeout(Some(toast::TIMEOUT * 3.0)));
+    fixture.settle();
+    let toast_of = |id: NoticeId| delivered.borrow().iter().find(|(posted, _)| *posted == id).map(|&(_, toast)| toast).expect("delivered");
+    let (short, plain, long) = (toast_of(short), toast_of(plain), toast_of(long));
+    let expired = |fixture: &Fixture, toast: ToastId| !toast::cards(fixture.ctx(), &WindowKey::main()).iter().any(|card| card.id == toast);
+
+    fixture.advance(default / 2.0).frame(Vec::new()).settle();
+    assert!(expired(&fixture, short), "the shorter notice left before the center's timeout");
+    assert!(!expired(&fixture, plain) && !expired(&fixture, long), "the others still show");
+
+    fixture.advance(default).frame(Vec::new()).settle();
+    assert!(expired(&fixture, plain), "the plain notice left at the center's timeout");
+    assert!(!expired(&fixture, long), "the longer notice stays past it");
 }
 
 /// The size of a status card saying `text` in `role`, keeping room for a recording's countdown digit (Display) and its

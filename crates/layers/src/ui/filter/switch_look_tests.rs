@@ -2,10 +2,10 @@
 //! states, and the controls while switched off.
 
 use craft_behavior::Mixed;
-use craft_layers::ui::filter::{FilterBy, FilterKind, LayerFilter, LayerFilterBar};
+use craft_layers::ui::filter::{FilterBy, FilterKind, FilterState, LayerFilter, LayerFilterBar};
 use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, relative_luminance};
-use craft_ui::contract::{Bind, Role};
-use craft_ui::runtime::env::Env;
+use craft_ui::contract::{Bind, Entry, Role, Validity};
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Rect, Shape};
@@ -81,6 +81,40 @@ fn switch_is_a_tall_pill_with_a_round_knob_right_of_the_kind_buttons() {
     assert!(!*on.borrow(), "a click on the pill turns filtering off");
 }
 
+/// storytold/photocraft#28120.
+#[trial]
+fn switch_keeps_its_place_for_every_filter_type() {
+    // A dock column at its usual width, and a wide panel.
+    for width in [262.0, 480.0] {
+        let filter = Rc::new(RefCell::new(LayerFilter::default()));
+        let shown = Rc::clone(&filter);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(width);
+            let modes = [Entry::new(String::from("normal"), Label::from("Normal"))];
+            let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).blend_modes(&modes).switch(Bind::given(true)).show(ui);
+        });
+        fixture.settle();
+        let place = fixture.by_label(SWITCH).expect("the switch").rect;
+        let kinds = fixture.by_label(PIXEL).expect("the first kind button").rect.left();
+        for by in FilterBy::ALL.into_iter().filter(|by| *by != FilterBy::Objects) {
+            filter.borrow_mut().by = by;
+            fixture.settle();
+            let now = fixture.by_label(SWITCH).expect("the switch").rect;
+            assert!((now.left() - place.left()).abs() < 0.5, "{by:?} at {width}: the switch at {now:?}, for Kind at {place:?}");
+            let second = match by {
+                FilterBy::Name => "Search layers",
+                FilterBy::Effect => "Filter effect",
+                FilterBy::Mode => "Filter blend mode",
+                FilterBy::Attribute => "Filter attribute",
+                FilterBy::Color => "Filter color",
+                _ => continue,
+            };
+            let second = fixture.by_label(second).unwrap_or_else(|| panic!("{by:?}: its control")).rect;
+            assert!(second.left() >= kinds - 0.5 && second.right() <= now.left(), "{by:?} at {width}: {second:?} stands before the switch");
+        }
+    }
+}
+
 #[trial]
 fn knob_is_up_and_red_only_while_filtering_by_a_criterion_and_down_while_off() {
     for mode in [Mode::Dark, Mode::Light] {
@@ -145,7 +179,7 @@ fn switched_off_draws_toggles_unpressed_and_disables_the_controls_until_on_again
     click(&mut fixture, SWITCH);
     fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
     assert!(!plate(&mut fixture), "off: drawn unpressed");
-    for name in [PIXEL, "Filter type"] {
+    for name in [PIXEL, "Kind filter type"] {
         let node = fixture.by_label(name).expect("a filter control").node;
         assert!(fixture.tree().is_disabled_key(node), "off: {name} is disabled");
     }
@@ -156,7 +190,7 @@ fn switched_off_draws_toggles_unpressed_and_disables_the_controls_until_on_again
     click(&mut fixture, SWITCH);
     fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
     assert!(plate(&mut fixture), "on again: the pressed plate returns");
-    let node = fixture.by_label("Filter type").expect("the type select").node;
+    let node = fixture.by_label("Kind filter type").expect("the type select").node;
     assert!(!fixture.tree().is_disabled_key(node), "on again: the type select takes input");
 }
 
@@ -230,7 +264,164 @@ fn knob_uses_the_new_filter_criterion_on_the_click_frame() {
         fixture.frame(vec![moved(pixel)]).frame(vec![press(pixel)]);
         let shapes = fixture.frame_shapes_with(vec![release(pixel)]);
         let parts = filled(&shapes, switch);
-        let (_, colour) = parts.iter().find(|(rect, _)| rect.height() < 10.0).expect("the knob");
+        let track = parts.iter().map(|(rect, _)| rect.height()).fold(0.0, f32::max);
+        let (_, colour) = parts.iter().find(|(rect, _)| rect.height() < track / 2.0).expect("the knob");
         assert_eq!(colour.r() > colour.g() && colour.r() > colour.b(), red);
     }
+}
+
+#[trial]
+fn find_while_switched_off_keeps_the_shown_criteria() {
+    let filter = Rc::new(RefCell::new(LayerFilter::default()));
+    let find = Rc::new(std::cell::Cell::new(false));
+    let (shown, asked) = (Rc::clone(&filter), Rc::clone(&find));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut off = false;
+        let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).switch(Bind::bound(&mut off)).focus_name(asked.get()).show(ui);
+    });
+    fixture.settle();
+    let stored = filter.borrow().clone();
+    find.set(true);
+    fixture.settle();
+    assert!(fixture.by_label(PIXEL).is_some(), "off: a find keeps the Kind toggles");
+    assert!(fixture.by_label("Search layers").is_none(), "off: a find shows no Name field");
+    find.set(false);
+    fixture.settle();
+    assert_eq!(*filter.borrow(), stored, "off: a find stores nothing");
+}
+
+#[trial]
+fn mixed_switch_rests_its_knob_halfway_and_keeps_the_controls_live() {
+    let state = Rc::new(RefCell::new(Mixed::<bool>::Mixed));
+    let held = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut on = held.borrow_mut();
+        let _ = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::bound_mixed(&mut *on)).show(ui);
+    });
+    fixture.settle();
+    let ((track, _), (knob, _)) = pill(&mut fixture);
+    assert!((knob.center().y - track.center().y).abs() < 1.0, "mixed: the knob is neither up nor down");
+    let pixel = fixture.by_label(PIXEL).expect("pixel filter").node;
+    assert!(!fixture.tree().is_disabled_key(pixel), "mixed: the controls take input");
+    let node = fixture.by_label(SWITCH).expect("the switch").node;
+    assert_ne!(fixture.tree().toggled_of(node), Some(Mixed::Same(false)), "mixed: not announced as off");
+
+    click(&mut fixture, SWITCH);
+    assert_eq!(*state.borrow(), Mixed::Same(true), "a click on a mixed switch turns it on");
+    let ((track, _), (knob, _)) = pill(&mut fixture);
+    assert!(knob_up(track, knob), "on: up");
+}
+
+#[trial]
+fn a_check_that_keeps_the_switch_on_reports_no_switch() {
+    let state = Rc::new(RefCell::new(true));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&reports));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut on = held.borrow_mut();
+        let bind = Bind::bound(&mut *on).check(|on| if *on { Validity::Ok } else { Validity::Fix(true) });
+        let output = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(bind).show(ui);
+        seen.borrow_mut().push(output.switched);
+    });
+    fixture.settle();
+    reports.borrow_mut().clear();
+    click(&mut fixture, SWITCH);
+    assert!(*state.borrow(), "the check keeps the switch on");
+    assert!(reports.borrow().iter().all(Option::is_none), "kept on: no switch is reported, got {:?}", reports.borrow());
+}
+
+#[trial]
+fn a_plain_click_reports_the_new_switch_state() {
+    let state = Rc::new(RefCell::new(true));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&reports));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut on = held.borrow_mut();
+        let output = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(Bind::bound(&mut *on)).show(ui);
+        seen.borrow_mut().push(output.switched);
+    });
+    fixture.settle();
+    reports.borrow_mut().clear();
+    click(&mut fixture, SWITCH);
+    assert!(!*state.borrow(), "a click turns the switch off");
+    assert_eq!(reports.borrow().iter().flatten().copied().collect::<Vec<_>>(), vec![false], "the click reports off once");
+}
+
+#[trial]
+fn a_disabled_bar_draws_its_switch_faded() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut looks = Vec::new();
+        for enabled in [true, false] {
+            let mut start = LayerFilter::default();
+            start.kinds = vec![FilterKind::Pixel];
+            let filter = Rc::new(RefCell::new(start));
+            let on = Rc::new(RefCell::new(true));
+            let (shown, switch) = (Rc::clone(&filter), Rc::clone(&on));
+            let mut fixture = Fixture::new(move |ui| {
+                let mut on = switch.borrow_mut();
+                let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).switch(Bind::bound(&mut *on)).enabled(enabled).show(ui);
+            });
+            fixture.theme(mode, Contrast::Standard).settle();
+            looks.push(pill(&mut fixture));
+        }
+        let ((_, track_on), (_, knob_on)) = looks[0];
+        let ((_, track_off), (_, knob_off)) = looks[1];
+        assert_ne!(track_on, track_off, "{mode:?}: a disabled bar fades the track");
+        assert_ne!(knob_on, knob_off, "{mode:?}: a disabled bar fades the knob");
+    }
+}
+
+#[trial]
+fn a_mixed_filter_still_draws_the_switch_and_leaves_the_filter_alone() {
+    let state = Rc::new(RefCell::new(true));
+    let held = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut on = held.borrow_mut();
+        let mut mixed = Mixed::Mixed;
+        let _ = LayerFilterBar::new(Bind::bound_mixed(&mut mixed)).switch(Bind::bound(&mut *on)).focus_name(true).show(ui);
+    });
+    fixture.settle();
+    let ((track, _), (knob, idle)) = pill(&mut fixture);
+    assert!(knob_up(track, knob), "on: up");
+    assert!(idle.r() == idle.g() && idle.g() == idle.b(), "a filter with no single value: the neutral knob");
+    click(&mut fixture, SWITCH);
+    assert!(!*state.borrow(), "the switch still turns filtering off");
+}
+
+#[trial]
+fn a_kept_switch_that_a_check_keeps_on_reports_no_switch() {
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&reports);
+    let mut fixture = Fixture::new(move |ui| {
+        let bind = Bind::kept().check(|on: &bool| if *on { Validity::Ok } else { Validity::Fix(true) });
+        let output = LayerFilterBar::new(Bind::given(LayerFilter::default())).switch(bind).show(ui);
+        seen.borrow_mut().push(output.switched);
+    });
+    fixture.settle();
+    reports.borrow_mut().clear();
+    click(&mut fixture, SWITCH);
+    assert!(reports.borrow().iter().all(Option::is_none), "kept on: no switch is reported, got {:?}", reports.borrow());
+    let pixel = fixture.by_label(PIXEL).expect("pixel filter");
+    assert!(!fixture.tree().is_disabled_key(pixel.node), "the controls stay live");
+}
+
+#[trial]
+fn switched_off_draws_the_objects_filter_button_unpressed() {
+    let Rig { mut fixture, filter, .. } = rig(Mode::Dark);
+    {
+        let mut filter = filter.borrow_mut();
+        filter.by = FilterBy::Objects;
+        filter.states = vec![FilterState::Locked];
+    }
+    fixture.settle();
+    let plate = |fixture: &mut Fixture| {
+        let rect = fixture.by_label("Filter").expect("the Filter button").rect;
+        let shapes = fixture.frame_shapes();
+        filled(&shapes, rect).iter().any(|(r, _)| (r.min - rect.min).length() < 0.75 && (r.max - rect.max).length() < 0.75)
+    };
+    fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
+    assert!(plate(&mut fixture), "on with a state ticked: the pressed plate");
+    click(&mut fixture, SWITCH);
+    fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
+    assert!(!plate(&mut fixture), "off: drawn unpressed");
 }

@@ -394,7 +394,7 @@ pub(crate) struct Canvas {
     pub ignored_clips: u32,
     /// Raster operations not played (see [`crate::Picture::unplayed_raster_ops`]).
     pub unplayed_raster_ops: u32,
-    /// A nested picture drawn on this canvas stopped at a limit.
+    /// Artwork was shortened by a path limit or by a limit inside a nested picture.
     pub truncated_inside: bool,
 }
 
@@ -1067,6 +1067,7 @@ impl Canvas {
     fn push_path_ops(&mut self, ops: impl IntoIterator<Item = Op>) {
         for op in ops {
             if self.path.len() >= MAX_PATH_OPS {
+                self.truncated_inside = true;
                 return;
             }
             self.path.push(op);

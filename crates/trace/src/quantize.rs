@@ -73,17 +73,17 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
             // along the cut edge (see `choosing_pixels`).
             let choose = choosing_pixels(img, true);
             let own = own_colours(img);
-            let own_choosing = own_colours_among(img, &choose);
-            let histogram = |only_own: bool| {
-                let mut hist = [0u64; 256];
-                for ((p, &f), &c) in img.rgba.as_chunks::<4>().0.iter().zip(&own_choosing).zip(&choose) {
-                    if p[3] >= 128 && c && (f || !only_own) {
-                        hist[luma([p[0], p[1], p[2], p[3]]) as usize] += 1;
+            let own_choosing = choosing_own_colours(img, &choose, &own);
+            let (mut every, mut calm) = ([0u64; 256], [0u64; 256]);
+            for ((p, &f), &c) in img.rgba.as_chunks::<4>().0.iter().zip(own_choosing.iter()).zip(&choose) {
+                if p[3] >= 128 && c {
+                    let level = luma(*p) as usize;
+                    every[level] += 1;
+                    if f {
+                        calm[level] += 1;
                     }
                 }
-                hist
-            };
-            let (every, calm) = (histogram(false), histogram(true));
+            }
             let hist = if palette_from_own(calm.iter().sum::<u64>() as f64, every.iter().sum::<u64>() as f64) { calm } else { every };
             let levels = kmeans_1d(&hist, params.colors.clamp(2, 256) as usize);
             let mut lut = [0u16; 256];
@@ -102,15 +102,15 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
         Mode::Color | Mode::Logo => {
             // 15-bit colour histogram with per-bin sums (exact bin means), fitted to the image's
             // range per channel so that close tones (a dark, low-contrast photo) stay apart.
-            let hk = HistKey::new(img);
+            let hk = if params.palette == Palette::FullTone { HistKey::full_tone(img, params.color_detail / 100.0) } else { HistKey::new(img) };
             let pixels = img.rgba.as_chunks::<4>().0;
             // The pixels that choose the colors: the opaque ones, except the semi-transparent ones
             // along the cut edge (see `choosing_pixels`).
             let choose = choosing_pixels(img, false);
             let own = own_colours(img);
-            let own_choosing = own_colours_among(img, &choose);
+            let own_choosing = choosing_own_colours(img, &choose, &own);
             let (mut all, mut every, mut calm) = (vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15], vec![Bin::default(); 1 << 15]);
-            for ((p, &f), &c) in pixels.iter().zip(&own_choosing).zip(&choose) {
+            for ((p, &f), &c) in pixels.iter().zip(own_choosing.iter()).zip(&choose) {
                 if p[3] >= 128 {
                     let k = hk.key(p[0], p[1], p[2]);
                     all[k].add(p);
@@ -164,7 +164,11 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
                 // none of them the color nearest to the mean of all its pixels. A bin nearest to
                 // the anti-aliasing beside a rare color takes that rare color when it is at least
                 // halfway from the color on the other side to it, and that color otherwise.
-                for (i, c, _) in all.iter().chain(&every) {
+                // Both lists are in bin order, and every is a subset of all. Use the
+                // preferred mean immediately instead of replacing an earlier palette lookup.
+                let mut choosing = every.iter().peekable();
+                for entry in &all {
+                    let (i, c, _) = choosing.next_if(|candidate| candidate.0 == entry.0).unwrap_or(entry);
                     let n = nearest(&center_labs, oklab(*c));
                     lut[*i] = n.checked_sub(centers.len()).and_then(|t| traced_as.get(t)).map_or(n, |&(_, rare, other)| {
                         let (Some(r), Some(o)) = (centers.get(rare), centers.get(other)) else { return rare };
@@ -213,6 +217,16 @@ pub(crate) fn quantize_keeping(img: &Raster, params: &TraceParams) -> (Quantized
 fn own_colours(img: &Raster) -> Vec<bool> {
     let opaque: Vec<bool> = img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128).collect();
     own_colours_among(img, &opaque)
+}
+
+/// When the palette chooses every opaque pixel, the neighborhood classification is the
+/// one already computed for all opaque pixels. Only a differing mask needs another walk.
+fn choosing_own_colours<'a>(img: &Raster, choose: &[bool], own: &'a [bool]) -> std::borrow::Cow<'a, [bool]> {
+    if choose.iter().copied().eq(img.rgba.as_chunks::<4>().0.iter().map(|p| p[3] >= 128)) {
+        std::borrow::Cow::Borrowed(own)
+    } else {
+        std::borrow::Cow::Owned(own_colours_among(img, choose))
+    }
 }
 
 /// [`own_colours`] among the pixels that `among` marks: the others are neither own colours nor
@@ -346,9 +360,12 @@ const FULL_TONE_PATCHES: f64 = 1.5;
 /// [`FULL_TONE_PATCHES`] with [`Alike::Seen`].
 fn merge_mixed(q: Quantized, w: usize, h: usize, keep: &[[u8; 3]], alike: Alike) -> Quantized {
     let k = q.palette.len();
+    if k < 2 || q.labels.len() != w * h {
+        return q;
+    }
     // A rare colour kept on purpose (see `rare_colours`) is distinct by choice: it merges with none.
     let kept: Vec<bool> = q.palette.iter().map(|c| keep.contains(c)).collect();
-    if k < 2 || q.labels.len() != w * h {
+    if kept.iter().filter(|&&keep| !keep).take(2).count() < 2 {
         return q;
     }
     // How many pixels each colour has, and how many neighbouring pairs each pair of colours.
@@ -428,7 +445,10 @@ fn merge_mixed(q: Quantized, w: usize, h: usize, keep: &[[u8; 3]], alike: Alike)
         }
         into[i] = to;
     }
-    let labels = q.labels.iter().map(|&l| into.get(l as usize).map_or(l, |&t| t as u16)).collect();
+    let mut labels = q.labels;
+    for l in &mut labels {
+        *l = into.get(*l as usize).map_or(*l, |&t| t as u16);
+    }
     compact(labels, color.iter().map(|c| [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8]).collect())
 }
 
@@ -484,6 +504,23 @@ mod tests {
         assert_eq!(colors(blocks([131; 3]), Alike::Seen), 1);
         assert_eq!(colors(blocks([134; 3]), Alike::Rgb), 1);
         assert_eq!(colors(blocks([134; 3]), Alike::Seen), 2);
+    }
+
+    #[test]
+    fn mixed_color_merges_reuse_the_label_buffer_and_keep_transparent_pixels() {
+        let palette = vec![[128; 3], [131; 3]];
+        let mut labels: Vec<u16> = (0..8 * 8).map(|i| ((i % 8 + i / 8) % 2) as u16).collect();
+        labels[0] = TRANSPARENT;
+        let protected = merge_mixed(Quantized { labels: labels.clone(), palette: palette.clone() }, 8, 8, &palette[..1], Alike::Rgb);
+        assert_eq!(protected.palette, palette);
+        assert_eq!(protected.labels, labels);
+
+        let buffer = labels.as_ptr();
+        let merged = merge_mixed(Quantized { labels, palette }, 8, 8, &[], Alike::Rgb);
+        assert!(std::ptr::eq(merged.labels.as_ptr(), buffer));
+        assert_eq!(merged.palette.len(), 1);
+        assert_eq!(merged.labels[0], TRANSPARENT);
+        assert!(merged.labels[1..].iter().all(|&label| label == 0));
     }
 
     #[test]

@@ -22,6 +22,7 @@
 
 pub mod app;
 mod catalog;
+mod confined;
 mod embedding;
 mod env;
 mod face_data;
@@ -39,11 +40,15 @@ mod segments;
 /// Bounded SFNT face metadata discovery over caller-provided random-access readers.
 pub mod sfnt;
 mod shape;
+mod single_face;
 mod suitcase;
 pub mod system;
 mod visual_order;
 
-pub use catalog::{Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, read_faces};
+pub use catalog::{
+    Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, Watch, is_private_family, open_font_file, read_faces,
+    read_single_face, read_suitcase_fonts,
+};
 pub use embedding::{SubsetEmbedding, subset_embedding};
 pub use env::{FontEnv, Os, font_dirs, font_store_dir, office_font_dirs};
 pub use face_data::FaceData;

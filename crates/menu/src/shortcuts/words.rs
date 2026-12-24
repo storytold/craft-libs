@@ -42,6 +42,12 @@ craft_ui::words! {
         hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
+        // Click shortcuts.
+        click_column: "keyboardShortcuts.clickColumn" = "Mouse";
+        add_a_click_to_label: template "keyboardShortcuts.addAClickToLabel" = "Add a mouse shortcut to {label}";
+        label_press_a_button: template "keyboardShortcuts.labelPressAButton" = "{label}: press a mouse button";
+        press_a_button: "keyboardShortcuts.pressAButton" = "Press a button…";
+        up_to_three_inputs: "keyboardShortcuts.upToThreeInputs" = "Up to 3 inputs";
         not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key (except Backtick) with optional Shift and Alt";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";
@@ -75,6 +81,10 @@ craft_ui::words! {
         restore_the_default_for_label: template "keyboardShortcuts.restoreTheDefaultForLabel" = "Restore the default for {label}";
         label_chord: template "keyboardShortcuts.labelChord" = "{label}: {chord}";
         label_press_keys: template "keyboardShortcuts.labelPressKeys" = "{label}: press keys";
+        /// The hint of a command's row and its shortcut cell (LoopCraft's shortcut cells).
+        record_hint: "keyboardShortcuts.recordHint" = "Click, then press the new keys. Esc cancels, Delete clears";
+        /// The hint of the search field.
+        search_hint: "keyboardShortcuts.searchHint" = "Type part of a command's name or menu to find it";
         now_used_by_label: template "keyboardShortcuts.nowUsedByLabel" = "Now used by {label}";
         categories: "keyboardShortcuts.categories" = "Categories:";
 

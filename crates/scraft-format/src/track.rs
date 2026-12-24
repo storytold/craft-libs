@@ -13,13 +13,16 @@ pub enum TrackKind {
     Midi,
     Instrument,
     Vca,
+    /// A folder that is also a mix bus: its members' audio runs through it.
     Folder,
+    /// A folder that only groups tracks (holds members, opens and closes); no audio path.
+    BasicFolder,
     /// Picture: clips reference a movie ([`crate::VideoSource`]); no audio path.
     Video,
 }
 
 impl TrackKind {
-    pub const ALL: [TrackKind; 8] = [
+    pub const ALL: [TrackKind; 9] = [
         TrackKind::Audio,
         TrackKind::Aux,
         TrackKind::Master,
@@ -27,6 +30,7 @@ impl TrackKind {
         TrackKind::Instrument,
         TrackKind::Vca,
         TrackKind::Folder,
+        TrackKind::BasicFolder,
         TrackKind::Video,
     ];
     pub fn label(self) -> &'static str {
@@ -38,6 +42,7 @@ impl TrackKind {
             TrackKind::Instrument => "Instrument Track",
             TrackKind::Vca => "VCA Master",
             TrackKind::Folder => "Routing Folder Track",
+            TrackKind::BasicFolder => "Basic Folder Track",
             TrackKind::Video => "Video Track",
         }
     }
@@ -49,7 +54,7 @@ impl TrackKind {
             TrackKind::Midi => "MIDI",
             TrackKind::Instrument => "Inst",
             TrackKind::Vca => "VCA",
-            TrackKind::Folder => "Folder",
+            TrackKind::Folder | TrackKind::BasicFolder => "Folder",
             TrackKind::Video => "Video",
         }
     }
@@ -62,6 +67,7 @@ impl TrackKind {
             TrackKind::Instrument => "instrument",
             TrackKind::Vca => "vca",
             TrackKind::Folder => "folder",
+            TrackKind::BasicFolder => "basic_folder",
             TrackKind::Video => "video",
         }
     }
@@ -75,6 +81,10 @@ impl TrackKind {
     }
     pub fn is_midi(self) -> bool {
         matches!(self, TrackKind::Midi | TrackKind::Instrument)
+    }
+    /// Kinds that hold member tracks and open and close: both folder kinds.
+    pub fn is_folder(self) -> bool {
+        matches!(self, TrackKind::Folder | TrackKind::BasicFolder)
     }
     /// Kinds that pass audio through the mixer.
     pub fn is_audio_path(self) -> bool {
@@ -384,8 +394,9 @@ impl Track {
         &mut self.automation[idx.min(len - 1)]
     }
 
+    /// A folder of either kind: it holds member tracks and opens and closes.
     pub fn is_folder(&self) -> bool {
-        self.kind == TrackKind::Folder
+        self.kind.is_folder()
     }
 }
 
@@ -457,6 +468,24 @@ mod tests {
         for k in TrackKind::ALL {
             assert_eq!(TrackKind::from_id(k.id()), Some(k));
         }
+    }
+
+    /// A basic folder groups tracks like a routing folder but carries no audio, and its saved
+    /// name is its own: an unknown kind is refused, never read as some other kind.
+    #[test]
+    fn a_basic_folder_is_a_folder_without_an_audio_path() {
+        for kind in [TrackKind::Folder, TrackKind::BasicFolder] {
+            let t = Track::new(TrackId(1), "Group", kind, ChannelFormat::Stereo, TRACK_COLORS[0]);
+            assert!(t.is_folder() && kind.is_folder(), "{kind:?} holds members");
+            assert!(!kind.has_playlist() && !kind.is_midi(), "{kind:?} holds no clips");
+        }
+        assert!(TrackKind::Folder.is_audio_path() && !TrackKind::BasicFolder.is_audio_path());
+        assert!(TrackKind::ALL.into_iter().filter(|k| *k != TrackKind::Folder && *k != TrackKind::BasicFolder).all(|k| !k.is_folder()));
+
+        let json = serde_json::to_string(&TrackKind::BasicFolder).unwrap();
+        assert_ne!(json, serde_json::to_string(&TrackKind::Folder).unwrap());
+        assert_eq!(serde_json::from_str::<TrackKind>(&json).unwrap(), TrackKind::BasicFolder);
+        assert!(serde_json::from_str::<TrackKind>(r#""SomeNewerFolder""#).is_err());
     }
 
     #[test]

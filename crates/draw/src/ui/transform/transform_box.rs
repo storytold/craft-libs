@@ -730,6 +730,10 @@ pub struct TransformBox<'a> {
     /// `TransformOverlay::reference_point_pointer`.
     #[prop(vis = "pub(crate)")]
     reference_point_pointer: bool,
+    /// Whether the pointer inside the box is the black arrow while no modifier is held and no drag runs; off (the
+    /// default) it is the move pointer. Crate-private: the public entry is `TransformOverlay::inside_arrow_pointer`.
+    #[prop(vis = "pub(crate)")]
+    inside_arrow_pointer: bool,
     /// The frame and handle edges in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
@@ -784,6 +788,7 @@ impl<'a> TransformBox<'a> {
             line: None,
             reach: TransformReach::Box,
             reference_point_pointer: false,
+            inside_arrow_pointer: false,
             color: None,
             session_commit: true,
             own_context_menu: false,
@@ -965,6 +970,8 @@ impl<'a> TransformBox<'a> {
     /// - A corner or an edge snaps the grabbed handle through the canvas's `snap`, not the pointer: a press a few
     ///   pixels off the handle still lands the handle on the line. A distorting corner reports only the lines it
     ///   reaches once the box's folding rule has placed it: a corner stopped short of a line claims no alignment.
+    /// - A corner that scales with linked proportions snaps where the proportions put it, not where the pointer is: it
+    ///   goes along its diagonal onto the nearer line in reach and reports only the lines it then lies on.
     /// - A drag from inside snaps the bounds of the moved box (its edges and centre).
     /// - The reference point snaps to the nine points of the box at the press (corners, edge midpoints, centre) and
     ///   to nothing else, with or without the canvas's snap, the Control key held or not.
@@ -973,7 +980,7 @@ impl<'a> TransformBox<'a> {
     ///   ([`reads_suspend_key`](Self::reads_suspend_key)). The snap reads the keys as held; the drag acts on them as
     ///   [`drag_mods`] leaves them, so with Alt as the suspend key Alt only suspends.
     fn proposal(&self, space: &CanvasSpace, snap: Option<&Snap>, grip: &Grip, pos: Pos2, mods: Mods) -> (BoxState, Vec<SnapLine>) {
-        let to = space.view.to_doc(pos);
+        let pointer = space.view.to_doc(pos);
         let suspend = suspend_key(snap);
         let acting = drag_mods(mods, suspend);
         let kind = self.rules.drag_kind(grip.part, acting);
@@ -981,35 +988,63 @@ impl<'a> TransformBox<'a> {
         let kinds = if distort_mode { SnapKinds::only(SnapKind::Guide) } else { SnapKinds::ALL };
         let gesture = GestureSnap::default().reads_suspend_key(self.reads_suspend_key(grip.part, acting, suspend)).kinds(kinds);
         let grabbed = handle_point(&grip.start, grip.part);
+        let drag = |to| quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &self.rules);
+        // A linked corner can only travel on the line from its fixed point, so the corner itself snaps, not the pointer.
+        let linked = match (snap, grabbed, self.rules.proportional_corner_anchor(&grip.start, grip.part, acting)) {
+            (Some(snap), Some(grabbed), Some(anchor)) => Some((snap, grabbed, anchor)),
+            _ => None,
+        };
         let (to, mut lines) = match (grip.part, snap, grabbed) {
+            _ if linked.is_some() => (pointer, Vec::new()),
             (BoxPart::Pivot, _, Some(grabbed)) if !distort_mode => {
                 let off = grip.from - grabbed;
-                (box_point_pull(&grip.start, to - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
+                (box_point_pull(&grip.start, pointer - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
             }
             (BoxPart::Corner(_), Some(snap), Some(grabbed)) | (BoxPart::Edge(_), Some(snap), Some(grabbed))
                 if !distort_mode || matches!(grip.part, BoxPart::Corner(_)) =>
             {
                 let off = grip.from - grabbed;
-                let (at, lines) = snap.point(to - off, mods, gesture);
+                let (at, lines) = snap.point(pointer - off, mods, gesture);
                 (at + off, lines)
             }
             (BoxPart::Inside, Some(snap), _) if !distort_mode => {
-                let moved = bounds_of(&grip.start.quad) + (to - grip.from);
+                let moved = bounds_of(&grip.start.quad) + (pointer - grip.from);
                 let (by, lines) = snap.rect_of(moved, mods, kinds);
-                (to + by, lines)
+                (pointer + by, lines)
             }
-            _ => (to, Vec::new()),
+            _ => (pointer, Vec::new()),
         };
-        let dragged = quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &self.rules);
+        let mut dragged = drag(to);
+        // Whether a corner at `at` lies on `line`, and the line drawn to it: a layer's edge can end before the corner.
+        let reached = |at: Point, line: &SnapLine| snap.filter(|_| on_snap_line(at, line))?.line_to(line, at);
+        if let Some((snap, grabbed, anchor)) = linked
+            && let Some(free) = handle_point(&dragged, grip.part)
+        {
+            let offset = grip.from - grabbed;
+            lines = snap.lines_in_reach(free, mods, gesture);
+            if let Some(on_line) =
+                snap_linked_corner(grip.part, (grabbed, anchor), free, &lines, |at| drag(at + offset), |at, line| reached(at, line).is_some())
+            {
+                dragged = on_line;
+            }
+        }
         // The canvas's pixel grid rounds an upright box and its corners to whole document units; keys are not rounded.
         let dragged = if snap.is_some_and(Snap::rounds_to_pixels) { on_pixel_grid(dragged) } else { dragged };
-        if kind == Some(BoxDrag::Distort)
+        if linked.is_some()
             && let Some(at) = handle_point(&dragged, grip.part)
         {
-            lines.retain(|line| {
-                let across = if matches!(line.along, Axis::Y) { at.x } else { at.y };
-                (across - line.position).abs() < 1e-6
-            });
+            let mut on_corner: Vec<SnapLine> = Vec::new();
+            for line in lines.iter().filter_map(|line| reached(at, line)) {
+                // One line an axis: a layer's edge and another's centre can share a position.
+                if on_corner.iter().all(|shown| shown.along != line.along) {
+                    on_corner.push(line);
+                }
+            }
+            lines = on_corner;
+        } else if kind == Some(BoxDrag::Distort)
+            && let Some(at) = handle_point(&dragged, grip.part)
+        {
+            lines.retain(|line| on_snap_line(at, line));
         }
         (dragged, lines)
     }
@@ -1044,13 +1079,27 @@ impl<'a> TransformBox<'a> {
             }
     }
 
+    /// Whether the hovered `part` at screen position `at` shows the [inside arrow](Self::inside_arrow_pointer): the
+    /// pointer within the outline of the whole box, not the strips outside the frame that a move-only reach declares,
+    /// nor the centre's hit circle where it reaches past the outline of a short box, where a press still moves the
+    /// box. `screen` is the box on the screen; `held` are the keys held, before the canvas's snap key is taken out of
+    /// them.
+    fn shows_inside_arrow(&self, screen: &BoxState, part: BoxPart, at: Pos2, held: Mods) -> bool {
+        self.inside_arrow_pointer
+            && part == BoxPart::Inside
+            && self.move_only().is_none()
+            && held.is_none()
+            && self.rules.drag_kind(part, held) == Some(BoxDrag::Move)
+            && screen.contains(Point::new(f64::from(at.x), f64::from(at.y)))
+    }
+
     /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
     /// [reference point's pointer](Self::reference_point_pointer) on, before a drag, where a press would place the
     /// reference point ([`alt_places_pivot`](Self::alt_places_pivot)) and over the shown reference point, it is the
-    /// system arrow with the target mark beside it.
+    /// black arrow with the target mark beside it, the same in every theme.
     fn cursor(&self, look: &CursorLook<'_>, part: BoxPart, pointer: Pos2, mods: Mods, dragging: bool) -> Cursor {
         if self.reference_point_pointer && !dragging && (part == BoxPart::Pivot || self.alt_places_pivot(look.screen, part, mods, pointer)) {
-            return PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target).into();
+            return PaintedCursor::badged_arrow(CursorBadge::Target).into();
         }
         let Some(kind) = self.rules.drag_kind(part, mods) else { return CursorIcon::Default.into() };
         let (screen, view, style) = (look.screen, &look.space.view, look.style);
@@ -1108,7 +1157,9 @@ impl<'a> TransformBox<'a> {
         let rotating = part == BoxPart::Outside
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
-            return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(now.angle(), 1), 1..=1))];
+            // The Angle field's reading, which a distorted box takes from its longer side.
+            let angle = now.parts(self.start, self.skew_v).angle;
+            return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1195,7 +1246,11 @@ impl<'a> TransformBox<'a> {
                 && held.is_none()
             {
                 self.report.hovered = Some(part);
-                let cursor = self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false);
+                let cursor = if self.shows_inside_arrow(&screen, part, pos, mods) {
+                    PaintedCursor::BlackArrow.into()
+                } else {
+                    self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
+                };
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {
@@ -2430,6 +2485,40 @@ fn handle_point(state: &BoxState, part: BoxPart) -> Option<Point> {
         BoxPart::Pivot => Some(state.pivot),
         _ => None,
     }
+}
+
+/// The box with its proportional corner on one of `lines`, the snap lines in reach of the `free` (unsnapped) corner, or
+/// `None` where the corner can reach none of them. The corner travels on the line from its fixed point `anchor` through
+/// where it was `grabbed`, so it goes to where that line crosses a snap line, which keeps the proportions. Of several,
+/// the crossing nearest to the free corner wins.
+fn snap_linked_corner(
+    part: BoxPart,
+    (grabbed, anchor): (Point, Point),
+    free: Point,
+    lines: &[SnapLine],
+    drag: impl Fn(Point) -> BoxState,
+    reached: impl Fn(Point, &SnapLine) -> bool,
+) -> Option<BoxState> {
+    let direction = grabbed - anchor;
+    let landings = lines.iter().filter_map(|line| {
+        let component = across(direction.to_point(), line.along);
+        if component.abs() < 1e-9 {
+            return None;
+        }
+        let landed = drag(grabbed + direction * ((line.position - across(grabbed, line.along)) / component));
+        let corner = handle_point(&landed, part)?;
+        reached(corner, line).then(|| (corner.distance(free), landed))
+    });
+    landings.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, landed)| landed)
+}
+
+fn on_snap_line(point: Point, line: &SnapLine) -> bool {
+    (across(point, line.along) - line.position).abs() < 1e-6
+}
+
+/// The coordinate perpendicular to a snap line.
+fn across(point: Point, along: Axis) -> f64 {
+    if along == Axis::Y { point.x } else { point.y }
 }
 
 /// The bounds of `quad`.

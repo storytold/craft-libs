@@ -34,8 +34,8 @@ const DIGITS: [Chord; 6] = [
 pub struct RatingStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The failure tint behind the stars of an invalid rating: the status pair `bad.bg` and `bad.fg` read on each
-    /// other where `bad.fg` alone need not read on the surface the rating sits on.
+    /// The failure tint behind the stars of an invalid rating: the status pair `bad.soft` and `bad.text` read on each
+    /// other where `bad.text` alone need not read on the surface the rating sits on.
     #[style(surface)]
     surface: Option<SurfaceLook>,
     #[style(focus)]
@@ -108,7 +108,7 @@ impl Component for Rating<'_> {
         let text = &cx.tokens.color.text;
         let bad = cx.tone(Tone::Bad);
         let ink = |rest| Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(text.disabled))).when(Flags::INVALID, bad);
-        let tint = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::INVALID, cx.color(cx.tokens.color.status.bad.bg));
+        let tint = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::INVALID, cx.color(cx.tokens.color.status.bad.soft));
         RatingStyle {
             metrics,
             surface: Some(SurfaceLook::new(tint).radius(cx.surface(SurfaceKind::Well).radius)),

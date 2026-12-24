@@ -333,3 +333,20 @@ fn fixed_float_rtl_keeps_its_leading_grip_reachable() {
         assert!(dragged.content.intersect(dragged.clip).is_positive(), "the bar brought back into the window shows its controls");
     }
 }
+
+#[trial]
+fn fixed_float_keeps_a_padded_bar_on_its_middle_line_as_docked() {
+    let mut window = Window { fixed_float: true, bottom_dock: false, padded_bar: true, ..Window::new() };
+    window.frames.window(vec2(640.0, 400.0));
+    let docked = window.settle();
+    let slot = docked.options.expect("the bar starts in the top slot");
+    assert!((docked.content.center().y - slot.center().y).abs() < 1.0, "docked, the members sit on the bar's middle");
+
+    window.place = OptionsBarPlace::new(false, true, Some([80.0, 120.0]));
+    let floating = window.settle();
+    let bar = floating.clip;
+    assert!((bar.height() - slot.height()).abs() < 1.0, "the floating bar is as tall as the docked one");
+    assert!((floating.content.center().y - bar.center().y).abs() < 1.0, "floating, the members sit on the bar's middle as docked");
+    assert!((floating.content.height() - docked.content.height()).abs() < 0.5, "the members keep their docked height");
+    assert!(floating.grip.top() >= bar.top() - 0.5 && floating.grip.bottom() <= bar.bottom() + 0.5, "the drag strip stays inside the bar");
+}

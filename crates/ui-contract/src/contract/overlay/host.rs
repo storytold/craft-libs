@@ -4,17 +4,19 @@ use super::dismissal::{dismissal, popup_dismissal};
 use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
-use super::props::{Outside, Overlay};
+use super::popups;
+use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
 use crate::runtime::egui::areas::{self, LayerSpec};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, MotionPolicy};
 use crate::runtime::focus::{self, FocusPolicy};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
-use craft_behavior::{MotionKind, Playback};
+use craft_behavior::{MotionKind, MotionMode, Playback};
+use craft_host::target::Os;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// What the host reads for one layer.
@@ -63,6 +65,12 @@ pub(super) struct LayerMemory {
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.
     scope_entered: bool,
+    /// A pointer press or click on the part that toggles the layer opened it, as the pass it appeared in read.
+    pointed: bool,
+    /// The stop an `Initial::FirstUnlessPointed` layer a pointer opened left the focus on as it appeared: the layer
+    /// opened beside it, so the focus coming back to it (a child popover closing onto the stop it opened from) is not
+    /// the focus leaving the layer (`Dismiss.focus_left`).
+    pub(super) kept_on: Option<focus::StopKey>,
     /// Where a centered float opened; `None` before sizing or while anchored or explicitly placed.
     opened_at: Option<OpenedAt>,
 }
@@ -107,14 +115,17 @@ fn recall(layer: &Layer<'_>, ctx: &Context) -> LayerMemory {
 /// the new pointer.
 fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory {
     if appears {
-        return LayerMemory::default();
+        let pointed = popups::pointed(ctx, layer.id);
+        let keeps = pointed && layer.overlay.focus.initial == focus::Initial::FirstUnlessPointed;
+        let kept_on = if keeps { focus::focused_stop(ctx) } else { None };
+        return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
-    let pointed = layer
-        .overlay
-        .opener
-        .as_ref()
-        .is_some_and(|first| first.all().any(|opener| opener.fired && opener.trigger == Trigger::Context && opener.opening == Opening::Pointer));
+    let pointed = layer.overlay.opener.as_ref().is_some_and(|first| {
+        first
+            .all()
+            .any(|opener| opener.fired && opener.trigger == Trigger::Context && matches!(opener.opening, Opening::Pointer | Opening::PointerAt(_)))
+    });
     if pointed {
         memory.opening = None;
         memory.pointer_at = None;
@@ -128,6 +139,17 @@ fn remember(layer: &Layer<'_>, ctx: &Context, memory: LayerMemory) {
     stage.write_back();
 }
 
+/// The focus rules of a layer's scope for this appearance: `Initial::FirstUnlessPointed` keeps the focus where it is
+/// when a pointer on the layer's toggling part opened it (`pointed`), else takes the first control of its body, as
+/// `Initial::Control` does.
+fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
+    match policy.initial {
+        focus::Initial::FirstUnlessPointed if pointed => policy.initial(focus::Initial::Keep),
+        focus::Initial::FirstUnlessPointed => policy.initial(focus::Initial::Control),
+        _ => policy,
+    }
+}
+
 /// The layer `id` is hidden: it forgets what it remembered, so its next appearance starts fresh. Every host caller
 /// calls it when the layer's presence is hidden. A measuring run writes nothing; the real run forgets.
 pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
@@ -137,6 +159,7 @@ pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
     let mut stage = MemoryStage::open_owned(ctx, memory_slot(id), owner);
     let taken = stage.take::<LayerMemory>(memory_slot(id));
     stage.write_back();
+    popups::forget_pointed(ctx, id);
     if taken.is_some_and(|memory| !memory.family_closed) {
         overlay::close_descendants(ctx, id);
     }
@@ -157,9 +180,19 @@ fn area_id(id: Id) -> Id {
     sub(id, "area")
 }
 
+/// The motion policy a layer of `overlay` opens and closes by in the running viewport: `policy`, or no motion where the
+/// layer shows in a popup window of its own ([`host_in_popup`]) on Windows. A partly transparent window does not blend
+/// with the desktop there, so a fade would show the layer as a black box.
+pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolicy) -> MotionPolicy {
+    let own_window = windows::os_of(ctx) == Os::Windows && !overlay.is_full_window() && windows::popup_room(ctx).is_some();
+    let mode = if own_window { MotionMode::Off } else { policy.mode };
+    MotionPolicy { mode, ..policy }
+}
+
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]).
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal on Windows,
+/// above the palettes its window owns.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -181,12 +214,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let min_width = overlay.least_width(anchor.width());
     // A container's layer is placed by the size its container measured for this pass, at least its least width, so
     // its shown size is already the one it is placed by. A toast or a tooltip is placed by the size it took last pass:
-    // for such a layer that owns its memory, the layout memory entry under `size_id` marks that read, so a change of
-    // the shown size asks for the discard pass that places the layer by it, under the rule every measured size
-    // follows: no ask when the size also changed in the previous frame. A popup's layer, whose memory its opener owns,
-    // asks none: it opens from its opener's queued request, which a discard pass would replay.
+    // for a tooltip, or another such layer that owns its memory, the layout memory entry under `size_id` marks that
+    // read, so a change of the shown size asks for the discard pass that places the layer by it, under the rule every
+    // measured size follows: no ask when the size also changed in the previous frame. A popup's layer, whose memory its
+    // opener owns, asks none: it opens from its opener's queued request, which a discard pass would replay.
     let size_id = sub(layer.id, "layer_size");
-    let sized = layer.owner == layer.id && layer.size.is_none();
+    let sized = layer.size.is_none() && (layer.owner == layer.id || overlay.rank == Rank::Tooltip);
     if sized {
         let _ = layout_memory::read(ctx, size_id);
     }
@@ -238,11 +271,21 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // from the widgets below a modal layer by the first pass that shows the layer. A dropdown that keeps its anchor's key
     // focus belongs to the component that opened it: a press moves the key focus onto that component only at the end of
     // the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a recorded
-    // opener (a button whose click the app answers) returns focus to that opener's stop.
+    // opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it that
+    // held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
     let opener = *memory.opener_stop.get_or_insert_with(|| {
         let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
-        let pressed = overlay.opener.as_ref().filter(|first| first.fired && first.pressed).and_then(|_| focus::pressed_stop(ctx));
-        let recorded = overlay.opener.as_ref().and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
+        // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
+        // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
+        // keyboard or by a press that leaves the focus to the layer, returns to the opener.
+        let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
+        let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
+        let kept = by_press && focus::press_keeps(ctx);
+        let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| {
+            let inside = focus::focused_rec(ctx).filter(|rec| rec.stop.id == first.id || rec.stop.arena == Some(first.id));
+            inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
+        });
+        let recorded = recorded.map(|rec| rec.stop.key());
         owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
     });
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
@@ -250,7 +293,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
+    // A modal that fills its window or stays inside a region of it is shown only there.
+    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none() && windows::lifts_modals(ctx);
+    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip) || lifts_modal;
     if liftable {
         windows::begin_liftable(ctx, layer.id);
     }
@@ -280,7 +325,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, overlay.focus, None, opener, layer.exiting, Some(entering));
+            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -312,6 +357,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if sized {
         layout_memory::record(ctx, size_id, shown.rect.size());
     }
+    if let Some(nudge) = &nudge {
+        // Before the lift copies the layer's paint, so the window above the palettes flashes too.
+        nudge.flash(ctx, &shown, layer.env);
+    }
     if liftable {
         windows::lift_layer(
             ctx,
@@ -322,6 +371,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 opacity: layer.fade * overlay.opacity,
                 fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
+                modal: lifts_modal,
                 takes_pointer: spec.interactable,
             },
         );
@@ -338,10 +388,13 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
+    entry.liftable = liftable;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
+    entry.asks = overlay.dismiss.outside == Outside::Ask;
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
     // The layer closes after its body ran: the run shows it open, so a record of the run is not replayed.
@@ -352,7 +405,6 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // `dismissal` above records the press beside the layer (`dismissal.rs`, `note_pressed_outside`), so the nudge
         // starts after it and moves the layer from the next pass on.
         nudge.start_on_press(ctx, layer);
-        nudge.flash(ctx, &shown, layer.env);
     }
     close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
     remember(layer, ctx, memory);
@@ -366,7 +418,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// and records it in the popup's stack, with its focus scope and the dismissal its own input decides (Escape, Enter,
 /// activations, focus, timeout). The opener's pass records an entry that stands for the window (`OpenEntry::popup`),
 /// so its family, its anchor and the presses in the opener are judged where they happen; a press in any other window
-/// of the app, and for a popup the app losing focus, close it too ([`popup_dismissal`]).
+/// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). An
+/// owned palette owns the window of a layer that takes the pointer and stays open while the app has no focus, so Windows
+/// keeps the layer above it ([`WindowSpec::owned`]). A palette without an owner changes its own level with the app's
+/// focus, and the layer's window follows it.
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
@@ -402,7 +457,10 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
     let takes_pointer = overlay.takes_pointer();
-    let spec = WindowSpec::popup().takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(!takes_pointer);
+    let spec = WindowSpec::popup()
+        .takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys()))
+        .passes_pointer(!takes_pointer)
+        .owned(popup.owned && takes_pointer && !overlay.closes_when_app_away());
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
@@ -428,8 +486,10 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.exiting = layer.exiting;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
+    entry.asks = overlay.dismiss.outside == Outside::Ask;
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     entry.window = true;
     entry.popup = true;
     overlay::record(ctx, entry);
@@ -514,7 +574,7 @@ fn show_in_popup(
         // back when the popup closes (`windows::close_popup`).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, overlay.focus, None, None, layer.exiting, Some(entering));
+            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, None, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }
@@ -547,6 +607,10 @@ fn show_in_popup(
     entry.exiting = layer.exiting;
     entry.cover = cover;
     entry.scoped = scope.is_some();
+    // A command or a modal in the popup's own window asks this entry whether the popup closes.
+    entry.closes_on_commands = overlay.dismiss.commands;
+    entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(&ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(&ctx, layer, shown.rect, Rect::NOTHING, scope, memory) };
     (shown.rect.size(), dismissed)
@@ -637,7 +701,7 @@ impl Nudge {
         if self.shakes || self.left <= 0.0 || (self.through() * NUDGE_FLASHES * 2.0).floor() % 2.0 != 0.0 {
             return;
         }
-        let stroke = egui::Stroke::new(env.tokens.stroke.medium, crate::style::rgba_color(env.tokens.color.accent.solid));
+        let stroke = egui::Stroke::new(env.tokens.stroke.medium, crate::style::rgba_color(env.tokens.color.accent.indicator));
         let radius = egui::CornerRadius::from(env.tokens.shape.radius.window);
         ctx.layer_painter(shown.layer).rect_stroke(shown.rect, radius, stroke, egui::StrokeKind::Inside);
     }
@@ -661,6 +725,7 @@ pub(crate) fn host_window(ctx: &Context, layer: &Layer<'_>, rect: Rect) -> Layer
     entry.role = overlay.role;
     entry.opened = overlay.opener.is_some();
     entry.scoped = scope.is_some();
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     entry.window = true;
     overlay::record(ctx, entry);
     let dismissed = dismissal(ctx, layer, rect, Rect::ZERO, scope, &mut memory);

@@ -1,7 +1,7 @@
 //! Snapping to targets within a tolerance.
 
 use craft_behavior::Axis;
-use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapTarget, SnapTargets};
+use craft_behavior::geometry::{SNAP_PX, SnapAnchor, SnapKind, SnapKinds, SnapTarget, SnapTargets};
 use kurbo::{Point, Rect, Vec2};
 
 fn guide(along: Axis, position: f64) -> SnapTarget {
@@ -30,6 +30,38 @@ fn a_moving_rect_skips_the_kinds_left_out() {
     assert_eq!(lines.len(), 1);
     let (offset, lines) = targets.snap_rect_of(rect, 4.0, SnapKinds::ALL.without(SnapKind::Selection));
     assert_eq!((offset, lines.len()), (Vec2::ZERO, 0), "a moved selection ignores the selection's edges");
+}
+
+/// A target that leaves out the moved box's bottom: the bottom neither snaps to it nor draws its line, the top and the
+/// centre still do, and another target at the same place still takes the bottom.
+#[test]
+fn a_target_leaves_the_excepted_part_of_a_moved_box_alone() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 500.0, SnapKind::LayerEdge).except(SnapAnchor::HighEdge));
+    let at_top = |top: f64| Rect::new(0.0, top, 150.0, top + 80.0);
+    for top in [417.0, 420.0, 423.0] {
+        let (offset, lines) = targets.snap_rect(at_top(top), SNAP_PX);
+        assert_eq!((offset, lines.len()), (Vec2::ZERO, 0), "bottom at {}", top + 80.0);
+    }
+    for (top, lands) in [(503.0, 500.0), (463.0, 460.0)] {
+        let (offset, lines) = targets.snap_rect(at_top(top), SNAP_PX);
+        assert_eq!((top + offset.y, lines.len()), (lands, 1), "top at {top}");
+    }
+    assert_eq!(targets.snap_point(Point::new(0.0, 503.0), SNAP_PX).0.y, 500.0, "a point has no edges");
+    targets.add(guide(Axis::X, 500.0));
+    let (offset, lines) = targets.snap_rect(at_top(423.0), SNAP_PX);
+    assert_eq!((offset.y, lines.len()), (-3.0, 1), "the guide at the same place takes the bottom");
+}
+
+/// Another target pulls the box so its bottom lands on a target that leaves the bottom out: only the pull draws a line.
+#[test]
+fn an_excepted_part_that_lands_on_the_target_draws_no_line() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 500.0, SnapKind::LayerEdge).except(SnapAnchor::HighEdge));
+    targets.add(guide(Axis::X, 420.0));
+    let (offset, lines) = targets.snap_rect(Rect::new(0.0, 423.0, 150.0, 503.0), SNAP_PX);
+    assert_eq!(offset, Vec2::new(0.0, -3.0), "the guide takes the top");
+    assert_eq!(lines.iter().map(|l| l.position).collect::<Vec<_>>(), [420.0]);
 }
 
 #[test]
@@ -163,6 +195,34 @@ fn the_moved_object_first_marks_both_gaps() {
     let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
     assert_eq!(ends, [(Point::new(20.0, 10.0), Point::new(40.0, 10.0)), (Point::new(60.0, 10.0), Point::new(80.0, 10.0))]);
     assert!(targets.equal_gaps(Rect::new(1.0, 0.0, 21.0, 20.0)).is_empty(), "gaps of 19 and 20");
+}
+
+#[test]
+fn every_gap_of_a_longer_equal_run_is_marked() {
+    // 20 wide objects with gaps of 20, then one 30 further on: along x, and turned along y.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let turned = |r: Rect| Rect::new(r.y0, r.x0, r.y1, r.x1);
+    let row = [0.0, 40.0, 80.0, 120.0, 170.0].map(at);
+    for (along, objects) in [(Axis::X, row), (Axis::Y, row.map(turned))] {
+        // Each object of the run in turn is the moved one: first, in between and last.
+        for moved in 0..4 {
+            let others: Vec<Rect> = objects.iter().enumerate().filter(|&(i, _)| i != moved).map(|(_, r)| *r).collect();
+            let gaps = layers(&others).equal_gaps(objects[moved]);
+            let spans: Vec<_> = gaps.iter().map(|g| (g.along, g.span)).collect();
+            let run = [(along, (20.0, 40.0)), (along, (60.0, 80.0)), (along, (100.0, 120.0))];
+            assert_eq!(spans, run, "object {moved} moved: the equal run whole, not the gap of 30");
+        }
+    }
+}
+
+#[test]
+fn a_run_through_the_moved_object_does_not_drift() {
+    // Gaps of 19.6 and 20, the moved box, then 20.4 and 20.8: each neighbouring pair is equal, the two ends are not.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
+    assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
+    let mean = (20.0 + 20.4) / 2.0;
+    assert!(gaps.iter().all(|g| (g.len() - mean).abs() < 0.5), "each gap equals the mean of those two: {gaps:?}");
 }
 
 #[test]

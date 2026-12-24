@@ -10,7 +10,7 @@ use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
     CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, DropperMode, DropperTool,
     EyedropperOptions, EyedropperTool, MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick,
-    ScreenPickerWords, StillCapture,
+    ScreenPickGesture, ScreenPickerWords, StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
@@ -393,6 +393,21 @@ fn a_screen_pick_cancelled_while_queued_or_beaten_by_a_cancel_or_a_target_change
     assert_eq!(pick.take("a"), Some(PICKED));
 }
 
+/// An armed pick counts as busy, so the picker's button stays off while it waits; and a host answer that comes before
+/// the pick's first tick keeps its colour for the owner.
+#[trial]
+fn an_armed_pick_is_busy_and_an_answer_before_its_first_tick_keeps_its_colour() {
+    let ctx = Context::default();
+    let still = || -> Box<dyn CaptureSource> { Box::new(StillCapture::color(PICKED)) };
+    let mut pick = ScreenPick::new();
+    pick.arm("a");
+    assert!(pick.busy(), "an armed pick is busy");
+    assert!(pick.answer_armed(PICKED), "the armed pick takes the host's answer");
+    pick.tick_with(&ctx, 1, &still);
+    assert_eq!(pick.take("a"), Some(PICKED), "the answer survives the pick's first tick");
+    assert!(!pick.busy(), "the answered pick has ended");
+}
+
 #[trial]
 fn an_invalid_capture_ends_the_pick_with_a_status() {
     let ctx = Context::default();
@@ -564,6 +579,128 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
     };
     assert_eq!(color, under(&monitors[1]), "the pixel under the pointer on the monitor it is over");
     assert_ne!(color, under(&monitors[0]), "not the same coordinates on the first monitor");
+}
+
+/// A host's own press (a canvas tool's) let go outside the window picks the color there, and one let go inside the
+/// window captures nothing.
+#[trial]
+fn a_host_press_let_go_outside_the_window_picks_the_color_there() {
+    let pick = Rc::new(RefCell::new(ScreenPick::new()));
+    let released = Rc::new(Cell::new(None));
+    let (shared, at) = (pick.clone(), released.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = at.take() {
+            shared.borrow_mut().hold(ui.ctx(), "tool", ScreenPickGesture::released(at));
+        }
+    });
+    fixture.window(vec2(300.0, 200.0));
+    fixture.settle();
+    released.set(Some(Pos2::new(150.0, 100.0)));
+    fixture.frame(vec![]);
+    assert!(!pick.borrow().busy(), "inside the window");
+
+    released.set(Some(Pos2::new(340.0, 50.0)));
+    fixture.frame(vec![]);
+    assert!(pick.borrow().busy());
+    let capture = || -> Box<dyn CaptureSource> {
+        Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [400, 300], 1)]))))
+    };
+    pick.borrow_mut().tick_with(&Context::default(), 1, &capture);
+    assert!(!pick.borrow().busy());
+    // Pixel (340, 50) of the monitor, whose first byte wraps at 256.
+    assert_eq!(pick.borrow_mut().take("tool"), Some(Srgba::rgb(84.0 / 255.0, 50.0 / 255.0, 1.0 / 255.0)));
+}
+
+/// An armed pick waits while the pointer is over the app's window, on its last pixel too, and the OS reporting the
+/// pointer gone (what it sends one pixel out) starts the capture once, though the pass it left in runs again. The
+/// window losing the focus, a second arm and a change of the pick's target (the project it picks for closed) end the
+/// wait; a host answer completes it for its owner only, and `answer_armed` completes the waiting pick once.
+#[trial]
+fn an_armed_pick_waits_in_the_app_starts_when_the_pointer_leaves_ends_on_focus_loss_and_takes_a_host_answer() {
+    use craft_ui::testing::pointer;
+    let pick = Rc::new(RefCell::new(ScreenPick::new()));
+    let starts = Rc::new(Cell::new(0_u32));
+    let rerun = Rc::new(Cell::new(false));
+    let target = Rc::new(Cell::new(1_u64));
+    let (shared, counted, discard, ticked_for) = (pick.clone(), starts.clone(), rerun.clone(), target.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if frame::discardable(ui.ctx()) && discard.replace(false) {
+            frame::discard_pass(ui.ctx(), "rerun the pass the pointer left in");
+        }
+        let mut pick = shared.borrow_mut();
+        let counted = counted.clone();
+        pick.tick_with(ui.ctx(), ticked_for.get(), &move || -> Box<dyn CaptureSource> {
+            counted.set(counted.get() + 1);
+            Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [200, 150], 1)]))))
+        });
+        ScreenColorPicker::new(&mut pick, "Test").show(ui);
+    });
+    fixture.window(vec2(300.0, 200.0));
+    fixture.settle();
+    let key = ScreenPick::key("a");
+
+    // The pointer on the window's last pixel is over it: the pick stays armed and captures nothing.
+    fixture.frame(vec![pointer::moved(Pos2::new(299.5, 199.5))]);
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]).frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "an armed pick waits over the window");
+    assert_eq!(starts.get(), 0, "and starts no capture");
+
+    // The window losing the focus ends the wait.
+    fixture.frame(vec![pointer::window_blurred()]);
+    assert_eq!(pick.borrow().armed(), None, "focus loss ends the armed pick");
+    fixture.frame(vec![egui::Event::WindowFocused(true)]);
+
+    // A second arm ends the wait too.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    pick.borrow_mut().arm("b");
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), None, "a second arm ends the armed pick");
+
+    // A host answer completes the armed pick of its owner only.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    pick.borrow_mut().answer("b", PICKED);
+    assert_eq!(pick.borrow().armed(), Some(key), "another owner's answer leaves the pick armed");
+    pick.borrow_mut().answer("a", PICKED);
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow_mut().take("a"), Some(PICKED), "the owner's answer is its colour");
+    assert_eq!(pick.borrow().armed(), None, "and ends the pick");
+
+    // `answer_armed` completes whatever pick waits, once.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    assert!(pick.borrow_mut().answer_armed(PICKED), "a waiting pick takes the answer");
+    assert_eq!(pick.borrow_mut().take("a"), Some(PICKED), "for its owner");
+    assert!(!pick.borrow_mut().answer_armed(PICKED), "with nothing waiting no pick takes it");
+    assert_eq!(starts.get(), 0, "no wait so far captured");
+
+    // The pointer leaving the window starts the capture, once across both passes of the frame.
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    rerun.set(true);
+    fixture.frame(vec![pointer::gone()]);
+    assert!(fixture.passes() > 1, "the frame the pointer left in ran its pass again");
+    assert_eq!(starts.get(), 1, "the pointer leaving starts one capture");
+    assert!(pick.borrow().busy(), "the capture windows show");
+    assert_eq!(pick.borrow().armed(), Some(key), "for the armed owner");
+    pick.borrow_mut().cancel();
+    fixture.settle();
+    assert!(!pick.borrow().busy() && pick.borrow_mut().take("a").is_none(), "a cancel ends it without a colour");
+
+    // A change of target ends the wait; a pick armed after it waits for the new target.
+    fixture.frame(vec![pointer::moved(Pos2::new(150.0, 100.0))]);
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "the pick waits for its target");
+    target.set(2);
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), None, "a change of target ends the armed pick");
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]).frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "a pick armed for the new target waits");
+    assert_eq!(starts.get(), 1, "and no wait since the first leave captured");
 }
 
 #[trial]

@@ -64,8 +64,7 @@ pub enum WindowsTextCursor {
 /// The cursor a text field asks for under the pointer: the painted I-beam where `env` chooses it
 /// ([`WindowsTextCursor::Painted`]) in a native Windows window, else the system text cursor.
 pub(crate) fn text_field_cursor(env: &crate::runtime::env::Env) -> Cursor {
-    let shell = env.view().shell();
-    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && shell.os == Os::Windows && shell.runtime == Runtime::Native {
+    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && env.os == Os::Windows && env.view().runtime() == Runtime::Native {
         Cursor::Painted(PaintedCursor::IBeam)
     } else {
         Cursor::System(CursorIcon::Text)
@@ -253,14 +252,11 @@ pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.region)
 }
 
-/// How the running viewport's window takes a cursor image, or `None` where it takes none: only the root viewport (the
-/// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
-/// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
+/// How the running viewport's window takes a cursor image, or `None` where the shell cannot show
+/// images at the window's scale. Native immediate viewports deliver images through the same event-loop-aware
+/// output path as the root window. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
 pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
-    if pass::current_viewport(ctx) != ViewportId::ROOT {
-        return None;
-    }
     let shell = windows::base_shell(ctx);
     let zoom = ctx.zoom_factor();
     let pixels_per_point = ctx.pixels_per_point();

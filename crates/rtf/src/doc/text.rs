@@ -312,10 +312,10 @@ impl Reader {
                 }
             }
             Dest::Bookmark => {
-                if let Some((_, n)) = &mut self.bkmk
-                    && n.len() < 256
+                if let Some(bookmark) = &mut self.bkmk
+                    && bookmark.name.len() < 256
                 {
-                    n.push_str(s);
+                    bookmark.name.push_str(s);
                 }
             }
             Dest::RevTbl => {

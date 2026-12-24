@@ -73,13 +73,15 @@ impl Check {
                 for (key, v) in
                     [("control", r.control), ("surface", r.surface), ("window", r.window), ("panel", r.panel), ("button", r.button), ("pill", r.pill)]
                 {
+                    let Some(v) = v else { continue };
                     c.at(key, |c| c.length(v));
                 }
             });
         }
         if let Some(o) = shape.radius_offset {
             self.at("radius_offset", |c| {
-                for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window)] {
+                for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window), ("panel", o.panel)] {
+                    let Some(v) = v else { continue };
                     c.at(key, |c| {
                         if !v.is_finite() {
                             c.fail(ErrorKind::BadValue { expected: OFFSET });
@@ -87,9 +89,6 @@ impl Check {
                     });
                 }
             });
-        }
-        if let Some(r) = shape.button_radius {
-            self.at("button_radius", |c| c.length(r));
         }
         if let Some(e) = shape.edge {
             self.at("edge", |c| c.edge(e));

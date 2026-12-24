@@ -17,9 +17,9 @@ use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
-const SIZE: Size = Size::new(400.0, 300.0);
-const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
-const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+pub(crate) const SIZE: Size = Size::new(400.0, 300.0);
+pub(crate) const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
+pub(crate) const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
 const BOTH: Modifiers = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
 /// The bounds of the bounded quad, around the upright quad of the trials.
 const BOUNDS: DocRect = DocRect::new(60.0, 50.0, 340.0, 240.0);
@@ -57,8 +57,8 @@ fn drag_between(fixture: &mut Fixture, from: Pos2, to: Pos2, first: Modifiers, l
 }
 
 /// The tool on a canvas showing its quad, driven by pointer events.
-struct Rig {
-    fixture: Fixture,
+pub(crate) struct Rig {
+    pub(crate) fixture: Fixture,
     tool: Rc<RefCell<PerspectiveCropTool>>,
     /// The active document the pass is given; `None` keys nothing.
     document: Rc<Cell<Option<CropDocKey>>>,
@@ -69,13 +69,13 @@ struct Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::snapping(None)
     }
 
     /// A rig whose canvas snaps with `options` to its document's bounds (the targets an app builds for View > Snap To),
     /// in a room with a pasteboard of 100 points around the document.
-    fn snapping(options: Option<SnapOptions>) -> Self {
+    pub(crate) fn snapping(options: Option<SnapOptions>) -> Self {
         Self::viewed(options, 1.0)
     }
 
@@ -126,12 +126,12 @@ impl Rig {
     }
 
     /// A drag over four moves; the last move and the release hold `last`, the others `first`.
-    fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
+    pub(crate) fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
         let (from, to) = (self.at(from.0, from.1), self.at(to.0, to.1));
         drag_between(&mut self.fixture, from, to, first, last);
     }
 
-    fn drag(&mut self, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
+    pub(crate) fn drag(&mut self, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
         self.drag_with(from, to, mods, mods);
     }
 
@@ -156,11 +156,11 @@ impl Rig {
         })
     }
 
-    fn set(&self, quad: [(f64, f64); 4]) {
+    pub(crate) fn set(&self, quad: [(f64, f64); 4]) {
         self.tool.borrow_mut().set(Some(quad.map(|(x, y)| Point::new(x, y))));
     }
 
-    fn quad(&self) -> Option<[Point; 4]> {
+    pub(crate) fn quad(&self) -> Option<[Point; 4]> {
         *self.tool.borrow().quad()
     }
 
@@ -178,7 +178,7 @@ impl Rig {
     }
 }
 
-fn near(got: Option<[Point; 4]>, want: [(f64, f64); 4]) -> bool {
+pub(crate) fn near(got: Option<[Point; 4]>, want: [(f64, f64); 4]) -> bool {
     got.is_some_and(|q| q.iter().zip(want).all(|(p, (x, y))| (p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3))
 }
 
