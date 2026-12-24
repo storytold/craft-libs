@@ -376,7 +376,12 @@ const SELECTION: Rect = Rect::new(100.0, 50.0, 300.0, 200.0);
 
 /// Image mode with `ratio` stored, on a document with [`SELECTION`], after the tool was picked.
 fn selected(ratio: CropRatio) -> Rig {
-    let mut settings = CropSettings { ratio, ..CropSettings::default() };
+    selected_with(ratio, [0.0; 2])
+}
+
+/// As [`selected`], with `ratio_fields` stored as well.
+fn selected_with(ratio: CropRatio, ratio_fields: [f64; 2]) -> Rig {
+    let mut settings = CropSettings { ratio, ratio_fields, ..CropSettings::default() };
     if ratio == CropRatio::Size {
         settings.choose(CropPresetChoice::SizePreset(0), &document(1), &[]);
     }
@@ -463,8 +468,9 @@ fn bar_of(rig: &Rig) -> Fixture {
 
 #[trial]
 fn fields_typed_one_after_the_other_over_the_selections_frame_both_count() {
-    for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::Size] {
-        let mut rig = selected(ratio);
+    // The last one stores the very half that is typed.
+    for (ratio, fields) in [(CropRatio::sides(1.0, 1.0), [1.0, 1.0]), (CropRatio::Size, [0.0; 2]), (CropRatio::Free, [3.0, 0.0])] {
+        let mut rig = selected_with(ratio, fields);
         let mut bar = bar_of(&rig);
         type_into(&mut bar, "Width", "3");
         rig.run();

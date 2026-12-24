@@ -223,7 +223,7 @@ pub struct CropTool {
     /// or size ([`CropEvent::Settings`]).
     clears_options: bool,
     /// The document of the selection's untouched frame and the options stored when it was made, which do not count for
-    /// it. A ratio or size field typed since then does show, also while the other field is still empty.
+    /// it; empty ones once a ratio or size was entered. A ratio or size field typed since then does show, also while the other field is still empty.
     ignored: Option<(CropDocKey, CropSettings)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
@@ -477,6 +477,12 @@ impl CropTool {
         self.end_nudges();
         if self.dragging {
             return None;
+        }
+        if self.selects(settings) && settings.ratio_value(document, units).is_none() {
+            // Half a ratio or size fits nothing yet, but it was entered: it shows, also when it is the stored one again.
+            let mut empty = settings.clone();
+            empty.clear();
+            self.ignored = Some((document.key, empty));
         }
         let (current, base) = (self.session.frame()?, base?);
         let rect = fitted_ratio(base.rect, settings.ratio_value(document, units)?)?;
