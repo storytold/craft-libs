@@ -22,8 +22,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-canvas: `ToolContext::ease_view_token`
 
-- New `ToolContext::ease_view_token` returns the `EaseToken` of the ease it starts. `ToolContext::ease_view` keeps its
-  signature and returns `()`, so existing callers are unchanged (storytold/craft-libs#6841).
+- New `ToolContext::ease_view_token` returns the `EaseToken` of the ease it starts. `ToolContext::ease_view` returns
+  `()` again, as before storytold/craft-libs#6472, so callers written for that signature compile unchanged. A caller that
+  uses the token `ease_view` returned since that change calls `ease_view_token` instead (storytold/craft-libs#6841).
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
