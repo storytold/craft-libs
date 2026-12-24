@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The EMF writer: an EMR_HEADER whose frame is the region in 0.01 mm, then the drawing in device
 //! units of 0.01 mm (the reference device has 100 pixels a millimetre) and an EMR_EOF.
 //!
