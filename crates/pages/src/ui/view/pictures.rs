@@ -224,16 +224,22 @@ impl Component for PagePictures<'_> {
         let ppp = painter.pixels_per_point();
         let paint = ThumbPaint::default().paper(self.paper).paper_cell(true).paper_overscan(true).states(StateLook::Captioned);
         for placed in self.pages {
-            let band = page_clip_band(placed, self.pages, self.gaps, ppp, inside);
-            painter.painter = base.with_clip_rect(band);
+            let bands = page_clip_bands(placed, self.pages, self.gaps, ppp, inside);
+            let shown = bands.iter().copied().reduce(|a, b| a.union(b)).unwrap_or(Rect::NOTHING);
             let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, true);
-            thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
-            if let Some(detail) = Detail::of(placed.rect, band, side, ppp) {
+            let detail = Detail::of(placed.rect, shown, side, ppp).and_then(|detail| {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
-                if matches!(state, TextureState::Ready(_)) {
+                matches!(state, TextureState::Ready(_)).then(|| {
                     let (target, fit) = detail_target(placed, target, fit, detail.rect, &state, ppp);
-                    details.paint(&painter, target, &state, &paint.fit(fit).exact_bounds(true).paper_overscan(false).paper_cell(false));
+                    (target, fit, state)
+                })
+            });
+            for band in bands {
+                painter.painter = base.with_clip_rect(band);
+                thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
+                if let Some((target, fit, state)) = &detail {
+                    details.paint(&painter, *target, state, &paint.fit(*fit).exact_bounds(true).paper_overscan(false).paper_cell(false));
                 }
             }
         }
@@ -259,43 +265,117 @@ impl Component for PagePictures<'_> {
 /// the renderer's rounding.
 const ASPECT_TOLERANCE: f32 = 0.01;
 
-/// The clip rect a page picture paints under: its snapped band, grown to whole pixels past
-/// the band on outer edges only (see [`pixel_bounds`]), then intersected with `inside` so the
-/// growth cannot paint outside it. At a seam shared with a neighbouring page (a trimmed band,
-/// or a page sharing the edge) the clip keeps the seam, so this page's overscan cannot
-/// overwrite the neighbour. With gutters the clip stays inside the placed rect, so no overscan
-/// crosses the border, the shadow's near edge or the gutter. Shared by painting and by detail
-/// retention, so both decide on the same rect.
-pub(super) fn page_clip_band(placed: &PlacedPage, pages: &[PlacedPage], gaps: bool, ppp: f32, inside: Rect) -> Rect {
+/// The disjoint clip rects a page picture paints under: its rounded band, plus outward pixel
+/// growth only on the unshared subranges of its edges. Growth covers the fractional paper edge
+/// around the page, while at a seam shared with a neighbouring page the clip keeps the snapped
+/// seam over the shared range so this page's overscan cannot overwrite the neighbour. With
+/// gutters the clip stays inside the placed rect, so no overscan crosses the border, the shadow's
+/// near edge or the gutter. Each rect is pixel-aligned and they do not overlap, so painting the
+/// same page target under each one neither leaves a seam nor paints any pixel twice.
+pub(super) fn page_clip_bands(placed: &PlacedPage, pages: &[PlacedPage], gaps: bool, ppp: f32, inside: Rect) -> Vec<Rect> {
     let band = snapped_band(placed, ppp);
-    if gaps {
-        return band.intersect(inside);
+    if gaps || !(ppp.is_finite() && ppp > 0.0) || !(band.width() > 0.0 && band.height() > 0.0) {
+        return vec![band.intersect(inside)];
     }
-    let eps = if ppp.is_finite() && ppp > 0.0 { 1.0 / ppp } else { 0.0 };
+    let eps = 1.0 / ppp;
+    let base = px_bounds(band, ppp, [false; 4]);
+    let grown = px_bounds(band, ppp, [true; 4]);
+    if !base.is_positive() {
+        return vec![band.intersect(inside)];
+    }
     let (top, bottom) = placed.band;
-    let shares_vertical_edge = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
-        pages.iter().any(|other| {
-            other.page != placed.page
-                && (neighbour(other) - edge).abs() < eps
-                && other.rect.max.y > placed.rect.min.y
-                && other.rect.min.y < placed.rect.max.y
+    let outer_top = top == 0.0;
+    let outer_bottom = bottom >= placed.rect.height() - eps;
+    let (mut left, mut right, mut top_edges, mut bottom_edges) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for other in pages {
+        if other.page == placed.page {
+            continue;
+        }
+        let other_band = snapped_band(other, ppp);
+        if !(other_band.width() > 0.0 && other_band.height() > 0.0) {
+            continue;
+        }
+        let occupied = px_bounds(other_band, ppp, [false; 4]);
+        if !occupied.is_positive() {
+            continue;
+        }
+        let vertical = |neighbour: f32, edge: f32, side: &mut Vec<(i32, i32)>| {
+            if (neighbour - edge).abs() < eps {
+                let (lo, hi) = (occupied.min_y.max(base.min_y), occupied.max_y.min(base.max_y));
+                if lo < hi {
+                    side.push((lo, hi));
+                }
+            }
+        };
+        vertical(other.rect.max.x, placed.rect.min.x, &mut left);
+        vertical(other.rect.min.x, placed.rect.max.x, &mut right);
+        let horizontal = |neighbour: f32, edge: f32, side: &mut Vec<(i32, i32)>| {
+            if (neighbour - edge).abs() < eps {
+                let (lo, hi) = (occupied.min_x.max(base.min_x), occupied.max_x.min(base.max_x));
+                if lo < hi {
+                    side.push((lo, hi));
+                }
+            }
+        };
+        horizontal(other.rect.max.y, placed.rect.min.y, &mut top_edges);
+        horizontal(other.rect.min.y, placed.rect.max.y, &mut bottom_edges);
+    }
+    for ranges in [&mut left, &mut right, &mut top_edges, &mut bottom_edges] {
+        *ranges = merge_ranges(std::mem::take(ranges));
+    }
+    let mut regions = vec![base];
+    for (y0, y1) in unshared_ranges(&left, base.min_y, base.max_y) {
+        if grown.min_x < base.min_x {
+            regions.push(PxRect { min_x: grown.min_x, max_x: base.min_x, min_y: y0, max_y: y1 });
+        }
+    }
+    for (y0, y1) in unshared_ranges(&right, base.min_y, base.max_y) {
+        if grown.max_x > base.max_x {
+            regions.push(PxRect { min_x: base.max_x, max_x: grown.max_x, min_y: y0, max_y: y1 });
+        }
+    }
+    if outer_top && grown.min_y < base.min_y {
+        for (x0, x1) in unshared_ranges(&top_edges, base.min_x, base.max_x) {
+            regions.push(PxRect { min_x: x0, max_x: x1, min_y: grown.min_y, max_y: base.min_y });
+        }
+    }
+    if outer_bottom && grown.max_y > base.max_y {
+        for (x0, x1) in unshared_ranges(&bottom_edges, base.min_x, base.max_x) {
+            regions.push(PxRect { min_x: x0, max_x: x1, min_y: base.max_y, max_y: grown.max_y });
+        }
+    }
+    // A corner grows only when both adjacent edges are unshared at that corner; an edge strip
+    // stays within the rounded band's own span, so strips and corners meet without overlapping.
+    let left_corner = grown.min_x < base.min_x;
+    let right_corner = grown.max_x > base.max_x;
+    let top_corner = outer_top && grown.min_y < base.min_y;
+    let bottom_corner = outer_bottom && grown.max_y > base.max_y;
+    if top_corner && left_corner && !shared_at(&left, base.min_y) && !shared_at(&top_edges, base.min_x) {
+        regions.push(PxRect { min_x: grown.min_x, max_x: base.min_x, min_y: grown.min_y, max_y: base.min_y });
+    }
+    if top_corner && right_corner && !shared_at(&right, base.min_y) && !shared_at(&top_edges, base.max_x - 1) {
+        regions.push(PxRect { min_x: base.max_x, max_x: grown.max_x, min_y: grown.min_y, max_y: base.min_y });
+    }
+    if bottom_corner && left_corner && !shared_at(&left, base.max_y - 1) && !shared_at(&bottom_edges, base.min_x) {
+        regions.push(PxRect { min_x: grown.min_x, max_x: base.min_x, min_y: base.max_y, max_y: grown.max_y });
+    }
+    if bottom_corner && right_corner && !shared_at(&right, base.max_y - 1) && !shared_at(&bottom_edges, base.max_x - 1) {
+        regions.push(PxRect { min_x: base.max_x, max_x: grown.max_x, min_y: base.max_y, max_y: grown.max_y });
+    }
+    regions = merge_pixel_rects(regions);
+    regions
+        .into_iter()
+        .filter_map(|region| {
+            let rect = region.to_rect(ppp).intersect(inside);
+            rect.is_positive().then_some(rect)
         })
-    };
-    let shares_horizontal_edge = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
-        pages.iter().any(|other| {
-            other.page != placed.page
-                && (neighbour(other) - edge).abs() < eps
-                && other.rect.max.x > placed.rect.min.x
-                && other.rect.min.x < placed.rect.max.x
-        })
-    };
-    let grow = [
-        top == 0.0 && !shares_horizontal_edge(placed.rect.min.y, |other| other.rect.max.y),
-        bottom >= placed.rect.height() - eps && !shares_horizontal_edge(placed.rect.max.y, |other| other.rect.min.y),
-        !shares_vertical_edge(placed.rect.min.x, |other| other.rect.max.x),
-        !shares_vertical_edge(placed.rect.max.x, |other| other.rect.min.x),
-    ];
-    pixel_bounds(band, ppp, grow).intersect(inside)
+        .collect()
+}
+
+/// The bounding rect of all [`page_clip_bands`], for detail retention: a superset of the painted
+/// area, so no needed part is evicted, while each painted part still uses its own disjoint clip.
+pub(super) fn page_clip_band(placed: &PlacedPage, pages: &[PlacedPage], gaps: bool, ppp: f32, inside: Rect) -> Rect {
+    page_clip_bands(placed, pages, gaps, ppp, inside).into_iter().reduce(Rect::union).unwrap_or(Rect::NOTHING)
 }
 
 /// The page's band on screen: the placed rect trimmed to its band, with untrimmed sides taking
@@ -311,6 +391,113 @@ pub(super) fn snapped_band(placed: &PlacedPage, ppp: f32) -> Rect {
     Rect::from_min_max(pos2(placed.rect.min.x, band_top), pos2(placed.rect.max.x, band_bottom))
 }
 
+/// A rectangle in whole physical device pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PxRect {
+    min_x: i32,
+    min_y: i32,
+    max_x: i32,
+    max_y: i32,
+}
+
+impl PxRect {
+    fn is_positive(self) -> bool {
+        self.max_x > self.min_x && self.max_y > self.min_y
+    }
+
+    fn to_rect(self, ppp: f32) -> Rect {
+        Rect::from_min_max(pos2(self.min_x as f32 / ppp, self.min_y as f32 / ppp), pos2(self.max_x as f32 / ppp, self.max_y as f32 / ppp))
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
+        }
+    }
+}
+
+fn px_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> PxRect {
+    let [top, bottom, left, right] = grow;
+    let lo = |v: f32, grow: bool| if grow { (v * ppp).floor() as i32 - 1 } else { (v * ppp).round() as i32 };
+    let hi = |v: f32, grow: bool| if grow { (v * ppp).ceil() as i32 + 1 } else { (v * ppp).round() as i32 };
+    PxRect { min_x: lo(rect.min.x, left), min_y: lo(rect.min.y, top), max_x: hi(rect.max.x, right), max_y: hi(rect.max.y, bottom) }
+}
+
+/// Sorts and merges overlapping or touching pixel intervals.
+fn merge_ranges(mut ranges: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::new();
+    for (lo, hi) in ranges {
+        if lo >= hi {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && lo <= last.1
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
+    merged
+}
+
+/// The intervals of `[lo, hi)` not covered by `shared`.
+fn unshared_ranges(shared: &[(i32, i32)], lo: i32, hi: i32) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut at = lo;
+    for &(a, b) in shared {
+        if b <= at || a >= hi {
+            continue;
+        }
+        if a > at {
+            out.push((at, a.min(hi)));
+        }
+        at = at.max(b);
+        if at >= hi {
+            break;
+        }
+    }
+    if at < hi {
+        out.push((at, hi));
+    }
+    out
+}
+
+fn shared_at(ranges: &[(i32, i32)], at: i32) -> bool {
+    ranges.iter().any(|&(lo, hi)| lo <= at && at < hi)
+}
+
+/// Coalesces touching rectangles that share a full side, so a uniform page still paints under
+/// one clip and only a partly shared edge splits into several.
+fn merge_pixel_rects(mut rects: Vec<PxRect>) -> Vec<PxRect> {
+    loop {
+        let mut found = None;
+        'search: for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                let (a, b) = (rects[i], rects[j]);
+                let merged = ((a.min_x == b.min_x && a.max_x == b.max_x && (a.max_y == b.min_y || b.max_y == a.min_y))
+                    || (a.min_y == b.min_y && a.max_y == b.max_y && (a.max_x == b.min_x || b.max_x == a.min_x)))
+                    .then(|| a.union(b));
+                if let Some(merged) = merged {
+                    found = Some((i, j, merged));
+                    break 'search;
+                }
+            }
+        }
+        match found {
+            Some((i, j, merged)) => {
+                rects[i] = merged;
+                rects.remove(j);
+            }
+            None => return rects,
+        }
+    }
+}
+
 /// `rect` bounded by whole device pixels, grown one pixel on each flagged side (`[top, bottom,
 /// left, right]`): the smallest pixel-aligned rect containing it and, on the flagged sides, the
 /// fractional paper edge around it. The placed rect's corner is snapped to the nearest pixel
@@ -324,10 +511,7 @@ fn pixel_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> Rect {
     if !(ppp.is_finite() && ppp > 0.0) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return rect;
     }
-    let [top, bottom, left, right] = grow;
-    let lo = |v: f32, grow: bool| if grow { (v * ppp).floor() - 1.0 } else { (v * ppp).round() };
-    let hi = |v: f32, grow: bool| if grow { (v * ppp).ceil() + 1.0 } else { (v * ppp).round() };
-    Rect::from_min_max(pos2(lo(rect.min.x, left) / ppp, lo(rect.min.y, top) / ppp), pos2(hi(rect.max.x, right) / ppp, hi(rect.max.y, bottom) / ppp))
+    px_bounds(rect, ppp, grow).to_rect(ppp)
 }
 
 /// Where a `picture` of `rect` shows: covering the whole pixels of `rect`, when the picture is
@@ -461,6 +645,7 @@ impl Detail {
 mod tests {
     use super::*;
     use craft_ui::primitives::textures::CachedTexture;
+    use craft_ui::testing::trial;
     use egui::TextureId;
 
     fn texture(width: u32, height: u32) -> CachedTexture {
@@ -474,7 +659,7 @@ mod tests {
     /// the contain fit into the rect. Guards the cover against regressing to the texel-sized
     /// contain that left paper strips at the edges, and against growing the bounds by
     /// stretching the interior mapping (which shifted content against detail regions).
-    #[test]
+    #[trial]
     fn aspect_matching_picture_covers_the_pixel_bounds() {
         let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
         let ppp = 1.1;
@@ -509,7 +694,7 @@ mod tests {
     /// completes. The geometry is the review example that exposed the shift: at ppp 1 the
     /// rounded base bounds are 4096x2049 against a 2048x1024 texture, so the base cover crops
     /// horizontally, while the 1024x768 detail region needs no crop of its own.
-    #[test]
+    #[trial]
     fn detail_region_lands_on_the_base_pictures_mapping() {
         let placed_rect = Rect::from_min_max(pos2(-300.2, 0.4), pos2(3796.2, 2048.6));
         let base = TextureState::Ready(texture(2048, 1024));
@@ -530,5 +715,98 @@ mod tests {
         let detail_feature = target.min.x + 0.25 * target.width();
         assert!((detail_feature - base_feature).abs() < 0.01, "detail lands the feature at {detail_feature}, base at {base_feature}");
         assert!((468.0 - detail_feature).abs() > 0.1, "detail should not land on the independently rounded {detail_feature}");
+    }
+
+    fn placed(page: usize, rect: Rect) -> PlacedPage {
+        PlacedPage::new(page, rect, 1.0, (0.0, rect.height()))
+    }
+
+    fn covers(bands: &[Rect], x: f32, y: f32) -> bool {
+        bands.iter().any(|band| band.contains(pos2(x, y)))
+    }
+
+    fn assert_disjoint_and_pixel_aligned(bands: &[Rect], ppp: f32) {
+        let as_px = |r: Rect| PxRect {
+            min_x: (r.min.x * ppp).round() as i32,
+            min_y: (r.min.y * ppp).round() as i32,
+            max_x: (r.max.x * ppp).round() as i32,
+            max_y: (r.max.y * ppp).round() as i32,
+        };
+        for (i, a) in bands.iter().enumerate() {
+            assert!((a.min.x * ppp - (a.min.x * ppp).round()).abs() < 0.01);
+            assert!((a.min.y * ppp - (a.min.y * ppp).round()).abs() < 0.01);
+            assert!((a.max.x * ppp - (a.max.x * ppp).round()).abs() < 0.01);
+            assert!((a.max.y * ppp - (a.max.y * ppp).round()).abs() < 0.01);
+            let a = as_px(*a);
+            for b in &bands[i + 1..] {
+                let b = as_px(*b);
+                let overlap = a.min_x < b.max_x && b.min_x < a.max_x && a.min_y < b.max_y && b.min_y < a.max_y;
+                assert!(!overlap, "clip rects overlap: {a:?} and {b:?}");
+            }
+        }
+    }
+
+    /// A page whose neighbour shares only part of an edge grows into the fractional paper
+    /// fringe beside the unshared part, but keeps the snapped seam beside the shared part.
+    /// The same applies at corners: a corner grows only when both adjacent edges are unshared
+    /// there, and strips stay within the rounded band's own span.
+    #[trial]
+    fn partly_shared_gapless_edges_grow_only_where_unshared() {
+        let main = placed(0, Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)));
+        // The neighbour on the left shares only the top half of the vertical edge.
+        let left = placed(1, Rect::from_min_max(pos2(-100.0, 0.0), pos2(0.0, 50.0)));
+        let inside = Rect::from_min_max(pos2(-1000.0, -1000.0), pos2(1000.0, 1000.0));
+        let contexts = [vec![main.clone(), left.clone()]];
+        let bands = page_clip_bands(&main, &contexts[0], false, 1.0, inside);
+        assert_disjoint_and_pixel_aligned(&bands, 1.0);
+        assert!(!covers(&bands, -0.5, 24.5), "the shared half of the edge stays on the snapped seam");
+        assert!(covers(&bands, -0.5, 75.5), "the unshared half of the edge grows left");
+        assert!(covers(&bands, -0.5, 100.5), "the outer bottom-left corner grows");
+        assert!(covers(&bands, 50.0, -0.5), "the unshared top edge grows up");
+
+        // Adding a neighbour below shares the whole bottom edge, so the bottom-left corner no
+        // longer grows even though the lower left edge is still unshared.
+        let below = placed(2, Rect::from_min_max(pos2(0.0, 100.0), pos2(100.0, 200.0)));
+        let pages = vec![main.clone(), left, below];
+        let bands = page_clip_bands(&main, &pages, false, 1.0, inside);
+        assert_disjoint_and_pixel_aligned(&bands, 1.0);
+        assert!(covers(&bands, -0.5, 75.0), "the unshared lower left edge still grows");
+        assert!(!covers(&bands, -0.5, 100.5), "a shared bottom edge stops the corner growth");
+        assert!(!covers(&bands, 50.0, 100.5), "the shared bottom edge stays on the snapped seam");
+    }
+
+    /// Uniform pages still emit one merged clip: all edges unshared gives exactly the grown
+    /// pixel bounds, and all edges shared gives exactly the rounded band. A trimmed band does
+    /// not grow above or below its cut, preserving the old clip behaviour.
+    #[trial]
+    fn uniform_and_trimmed_page_clips_keep_their_bounds() {
+        let inside = Rect::from_min_max(pos2(-1000.0, -1000.0), pos2(1000.0, 1000.0));
+        let rect = Rect::from_min_max(pos2(10.3, 20.7), pos2(110.3, 70.7));
+        for ppp in [1.0, 1.25, 2.0] {
+            let main = placed(0, rect);
+            let band = snapped_band(&main, ppp);
+            let alone = page_clip_bands(&main, std::slice::from_ref(&main), false, ppp, inside);
+            assert_eq!(alone, vec![pixel_bounds(band, ppp, [true; 4])], "an outer page paints under its grown clip");
+            assert_disjoint_and_pixel_aligned(&alone, ppp);
+
+            let (w, h) = (rect.width(), rect.height());
+            let pages = vec![
+                main.clone(),
+                placed(1, Rect::from_min_max(pos2(rect.min.x - w, rect.min.y), pos2(rect.min.x, rect.max.y))),
+                placed(2, Rect::from_min_max(pos2(rect.max.x, rect.min.y), pos2(rect.max.x + w, rect.max.y))),
+                placed(3, Rect::from_min_max(pos2(rect.min.x, rect.min.y - h), pos2(rect.max.x, rect.min.y))),
+                placed(4, Rect::from_min_max(pos2(rect.min.x, rect.max.y), pos2(rect.max.x, rect.max.y + h))),
+            ];
+            let shared = page_clip_bands(&main, &pages, false, ppp, inside);
+            assert_eq!(shared.len(), 1, "four fully shared edges collapse to one clip");
+            assert_eq!(shared, vec![pixel_bounds(band, ppp, [false; 4])]);
+
+            let trimmed = PlacedPage::new(0, rect, 1.0, (10.0, h - 10.0));
+            let bands = page_clip_bands(&trimmed, std::slice::from_ref(&trimmed), false, ppp, inside);
+            let base = pixel_bounds(snapped_band(&trimmed, ppp), ppp, [false; 4]);
+            let grown = pixel_bounds(snapped_band(&trimmed, ppp), ppp, [false, false, true, true]);
+            assert_eq!(bands, vec![base.union(grown)]);
+            assert_disjoint_and_pixel_aligned(&bands, ppp);
+        }
     }
 }
