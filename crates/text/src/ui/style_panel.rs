@@ -262,7 +262,8 @@ const START_ACTIONS: usize = 2;
 /// ```
 ///
 /// - Rows: the style at the type target has the hover look; the selected rows (the footer buttons act on the lead)
-///   have the selection fill; "+" follows the current name while the text overrides it.
+///   have the selection fill; "+" follows the current name while the text overrides it. With
+///   [`one_highlight`](Self::one_highlight), the hover look gives way to the selected rows.
 /// - Click: [`TextStyleAction::Apply`] (Alt-click clears overrides). Double click or Enter:
 ///   [`TextStyleAction::Options`]. The row's description says so.
 /// - Keys: the list is one Tab stop; the arrows move the selection, Delete or Backspace deletes it (not id 0).
@@ -287,6 +288,10 @@ pub struct TextStylesPanel<'a> {
     /// Whether there is type to apply styles to (a type layer selected or being edited).
     #[prop]
     target: bool,
+    /// The style at the type target has no look of its own while a row is selected, so the panel never marks two styles.
+    /// The app keeps the selection on that style as the target changes. "+" still marks an overridden style.
+    #[prop]
+    one_highlight: bool,
     /// Whether the type target has text selected; at a bare caret a click on a character style sets
     /// [`TextStylesPanelOutput::status`] instead of applying.
     #[prop]
@@ -337,6 +342,7 @@ impl<'a> TextStylesPanel<'a> {
             current: None,
             overridden: false,
             target: false,
+            one_highlight: false,
             text_selected: true,
             highlighting: false,
             base_character_style: false,
@@ -362,6 +368,7 @@ impl<'a> TextStylesPanel<'a> {
             current,
             overridden,
             target,
+            one_highlight,
             text_selected,
             highlighting,
             base_character_style,
@@ -472,10 +479,12 @@ impl<'a> TextStylesPanel<'a> {
                     Some(text) => list.empty(text.clone()),
                     None => list,
                 };
+                let picks_shown = one_highlight && rows.iter().any(|row| held.contains(&row.id));
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
-                    let is_current = target && current == Some(*id);
-                    let marked = is_current && overridden;
+                    let in_use = target && current == Some(*id);
+                    let is_current = in_use && !picks_shown;
+                    let marked = in_use && overridden;
                     let none = *id == 0 && !base;
                     let name = if marked { words.overridden_name.fill(&[("name", row.name.as_str())]) } else { row.name.clone() };
                     let spoken = if marked { words.overridden_spoken.fill(&[("name", row.name.as_str())]) } else { row.name.clone() };
