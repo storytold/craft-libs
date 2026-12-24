@@ -861,7 +861,7 @@ impl DialogHost {
             let values = self.values_of(at);
             let stack = &self.stack;
             let dialog = &mut self.open[at];
-            let opener = dialog.opener;
+            let (opener, serial) = (dialog.opener, dialog.serial);
             dialog.window = Some(ctx.viewport_id());
             let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| show_with(ui, values, &mut **dialog, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
@@ -876,7 +876,8 @@ impl DialogHost {
                     // An answer or a request of theirs can close or move dialogs of the stack.
                     pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
                 }
-                if let Some(child) = child {
+                // A dialog that a request from over it replaced is closed, and its own request goes with it.
+                if let Some(child) = child.filter(|_| self.open.iter().any(|dialog| dialog.serial == serial)) {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
                     self.open_with_parent(child, Some(id));
                     // A child that replaces an open dialog of its type can move that dialog's id up the stack.
