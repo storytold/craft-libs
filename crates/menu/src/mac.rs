@@ -297,11 +297,10 @@ fn lower_nodes(nodes: &[Node], targets: &mut HashMap<String, Target>, headings: 
                 let shortcut = key_equivalent(it);
                 let checked = match it.kind {
                     ItemKind::Check(c) | ItemKind::Radio(c) => Some(c),
-                    // AppKit's item has a tick or nothing, no mixed dash: the mixed mark shows as checked.
-                    ItemKind::Mixed => Some(true),
-                    ItemKind::Plain => None,
+                    ItemKind::Mixed | ItemKind::Plain => None,
                 };
                 let item = native::Item::new(id.clone(), native_label(it)).enabled(it.enabled).checked(checked).shortcut(shortcut);
+                let item = if it.kind == ItemKind::Mixed { item.mixed() } else { item };
                 targets.insert(
                     id,
                     Target { command: it.command.clone(), chord: it.shortcut, layout_shortcut: it.layout_shortcut, alternate: it.alternate.clone() },

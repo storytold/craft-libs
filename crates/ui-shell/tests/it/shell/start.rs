@@ -1287,7 +1287,7 @@ fn a_short_home_rail_scrolls_to_its_community_links() {
 
     fixture.frame(vec![moved(opening.center())]).frame(vec![craft_ui::testing::pointer::wheel(-400.0)]).settle();
     let link = fixture.by_label("GitHub").expect("the end of the rail can be scrolled into view");
-    assert!(fixture.shown().contains(link.center()), "the link sits inside the short rail: {:?}", link.rect);
+    assert!(fixture.shown().contains_rect(link.rect), "the link sits inside the short rail: {:?}", link.rect);
     assert_eq!(fixture.by_label("Recent").expect("the page stays visible").rect, recent);
 }
 

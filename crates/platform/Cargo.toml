@@ -13,15 +13,16 @@ workspace = true
 
 [features]
 default = ["watch-events"]
-# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
-appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
+# `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion), and both systems'
+# mode and caret blink.
+appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:blocking", "dep:web-sys", "dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-appkit", "dep:rustix"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["js", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
 # `js`: the page's JavaScript on wasm32-unknown-unknown, for `clock` and the log's time (craft-host's
 # `js`, which also gives craft-i18n the page's locale and time zone). The binary turns it on, or
 # `browser` does. Without it these services add no JavaScript bindings and the clock stands still.
 js = ["craft-host/js"]
-# `SystemReader::report_contrast` and `report_reduced_motion`: preferences a test sets in place of an OS source.
+# `SystemReader::report_contrast`, `report_reduced_motion` and `report_caret_blink`: preferences a test sets in place of an OS source.
 testing = ["appearance"]
 # `usage`: the process's memory use.
 usage = ["dep:sysinfo"]
@@ -34,6 +35,11 @@ clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
 # On Linux, `craft-wayland` links `libwayland-client` via pkg-config, so building with this feature requires libwayland development files.
 clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-tiff", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb", "dep:craft-wayland", "dep:raw-window-handle", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:getrandom", "dep:libc"]
+# `drag_out`: a drag from the app's window to another app, its errors and the in-memory source for tests; no system crates.
+drag-out = ["clipboard", "dep:raw-window-handle"]
+# `drag-out-system`: `SystemDragSource` over the OS, with the clipboard's formats. macOS only so far; elsewhere it adds no
+# dependency to `drag-out`. `SystemClipboard` is `clipboard-system`'s.
+drag-out-system = ["drag-out", "dep:craft-appkit", "dep:craft-tiff"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
@@ -54,14 +60,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # `watch`: the digest of each version a document came from.
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
+# Wayland display handle passed to `SystemClipboard::wayland_display`, and the window a drag starts from (`drag_out`).
+raw-window-handle = { version = "0.6", optional = true }
 
 # Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 # The version arboard already pulls in: Windows clipboard bitmaps (`CF_DIB`, `CF_DIBV5`, PNG) and the opaque BMP beside a copy.
 image = { version = "0.25", default-features = false, features = ["bmp", "png"], optional = true }
-# Wayland display handle passed to `SystemClipboard::wayland_display`.
-raw-window-handle = { version = "0.6", optional = true }
 # The system's file-change notifications for `watch` (CC0-1.0); FSEvents on macOS, its default.
 notify = { version = "9", optional = true }
 # The system's trash for `trash::move_to_trash` (MIT): IFileOperation on Windows, NSFileManager on macOS, the
@@ -74,7 +80,10 @@ futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
-x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
+# The version async-process already pulls in: reads the settings files off the worker that hears the portal.
+blocking = { version = "1", optional = true }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
+x11rb = { version = "0.13", default-features = false, features = ["image", "randr", "xfixes"], optional = true }
 getrandom = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
 
@@ -91,16 +100,19 @@ craft-wayland = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats, items and RTF, and `appearance`'s reduced-motion
 # setting (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`) and copied files' URLs
-# (`NSURL`); `objc2`: the list of items a write puts on the pasteboard (`ProtocolObject`).
+# (`NSURL`), and `appearance`'s mode and caret blink periods (`NSUserDefaults`, `NSBundle`); `objc2`: the list of items a write puts on the pasteboard (`ProtocolObject`),
+# and the autorelease pool around each of `appearance`'s reads.
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSAccessibility"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSURL"], optional = true }
-# The TIFF of a copied bitmap's pixels, which apps that don't read PNG take from the pasteboard.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSURL", "NSUserDefaults", "NSBundle"], optional = true }
+# The TIFF of a copied or dragged bitmap's pixels, which apps that don't read PNG take from the pasteboard.
 craft-tiff = { workspace = true, optional = true }
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
 fmv-macos-events = { version = "=0.1.0", optional = true }
 # The screen capture: the display list and pixel bytes through craft-appkit's safe wrappers, the rest of Core
 # Graphics from the objc2 family the AppKit crates use, and the display profile's bytes (`CFData::to_vec`).
+# `craft-appkit` also reads the accessibility setting for a steady caret (`appearance`) and holds the drag source of
+# `drag_out`.
 craft-appkit = { workspace = true, optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
@@ -111,9 +123,10 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
-# The owner and access list of a file (`owner_only`), and the clipboard's enhanced metafile records (`GetEnhMetaFileBits`).
+# The owner and access list of a file (`owner_only`), the clipboard's enhanced metafile records (`GetEnhMetaFileBits`),
+# and the caret's blink time.
 craft-win32 = { workspace = true }
-# The system's reduced-motion setting (`UISettings`).
+# The system's mode, reduced-motion, contrast and text size settings (`UISettings`, `AccessibilitySettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
 # The volume and file index of an open file for the document watcher.
 winapi-util = "0.1.11"
@@ -131,6 +144,15 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 craft-testkit = { workspace = true }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
+
+# The clipboard offer tests run an in-process compositor.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
+
+# A settings portal at the other end of a socket, for the tests of `appearance`: no session bus is needed.
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "p2p"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
