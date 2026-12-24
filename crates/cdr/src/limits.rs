@@ -20,7 +20,9 @@ pub struct Limits {
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
-    /// Points of all curves together.
+    /// Points of all curves together. The objects and curve segments the reader measures to place
+    /// linked groups are counted apart, up to the same number; past it a linked group's matrix is
+    /// not applied, with a warning.
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
@@ -30,8 +32,8 @@ pub struct Limits {
     pub dashes: usize,
     /// Chunks walked inside clipped groups, all containers together, a group's counted again for
     /// every container that names it. Each search of an object's list for its `loda`, `flgs`,
-    /// `trfd` and `txsm` runs once per read and counts every chunk it looks at. Past them a container's group
-    /// is left out, with a warning.
+    /// `trfd`, `txsm` and `bbox` runs once per read and counts every chunk it looks at. Past them a
+    /// container's group is left out, with a warning.
     pub clipped_chunks: usize,
     /// Bytes of one bitmap's decoded pixels and transparency mask: 3 a pixel for RGB, indexed
     /// and L\*a\*b\*, 4 for CMYK, 1 for grayscale, 1 bit for 1-bit bitmaps, and 1 more for a mask.
@@ -40,7 +42,9 @@ pub struct Limits {
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub image_bytes: usize,
     /// Bytes of all bitmaps' decoded pixels and transparency masks together, counted as
-    /// `image_bytes` counts them, each bitmap once however many objects show it. Past them a
+    /// `image_bytes` counts them, each bitmap once however many objects show it or are filled with
+    /// it, and the pictures of pattern fills likewise. They count in the order the objects name
+    /// them, so big fills leave less for the bitmap objects after them. Past them a
     /// bitmap is left out, with the [`Warning::TooDeep`] warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
@@ -109,13 +113,26 @@ pub(crate) struct Budget {
     clipped_chunks: usize,
     bitmap_bytes: usize,
     text: usize,
+    measured: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
 
 impl Budget {
     pub(crate) fn new(limits: Limits) -> Self {
-        Budget { limits, inflated: 0, chunks: 0, objects: 0, coordinates: 0, dashes: 0, clipped_chunks: 0, bitmap_bytes: 0, text: 0, refused: false }
+        Budget {
+            limits,
+            inflated: 0,
+            chunks: 0,
+            objects: 0,
+            coordinates: 0,
+            dashes: 0,
+            clipped_chunks: 0,
+            bitmap_bytes: 0,
+            text: 0,
+            measured: 0,
+            refused: false,
+        }
     }
 
     /// A bitmap that decodes to `bytes` bytes, or `false` when it is bigger than one bitmap may
@@ -180,6 +197,14 @@ impl Budget {
                 false
             }
         }
+    }
+
+    /// `n` more objects or curve segments measured to place linked groups, or `false` past the
+    /// limit, which is the read's limit of curve points. One counts again for each linked group
+    /// around it.
+    pub(crate) fn take_measured(&mut self, n: usize) -> bool {
+        self.measured = self.measured.saturating_add(n);
+        self.measured <= self.limits.coordinates
     }
 
     /// Dashes the read may still take.

@@ -1813,6 +1813,8 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-artcraft-account",
+ "craft-artcraft-ui",
  "craft-asr",
  "craft-assuan",
  "craft-atomic",
@@ -2151,6 +2153,7 @@ name = "craft-android-res"
 version = "0.1.0"
 dependencies = [
  "craft-testkit",
+ "craft-xml",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2175,6 +2178,31 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+]
+
+[[package]]
+name = "craft-artcraft-account"
+version = "0.1.0"
+dependencies = [
+ "craft-image-codecs",
+ "craft-suite-account",
+ "jiff",
+ "log",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "craft-artcraft-ui"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-theme",
+ "craft-ui",
+ "egui",
 ]
 
 [[package]]
@@ -2365,10 +2393,14 @@ name = "craft-cloud-local"
 version = "0.1.0"
 dependencies = [
  "cap-std",
+ "craft-atomic",
  "craft-cloud",
  "craft-ui",
+ "craft-win32",
  "egui",
+ "rustix 1.1.6",
  "tempfile",
+ "winx",
 ]
 
 [[package]]
@@ -2965,6 +2997,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
  "craft-font-cmap",
  "craft-font-instructions",
  "craft-font-os-fontconfig",
@@ -3886,6 +3919,8 @@ dependencies = [
 name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
+ "craft-pathops",
  "encoding_rs",
  "image",
  "kurbo",
@@ -5242,6 +5277,7 @@ dependencies = [
 name = "craft-ui-gallery"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-behavior",
@@ -5565,7 +5601,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
+source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -6995,6 +7031,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feature-root"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-browse",
@@ -15592,7 +15629,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
+source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
 dependencies = [
  "fmt-derive",
  "scopeguard",

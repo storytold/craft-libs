@@ -22,6 +22,7 @@ default = []
 # One feature per domain crate whose stories can be rendered: each links that crate (through the viewer's feature of
 # the same name) and nothing else above the framework. `apps` links them all, like the gallery.
 apps = ["craft-ui-gallery/apps"]
+artcraft-ui = ["craft-ui-gallery/artcraft-ui"]
 automation = ["craft-ui-gallery/automation"]
 browse = ["craft-ui-gallery/browse"]
 color-ui = ["craft-ui-gallery/color-ui"]

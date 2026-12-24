@@ -84,6 +84,9 @@ A file of under a hundred bytes can declare a frame that fills the default limit
 decoding it still renders every sample. Callers that decode for a UI or for previews should
 pass a `max_alloc` well below the default.
 
+`decode` and `decode_reduced` also return `LimitExceeded`, with a message that starts with "cannot
+allocate", when the system has no memory for a buffer within the limits.
+
 ## Routing
 
 An app that decodes baseline JPEG with another decoder keeps its own rule for which files come
