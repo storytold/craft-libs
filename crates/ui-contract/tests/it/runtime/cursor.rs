@@ -167,6 +167,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::arrow(true),
         PaintedCursor::BlackArrow,
         PaintedCursor::badged_arrow(CursorBadge::Target),
+        PaintedCursor::hollow_arrow_badged(CursorBadge::Add),
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -659,6 +660,40 @@ fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
                 assert!(dark > 0 && white > dark, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
             }
         }
+    }
+}
+
+/// The badged hollow arrow is the hollow arrow, tip on the same hotspot, with a mark in the arrow's own colours beside
+/// it: a light core in a dark edge under a light cursor colour (photocraft#27213).
+#[trial]
+fn the_badged_hollow_arrow_keeps_the_arrow_and_adds_its_mark() {
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark);
+        root.values.set(size);
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::arrow(true)).image.unwrap();
+        let badged = painted(&mut frames, PaintedCursor::hollow_arrow_badged(CursorBadge::Add)).image.unwrap();
+        let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+        let (mut light, mut dark) = (0, 0);
+        for y in 0..i32::from(badged.size[1]) {
+            for x in 0..i32::from(badged.size[0]) {
+                let p = pixel(&badged, x, y);
+                let (px, py) = (x - bx + ax, y - by + ay);
+                let inside = (0..i32::from(arrow.size[0])).contains(&px) && (0..i32::from(arrow.size[1])).contains(&py);
+                let plain = if inside { pixel(&arrow, px, py) } else { [0; 4] };
+                if plain[3] == 255 {
+                    assert_eq!(p, plain, "{size:?}: the mark covers the arrow at ({x}, {y})");
+                } else if plain[3] == 0 && p[3] > 0 {
+                    assert!(x > bx && y > by, "{size:?}: the mark is at the lower right, not at ({x}, {y})");
+                    light += usize::from(p[3] > 200 && p[0] > 200);
+                    dark += usize::from(p[0] < 60);
+                }
+            }
+        }
+        assert!(light > 0 && dark > 0, "{size:?}: {light} light and {dark} dark pixels in the mark");
     }
 }
 
