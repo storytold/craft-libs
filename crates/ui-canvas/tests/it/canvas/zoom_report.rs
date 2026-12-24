@@ -90,7 +90,8 @@ fn a_scrub_and_a_click_report_from_the_zoom_tool_and_from_the_hands_modifiers() 
     ] {
         let scrub = press(selected, scrubby, mods, false, by);
         assert!(scrub.reports.len() > 2 && scrub.reports.iter().all(|zoom| *zoom == ViewZoom::Scrub), "{selected:?} {mods:?}: {:?}", scrub.reports);
-        assert_eq!(scrub.after.zoom > scrub.before.zoom, by.x > 0.0, "{selected:?} {mods:?}: the drag scrubbed");
+        let zoomed = scrub.after.zoom / scrub.before.zoom;
+        assert!(if by.x > 0.0 { zoomed > 1.1 } else { zoomed < 0.9 }, "{selected:?} {mods:?}: the drag scrubbed, by {zoomed}");
         let click = press(selected, scrubby, mods, false, Vec2::ZERO);
         assert_eq!(click.reports, [ViewZoom::Step], "{selected:?} {mods:?}: a click");
     }
@@ -104,7 +105,9 @@ fn a_zoom_rectangle_reports_the_part_of_the_document_it_frames() {
         let seen = press(Selected::Zoom, rectangle, mods, false, by);
         let [ViewZoom::Rectangle { center, size, fill }] = seen.reports[..] else { panic!("one rectangle: {:?}", seen.reports) };
         assert!((size.width - 100.0).abs() < 1e-3 && (size.height - 50.0).abs() < 1e-3, "at 1 point per unit: {size:?}");
-        assert!((center - seen.after.center).hypot() < 1e-3, "the view centres on it: {center:?}, {:?}", seen.after.center);
+        let middle = seen.before.to_doc(seen.before.rect.center() - Vec2::new(60.0, 40.0) + by * 0.5);
+        assert!((center - middle).hypot() < 1e-3, "the middle of the drag: {center:?}, {middle:?}");
+        assert!((seen.after.center - middle).hypot() < 1e-3, "the view centres on it: {:?}, {middle:?}", seen.after.center);
         let (across, down) = (f64::from(seen.after.rect.width()) / size.width, f64::from(seen.after.rect.height()) / size.height);
         assert_eq!(fill, fills || mods.shift, "{mods:?}");
         let framed = if fill { across.max(down) } else { across.min(down) };

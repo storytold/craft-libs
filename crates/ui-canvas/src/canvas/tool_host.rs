@@ -1652,8 +1652,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if selected && !temporary {
             self.response.zoom_step = asked.zoom_step.or(self.response.zoom_step);
         }
-        // A view set later in the pass without a zoom (a cancel) takes back what an earlier call reported.
-        if asked.view.is_some() || asked.zoom.is_some() {
+        // A view set later in the pass without a zoom (a cancel) takes back what an earlier call reported. A pan (a
+        // Hand's glide that still runs) moves the zoomed view on.
+        if asked.zoom.is_some() || (asked.view.is_some() && asked.pan.is_none()) {
             self.response.zoom = asked.zoom.filter(|_| (selected || self.lent_by_hand()) && !temporary);
         }
         self.requests.readout = asked.readout.or(self.requests.readout.take());
