@@ -2469,6 +2469,17 @@ Breaking (migrate as shown):
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
 
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. A row's check has a narrow column and the field takes the rest. The
+  dialog picks the rows of each page. An app whose `NumberEnter` is `Commits` keeps every Enter in the page's number
+  fields. Without `page` nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+- Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
+  could close the dialog with the value from before the edit.
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that
