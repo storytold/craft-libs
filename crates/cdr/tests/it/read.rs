@@ -1771,20 +1771,33 @@ fn a_uniform_transparency_from_version_13_applies() {
 }
 
 /// The opacity and blend mode of a rectangle with `arg` as its argument 8000, and the warnings, in
-/// a drawing whose fill 1 is uniform, fill 2 of type 9 (a bitmap pattern), fill 4 of type 0 (none)
-/// and fill 5 cut before its type.
+/// a drawing whose fill 1 is uniform, fill 2 of type 9 (a bitmap pattern), fill 4 of type 0 (none),
+/// fill 5 cut before its type, fill 6 cut right after it, fill 7 cut inside its color and fill 8
+/// uniform of a library color.
 fn see_through(version: u16, arg: Vec<u8>) -> ((f32, Blend), Vec<Warning>) {
+    see_through_with(version, arg, None)
+}
+
+/// [`see_through`] with one more fill record, cut right after its type, of id `cut`.
+fn see_through_with(version: u16, arg: Vec<u8>, cut: Option<u32>) -> ((f32, Blend), Vec<Warning>) {
     let v = V(version);
     // The type follows the id, and from version 13 the tag and length of the record it is in.
     let at = if version >= 1300 { 12 } else { 4 };
+    // The color ends the record, but from version 13 the empty property of 5 bytes does.
+    let after_color = if version >= 1300 { 5 } else { 0 };
     let fill = |id: u32, kind: u8| {
         let mut b = v.fill(id, &synth::color(5, [0, 0, 255, 0]));
         b[at] = kind;
         b
     };
     let id: &[u8; 4] = if version >= 700 { b"fild" } else { b"fill" };
-    let fills = [fill(1, 1), fill(2, 9), fill(4, 0), fill(5, 1)[..at].to_vec()].map(|b| chunk(id, b));
-    let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", fills.to_vec())]);
+    let short = |id: u32, len: usize| fill(id, 1)[..len].to_vec();
+    let inside_color = fill(7, 1).len() - after_color - 1;
+    let library = v.fill(8, &synth::color(25, [3, 0, 100, 0]));
+    let mut fills = vec![fill(1, 1), fill(2, 9), fill(4, 0), short(5, at), short(6, at + 2), short(7, inside_color), library];
+    fills.extend(cut.map(|id| short(id, at + 2)));
+    let fills = fills.into_iter().map(|b| chunk(id, b)).collect();
+    let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", fills)]);
     let rect = clip_rect(v, 10.0, &[(8000, arg)], [0.0, 0.0]);
     let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![rect])]);
     let d = read(&synth::file_of(version, vec![doc, page]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
@@ -1814,19 +1827,26 @@ fn a_uniform_transparency_before_version_13_applies() {
 }
 
 /// A transparency made of a fill that is not uniform varies over the object, so it is not applied
-/// as one opacity. One that names no fill (id 0, or a fill of type 0) is, and so is one that names
-/// a fill that is missing or can't be read, with the damage warning.
+/// as one opacity. One that names no fill (id 0 without a record, or a fill of type 0) is, and so is
+/// one that names a fill that is missing or can't be read, its color included, with the damage
+/// warning. The fill's color itself gives no warning, since the transparency does not use it.
 #[test]
 fn a_transparency_of_a_pattern_fill_is_not_applied_as_uniform() {
     for version in [700, 1200, 1300, 1500, 2000] {
-        let of_fill = |fill| see_through(version, synth::transparency_of(V(version), 25.0, 0, fill).1);
+        let arg = |fill| synth::transparency_of(V(version), 25.0, 0, fill).1;
+        let of_fill = |fill| see_through(version, arg(fill));
         let uniform = ((0.75, Blend::Normal), vec![]);
         assert_eq!(of_fill(1), uniform, "{version}");
         assert_eq!(of_fill(2), ((1.0, Blend::Normal), vec![Warning::Lenses]), "{version}");
         assert_eq!(of_fill(0), uniform, "{version}: no fill");
         assert_eq!(of_fill(4), uniform, "{version}: a fill of type 0");
-        assert_eq!(of_fill(5), ((0.75, Blend::Normal), vec![Warning::Damaged]), "{version}: a cut fill");
-        assert_eq!(of_fill(3), ((0.75, Blend::Normal), vec![Warning::Damaged]), "{version}: no such fill");
+        assert_eq!(of_fill(8), uniform, "{version}: a library color");
+        let damaged = ((0.75, Blend::Normal), vec![Warning::Damaged]);
+        assert_eq!(of_fill(5), damaged, "{version}: a fill cut before its type");
+        assert_eq!(of_fill(6), damaged, "{version}: a fill cut after its type");
+        assert_eq!(of_fill(7), damaged, "{version}: a fill cut inside its color");
+        assert_eq!(of_fill(3), damaged, "{version}: no such fill");
+        assert_eq!(see_through_with(version, arg(0), Some(0)), damaged, "{version}: a cut fill of id 0");
     }
 }
 

@@ -298,10 +298,23 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u3
     Some((id, color))
 }
 
-/// The type of a fill record: 0 none, 1 uniform (R11). `None` for a record that is cut short.
-pub(crate) fn fill_type(b: &[u8], p: &Profile) -> Option<u16> {
+/// What a fill record is to a transparency made of it (R69), which does not use its color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FillKind {
+    /// The fill's type: 0 none, 1 uniform (R11). `None` for a record that is cut before it.
+    pub(crate) kind: Option<u16>,
+    /// Whether [`fill`] finds the record damaged, as when a uniform fill's color is missing.
+    pub(crate) damaged: bool,
+}
+
+/// The type of a fill record, and whether the record is damaged. The other warnings its color would
+/// give are left out.
+pub(crate) fn fill_kind(b: &[u8], p: &Profile) -> FillKind {
     let mut r = Rd::at(b, 4);
-    if p.tagged { Rd::new(tagged_body(&mut r)?).u16() } else { r.u16() }
+    let kind = if p.tagged { tagged_body(&mut r).and_then(|body| Rd::new(body).u16()) } else { r.u16() };
+    let mut warn = Vec::new();
+    let damaged = fill(b, p, &mut warn).is_none() || warn.contains(&Warning::Damaged);
+    FillKind { kind, damaged }
 }
 
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).
