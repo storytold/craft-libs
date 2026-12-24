@@ -134,7 +134,8 @@ pub enum TextStyleAction {
         /// Whether Alt was held on the New footer button: the host asks for the new style's name.
         ask_name: bool,
     },
-    /// Duplicate the selected row's style.
+    /// Duplicate the selected row's style. Not for character style 0 unless it is a base style
+    /// ([`TextStylesPanel::base_character_style`]) or the app takes it ([`TextStylesPanel::duplicate_none`]).
     Duplicate(u64),
     /// Delete the selected row's style (never id 0).
     Delete(u64),
@@ -195,6 +196,8 @@ struct Facts {
     picked: Option<u64>,
     /// The selected rows; Duplicate and Delete act on all of them from the second on.
     selected: Vec<u64>,
+    /// [`TextStylesPanel::duplicate_none`].
+    duplicate_none: bool,
 }
 
 impl Facts {
@@ -208,7 +211,7 @@ impl Facts {
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
             TextStyleCommand::Duplicate if several => Some(TextStyleAction::DuplicateHighlighted),
             TextStyleCommand::Delete if several => Some(TextStyleAction::DeleteHighlighted),
-            TextStyleCommand::Duplicate => editable.map(TextStyleAction::Duplicate),
+            TextStyleCommand::Duplicate => self.picked.filter(|id| *id != 0 || self.base || self.duplicate_none).map(TextStyleAction::Duplicate),
             TextStyleCommand::Delete => editable.filter(|id| *id != 0).map(TextStyleAction::Delete),
             TextStyleCommand::Options => editable.map(TextStyleAction::Options),
             TextStyleCommand::SelectUnused => Some(TextStyleAction::SelectUnused),
@@ -272,6 +275,8 @@ const START_ACTIONS: usize = 2;
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
+/// - With [`duplicate_none`](Self::duplicate_none), Duplicate is enabled for character style 0 as well, in the footer,
+///   the panel menu and the row's menu.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same commands under the same conditions.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
@@ -298,6 +303,10 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
+    /// Duplicate also takes "No character style" (character style 0): the app makes a style that sets nothing. Nothing
+    /// else changes for that row, unlike with [`base_character_style`](Self::base_character_style).
+    #[prop]
+    duplicate_none: bool,
     /// The list's text with no rows, passed to the collection's `empty` prop.
     #[prop(into)]
     empty: Option<Label>,
@@ -340,6 +349,7 @@ impl<'a> TextStylesPanel<'a> {
             text_selected: true,
             highlighting: false,
             base_character_style: false,
+            duplicate_none: false,
             empty: None,
             reveal: None,
         }
@@ -365,6 +375,7 @@ impl<'a> TextStylesPanel<'a> {
             text_selected,
             highlighting,
             base_character_style,
+            duplicate_none,
             empty,
             reveal,
         } = self;
@@ -437,7 +448,7 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
-                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone() };
+                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone(), duplicate_none };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,

@@ -221,6 +221,41 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
 }
 
+/// With `duplicate_none`, the footer and the row's menu duplicate character style 0, which still takes no Style Options,
+/// Delete or Redefine and keeps its description.
+#[trial]
+fn duplicate_none_enables_only_duplicate_for_character_style_none() {
+    let state: Actions = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(0), true)
+            .target(true)
+            .duplicate_none(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    assert_eq!(description(&fixture, "None, overridden").as_deref(), Some("No character style"));
+
+    let mut press = |label: &str| {
+        let button = fixture.by_label(label).expect("the footer button");
+        fixture.click(&button).idle(4);
+        std::mem::take(&mut state.borrow_mut().1)
+    };
+    assert_eq!(press("Duplicate style"), vec![TextStyleAction::Duplicate(0)]);
+    for label in ["Style Options…", "Delete style", "Redefine style by current selection"] {
+        assert_eq!(press(label), vec![], "{label}");
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", "Duplicate Style"), vec![TextStyleAction::Duplicate(0)]);
+    for item in ["Style Options…", "Delete Style", "Redefine Style"] {
+        assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", item), vec![], "{item}");
+    }
+}
+
 /// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
 /// right-clicked before, whose items would act on that style (photocraft#23505).
 #[trial]
