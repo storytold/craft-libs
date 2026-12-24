@@ -24,8 +24,8 @@ use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, Type
 use craft_behavior::geometry::{SnapKinds, across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
-    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, PressStart, RulerUnits,
-    Sense, resize_cursor,
+    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
+    resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_theme::Stateful;
@@ -340,7 +340,9 @@ struct MenuAt(Option<Pos2>);
 /// [`Rulers::double_press_guide`] while the button is down neither starts that press's guide nor drops its end.
 #[derive(Clone, Copy, Default)]
 struct StripPress {
-    start: Option<PressStart>,
+    /// The press's time and click count. Its origin is left out: a transform around the canvas that changes while the
+    /// button is down moves it.
+    press: (f64, u32),
     places_guide: bool,
 }
 
@@ -555,15 +557,15 @@ impl<'a> Rulers<'a> {
     /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or
     /// cancel.
     fn places_guide(&self, part: RulerPart, cx: &mut Cx<'_, Self>) -> bool {
-        let start = cx.part(part.part()).press.phase.start();
-        if start.is_none() {
+        let Some(start) = cx.part(part.part()).press.phase.start() else {
             return self.double_press_guide;
-        }
+        };
+        let press = (start.time, start.clicks);
         let slot = cx.press_slot::<StripPress>();
         match *slot {
-            Some(press) if press.start == start => press.places_guide,
+            Some(held) if held.press == press => held.places_guide,
             _ => {
-                *slot = Some(StripPress { start, places_guide: self.double_press_guide });
+                *slot = Some(StripPress { press, places_guide: self.double_press_guide });
                 self.double_press_guide
             }
         }
