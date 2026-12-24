@@ -1799,7 +1799,8 @@ impl Component for FontPicker<'_> {
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
         // row keeps its label beside it and a property row keeps it in its value column.
         let least = cx.proposal == craft_behavior::Proposal::Min;
-        let look = FieldStyle::sample_text(&cx.style.field.text).as_written();
+        let look = FieldStyle::sample_text(&cx.style.field.text);
+        let look = look.as_written();
         let widest = if compact || self.width_chars.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current }).look(&look)).y;
             Vec2::new(cx.tokens.size.length.short, height)

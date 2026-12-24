@@ -373,6 +373,13 @@ impl TextOptions {
     /// before), weight, size and colour. Its letter case goes to the placeholder alone.
     #[must_use]
     pub fn set_in(mut self, look: &TextLook) -> Self {
+        self.set_look(look);
+        self
+    }
+
+    /// [`set_in`](Self::set_in) in place, for a field that keeps its options and settles them more than once a pass.
+    #[doc(hidden)]
+    pub fn set_look(&mut self, look: &TextLook) {
         // design: allow[style/text-role](the editor takes the look apart, as `TextRun::look` does for a run)
         match look.role {
             TypeRole::Mono => self.mono = true,
@@ -380,9 +387,10 @@ impl TextOptions {
         }
         self.weight = look.weight;
         self.scale = look.factor();
-        self.color = Some(Box::new(look.color.clone()));
+        if self.color.as_deref() != Some(&look.color) {
+            self.color = Some(Box::new(look.color.clone()));
+        }
         self.placeholder_case = Some(look.letter_case());
-        self
     }
 
     /// The placeholder in its letter case.

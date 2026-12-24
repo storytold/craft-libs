@@ -1063,7 +1063,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
         // A monospace number sits on the line of body text beside it, and a monospace readout on its own.
         let line = if self.face == NumberFace::Readout { self.readout_role } else { TypeRole::Body };
-        self.options = TextOptions { mono: false, role: line, ..std::mem::take(&mut self.options) }.set_in(self.edit_look(style));
+        (self.options.mono, self.options.role) = (false, line);
+        self.options.set_look(self.edit_look(style));
         let inline = self.field_look == super::FieldLook::Inline;
         self.options.tabular = inline;
         self.options.inline = inline;

@@ -91,6 +91,7 @@ pub struct Sizes {
 
 impl ListRowStyle {
     /// The sizes the row lays out by: `sizes` with the slot of an icon at least as wide as the icon in it.
+    #[inline]
     pub(super) fn slotted(&self) -> Sizes {
         Sizes { icon: self.sizes.icon.max(self.sizes.mark), ..self.sizes }
     }
@@ -426,7 +427,8 @@ impl ListRow<'_> {
 
     /// The look of the label: a muted column's when the label's column reads muted.
     pub(super) fn label_look<'s>(&self, style: &'s ListRowStyle) -> &'s TextLook {
-        let muted = self.label_column(&self.cells).is_some_and(|column| self.muted.contains(column));
+        // Few rows have a muted column, and finding the label's compares every column of the row.
+        let muted = !self.muted.is_empty() && self.label_column(&self.cells).is_some_and(|column| self.muted.contains(column));
         if muted { &style.cell_muted } else { &style.text }
     }
 
@@ -815,7 +817,7 @@ impl ListRow<'_> {
     /// case does not apply.
     pub(super) fn cell_text_look<'s>(&self, style: &'s ListRowStyle, at: usize) -> Cow<'s, TextLook> {
         let look = self.cell_look(style, &self.texts[at].column);
-        if self.cell_selects(at) { Cow::Owned(look.as_written()) } else { Cow::Borrowed(look) }
+        if self.cell_selects(at) { look.as_written() } else { Cow::Borrowed(look) }
     }
 
     /// The empty room above the row's content: `space_above`'s gap, and a job card's.

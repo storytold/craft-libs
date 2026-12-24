@@ -516,7 +516,7 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
     /// Sets the text part in the style's text look, and the leading adornments with it: those of a compact field in the
     /// text's role and size, whichever of `prefix` and `compact` came first, the others in the role they were given.
     fn settle_look(&mut self, look: &TextLook, tokens: &crate::style::UiTokens) {
-        self.options = std::mem::take(&mut self.options).set_in(look);
+        self.options.set_look(look);
         self.mono_scale = self.compact_mono(tokens).map_or(1.0, |(_, scale)| scale);
         let (role, compact, scale, given) = (self.options.role, self.compact, self.mono_scale, self.size_role);
         self.leading = std::mem::take(&mut self.leading)

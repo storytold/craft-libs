@@ -233,7 +233,7 @@ impl Component for ListRow<'_> {
         } else {
             height.max(lines.label)
         }
-        .max(grown(self.cell_line(cx.style, &cx.tokens.typography), lines.label))
+        .max(self.grown_cell_line(cx.style, &cx.tokens.typography, lines.label))
         .max(lead_height + sizes.gap);
         // A detail on the label's line needs its own line's height there.
         let detail_line = self.detail.as_ref().map_or(0.0, |_| cx.style.detail.grown_line(TypeRole::Caption, &cx.tokens.typography));
@@ -962,12 +962,17 @@ impl ListRow<'_> {
         }
     }
 
-    /// The height of the tallest line of the row's shown text and status cells; 0 without such cells.
-    fn cell_line(&self, style: &ListRowStyle, sizes: &TypeTokens) -> f32 {
+    /// The height of the tallest line of the row's shown text and status cells where it is higher than the label's line
+    /// `label`, else 0.
+    fn grown_cell_line(&self, style: &ListRowStyle, sizes: &TypeTokens, label: f32) -> f32 {
+        // Neither look is higher unless an app changed one, and the cells of every row pass here.
+        if [&style.cell, &style.cell_muted].iter().all(|look| look.line_height(sizes) <= label) {
+            return 0.0;
+        }
         let shown = |column: &ColumnKey| self.cells.iter().any(|(key, _)| key == column);
         let texts = self.texts.iter().filter(|text| shown(&text.column)).map(|text| self.cell_look(style, &text.column));
         let status = self.statuses.iter().any(|cell| shown(&cell.column)).then_some(&style.cell);
-        texts.chain(status).map(|look| look.line_height(sizes)).fold(0.0, f32::max)
+        grown(texts.chain(status).map(|look| look.line_height(sizes)).fold(0.0, f32::max), label)
     }
 
     /// Reports the width of the row's content in each of its columns (`MeasureCx::cell_width`): `own` for the label

@@ -115,6 +115,7 @@ pub struct TypeTokens {
 
 impl TypeTokens {
     /// The style of `role`.
+    #[inline]
     pub fn get(&self, role: TypeRole) -> TypeStyle {
         match role {
             TypeRole::Caption | TypeRole::SectionCaption => self.caption,

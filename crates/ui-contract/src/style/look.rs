@@ -508,8 +508,12 @@ impl TextLook {
     /// This look for a value the user edits or copies, whose letters are the value: without the capitals the look sets.
     /// The capitals of its role stay.
     #[must_use]
-    pub fn as_written(&self) -> Self {
-        TextLook { case: self.case.filter(|case| *case != craft_theme::LetterCase::Upper), ..self.clone() }
+    #[inline]
+    pub fn as_written(&self) -> std::borrow::Cow<'_, Self> {
+        match self.case {
+            Some(craft_theme::LetterCase::Upper) => std::borrow::Cow::Owned(TextLook { case: None, ..self.clone() }),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
     }
 
     /// This look for a text that a component shows among a host's own, set in `host`: the host's case and weight where
@@ -520,17 +524,20 @@ impl TextLook {
     }
 
     /// The factor the text's size takes: [`scale`](Self::scale), or 1 for one no text can be set at.
+    #[inline]
     pub fn factor(&self) -> f32 {
         usable_factor(self.scale)
     }
 
     /// The height of a line of the text: the role's line height at the look's size.
+    #[inline]
     pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32 {
         sizes.get(self.role).line_height * self.factor()
     }
 
     /// The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the
     /// text in, else 0: what a measure that makes no room for the line of `own` takes the largest of ([`grown`](super::grown)).
+    #[inline]
     pub fn grown_line(&self, own: TypeRole, sizes: &craft_theme::TypeTokens) -> f32 {
         super::grown(self.line_height(sizes), sizes.get(own).line_height)
     }
@@ -547,6 +554,7 @@ impl TextLook {
     }
 
     /// How the letters are set: the look's own case, or the role's.
+    #[inline]
     pub fn letter_case(&self) -> craft_theme::LetterCase {
         self.case.unwrap_or(self.role.letter_case())
     }

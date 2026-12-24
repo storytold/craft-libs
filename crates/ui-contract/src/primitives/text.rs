@@ -104,6 +104,7 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the type role.
+    #[inline]
     pub fn role(mut self, role: TypeRole) -> Self {
         self.role = role;
         if role.letter_case() == LetterCase::Upper {
@@ -115,6 +116,7 @@ impl<'a> TextRun<'a> {
     /// Sets the role, the letter case, the weight and the size of `look`: everything a style says about a text but its
     /// colour, which depends on the state (`cx.resolve(&look.color)`). The look's factor on the size multiplies with the
     /// run's own ([`size_scale`](Self::size_scale)), whichever is set first.
+    #[inline]
     pub fn look(mut self, look: &crate::style::TextLook) -> Self {
         // design: allow[style/text-role](the one place a run takes a look apart)
         self.role = look.role;
@@ -167,6 +169,7 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the colour.
+    #[inline]
     pub fn color(mut self, color: StyleColor) -> Self {
         self.color = Some(color);
         self
@@ -181,12 +184,14 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets how the run fits its room.
+    #[inline]
     pub fn wrap(mut self, wrap: Wrap) -> Self {
         self.wrap = wrap;
         self
     }
 
     /// Sets where the lines sit within the run's width, and where `Draw::text` places the run in its rect.
+    #[inline]
     pub fn align(mut self, align: HAlign) -> Self {
         self.align = align;
         self
@@ -212,6 +217,7 @@ impl<'a> TextRun<'a> {
     }
 
     /// Cuts the run with an ellipsis at the end.
+    #[inline]
     pub fn elide(self) -> Self {
         self.wrap(Wrap::Elide)
     }

@@ -51,6 +51,7 @@ impl<S> std::fmt::Debug for Adjust<S> {
 /// The style field `value` where an adjustment made it larger than the `token` it copies, else 0: what a measure takes the
 /// largest of, so a component grows with a part an app enlarged and keeps its size while the field is the token, however
 /// large an app's own `sizes.json` makes that. A [`TokenAdjust`] changes both.
+#[inline]
 pub fn grown(value: f32, token: f32) -> f32 {
     if value > token { value } else { 0.0 }
 }
