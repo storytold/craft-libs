@@ -98,6 +98,12 @@ pub(super) fn map_events<T: LayerTree>(
                 }
                 events.push(LayersEvent::Select(select));
             }
+            // A click on the row's thumbnail has its own event below.
+            CollectionEvent::Picked { key: row, mods } if cx.reselect_on_click && primary_click && !clicks.iter().any(|click| click.0 == row) => {
+                let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), None).on_row(&row).by_click();
+                select.mods = mods;
+                events.push(LayersEvent::Select(select));
+            }
             // A double click on a thumbnail is reported once, by its own click.
             CollectionEvent::Activate(row) if clicks.iter().any(|click| click.0 == row && click.3 == 2) => {}
             CollectionEvent::Activate(row) => {

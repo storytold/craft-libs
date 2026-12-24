@@ -3,9 +3,10 @@
 use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_keymap::Mods;
+use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
-use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
+use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
@@ -544,6 +545,65 @@ fn pointer_selection_can_leave_keyboard_focus_outside_the_layers_rows() {
         assert_eq!(focused_key(fixture.tree()), styled.node, "explicit row focus still works");
         fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
         assert_eq!(app.borrow().tree.selection.active, Some(8), "focused rows navigate to the next layer");
+    }
+}
+
+/// The selects the sample tree's panel reports while its only selected layer, Styled, is clicked, tapped (pressed and
+/// released in one frame), Alt+clicked, double clicked, given an access click and clicked on its thumbnail, in that
+/// order.
+fn reselects(on: Option<bool>) -> [Vec<LayerSelect<u32>>; 6] {
+    let mut tree = FakeLayers::sample();
+    tree.selection = LayerSelection::new(vec![7], Some(7), LayerPart::Pixels);
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let App { tree, events } = &mut *shared.borrow_mut();
+        let panel = LayersPanel::new(tree);
+        let panel = if let Some(on) = on { panel.reselect_on_click(on) } else { panel };
+        let out = panel.show(ui);
+        for event in &out.events {
+            apply(tree, event);
+        }
+        events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let styled = row(&fixture, "Styled");
+    let selects = || take(&app).into_iter().filter_map(|event| if let LayersEvent::Select(select) = event { Some(select) } else { None }).collect();
+    // Long enough that the next press is not the second one of a double click.
+    let apart = 60;
+    fixture.click(&styled).idle(apart);
+    let click = selects();
+    fixture.frame(vec![pointer::press(styled.center()), pointer::release(styled.center())]).idle(apart);
+    let tap = selects();
+    fixture.hold(Modifiers::ALT).click(&styled).hold(Modifiers::NONE).idle(apart);
+    let alt = selects();
+    fixture.click(&styled).click(&styled).idle(apart);
+    let double = selects();
+    fixture.access(AccessActionKind::Click, &styled).idle(2);
+    let access = selects();
+    let info = app.borrow().tree.info(&7);
+    let thumb = testing::thumb_rect(fixture.ctx(), styled.node.into(), &info, LayerPart::Pixels).expect("the layer's thumbnail");
+    fixture.click_at(thumb.center()).idle(2);
+    [click, tap, alt, double, access, selects()]
+}
+
+/// `reselect_on_click` reports each click on the only selected row with its modifiers, a double click once, and
+/// nothing for an access click; without it none of them reports a select. A thumbnail click reports one either way.
+#[trial]
+fn a_click_on_the_only_selected_row_is_a_select_only_with_reselect_on_click() {
+    let styled = |mods| {
+        let mut select = LayerSelect::new(SelectionChange::Set(vec![7]), None).by_click();
+        select.mods = mods;
+        select
+    };
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let thumb = LayerSelect::new(SelectionChange::Set(vec![7]), Some(LayerPart::Pixels)).by_click();
+    let plain = || vec![styled(Mods::NONE)];
+    let on = [plain(), plain(), vec![styled(alt)], plain(), Vec::new(), vec![thumb.clone()]];
+    assert_eq!(reselects(Some(true)), on, "on");
+    for off in [None, Some(false)] {
+        assert_eq!(reselects(off), [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), vec![thumb.clone()]], "{off:?}");
     }
 }
 
