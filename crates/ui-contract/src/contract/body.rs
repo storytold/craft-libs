@@ -112,6 +112,8 @@ pub(super) struct BodyHooks<'b> {
     close: bool,
     /// Why the container closes this pass, the first reason given.
     reason: Option<CloseReason>,
+    /// The close `overlay::end_popups` queued: nothing of the container shows in this run, which writes the close.
+    ended: Option<CloseReason>,
     /// The container is closed and its layer is fading out: the body shows as it was and nothing is written.
     exiting: bool,
     offset: ScrollPos,
@@ -134,6 +136,8 @@ pub(super) struct BodyHooks<'b> {
     last_extent: (f32, f32),
     /// The height of a scroll strip (`ScrollIndicator::Strips`).
     strip: f32,
+    /// The thickness of a scroll bar and of the lane it takes.
+    bar: f32,
     /// The height of a control: the row a strip scrolls by.
     row: f32,
     /// This pass's sizes, recorded at step 17.
@@ -279,6 +283,7 @@ impl<'b> BodyHooks<'b> {
             gate_at_read: None,
             close: false,
             reason: None,
+            ended: None,
             exiting: false,
             offset: ScrollPos::default(),
             offset_at_read: ScrollPos::default(),
@@ -292,6 +297,7 @@ impl<'b> BodyHooks<'b> {
             last: BodyView::default(),
             last_extent: (0.0, 0.0),
             strip: 0.0,
+            bar: 0.0,
             row: 0.0,
             body_size: None,
             header_size: None,

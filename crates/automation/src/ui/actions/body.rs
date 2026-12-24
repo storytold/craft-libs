@@ -150,7 +150,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     let Body { list, host, words, list_id, .. } = *body;
     let editable = !host.is_some_and(|host| host.playing());
     let recording = host.and_then(|host| host.recording());
-    let rows = ActionRows::build(list, state, host);
+    let rows = ActionRows::build(body, state);
     let order = rows.keys();
     let items = if state.selected_sets.is_empty() {
         state.selected.iter().cloned().collect()
@@ -162,7 +162,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         request_rename(ui.ctx(), list_id, &ActionSelection::Action(index));
     }
     let mut columns = vec![ColumnSpec::toggle(INCLUDE_COLUMN, Label::Empty, ToggleColumn::sweepable())];
-    if body.step_cells == StepCells::IncludeAndDialog {
+    if body.step_cells != StepCells::Include {
         columns.push(ColumnSpec::toggle(DIALOG_COLUMN, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("note")));
     }
     columns.push(ColumnSpec::new(NAME_COLUMN, Label::Empty, ColumnWidth::fill(1.0)));
@@ -211,9 +211,28 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
                 }
                 _ => {}
             },
-            CollectionEvent::Toggle(edit) if editable => {
+            CollectionEvent::Toggle(edit) => {
                 let sweep = if toggle_column(&edit) == Some(&INCLUDE_COLUMN) { &mut session.include } else { &mut session.dialog };
-                events.extend(sweep.feed(&edit).map(ActionsEvent::Toggle));
+                let step = match &edit {
+                    // The end of a cell's gesture reports nothing and closes the sweep.
+                    EditEvent::Commit { id, .. } => {
+                        session.pressed.remove(id);
+                        sweep.feed(&edit)
+                    }
+                    // A cell the app was told to change is put back also while it plays; one crossed while it plays never
+                    // changed, so its cancel is dropped.
+                    EditEvent::Cancel { id, .. } => {
+                        let changed = session.pressed.remove(id);
+                        sweep.feed(&edit).filter(|_| changed)
+                    }
+                    EditEvent::Update { id, .. } if editable => {
+                        session.pressed.insert(*id);
+                        sweep.feed(&edit)
+                    }
+                    _ if editable => sweep.feed(&edit),
+                    _ => None,
+                };
+                events.extend(step.map(ActionsEvent::Toggle));
             }
             CollectionEvent::Rename(edit) if editable => {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit

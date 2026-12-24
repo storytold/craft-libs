@@ -186,7 +186,7 @@ impl<'a> ShapeBar<'a> {
             }
             let cell = match kind {
                 ShapeKind::Rectangle | ShapeKind::RoundedRectangle => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE)
+                    NumberCell::fine_pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE)
                         .step_keeps_decimals()
                         .invalid_entries(),
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
@@ -198,7 +198,7 @@ impl<'a> ShapeBar<'a> {
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Polygon => Some((
-                    NumberCell::count(&units, "sides", &words.sides, f64::from(settings.sides), SIDES_RANGE),
+                    NumberCell::count(&units, "sides", &words.sides, f64::from(settings.sides), SIDES_RANGE).whole_typing(),
                     sides_change as fn(f64) -> ShapeChange,
                 )),
                 // A star's points: 3 to 20, as Photoshop's bar (photocraft#16867).
@@ -207,7 +207,7 @@ impl<'a> ShapeBar<'a> {
                     star_points_change as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Line => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE)
+                    NumberCell::fine_pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE)
                         .step_keeps_decimals()
                         .invalid_entries(),
                     ShapeChange::Weight as fn(f64) -> ShapeChange,

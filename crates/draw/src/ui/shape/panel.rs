@@ -196,6 +196,8 @@ pub(super) struct NumberCell {
     on_commit: bool,
     /// Text that cannot be read is an invalid entry ([`NumberCell::invalid_entries`]).
     invalid_entries: bool,
+    /// The typing rules of the Polygon bar's Sides ([`NumberCell::whole_typing`]).
+    whole_typing: bool,
 }
 
 /// What a [`NumberCell`] of an options bar reports ([`NumberCell::show_in_bar`]).
@@ -232,6 +234,19 @@ impl NumberCell {
         Self::length(units, pixels_per_inch, PIXEL_DECIMALS, key, caption, value.into(), range)
     }
 
+    /// A length in pixels with up to three decimals, in a document of `pixels_per_inch`: the options bar's Radius of a
+    /// rectangle and Weight of a line.
+    pub fn fine_pixels(
+        units: &Units,
+        pixels_per_inch: f64,
+        key: &'static str,
+        caption: &Label,
+        value: impl Into<Option<f64>>,
+        range: RangeInclusive<f64>,
+    ) -> Self {
+        Self::length(units, pixels_per_inch, FINE_PIXEL_DECIMALS, key, caption, value.into(), range)
+    }
+
     /// A length in whole pixels, in a document of `pixels_per_inch`.
     pub fn whole_pixels(
         units: &Units,
@@ -265,6 +280,7 @@ impl NumberCell {
             bar: false,
             on_commit: false,
             invalid_entries: false,
+            whole_typing: false,
         }
     }
 
@@ -289,6 +305,7 @@ impl NumberCell {
             bar: false,
             on_commit: false,
             invalid_entries: false,
+            whole_typing: false,
         }
     }
 
@@ -350,6 +367,14 @@ impl NumberCell {
         self
     }
 
+    /// A whole number typed as the reference bar's Sides takes it: letters (but `x` and `X`, which multiply) and the
+    /// decimal separator the locale does not write never reach the text, and a typed fraction waits for the commit, which
+    /// rounds it with the range alert.
+    pub fn whole_typing(mut self) -> Self {
+        self.whole_typing = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -365,6 +390,7 @@ impl NumberCell {
         };
         let field = if self.keeps_decimals { field.step_keeps_decimals() } else { field };
         let field = if self.bar { field.label_scrub_only() } else { field };
+        let field = if self.whole_typing { field.whole_only(true).refuse_typed_letters(true).commit_fractions(true) } else { field };
         if self.on_commit { field.applies_on_commit() } else { field }
     }
 
@@ -412,6 +438,8 @@ impl NumberCell {
 
 /// The most decimals a length in pixels shows.
 const PIXEL_DECIMALS: usize = 2;
+/// The most decimals the options bar's Radius of a rectangle and Weight of a line show in pixels.
+const FINE_PIXEL_DECIMALS: usize = 3;
 /// The most decimals a percentage shows.
 const PERCENT_DECIMALS: usize = 1;
 

@@ -1,7 +1,7 @@
 //! The Add Anchor Point, Delete Anchor Point, Auto Add/Delete and Curvature tools of [`BezierOverlay`](super::BezierOverlay):
 //! which parts each tool takes a press on, what a click reports and what the hover mark shows.
 
-use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton, PressPhase, PressStart};
 use craft_keymap::Mods;
 use craft_ui::primitives::ToolIcon;
 use egui::Vec2;
@@ -198,6 +198,12 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } => PaintedCursor::arrow(false),
     };
     Some(Cursor::Painted(cursor))
+}
+
+/// The primary press `phase` is of, while the button is down.
+pub(super) fn open_press(phase: &PressPhase) -> Option<PressStart> {
+    let ended = matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. });
+    phase.start().filter(|start| !ended && start.button == PointerButton::Primary)
 }
 
 /// `t` clamped to the range the Curvature tool inserts at.
