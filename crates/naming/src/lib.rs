@@ -244,6 +244,13 @@ pub fn unknown_tokens(template: &str) -> Vec<String> {
     out
 }
 
+/// `ext` as a file extension: without its leading dot, reserved characters replaced, dots and
+/// whitespace trimmed; empty for none. Not checked for device names: those only matter before the
+/// first dot (`photo.aux` is an ordinary file).
+pub(crate) fn clean_ext(ext: &str) -> String {
+    replace_reserved(ext).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string()
+}
+
 /// Expand `template` for `input` (sequence number `seq`) into a file name with `input`'s
 /// extension. A template that comes out empty keeps the original name (`photo` if that is empty
 /// too).
@@ -257,6 +264,7 @@ pub fn expand(template: &str, input: &NameInput, seq: usize) -> String {
     if stem_out.is_empty() {
         stem_out = "photo".into();
     }
+    let ext = clean_ext(ext);
     if ext.is_empty() { stem_out } else { format!("{stem_out}.{ext}") }
 }
 
