@@ -3317,6 +3317,75 @@ fn resolved_delete_anchor_keeps_its_cursor_without_changing_direct_edits() {
     assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
 }
 
+// A drag does what its press began, so the keys pressed or released while it runs leave its cursor alone (PhotoCraft
+// #27047); the release gives the cursor back to the keys held then.
+#[trial]
+fn a_drag_keeps_the_cursor_of_its_press_until_the_release() {
+    use egui::Modifiers;
+    let now = |h: &Harness| craft_ui::runtime::cursor::current(h.fixture.ctx());
+    let (none, alt, cmd) = (Modifiers::NONE, Modifiers::ALT, Modifiers::COMMAND);
+    let (anchor, handle, segment) = (p(260.0, 60.0), p(290.0, 100.0), p(110.0, 60.0));
+    // The tool, the part pressed, the keys at the press and the keys during the drag.
+    let cases = [
+        (PathTool::AddAnchor, segment, none, alt),
+        (PathTool::AddAnchor, segment, none, cmd),
+        (PathTool::AddAnchor, segment, alt, none),
+        (PathTool::AddAnchor, segment, cmd, none),
+        (PathTool::AddAnchor, anchor, none, alt),
+        (PathTool::AddAnchor, handle, none, alt),
+        (PathTool::DeleteAnchor, segment, none, alt),
+        (PathTool::DeleteAnchor, segment, alt, none),
+        (PathTool::DeleteAnchor, segment, cmd, none),
+        (PathTool::DeleteAnchor, handle, none, alt),
+        (PathTool::ConvertPoint, anchor, none, cmd),
+        (PathTool::ConvertPoint, anchor, cmd | alt, cmd),
+        (PathTool::ConvertPoint, handle, none, cmd),
+        (PathTool::DirectSelection, anchor, none, cmd),
+        (PathTool::DirectSelection, segment, none, cmd),
+    ];
+    for (source, part, at_press, during) in cases {
+        let case = format!("{source:?} at {part:?}: {at_press:?}, then {during:?}");
+        let mut h = two_paths();
+        h.update(|st| {
+            (st.resolved_from, st.canvas_tool) = (Some(source), Some(source));
+            // The handles show for a selected anchor.
+            st.selection = if part == segment { PathSelection::default() } else { sel(1, &[(0, 2)]) };
+        });
+        let from = h.screen(part);
+        h.fixture.hold(at_press);
+        h.move_to(from);
+        h.fixture.frame(Vec::new());
+        let hovered = now(&h);
+        h.press_at(from);
+        h.move_to(from + vec2(FAR, FAR));
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the drag starts");
+        h.fixture.hold(during);
+        h.move_to(from + vec2(FAR, FAR) * 2.0);
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the keys change");
+        assert_eq!(h.state.borrow().seen.first(), Some(&Seen::Begin), "{case}: a drag runs");
+        if hovered.is_some() {
+            h.update(|st| st.precise = true);
+            assert_eq!(now(&h), Some(craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Crosshair)), "{case}: precise cursors");
+            h.update(|st| st.precise = false);
+        }
+        h.release_at(from + vec2(FAR, FAR) * 2.0);
+        if matches!(source, PathTool::AddAnchor | PathTool::DeleteAnchor) {
+            // A segment of the other path, where the keys change the cursor.
+            let beside = h.screen(p(100.0, 200.0));
+            let released = [none, alt].map(|keys| {
+                h.fixture.hold(keys);
+                h.move_to(beside);
+                h.fixture.frame(Vec::new());
+                now(&h)
+            });
+            assert_ne!(released[0], released[1], "{case}: the keys choose the cursor again");
+        }
+        h.fixture.hold(none);
+    }
+}
+
 #[trial]
 fn a_cursor_origin_hint_does_not_change_ordinary_direct_selection() {
     let mut h = two_paths();
