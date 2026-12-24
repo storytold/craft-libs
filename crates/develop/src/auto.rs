@@ -1,5 +1,6 @@
-//! Auto tone (a Lightroom-like recipe, see [`auto_tone`]) and auto white balance (grey-world
-//! statistics on a proxy).
+//! Auto tone (Exposure from the scene's log-average luminance, Highlights, Shadows and Whites from the
+//! spread of its luminance, see [`auto_tone`]) and auto white balance (grey-world statistics on a
+//! proxy).
 
 use craft_color_transform::cct::xy_to_temp_tint;
 use craft_color_transform::{REC2020, Xy, bradford};
@@ -22,29 +23,163 @@ pub struct AutoTone {
     pub saturation: f64,
 }
 
-/// Exposure in EV that Auto adds per EV of the scene's log-average luminance (the slope is negative:
-/// darker scenes get more). The slope is Lightroom's: regressing the Exposure its Auto chose on 24
-/// raw photos against our own [`scene_log_mean`] of each gives -0.41 EV/EV (r = -0.92).
+/// Exposure in EV that Auto adds per EV of the scene's log-average luminance, for scenes no darker than
+/// [`EXPOSURE_KNEE`] (the slope is negative: darker scenes get more). The slope is Lightroom's:
+/// regressing the Exposure its Auto chose on 24 raw photos against our own [`scene_log_mean`] of each
+/// gives -0.41 EV/EV (r = -0.92).
 const EXPOSURE_SLOPE: f64 = -0.41;
 /// Exposure for a scene whose log-average luminance is middle grey: fitted, with [`CONTRAST`] and
 /// [`VIBRANCE`], so our renders match Lightroom's Auto results on those photos (see [`auto_tone`]).
 const EXPOSURE_AT_GREY: f64 = -0.58;
-/// Highlights and Shadows are Lightroom's own: the average its Auto chose on the 24 photos (our
-/// sliders aim at the same as its). Freeing them as well matched no better on held-out photos and
-/// left them poorly determined.
-const HIGHLIGHTS: f64 = -66.0;
-const SHADOWS: f64 = 52.0;
+/// The log-average luminance (EV from middle grey) below which each EV darker adds
+/// [`EXPOSURE_SLOPE_DARK`] instead of [`EXPOSURE_SLOPE`]. Measured on 69 of a contributor's own raw
+/// photos (log-averages from -3.9 to 0 EV) against another editor's automatic choices: from about
+/// -1.5 EV up that editor's Exposure agrees with the law above to within about 0.15 EV on average, and
+/// below it rises faster. Held out one photo at a time, a knee anywhere from -0.5 to -1 EV fits its
+/// choices about as well (0.36 to 0.37 EV); -1 keeps every scene from -1 EV up where the 24-photo
+/// calibration put it.
+const EXPOSURE_KNEE: f64 = -1.0;
+/// Exposure per EV below [`EXPOSURE_KNEE`]: the least-squares slope of that editor's Exposure on the 69
+/// photos above, with the level left free (a slope carries over between editors; a level does not,
+/// since each renders its own base tone), and -0.94 to -0.90 with each photo held out in turn. Held
+/// out, the law is 0.37 EV from that editor's choices once the mean level difference is removed,
+/// against 0.51 EV for [`EXPOSURE_SLOPE`] alone, and the mean difference itself is +0.03 EV instead
+/// of -0.44 EV.
+const EXPOSURE_SLOPE_DARK: f64 = -0.91;
 /// Contrast and Vibrance are fitted: our slider scales differ from Lightroom's, and our base tone is
-/// flatter, so Contrast is far above its +6. Whites, Blacks and Saturation stay at 0 (Whites and
-/// Blacks made no difference to the match; Lightroom leaves Saturation at about 0).
+/// flatter, so Contrast is far above its +6. On the 69 photos above the other editor's Contrast and
+/// Vibrance hardly vary, so both stay one value for every photo. Saturation stays at 0 (Lightroom
+/// leaves it at about 0).
 const CONTRAST: f64 = 68.0;
 const VIBRANCE: f64 = 30.0;
 
-/// The scene's log-average luminance under the current white balance, in EV relative to middle grey
-/// (the mean of log2(Y / 0.18) over a 512 px proxy, scene-linear, before any tone curve). Pixels that
-/// aren't finite (a damaged decode) are left out: they get no weight when the proxy is made, and
-/// proxy pixels made only of them are skipped. `None` when no pixel is valid.
-pub fn scene_log_mean(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Option<f64> {
+/// The Exposure Auto gives a scene whose log-average luminance is `m` EV from middle grey: from
+/// [`EXPOSURE_AT_GREY`] along [`EXPOSURE_SLOPE`] down to [`EXPOSURE_KNEE`], then along the steeper
+/// [`EXPOSURE_SLOPE_DARK`], within -2..3 EV.
+fn exposure_for(m: f64) -> f64 {
+    if !m.is_finite() {
+        return 0.0;
+    }
+    let ev = if m >= EXPOSURE_KNEE {
+        EXPOSURE_AT_GREY + EXPOSURE_SLOPE * m
+    } else {
+        EXPOSURE_AT_GREY + EXPOSURE_SLOPE * EXPOSURE_KNEE + EXPOSURE_SLOPE_DARK * (m - EXPOSURE_KNEE)
+    };
+    ev.clamp(-2.0, 3.0)
+}
+
+/// Bins of [`Spread`]: [`BIN_EV`] wide, the first starting at [`FIRST_BIN_EV`] (EV from middle grey).
+/// 24 EV in all, from far below a raw's noise floor to far above its clipping point; pixels outside
+/// count in the end bins.
+const BIN_EV: f64 = 0.125;
+const FIRST_BIN_EV: f64 = -16.0;
+const BINS: usize = 192;
+
+/// How the log luminance of a scene's proxy pixels is spread: a histogram of their EV from middle grey.
+/// Shares and quantiles count each bin's pixels as spread evenly over the bin.
+struct Spread {
+    counts: Vec<u32>,
+    total: f64,
+}
+
+impl Spread {
+    fn of(evs: &[f32]) -> Spread {
+        let mut counts = vec![0u32; BINS];
+        for &ev in evs {
+            let bin = ((f64::from(ev) - FIRST_BIN_EV) / BIN_EV).floor().clamp(0.0, (BINS - 1) as f64) as usize;
+            if let Some(c) = counts.get_mut(bin) {
+                *c += 1;
+            }
+        }
+        Spread { counts, total: evs.len() as f64 }
+    }
+
+    /// The share (0..=1) of pixels brighter than `ev`.
+    fn share_above(&self, ev: f64) -> f64 {
+        let at = (ev - FIRST_BIN_EV) / BIN_EV;
+        let above: f64 = self.counts.iter().enumerate().map(|(i, &c)| f64::from(c) * (i as f64 + 1.0 - at).clamp(0.0, 1.0)).sum();
+        if self.total > 0.0 { above / self.total } else { 0.0 }
+    }
+
+    /// The share (0..=1) of pixels darker than `ev`.
+    fn share_below(&self, ev: f64) -> f64 {
+        1.0 - self.share_above(ev)
+    }
+
+    /// The EV from middle grey below which a share `q` (0..=1) of the pixels lie.
+    fn quantile(&self, q: f64) -> f64 {
+        let target = q.clamp(0.0, 1.0) * self.total;
+        let mut below = 0.0;
+        for (i, &c) in self.counts.iter().enumerate() {
+            let c = f64::from(c);
+            if c > 0.0 && below + c >= target {
+                return FIRST_BIN_EV + BIN_EV * (i as f64 + (target - below) / c);
+            }
+            below += c;
+        }
+        FIRST_BIN_EV + BIN_EV * BINS as f64
+    }
+}
+
+// Highlights, Shadows and Whites follow the photo: each is a line in one or two statistics of the
+// proxy's log luminance (EV from middle grey), with every statistic held to the span it had on the
+// photos the lines were tuned on, so no photo is extrapolated to. The tuning photos are the 69 raws of
+// the Exposure constants above, with another editor's automatic choices for the same sliders (our
+// Highlights and Shadows aim at the same as its). Each statistic was chosen in leave-one-out folds:
+// in every fold, candidates (shares of bright or dark pixels after the Exposure, percentiles,
+// spreads, the log-average) were scored on the other 68 photos, and the best one or two was fitted
+// by least absolute deviations; the held-out errors below (mean absolute, in slider units) are of
+// that whole procedure, against the single values used before (Highlights -66, Shadows +52, Whites
+// 0). On the 24 photos of the original calibration, freeing Highlights and Shadows as two more fitted
+// values had matched no better held out; these lines come from more photos and from statistics of
+// each photo rather than from free values.
+
+/// Highlights is `HIGHLIGHTS_AT_0 + HIGHLIGHTS_PER_EV * spread`, where the spread is the EV from the
+/// 25th to the 75th percentile (1 to 6 EV): mid-tones spread over more stops get more recovery. Picked
+/// in 68 of 69 folds; held out, 16.8 from the other editor's choices against 18.6 for -66.
+const HIGHLIGHTS_AT_0: f64 = -32.5;
+const HIGHLIGHTS_PER_EV: f64 = -14.0;
+/// Shadows is `SHADOWS_AT_0 + SHADOWS_PER_DEEP * deep + SHADOWS_PER_EV * m`, where `deep` is the share of
+/// pixels (0 to 0.25) the Exposure leaves [`SHADOWS_DEEP_EV`] or more below middle grey and `m` the
+/// log-average luminance (-4 to 0.5 EV): a low-key frame and a dark scene get more lift. Picked in
+/// all 69 folds; held out, 8.2 against 11.7 for +52 (and 9.1 for the best single value).
+const SHADOWS_AT_0: f64 = 30.7;
+const SHADOWS_PER_DEEP: f64 = 113.5;
+const SHADOWS_PER_EV: f64 = -4.4;
+const SHADOWS_DEEP_EV: f64 = -4.0;
+/// Whites is `WHITES_AT_0 + WHITES_PER_TOP_EV * top + WHITES_PER_EV * m`, where `top` is the 98th
+/// percentile after the Exposure (0 to 3.5 EV above middle grey) and `m` the log-average luminance
+/// (-4 to 0.5 EV): a frame whose brightest tones already sit high gets less. Picked in 34 of 69 folds
+/// (the 95th percentile in the other 34); held out, 11.7 against 13.5 for 0 (and 11.9 for the best
+/// single value).
+const WHITES_AT_0: f64 = 26.4;
+const WHITES_PER_TOP_EV: f64 = -9.05;
+const WHITES_PER_EV: f64 = 3.5;
+// Blacks stays at 0. The other editor's Blacks sat well below 0 on the 69 photos, with little
+// per-photo pattern these statistics predict (held out, the best rule was 6.2 from its choices and the
+// best single value 6.3), and its level does not carry over to our Blacks: with the fitted rule, Auto
+// on 138 of the same contributor's raws left 5.5% of the pixels of a 512 px render below L* 2 on
+// average, against 2.1% with Blacks at 0, and more than doubled that share for scenes from -1 EV up,
+// whose other settings barely change.
+
+/// Highlights, Shadows and Whites for a scene whose log luminance is spread as `spread`, with
+/// log-average `m`, once `exposure` is applied: whole slider units within -100..100.
+fn from_spread(spread: &Spread, m: f64, exposure: f64) -> [f64; 3] {
+    let m = m.clamp(-4.0, 0.5);
+    let mid_spread = (spread.quantile(0.75) - spread.quantile(0.25)).clamp(1.0, 6.0);
+    let highlights = HIGHLIGHTS_AT_0 + HIGHLIGHTS_PER_EV * mid_spread;
+    let deep = spread.share_below(SHADOWS_DEEP_EV - exposure).clamp(0.0, 0.25);
+    let shadows = SHADOWS_AT_0 + SHADOWS_PER_DEEP * deep + SHADOWS_PER_EV * m;
+    let top = (spread.quantile(0.98) + exposure).clamp(0.0, 3.5);
+    let whites = WHITES_AT_0 + WHITES_PER_TOP_EV * top + WHITES_PER_EV * m;
+    [highlights, shadows, whites].map(|v| if v.is_finite() { v.round().clamp(-100.0, 100.0) } else { 0.0 })
+}
+
+/// The log luminance of every valid pixel of `src`'s 512 px proxy under the current white balance, in
+/// EV from middle grey (log2(Y / 0.18), scene-linear, before any tone curve). Pixels that aren't finite
+/// (a damaged decode) are left out: they get no weight when the proxy is made, and proxy pixels made
+/// only of them are skipped. `None` when no pixel is valid.
+fn proxy_log_luminance(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Option<Vec<f32>> {
     let (mut clean, mut weight) = (src.clone(), Rgb32f::new(src.width, src.height));
     let mut any = false;
     for (p, w) in clean.data.iter_mut().zip(weight.data.iter_mut()) {
@@ -63,43 +198,60 @@ pub fn scene_log_mean(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Opt
     // the mean of the valid pixels under each proxy pixel
     let kept: Vec<[f32; 3]> = img.data.iter().zip(&weight.data).filter(|(_, w)| w[0] > 1e-6).map(|(p, w)| p.map(|v| v / w[0])).collect();
     let mut kept = Rgb32f { width: kept.len(), height: 1, data: kept };
+    // only the white balance and the process: the current tone values don't change what Auto measures
     let base = DevelopSettings { wb: s.wb, process: s.process, ..DevelopSettings::default() };
     // (white balance is per pixel: the valid pixels can be balanced in a row of their own)
     crate::local::scene_linear_pre(&mut kept, info, &base);
-    let (mut sum, mut n) = (0f64, 0usize);
-    for c in &kept.data {
-        let ev = (luminance_2020(*c).max(1e-6) / 0.18).log2();
-        if ev.is_finite() {
-            sum += ev as f64;
-            n += 1;
-        }
-    }
-    (n > 0).then(|| sum / n as f64)
+    let evs: Vec<f32> = kept.data.iter().map(|c| (luminance_2020(*c).max(1e-6) / 0.18).log2()).filter(|ev| ev.is_finite()).collect();
+    (!evs.is_empty()).then_some(evs)
+}
+
+fn mean(evs: &[f32]) -> f64 {
+    let sum: f64 = evs.iter().map(|&ev| f64::from(ev)).sum();
+    sum / evs.len().max(1) as f64
+}
+
+/// The scene's log-average luminance under the current white balance, in EV relative to middle grey
+/// (the mean of log2(Y / 0.18) over a 512 px proxy, scene-linear, before any tone curve). Pixels that
+/// aren't finite (a damaged decode) are left out: they get no weight when the proxy is made, and proxy
+/// pixels made only of them are skipped. `None` when no pixel is valid.
+pub fn scene_log_mean(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Option<f64> {
+    proxy_log_luminance(src, info, s).map(|evs| mean(&evs))
 }
 
 /// Auto settings for `src` under the current white balance (ignores current tone values), aiming at
 /// what Lightroom's Auto does: the Exposure a scene needs follows its log-average luminance
-/// ([`scene_log_mean`], scene-linear, so the rule doesn't depend on the base tone curve), and the
-/// other sliders are one fixed recipe. Calibrated black-box against Lightroom's observed behaviour
-/// (the values its Auto chose and its exported results) on 24 Sony raw photos, of which 16 have a
-/// starting look that Sony's in-camera DRO doesn't brighten. Held out one photo at a time, those 16
-/// come out at a median dE76 of 6.4 from Lightroom's Auto results (8.3 unedited; 18.8 with the
-/// previous percentile rule, which ended about 16 L* too bright); all 24 at 7.7 (7.9 unedited).
+/// ([`scene_log_mean`], scene-linear, so the rule doesn't depend on the base tone curve; the
+/// log-average as a scene's key is Reinhard et al., "Photographic Tone Reproduction for Digital
+/// Images", SIGGRAPH 2002), more steeply for dark scenes. Highlights, Shadows and Whites follow how the
+/// scene's log luminance is spread once that Exposure is applied: how many stops its middle half spans,
+/// how much of it lies deep in the shadows, and where its brightest 2% sit (tone parameters estimated
+/// from the log-luminance distribution, as in Reinhard, "Parameter Estimation for Photographic Tone
+/// Reproduction", Journal of Graphics Tools 7(1), 2002; a white point from a high percentile, as in
+/// contrast stretching, Gonzalez and Woods, "Digital Image Processing", ch. 3). Contrast and Vibrance
+/// are one value for every photo, and Blacks and Saturation stay at 0.
+///
+/// The Exposure law near middle grey and Contrast and Vibrance were calibrated black-box against
+/// Lightroom's observed behaviour (the values its Auto chose and its exported results) on 24 Sony raw
+/// photos, of which 16 have a starting look that Sony's in-camera DRO doesn't brighten. Held out one
+/// photo at a time, those 16 come out at a median dE76 of 6.4 from Lightroom's Auto results (8.3
+/// unedited; 18.8 with the previous percentile rule, which ended about 16 L* too bright); all 24 at 7.7
+/// (7.9 unedited). The steeper Exposure below -1 EV and the per-photo Highlights, Shadows
+/// and Whites were tuned later on different photos (see the constants) and have not been measured on
+/// those 24.
+///
 /// Rendered sources (JPEGs) are already toned, so their log-average reads brighter and Auto changes
-/// their exposure less. A source without a single valid pixel gets Exposure 0 (and the rest of the
-/// recipe).
+/// their exposure less. A source without a single valid pixel gets Exposure, Highlights, Shadows and
+/// Whites 0 (there is nothing to measure), and the fixed Contrast and Vibrance.
 pub fn auto_tone(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> AutoTone {
-    let exposure = scene_log_mean(src, info, s).map_or(0.0, |m| (EXPOSURE_AT_GREY + EXPOSURE_SLOPE * m).clamp(-2.0, 3.0));
-    AutoTone {
-        exposure: (exposure * 100.0).round() / 100.0,
-        contrast: CONTRAST,
-        highlights: HIGHLIGHTS,
-        shadows: SHADOWS,
-        whites: 0.0,
-        blacks: 0.0,
-        vibrance: VIBRANCE,
-        saturation: 0.0,
-    }
+    let recipe = AutoTone { contrast: CONTRAST, vibrance: VIBRANCE, ..AutoTone::default() };
+    let Some(evs) = proxy_log_luminance(src, info, s) else {
+        return recipe;
+    };
+    let m = mean(&evs);
+    let exposure = (exposure_for(m) * 100.0).round() / 100.0;
+    let [highlights, shadows, whites] = from_spread(&Spread::of(&evs), m, exposure);
+    AutoTone { exposure, highlights, shadows, whites, ..recipe }
 }
 
 /// An automatic black & white mix (slider values, red … magenta) for `src` under `s`'s white
@@ -193,47 +345,134 @@ pub fn current_wb(info: &WbSource, s: &DevelopSettings) -> (f64, f64) {
 mod tests {
     use super::*;
 
+    fn auto(img: &Rgb32f) -> AutoTone {
+        auto_tone(img, &WbSource::default(), &DevelopSettings::default())
+    }
+
+    fn flat(y: f32) -> Rgb32f {
+        Rgb32f::filled(64, 64, [y; 3])
+    }
+
+    /// A flat scene with the same log-average luminance as `img` (so the same Exposure), its tones not spread at all.
+    fn even_like(img: &Rgb32f) -> Rgb32f {
+        let m = scene_log_mean(img, &WbSource::default(), &DevelopSettings::default()).unwrap_or(0.0);
+        flat(0.18 * 2f32.powf(m as f32))
+    }
+
+    /// A frame of luminance `left` over the left `share` of its width and `right` over the rest.
+    fn split(share: f64, left: f32, right: f32) -> Rgb32f {
+        let at = (64.0 * share) as usize;
+        Rgb32f::from_fn(64, 64, |x, _| if x < at { [left; 3] } else { [right; 3] })
+    }
+
     #[test]
     fn exposure_follows_the_log_average_luminance() {
-        let flat = |y: f32| Rgb32f::filled(64, 64, [y; 3]);
-        let auto = |img: &Rgb32f| auto_tone(img, &WbSource::default(), &DevelopSettings::default());
         let log_mean = |img: &Rgb32f| scene_log_mean(img, &WbSource::default(), &DevelopSettings::default()).unwrap();
-        // a scene at middle grey gets the exposure at grey; each EV darker adds 0.41 EV
+        // a scene at middle grey gets the exposure at grey; each EV darker adds 0.41 EV down to the knee
         assert!(log_mean(&flat(0.18)).abs() < 1e-3);
         assert_eq!(auto(&flat(0.18)).exposure, -0.58);
-        assert!((auto(&flat(0.18 / 8.0)).exposure - (-0.58 + 3.0 * 0.41)).abs() < 1e-9);
+        assert!((auto(&flat(0.09)).exposure - (-0.58 + 0.41)).abs() < 1e-9);
+        // below the knee each EV darker adds clearly more than an EV near grey does
+        let e = |ev: f32| auto(&flat(0.18 * 2f32.powf(ev))).exposure;
+        assert!(e(-3.0) - e(-2.0) > e(-1.0) - e(0.0) + 0.2, "{} {}", e(-3.0) - e(-2.0), e(-1.0) - e(0.0));
         // darker scenes get more, brighter ones less, within -2..3 EV
         let ramp = |lo: f32, step: f32| Rgb32f::from_fn(64, 64, |x, _| [lo + x as f32 * step; 3]);
         let (dark, bright) = (auto(&ramp(0.01, 0.0003)), auto(&ramp(0.8, 0.01)));
         assert!(dark.exposure > 0.5 && bright.exposure < -1.0, "{dark:?} {bright:?}");
         assert_eq!(auto(&flat(1e-9)).exposure, 3.0);
         assert_eq!(auto(&flat(1e6)).exposure, -2.0);
-        // the rest is one recipe
-        assert_eq!(
-            (dark.contrast, dark.highlights, dark.shadows, dark.whites, dark.blacks, dark.vibrance, dark.saturation),
-            (68.0, -66.0, 52.0, 0.0, 0.0, 30.0, 0.0)
-        );
-        assert_eq!((dark.contrast, dark.shadows), (bright.contrast, bright.shadows));
+        // Contrast and Vibrance are one value for every photo; Blacks and Saturation are left at 0
+        assert_eq!((dark.contrast, dark.vibrance, dark.blacks, dark.saturation), (bright.contrast, bright.vibrance, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_low_key_frame_gets_more_shadow_lift_than_an_even_one() {
+        // half deep shadow, half bright, against an even frame with the same log-average (so the same Exposure)
+        let low_key = split(0.5, 0.005, 0.3);
+        let (a, b) = (auto(&low_key), auto(&even_like(&low_key)));
+        assert_eq!(a.exposure, b.exposure);
+        assert!(a.shadows > b.shadows, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_darker_scene_gets_more_shadow_lift() {
+        let (dark, mid) = (auto(&flat(0.18 / 8.0)), auto(&flat(0.18 / 2.0)));
+        assert!(dark.shadows > mid.shadows, "{dark:?} {mid:?}");
+    }
+
+    #[test]
+    fn mid_tones_spread_over_more_stops_get_stronger_highlight_recovery() {
+        // large bright areas beside darker ground, against an even frame with the same log-average
+        let sky_and_ground = split(0.6, 0.04, 0.9);
+        let (a, b) = (auto(&sky_and_ground), auto(&even_like(&sky_and_ground)));
+        assert!(a.highlights < b.highlights, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_frame_whose_brightest_tones_sit_higher_gets_less_whites() {
+        // a few highlights 4 EV above the rest, against an even frame with the same log-average
+        let with_highlights = split(0.85, 0.06, 0.06 * 16.0);
+        let (a, b) = (auto(&with_highlights), auto(&even_like(&with_highlights)));
+        assert_eq!(a.exposure, b.exposure);
+        assert!(a.whites < b.whites, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn auto_ignores_the_current_tone_so_running_it_again_changes_nothing() {
+        let src = Rgb32f::from_fn(96, 64, |x, y| [0.002 + 0.7 * ((x * 5 + y * 3) % 64) as f32 / 64.0, 0.01 + 0.002 * y as f32, 0.05]);
+        let first = auto(&src);
+        let mut s = DevelopSettings::default();
+        s.light.exposure = first.exposure;
+        s.light.contrast = first.contrast;
+        s.light.highlights = first.highlights;
+        s.light.shadows = first.shadows;
+        s.light.whites = first.whites;
+        s.light.blacks = first.blacks;
+        s.color.vibrance = first.vibrance;
+        s.color.saturation = first.saturation;
+        assert_eq!(auto_tone(&src, &WbSource::default(), &s), first);
+        assert_eq!(auto(&src), first);
+    }
+
+    #[test]
+    fn every_value_stays_inside_its_slider_range() {
+        let scenes = [
+            flat(1e-9),
+            flat(1e6),
+            flat(0.0),
+            split(0.5, 1e-9, 1e6),
+            split(0.02, 1e6, 1e-6),
+            split(0.98, 1e-6, 1e6),
+            Rgb32f::from_fn(64, 64, |x, y| [2f32.powf((x + 64 * y) as f32 / 4096.0 * 40.0 - 25.0); 3]),
+            Rgb32f::from_fn(64, 64, |x, _| [-0.5 + x as f32 * 0.02, 0.1, -1.0]),
+        ];
+        for img in &scenes {
+            let a = auto(img);
+            assert!((-2.0..=3.0).contains(&a.exposure), "{a:?}");
+            for v in [a.contrast, a.highlights, a.shadows, a.whites, a.blacks, a.vibrance, a.saturation] {
+                assert!((-100.0..=100.0).contains(&v), "{a:?}");
+            }
+        }
     }
 
     #[test]
     fn pixels_that_are_not_finite_are_left_out() {
-        let auto = |img: &Rgb32f| auto_tone(img, &WbSource::default(), &DevelopSettings::default());
-        // half middle grey, half NaN (or infinite): the grey half alone decides, as if the rest weren't there
+        // half a flat scene, half NaN (or infinite): the valid half alone decides every slider, as if the rest weren't there
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let half = Rgb32f::from_fn(64, 64, |x, _| if x < 32 { [0.18; 3] } else { [bad; 3] });
-            assert_eq!(auto(&half).exposure, -0.58, "{bad}");
+            let half = Rgb32f::from_fn(64, 64, |x, _| if x < 32 { [0.2; 3] } else { [bad; 3] });
+            assert_eq!(auto(&half), auto(&Rgb32f::filled(32, 64, [0.2; 3])), "{bad}");
             // also through the resampling of a source larger than the proxy (proxy pixels on the border mix both halves)
-            let big = Rgb32f::from_fn(1030, 700, |x, _| if x < 515 { [0.045; 3] } else { [bad; 3] });
-            assert!((auto(&big).exposure - (-0.58 + 2.0 * 0.41)).abs() < 1e-9, "{bad}");
-            // a few broken pixels scattered over a grey image change nothing
-            let speckled = Rgb32f::from_fn(1030, 700, |x, y| if (x * 7 + y * 13) % 97 == 0 { [bad; 3] } else { [0.18; 3] });
-            assert_eq!(auto(&speckled).exposure, -0.58, "{bad}");
+            let big = Rgb32f::from_fn(1030, 700, |x, _| if x < 515 { [0.05; 3] } else { [bad; 3] });
+            assert_eq!(auto(&big), auto(&Rgb32f::filled(515, 700, [0.05; 3])), "{bad}");
+            // a few broken pixels scattered over a flat image change nothing
+            let speckled = Rgb32f::from_fn(1030, 700, |x, y| if (x * 7 + y * 13) % 97 == 0 { [bad; 3] } else { [0.2; 3] });
+            assert_eq!(auto(&speckled), auto(&Rgb32f::filled(1030, 700, [0.2; 3])), "{bad}");
         }
-        // with no valid pixel at all (or none at all) there is nothing to measure: Exposure 0, the recipe as usual
+        // with no valid pixel at all (or none at all) there is nothing to measure: no tone change, the fixed Contrast and Vibrance
         for img in [Rgb32f::filled(8, 8, [f32::NAN; 3]), Rgb32f::filled(600, 600, [f32::INFINITY; 3]), Rgb32f::new(0, 0)] {
             let a = auto(&img);
-            assert_eq!((a.exposure, a.contrast, a.vibrance), (0.0, 68.0, 30.0));
+            assert_eq!((a.exposure, a.highlights, a.shadows, a.whites, a.blacks), (0.0, 0.0, 0.0, 0.0, 0.0));
+            assert_eq!((a.contrast, a.vibrance), (68.0, 30.0));
         }
     }
 
