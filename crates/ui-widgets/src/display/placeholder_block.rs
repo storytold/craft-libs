@@ -36,7 +36,8 @@ pub struct PlaceholderBlockStyle {
     fill: StyleColor,
     /// The edge a block has where its fill does not show it.
     edge: StyleColor,
-    /// Whether a block has its edge on every surface, not only on one of its fill's own color.
+    /// Whether a block has its edge on every surface, not only on one of its fill's own color, and keeps it whole where
+    /// the block fades.
     edged: bool,
     /// The height a control's or a thumbnail's block takes in the flow, and the token height of a text line. A line's
     /// block takes the height the text itself lays out at.
@@ -75,7 +76,8 @@ impl PlaceholderBlock {
     }
 
     /// Fades the block as item `at`, counted from 0, of a column of `of` placeholders: the first shows whole and each
-    /// is fainter than the one before it. An item past the last shows nothing.
+    /// is fainter than the one before it. In high contrast only the fill fades, and each block keeps its whole edge. An
+    /// item past the last shows nothing.
     #[must_use]
     pub fn nth(mut self, at: usize, of: usize) -> Self {
         self.opacity = if of == 0 { 1.0 } else { of.saturating_sub(at) as f32 / of as f32 };
@@ -162,17 +164,22 @@ impl Component for PlaceholderBlock {
         let share = self.width.filter(|share| share.is_finite()).map_or(1.0, |share| share.clamp(0.0, 1.0));
         let area = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_start(cx.content_rect.width() * share).0;
         let block = Rect::from_center_size(area.center(), Vec2::new(area.width(), cx.style.bar.min(area.height())));
-        if !block.is_positive() {
+        if !block.is_positive() || self.opacity <= 0.0 {
             return;
         }
         let ground = cx.env.surface().fill_token();
-        ui.draw().faded(self.opacity, |draw| {
-            let shape = PaintShape::Rect(block, cx.style.corners);
+        let shape = PaintShape::Rect(block, cx.style.corners);
+        let draw = ui.draw();
+        draw.faded(self.opacity, |draw| {
             draw.fill(&shape, cx.style.fill);
-            if cx.style.edged || ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
+            if !cx.style.edged && ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
                 draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
             }
         });
+        // Outside the fade: a faded edge would fall below the non-text contrast minimum.
+        if cx.style.edged {
+            draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

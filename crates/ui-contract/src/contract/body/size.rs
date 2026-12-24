@@ -502,7 +502,7 @@ impl<'b> BodyHooks<'b> {
     /// bounds (`Overlay::fill_panel`) does so with any content. Another layer of other content (a popover) takes its
     /// content's width once placed, its padding all round.
     pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
-        let fills = props.collection_body || overlay_of(props).is_some_and(|overlay| overlay.fills_bounds);
+        let fills = props.collection_body || overlay_of(props).is_some_and(|overlay| overlay.fill_width.is_some());
         // The room holds the padding too.
         let inside = (self.room.x - 2.0 * self.pads(props, tokens).x).max(0.0);
         let floor = if fills { self.layer_floor(props, tokens).min(inside) } else { 0.0 };

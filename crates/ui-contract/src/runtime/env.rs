@@ -28,6 +28,7 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
+use egui::emath::TSTransform;
 use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -81,6 +82,31 @@ impl Deref for Env {
 pub(crate) struct FooterSlotOf {
     pub owner: Id,
     pub size: egui::Vec2,
+}
+
+/// The panel a scope sits in, as the scope's layer sees it (`Scoped::panel`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EnclosingPanel {
+    /// The panel's placed rect, in the scope's layer space.
+    pub rect: Rect,
+    /// How long a point of the panel's own layer is in the scope's layer.
+    pub point: f32,
+    /// How long a point of the scope's layer is on the screen.
+    pub scale: f32,
+}
+
+impl EnclosingPanel {
+    /// The panel placed at `rect` in a layer shown on the screen through `to_screen`.
+    pub(crate) fn placed(rect: Rect, to_screen: TSTransform) -> EnclosingPanel {
+        EnclosingPanel { rect, point: 1.0, scale: to_screen.scaling }
+    }
+
+    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer` and the body's
+    /// through `body`.
+    pub(crate) fn seen_from(self, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
+        let into = body.inverse();
+        EnclosingPanel { rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling }
+    }
 }
 
 /// Which control shown in the body of a beside label fills the width the label leaves (`Scoped::cell_fills`).
@@ -243,9 +269,9 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
-    /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
-    /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
-    pub(crate) panel_rect: Option<Rect>,
+    /// The nearest enclosing container whose surface is a panel, for `Anchor::Panel` and `Overlay::fill_panel`. Not part
+    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
+    pub(crate) panel: Option<EnclosingPanel>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -707,7 +733,7 @@ impl Scoped {
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
         // A panel rect is in its layer's space: a layer's content sees only its own panels.
-        self.panel_rect = None;
+        self.panel = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(InDialogButtonRow(false));
@@ -1099,7 +1125,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
-                panel_rect: None,
+                panel: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
