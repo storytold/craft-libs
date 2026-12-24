@@ -221,8 +221,8 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
 }
 
-/// With `duplicate_none`, the footer and the row's menu duplicate character style 0, which still takes no Style Options,
-/// Delete or Redefine and keeps its description.
+/// With `duplicate_none`, the footer, the row's menu and a drag onto New duplicate character style 0, which still takes
+/// no Style Options, Delete or Redefine and keeps its description.
 #[trial]
 fn duplicate_none_enables_only_duplicate_for_character_style_none() {
     let state: Actions = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::new())));
@@ -235,6 +235,7 @@ fn duplicate_none_enables_only_duplicate_for_character_style_none() {
             .current(Some(0), true)
             .target(true)
             .duplicate_none(true)
+            .highlighting(true)
             .show(ui);
         actions.extend(out.action);
     });
@@ -254,6 +255,12 @@ fn duplicate_none_enables_only_duplicate_for_character_style_none() {
     for item in ["Style Options…", "Delete Style", "Redefine Style"] {
         assert_eq!(menu_ran(&mut fixture, &state, "None, overridden", item), vec![], "{item}");
     }
+
+    let none = fixture.by_label("None, overridden").expect("the None row is shown");
+    let new = fixture.by_label("Create new style (from the selected type)").expect("the New footer button");
+    fixture.advance(1.0).drag(&none, new.center() - none.center()).idle(4);
+    let taken = std::mem::take(&mut state.borrow_mut().1);
+    assert!(taken.contains(&TextStyleAction::Duplicate(0)), "a drag onto New duplicates it: {taken:?}");
 }
 
 /// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row

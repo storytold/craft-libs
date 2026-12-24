@@ -656,7 +656,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-text: a styles panel can duplicate "No character style"
 
 - `TextStylesPanel::duplicate_none` enables Duplicate for character style 0 in the footer, the panel menu and the row's
-  menu. Style Options, Delete and Redefine stay disabled for that row. Off by default.
+  menu, and lets its row be dragged onto New in a panel with `highlighting`. Style Options, Delete and Redefine stay
+  disabled for that row. Off by default.
 
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 

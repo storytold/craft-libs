@@ -276,7 +276,8 @@ const START_ACTIONS: usize = 2;
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
 /// - With [`duplicate_none`](Self::duplicate_none), Duplicate is enabled for character style 0 as well, in the footer,
-///   the panel menu and the row's menu.
+///   the panel menu and the row's menu, and with [`highlighting`](Self::highlighting) its row dragged onto New
+///   duplicates it.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same commands under the same conditions.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
@@ -405,9 +406,9 @@ impl<'a> TextStylesPanel<'a> {
                 };
                 let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.action(command).is_some());
                 match command {
-                    TextStyleCommand::New => button
-                        .takes_drops_disabled(true)
-                        .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base)),
+                    TextStyleCommand::New => button.takes_drops_disabled(true).accepts_drops::<ListDrag<u64>>(move |drag| {
+                        drag.list == list_id && drag.keys.iter().any(|id| *id != 0 || base || duplicate_none)
+                    }),
                     TextStyleCommand::Delete => button
                         .takes_drops_disabled(true)
                         .accepts_drops::<ListDrag<u64>>(move |drag| drag.list == list_id && drag.keys.iter().any(|id| *id != 0)),
@@ -423,7 +424,7 @@ impl<'a> TextStylesPanel<'a> {
                     Some(TextStyleCommand::Delete) if many => Some(TextStyleAction::DeleteHighlighted),
                     Some(TextStyleCommand::Delete) => (drag.grabbed != 0).then_some(TextStyleAction::Delete(drag.grabbed)),
                     Some(TextStyleCommand::New) if many => Some(TextStyleAction::DuplicateHighlighted),
-                    Some(TextStyleCommand::New) => (drag.grabbed != 0 || base).then_some(TextStyleAction::Duplicate(drag.grabbed)),
+                    Some(TextStyleCommand::New) => (drag.grabbed != 0 || base || duplicate_none).then_some(TextStyleAction::Duplicate(drag.grabbed)),
                     _ => None,
                 };
                 if dropped.is_some() {
