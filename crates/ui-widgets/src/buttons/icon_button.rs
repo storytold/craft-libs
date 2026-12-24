@@ -5,11 +5,11 @@ use super::face::{self, tinted};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::display::{Spinner, spinner};
-use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
+use crate::primitives::{Draw, HAlign, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
-use craft_behavior::{Metrics, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{Flow, Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
     Rgba, Stateful, States, Variant,
@@ -188,6 +188,10 @@ pub struct IconButton<'a> {
     #[style_key]
     #[prop]
     shape: IconButtonShape,
+    /// Where the glyph and the marks on it sit in a button wider than it is high: centred unless set, else in the square
+    /// at the reading start or end.
+    #[prop]
+    align: HAlign,
     /// The kind of popup the button opens: AccessKit reports it, and [`popup_mark`](Self::popup_mark) shows it.
     #[prop(into)]
     popup: Option<PopupKind>,
@@ -221,6 +225,7 @@ impl<'a> IconButton<'a> {
             focusable: true,
             press_focus: PressFocus::Standard,
             shape: IconButtonShape::Square,
+            align: HAlign::Center,
             popup: None,
             popup_mark: PopupMark::None,
             expanded: None,
@@ -249,9 +254,23 @@ impl<'a> IconButton<'a> {
         command.marked && command.checked != Some(true)
     }
 
+    /// The part of `rect` the glyph and its marks stand in: all of it when centred, else the square of the button's
+    /// height at the aligned edge, wider only for an arrow beside the glyph.
+    fn slot(&self, rect: egui::Rect, style: &IconButtonStyle, rtl: bool) -> egui::Rect {
+        if self.align == HAlign::Center {
+            return rect;
+        }
+        let beside = self.popup.is_some() && self.popup_mark == PopupMark::Beside;
+        let content = if beside { style.glyph.side + style.mark_inset + style.arrow } else { 0.0 };
+        let extent = rect.height().max(content).min(rect.width());
+        let flow = Flow::new(rect, rtl);
+        if self.align == HAlign::Start { flow.take_start(extent).0 } else { flow.take_end(extent).0 }
+    }
+
     /// Where the glyph stands in `rect` and, with [`PopupMark::Beside`], the arrow after it. A rect too small for them
     /// shrinks both.
     fn places(&self, rect: egui::Rect, style: &IconButtonStyle, rtl: bool) -> (egui::Rect, Option<egui::Rect>) {
+        let rect = self.slot(rect, style, rtl);
         let side = style.glyph.side.min(rect.width()).min(rect.height());
         let center = rect.center();
         if self.popup.is_none() || self.popup_mark != PopupMark::Beside {
@@ -419,12 +438,12 @@ impl Component for IconButton<'_> {
         let draw = ui.draw();
         match mark {
             Some(PopupMark::ToolGroup) => {
+                let rect = self.slot(cx.rect, cx.style, rtl);
                 // The corner square takes at most a third of the button's side. The inset shrinks before the triangle does.
-                let third = (cx.rect.width().min(cx.rect.height()) / 3.0).max(0.0);
+                let third = (rect.width().min(rect.height()) / 3.0).max(0.0);
                 let side = cx.style.mark.min(third);
                 let inset = cx.style.mark_inset.min((third - side) / 2.0);
-                let (end, bottom) =
-                    if rtl { (cx.rect.left() + inset, cx.rect.bottom() - inset) } else { (cx.rect.right() - inset, cx.rect.bottom() - inset) };
+                let (end, bottom) = if rtl { (rect.left() + inset, rect.bottom() - inset) } else { (rect.right() - inset, rect.bottom() - inset) };
                 let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
                 let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
