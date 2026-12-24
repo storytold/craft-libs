@@ -1571,11 +1571,14 @@ impl<'a> CharacterControls<'a> {
                         // (Metrics, Optical) and `auto_kerning` is not shown.
                         let event = lengths.kerning(
                             ui,
-                            words.kerning.clone(),
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
+                            (
+                                words.kerning.clone(),
+                                mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
+                            ),
                             values.kerning.map(kerning_shown),
                             &kerning_presets,
                             Some(keys::KERNING),
+                            false,
                         );
                         edits.extend(event.map(|value| CharacterChange::Kerning(kerning_of(value))));
                     }

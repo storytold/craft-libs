@@ -13,6 +13,8 @@ use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect};
 
+use super::character_invalid_entry::region_host;
+
 /// The changes the edits carry, in order.
 fn changes(edits: &RefCell<Vec<EditEvent<StyleOptionsChange>>>) -> Vec<StyleOptionsChange> {
     edits.borrow().iter().filter_map(|edit| edit.value().cloned()).collect()
@@ -118,8 +120,11 @@ const FORMATS: [StyleAttribute; 7] = [
     StyleAttribute::UprightRoman,
 ];
 
+/// The values [`formats`] shows, and the last change made to them.
+type Formats = Rc<RefCell<(CharacterValues, Option<CharacterChange>)>>;
+
 /// The [`FORMATS`] of a style that sets them all, kept in step with the edits, and the last change.
-fn formats() -> (Fixture, Rc<RefCell<(CharacterValues, Option<CharacterChange>)>>) {
+fn formats() -> (Fixture, Formats) {
     let mut start = CharacterValues::default();
     (start.size, start.tracking) = (Some(12.0), Some(0.0));
     start.kerning = Some(Kerning::Manual(35.0));
@@ -143,6 +148,8 @@ fn formats() -> (Fixture, Rc<RefCell<(CharacterValues, Option<CharacterChange>)>
             *last = Some(change);
         }
     });
+    // The typed numbers have a decimal point, whatever the machine's region is.
+    fixture.host(region_host("en-US"));
     fixture.idle(10);
     (fixture, state)
 }
@@ -168,6 +175,7 @@ fn kerning_takes_a_name_or_a_whole_number_and_stops_at_its_ends() {
         ("Optical", Kerning::Optical),
         ("-120", Kerning::Manual(-120.0)),
         ("12.6", Kerning::Manual(13.0)),
+        ("12.4999999", Kerning::Manual(12.0)),
         ("20000", Kerning::Manual(10000.0)),
         ("-2000", Kerning::Manual(-1000.0)),
         ("Metrics", Kerning::Metrics),

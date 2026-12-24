@@ -516,14 +516,8 @@ impl<'a> TextStyleOptions<'a> {
                         } else {
                             text_side(&cw.kerning)
                         };
-                        let event = lengths.kerning(ui, cw.kerning.clone(), side, shown, &kerning_presets, None);
-                        // The field shows whole numbers, so it stores what it shows.
-                        character(event.map(|value| {
-                            CharacterChange::Kerning(match kerning_of(value) {
-                                Kerning::Manual(number) => Kerning::Manual(number.round()),
-                                named => named,
-                            })
-                        }))
+                        let event = lengths.kerning(ui, (cw.kerning.clone(), side), shown, &kerning_presets, None, true);
+                        character(event.map(|value| CharacterChange::Kerning(kerning_of(value))))
                     }),
                     StyleAttribute::Case => include_row(ui, &words, columns, attribute, on, |ui| {
                         let side = text_side(&words.case);
