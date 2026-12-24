@@ -117,8 +117,8 @@ pub struct Icons {
 }
 
 impl Icons {
-    /// The app's icon in place of the icon or mark `name`, from the innermost list that names it.
-    pub(crate) fn own_icon(&self, name: &str) -> Option<&'static str> {
-        self.own.iter().rev().find_map(|list| list.of(name))
+    /// The names the app's lists give in place of the icon or mark `name`, the innermost list's first.
+    pub(crate) fn own_names(&self, name: &str) -> impl Iterator<Item = &'static str> {
+        self.own.iter().rev().filter_map(move |list| list.of(name))
     }
 }

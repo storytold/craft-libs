@@ -1,7 +1,7 @@
 //! `OwnIcons`: an app's own icons in place of shared ones, the marks components draw themselves included.
 
 /// The names of the marks components draw themselves, for an [`OwnIcons`] list. A catalog icon (`"lock"`,
-/// `"visibility"`, `"key_next"`) is named by its own name.
+/// `"eye"`, `"key_next"`) is named by its own name.
 pub mod marks {
     /// The arrow of a closed section or tree row. A right-to-left interface flips the app's icon. A fold arrow that
     /// turns along an axis, such as a divider's, keeps the shared triangle: one icon cannot show its four directions.
@@ -58,7 +58,10 @@ pub mod marks {
 /// - `Looks::own_icons(&MARKS)`: the whole app.
 /// - `Overrides::own_icons(&MARKS)` in `with_env`: everything shown inside, the parts of composites included.
 ///
-/// Where two lists name the same icon, the inner scope's wins.
+/// Where two lists name the same icon, the inner scope's wins; a name that is no icon is passed over, with a line in the
+/// log. In a right-to-left interface an icon in place of a mark flips if the mark points along the line. In place of a
+/// shared icon, a catalog icon flips where the catalog says that it points along the line, and an icon the app registered
+/// where the one it replaces does.
 ///
 /// ```ignore
 /// static MARKS: OwnIcons = OwnIcons::new("myapp.marks", &[(marks::CHECK, "myapp.tick"), ("lock", "myapp.lock")]);

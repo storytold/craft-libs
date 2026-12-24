@@ -334,17 +334,26 @@ pub fn is_directional(id: &IconId) -> bool {
     svg_set::is_directional(id.name())
 }
 
+/// The app's own icon in place of the icon or mark `name`: that of the innermost list whose icon there is. A name that is
+/// no icon is logged the first time and passed over.
+fn own_entry(icons: &crate::style::Icons, name: &str) -> Option<svg_set::Entry> {
+    icons.own_names(name).find_map(|own| {
+        let entry = svg_set::lookup(own, icons);
+        if entry.is_none() {
+            log_once(format!("own-icon:{own}"), || log::error!("own icon {own:?} is not in the catalog"));
+        }
+        entry
+    })
+}
+
 /// Paints the app's own icon for the [mark](crate::style::marks) `name` centred in the square of `rect`'s shorter side,
 /// in the one colour `color`, flipped when `mirrored`; `false` when the app gave none, so the caller draws the shared
 /// mark.
 pub fn paint_own_mark(painter: &Painter, tokens: &UiTokens, rect: Rect, name: &'static str, color: Color32, mirrored: bool) -> bool {
-    if tokens.icons().own_icon(name).is_none() {
-        return false;
-    }
+    let Some(entry) = own_entry(tokens.icons(), name) else { return false };
     let side = rect.width().min(rect.height());
-    let Some(mut icon) = SvgIcon::of(tokens, Direction::Ltr, side, &IconId::new(name), Mirror::Never) else { return false };
     // Only a mark that points along the line flips.
-    icon.mirrored = mirrored && crate::style::marks::flips(name);
+    let icon = SvgIcon::of_entry(tokens, side, entry, mirrored && crate::style::marks::flips(name));
     icon.paint_layers(painter, Rect::from_center_size(rect.center(), vec2(side, side)), LayerInks::Single(color));
     true
 }
@@ -412,24 +421,25 @@ impl SvgIcon {
     /// sets lack.
     pub(crate) fn of(tokens: &UiTokens, direction: Direction, side: f32, id: &IconId, mirror: Mirror) -> Option<SvgIcon> {
         let icons = tokens.icons();
-        // The app's own icon in place of this one; a name that is no icon leaves the shared one.
-        let own = icons.own_icon(id.name()).and_then(|own| {
-            let entry = svg_set::lookup(own, icons);
-            if entry.is_none() {
-                log_once(format!("own-icon:{own}"), || log::error!("own icon {own:?} is not in the catalog"));
-            }
-            entry
-        });
+        let own = own_entry(icons, id.name());
         let Some(entry) = own.or_else(|| svg_set::lookup(id.name(), icons)) else {
             let name = id.name();
             log_once(format!("icon:{name}"), || log::error!("icon {name:?} is not in the catalog"));
             return None;
         };
-        // An app's arrow in place of a directional icon flips as that icon does.
-        let directional = svg_set::directional(entry, icons) || own.is_some() && svg_set::is_directional(id.name());
-        let mirrored = direction == Direction::Rtl && directional && mirror == Mirror::Auto;
+        let directional = match own {
+            // Nothing says whether an app's icon points along the line: it flips as the icon it replaces does.
+            Some(svg_set::Entry::App { .. }) => svg_set::is_directional(id.name()),
+            _ => svg_set::directional(entry, icons),
+        };
+        Some(Self::of_entry(tokens, side, entry, direction == Direction::Rtl && directional && mirror == Mirror::Auto))
+    }
+
+    /// The icon `entry`, found under `tokens`' icons, at `side` points.
+    fn of_entry(tokens: &UiTokens, side: f32, entry: svg_set::Entry, mirrored: bool) -> SvgIcon {
+        let icons = tokens.icons();
         let pack = matches!(entry, svg_set::Entry::Pack { .. }).then(|| icons.pack.clone()).flatten();
-        Some(SvgIcon { entry, set: icons.set, pack, mirrored, stroke: stroke(tokens, side) })
+        SvgIcon { entry, set: icons.set, pack, mirrored, stroke: stroke(tokens, side) }
     }
 
     /// The icon for a square `factor` times the side it was made for: its stroke stays the same share of the side.

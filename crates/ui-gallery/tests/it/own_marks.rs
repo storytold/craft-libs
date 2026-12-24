@@ -20,7 +20,7 @@ use craft_ui::tabs::{DocumentTab, DocumentTabLook, DocumentTabs};
 use craft_ui::testing::{Fixture, StoryRegistration, install_spec, trial};
 use craft_ui::text::NumberField;
 use craft_ui_gallery::viewer::display_name;
-use egui::{Rect, Ui, Vec2};
+use egui::{Rect, Shape, TextureId, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -58,7 +58,7 @@ macro_rules! row {
 }
 
 fn tool_group(ui: &mut Ui) {
-    IconButton::new(IconId::new("add")).label("Brush").popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup).show(ui);
+    IconButton::new(IconId::new("plus")).label("Brush").popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup).show(ui);
 }
 
 /// The scroll bars of a document window, which have step arrows.
@@ -129,7 +129,7 @@ enum PanelCommand {
 }
 
 fn command_button(ui: &mut Ui) {
-    IconButton::command(IconId::new("add"), PanelCommand::Brushes).show(ui);
+    IconButton::command(IconId::new("plus"), PanelCommand::Brushes).show(ui);
 }
 
 fn mark_command(fixture: &mut Fixture) {
@@ -185,6 +185,15 @@ fn rows() -> Vec<Row> {
 /// shared shape leaves a margin in.
 const REACH: f32 = 6.0;
 
+/// The places in the texture of the icons `shape` draws, to the last digit: a printed vertex rounds them.
+fn regions(shape: &Shape) -> Vec<(f32, f32)> {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().flat_map(regions).collect(),
+        Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => mesh.vertices.iter().map(|vertex| (vertex.uv.x, vertex.uv.y)).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The paint of a settled story and the names it reports.
 fn shown(mut fixture: Fixture) -> (String, Rect, Vec<String>) {
     fixture.settle();
@@ -193,7 +202,7 @@ fn shown(mut fixture: Fixture) -> (String, Rect, Vec<String>) {
     }
     let shapes = fixture.frame_clipped_shapes();
     let bounds = shapes.iter().fold(Rect::NOTHING, |all, (clip, shape)| all.union(shape.visual_bounding_rect().intersect(*clip)));
-    let paint = shapes.iter().map(|(_, shape)| format!("{shape:?}\n")).collect();
+    let paint = shapes.iter().map(|(_, shape)| format!("{shape:?} {:?}\n", regions(shape))).collect();
     let tree = fixture.tree();
     let mut names: Vec<String> = tree.keys().into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect();
     names.sort();
@@ -259,6 +268,21 @@ fn an_app_icon_takes_the_place_of_each_mark() {
     assert!(unchanged.is_empty(), "nothing draws the app's icon for {unchanged:?}");
 }
 
+/// Draws `star` and `plus` as a button's icon and as a check mark: each then has its own place in the texture, where the
+/// first icon a window draws has the same place whichever it is.
+fn place_icons(ui: &mut Ui) {
+    static STAR: OwnIcons = OwnIcons::new("test.place-star", &[(marks::CHECK, "star")]);
+    static PLUS: OwnIcons = OwnIcons::new("test.place-plus", &[(marks::CHECK, "plus")]);
+    for (name, list) in [("star", &STAR), ("plus", &PLUS)] {
+        IconButton::new(IconId::new(name)).label(name).show(ui);
+        let scope = |scope: &mut Overrides| {
+            scope.own_icons(list);
+            scope.id_salt = Some(egui::Id::unique(name));
+        };
+        with_env(ui, scope, checked_box);
+    }
+}
+
 /// Shows `inside` in a scope for each of `lists`, the first outermost.
 fn scoped(ui: &mut Ui, lists: &[&'static OwnIcons], inside: &mut dyn FnMut(&mut Ui)) {
     match lists.split_first() {
@@ -275,22 +299,24 @@ fn scoped(ui: &mut Ui, lists: &[&'static OwnIcons], inside: &mut dyn FnMut(&mut 
     }
 }
 
-/// Where two lists name a mark the inner scope's icon is drawn, and a name that is no icon leaves the shared mark.
+/// Where two lists name a mark the inner scope's icon is drawn. A name that is no icon is passed over: the outer list's
+/// icon is drawn, or without one the shared mark.
 #[trial]
 fn the_inner_list_wins_and_an_unknown_icon_leaves_the_mark() {
     static OUTER: OwnIcons = OwnIcons::new("test.outer", &[(marks::CHECK, "star")]);
-    static INNER: OwnIcons = OwnIcons::new("test.inner", &[(marks::CHECK, "add")]);
+    static INNER: OwnIcons = OwnIcons::new("test.inner", &[(marks::CHECK, "plus")]);
     static UNKNOWN: OwnIcons = OwnIcons::new("test.unknown", &[(marks::CHECK, "test.none")]);
     let paint = |lists: &'static [&'static OwnIcons]| {
         shown(Fixture::new(move |ui| {
-            let mut checked = true;
-            scoped(ui, lists, &mut |ui| drop(Checkbox::new(Bind::bound(&mut checked)).label("On").show(ui)));
+            place_icons(ui);
+            scoped(ui, lists, &mut checked_box);
         }))
         .0
     };
     assert_eq!(paint(const { &[&OUTER, &INNER] }), paint(const { &[&INNER] }));
     assert_ne!(paint(const { &[&INNER] }), paint(const { &[&OUTER] }));
     assert_eq!(paint(const { &[&UNKNOWN] }), paint(&[]));
+    assert_eq!(paint(const { &[&OUTER, &UNKNOWN] }), paint(const { &[&OUTER] }));
 }
 
 /// A scope that sets a theme and a list draws both, whichever it sets first.
@@ -329,15 +355,16 @@ fn closed_section(ui: &mut Ui) {
 
 #[trial]
 fn a_catalog_icon_is_replaced_by_its_name() {
-    static ADD: OwnIcons = OwnIcons::new("test.add", &[("add", "star")]);
+    static PLUS: OwnIcons = OwnIcons::new("test.plus", &[("plus", "star")]);
     let paint = |icon: &'static str, lists: &'static [&'static OwnIcons]| {
         shown(Fixture::new(move |ui| {
+            place_icons(ui);
             scoped(ui, lists, &mut |ui| drop(IconButton::new(IconId::new(icon)).label("Brush").show(ui)));
         }))
         .0
     };
-    assert_eq!(paint("add", const { &[&ADD] }), paint("star", const { &[] }));
-    assert_ne!(paint("add", const { &[&ADD] }), paint("add", &[]));
+    assert_eq!(paint("plus", const { &[&PLUS] }), paint("star", const { &[] }));
+    assert_ne!(paint("plus", const { &[&PLUS] }), paint("plus", &[]));
 }
 
 /// The paint of a check box in an app installed with `looks`, inside a scope for each of `lists`.
@@ -347,9 +374,12 @@ fn installed(looks: Looks, lists: &'static [&'static OwnIcons]) -> String {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0));
     let mut paint = String::new();
     for _ in 0..3 {
-        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| scoped(ui, lists, &mut checked_box));
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            place_icons(ui);
+            scoped(ui, lists, &mut checked_box);
+        });
         output.textures_delta.clear();
-        paint = format!("{:?}", output.shapes);
+        paint = output.shapes.iter().map(|clipped| format!("{clipped:?} {:?}\n", regions(&clipped.shape))).collect();
     }
     paint
 }
@@ -357,7 +387,7 @@ fn installed(looks: Looks, lists: &'static [&'static OwnIcons]) -> String {
 #[trial]
 fn an_app_wide_list_draws_everywhere_and_a_scope_list_goes_over_it() {
     static STAR: OwnIcons = OwnIcons::new("test.app-star", &[(marks::CHECK, "star")]);
-    static ADD: OwnIcons = OwnIcons::new("test.scope-add", &[(marks::CHECK, "add")]);
+    static PLUS: OwnIcons = OwnIcons::new("test.scope-plus", &[(marks::CHECK, "plus")]);
     let looks = || {
         let mut looks = Looks::new();
         looks.own_icons(&STAR);
@@ -365,22 +395,14 @@ fn an_app_wide_list_draws_everywhere_and_a_scope_list_goes_over_it() {
     };
     assert_ne!(installed(looks(), &[]), installed(Looks::new(), &[]));
     assert_eq!(installed(looks(), &[]), installed(Looks::new(), const { &[&STAR] }));
-    assert_eq!(installed(looks(), const { &[&ADD] }), installed(Looks::new(), const { &[&ADD] }));
+    assert_eq!(installed(looks(), const { &[&PLUS] }), installed(Looks::new(), const { &[&PLUS] }));
 }
 
 /// The texture regions of the icons painted: an icon and its mirror image are two regions.
 fn icons(fixture: &mut Fixture) -> Vec<String> {
     fixture.settle();
     let shapes = fixture.frame_clipped_shapes();
-    shapes
-        .iter()
-        .filter_map(|(_, shape)| match shape {
-            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
-                Some(format!("{:?}", mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>()))
-            }
-            _ => None,
-        })
-        .collect()
+    shapes.iter().map(|(_, shape)| regions(shape)).filter(|places| !places.is_empty()).map(|places| format!("{places:?}")).collect()
 }
 
 #[trial]
@@ -397,6 +419,21 @@ fn right_to_left_mirrors_only_a_mark_that_points_along_the_line() {
         assert_eq!(forward.len(), 1, "the app's icon alone");
         assert_eq!(backward.len(), 1, "the app's icon alone");
         assert_eq!(forward != backward, flips);
+    }
+}
+
+/// In place of an arrow that flips, a catalog icon that points nowhere along the line stays as it is.
+#[trial]
+fn a_catalog_icon_flips_as_the_catalog_says() {
+    static STAR: OwnIcons = OwnIcons::new("test.unsided", &[("chevron_right", "star")]);
+    static UNDO: OwnIcons = OwnIcons::new("test.sided-icon", &[("chevron_right", "undo")]);
+    for (lists, flips) in [(&[][..], true), (const { &[&UNDO] }, true), (const { &[&STAR] }, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            scoped(ui, lists, &mut |ui| drop(IconButton::new(IconId::new("chevron_right")).label("Next").show(ui)));
+        });
+        let forward = icons(&mut fixture);
+        fixture.direction(Direction::Rtl);
+        assert_eq!(forward != icons(&mut fixture), flips);
     }
 }
 
