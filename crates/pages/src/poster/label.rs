@@ -96,9 +96,16 @@ pub struct LabelLine {
 /// each edge, with cut marks running up the margin only at the tile's left and right edges: in
 /// the top margin, [`GAP`] above the tile and clear of the marks, at [`MAX_SIZE`] or smaller so
 /// the line fits between the marks. The line must also fit in the margin above the gap. `width` is the line's width at 1 pt.
-/// `None` when that leaves less than [`MIN_SIZE`] or an input is not a finite length.
+/// `None` when that leaves less than [`MIN_SIZE`], an input is not a finite length, or the sheet is not positive in both
+/// dimensions or shorter than the margin.
 pub fn place(width: f64, sheet: [f64; 2], margin: f64) -> Option<LabelLine> {
-    if !(width.is_finite() && width >= 0.0 && margin.is_finite() && margin >= 0.0 && sheet.iter().all(|v| v.is_finite())) {
+    if !(width.is_finite()
+        && width >= 0.0
+        && margin.is_finite()
+        && margin >= 0.0
+        && sheet.iter().all(|v| v.is_finite() && *v > 0.0)
+        && margin <= sheet[1])
+    {
         return None;
     }
     let room = sheet[0] - 2.0 * margin - 2.0 * GAP;
@@ -123,6 +130,14 @@ pub(crate) mod tests {
 
     fn at(page: usize, row: usize, column: usize, rows: usize, columns: usize) -> TilePlace {
         TilePlace::new(page, row, column, rows, columns)
+    }
+
+    #[trial]
+    fn a_sheet_that_is_not_positive_in_both_dimensions_gets_no_label() {
+        assert!(place(10.0, [612.0, 792.0], 36.0).is_some());
+        for sheet in [[612.0, -1.0], [-1.0, 792.0], [612.0, 0.0], [0.0, 792.0], [612.0, 10.0]] {
+            assert_eq!(place(10.0, sheet, 36.0), None, "{sheet:?}");
+        }
     }
 
     #[trial]
