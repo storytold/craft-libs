@@ -61,6 +61,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   again did not reach the window.
 - Full screen chosen again right after it was left stays on when the window reports the shell's own exit late, if the
   window is back in full screen within a second. The report counted as an exit by the window system.
+- When that report comes more than a second late, the screen mode becomes Standard and the window is sent out of full
+  screen with it. The window could return to full screen and stay there with the Standard layout.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
