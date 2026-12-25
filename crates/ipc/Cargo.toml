@@ -11,7 +11,7 @@ repository.workspace = true
 # wasm32-unknown-unknown. Apps gate it by target. interprocess is pinned: the transport behavior is
 # what the tests were run against.
 [dependencies]
-getrandom = "0.2.15"
+getrandom = "0.4.3"
 interprocess = "=2.4.4"
 # Calendar checks only.
 jiff.workspace = true
