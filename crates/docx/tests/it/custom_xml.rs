@@ -961,3 +961,35 @@ fn date_that_cannot_be_displayed_keeps_its_full_date_and_leaves_the_store_alone(
     assert!(matches!(&r.control.kind, ControlKind::Date { full_date, .. } if full_date == "2026-10-11T00:00:00Z"));
     assert_eq!(saved_after_unrelated_edit(doc), xml);
 }
+
+#[test]
+fn a_rebound_control_writes_its_value_to_the_new_node() {
+    let body = bound_control("/root/a", "<w:text/>", &run_text("Keep me"));
+    let mut doc = craft_docx::read(&zip(&bound_pkg(&body, "<root><a>Keep me</a><b/></root>"))).unwrap();
+    let start = doc.control_ranges(StoryRef::Body)[0].start.clone();
+    doc.control_mut(&start).unwrap().data_binding.as_mut().unwrap().xpath = "/root/b".into();
+    for doc in [reload(&doc), doc] {
+        let saved = craft_docx::write(&doc).unwrap();
+        assert_eq!(text(&unzip(&saved), "customXml/item1.xml"), "<root><a>Keep me</a><b>Keep me</b></root>");
+        let back = craft_docx::read(&saved).unwrap();
+        assert_eq!(back.control_text(&back.control_ranges(StoryRef::Body)[0]), "Keep me");
+    }
+}
+
+#[test]
+fn model_json_without_a_baseline_loads_and_writes_the_control_value() {
+    fn strip(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(map) => usize::from(map.remove("opened").is_some()) + map.values_mut().map(strip).sum::<usize>(),
+            serde_json::Value::Array(items) => items.iter_mut().map(strip).sum(),
+            _ => 0,
+        }
+    }
+    let body = bound_control("/root/v", "<w:text/>", &marked_text("cached"));
+    let doc = craft_docx::read(&zip(&bound_pkg(&body, "<root><v>stored</v></root>"))).unwrap();
+    let mut json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(strip(&mut json), 1);
+    let doc: craft_wordmodel::Document = serde_json::from_value(json).unwrap();
+    assert!(doc.control_ranges(StoryRef::Body)[0].control.opened.0.is_none());
+    assert_eq!(saved_after_unrelated_edit(doc), "<root><v>cached</v></root>");
+}

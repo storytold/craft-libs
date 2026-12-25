@@ -21,8 +21,10 @@
 //! - A control holding tracked changes or any inline object (bookmark and comment markers
 //!   included) is not refreshed on open. The first replacement that would pass the insertion cap
 //!   ends the refresh: no remaining control is refreshed, check boxes included. A typed date whose
-//!   format or language can't be displayed keeps its cached text and `w:fullDate`. A save writes
-//!   a control left like this only if its value was changed after opening.
+//!   format or language can't be displayed keeps its cached text and `w:fullDate` when that text
+//!   is neither empty nor the placeholder; otherwise it gets the ISO date and the stored
+//!   `w:fullDate`. A save writes a control left unrefreshed only if its value or binding was
+//!   changed after opening.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -1726,9 +1728,9 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
     record_opened_values(doc, &all_stories, &stores);
 }
 
-/// Remember the value each bound control holds now (after the refresh), so a save writes back
-/// only controls whose value changed since open and never overwrites a newer store value with a
-/// stale cached one.
+/// Remember the value and binding each bound control has now (after the refresh), so a save writes
+/// back only controls whose value or binding changed since open and never overwrites a newer store
+/// value with a stale cached one.
 fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &HashMap<String, String>) {
     for &story in all_stories {
         for r in doc.control_ranges(story) {
@@ -1744,12 +1746,12 @@ fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &H
     }
 }
 
-/// A digest of what [`control_bound_value`] would write to the store for this kind of control.
-/// It is saved with the model, so it must stay the same across builds.
+/// A digest of the control's binding and of what [`control_bound_value`] would write there for
+/// this kind of control. It is saved with the model, so it must stay the same across builds.
 fn control_digest(doc: &Document, r: &ControlRange) -> u64 {
     let placeholder: &[u8] = &[u8::from(r.control.showing_placeholder)];
     let text;
-    let fields: [&[u8]; 4] = match &r.control.kind {
+    let value: [&[u8]; 4] = match &r.control.kind {
         ControlKind::CheckBox { checked, .. } => [b"check", if *checked { b"1" } else { b"0" }, b"", b""],
         // Entries may share a label, so the text alone doesn't say which one is chosen.
         ControlKind::ComboBox { last_value, .. } | ControlKind::DropDown { last_value, .. } => {
@@ -1764,16 +1766,20 @@ fn control_digest(doc: &Document, r: &ControlRange) -> u64 {
             [b"text", placeholder, text.as_bytes(), b""]
         }
     };
+    // A rebound control must be written to its new node even though its value is the same.
+    let binding = r.control.data_binding.as_ref();
+    let binding = binding.map_or([""; 3], |db| [&db.store_item_id, &db.xpath, &db.prefix_mappings]).map(str::as_bytes);
     let mut h = Fnv::new();
-    for field in fields {
+    for field in binding.into_iter().chain(value) {
         // The length keeps neighbouring fields apart.
         h.update(&(field.len() as u64).to_le_bytes());
         h.update(field);
     }
-    h.0
+    // 53 bits: tools that read JSON numbers as f64 would round anything larger.
+    h.0 & ((1 << 53) - 1)
 }
 
-/// Whether the control's value has not changed since the file was opened.
+/// Whether the control's value and binding have not changed since the file was opened.
 fn unchanged_since_open(doc: &Document, r: &ControlRange) -> bool {
     r.control.opened.0 == Some(control_digest(doc, r))
 }

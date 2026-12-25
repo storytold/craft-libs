@@ -245,8 +245,8 @@ pub struct DataBinding {
     pub prefix_mappings: String,
 }
 
-/// A digest of the value a data-bound control held when its file was opened, so a later save can
-/// tell an edit from a value that was never refreshed. Saved with the document model (and copied
+/// A digest of the value and binding a data-bound control had when its file was opened, so a later
+/// save can tell an edit or a rebinding from a value that was never refreshed. Saved with the document model (and copied
 /// with the control) but not written to file formats, and never makes two controls differ. The
 /// digest must be stable across builds. `None`, as for a control made by an app, means a save
 /// writes the control's value.
@@ -267,7 +267,7 @@ fn unset(opened: &OpenedDigest) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentControl {
-    /// The value when the file was opened (set by the reader for data-bound controls).
+    /// The value and binding when the file was opened (set by the reader for data-bound controls).
     #[serde(skip_serializing_if = "unset")]
     pub opened: OpenedDigest,
     /// `w:id` (unique in the document).
