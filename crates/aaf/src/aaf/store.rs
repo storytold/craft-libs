@@ -37,6 +37,9 @@ pub(crate) const SF_WEAK_VECTOR: u16 = 0x12;
 pub(crate) const SF_WEAK_SET: u16 = 0x1A;
 
 const BYTE_ORDER_LE: u8 = 0x4C;
+/// The byte order of a data stream whose bytes have an order of their own, as sound and picture data do. Other readers
+/// refuse media that is marked with an order.
+const BYTE_ORDER_NONE: u8 = 0x55;
 const FORMAT_VERSION: u8 = 0x20;
 
 /// A property value.
@@ -328,7 +331,7 @@ impl W {
                 Value::Stream(data) => {
                     let name = storage_name(pid);
                     self.cfb.stream(node, &name, data.clone()).map_err(|e| e.to_string())?;
-                    let mut d = vec![BYTE_ORDER_LE];
+                    let mut d = vec![BYTE_ORDER_NONE];
                     d.extend_from_slice(&utf16z(&name));
                     (SF_DATA_STREAM, d)
                 }

@@ -29,6 +29,8 @@ Clean-room: written from public specifications only. The AAF SDK, pyaaf2, the OM
 other implementations were not consulted. Where a specification leaves a layout open (how a
 nested sequence is written, how several video tracks share a slot), what Premiere Pro does was
 read off files it exports.
+pyaaf2 was later run on files this crate writes, as a check. That showed the wrong byte-order mark on
+embedded media.
 
 | Format | Document | Edition | Used for |
 |---|---|---|---|

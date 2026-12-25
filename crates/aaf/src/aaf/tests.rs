@@ -1544,6 +1544,21 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     assert!(turnover::read_from(std::io::Cursor::new(bytes), Some(&urn.to_uppercase())).is_ok());
 }
 
+/// The stream of embedded media is marked as having no byte order (0x55). Marked little-endian, as numbers are, it is
+/// refused by readers that check it.
+#[test]
+fn embedded_media_is_marked_as_having_no_byte_order() {
+    let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 17))), false);
+    let cf = craft_cfb::CompoundFile::open(&bytes).unwrap();
+    let mut marks = Vec::new();
+    for id in cf.walk().into_iter().filter(|id| cf.entries[*id].name == "properties") {
+        let stream = cf.read(id).unwrap();
+        let properties = super::properties::Properties::new(&stream).unwrap().map(|p| p.unwrap());
+        marks.extend(properties.filter(|p| p.form == store::SF_DATA_STREAM).map(|p| p.payload[0]));
+    }
+    assert_eq!(marks, [0x55]);
+}
+
 /// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
 #[test]
 fn embedded_essence_of_an_extension_class_is_found() {

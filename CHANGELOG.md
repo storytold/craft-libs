@@ -11,6 +11,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-aaf: other programs can read embedded media
+
+- `aaf::write` marks embedded media as having no byte order, as other programs do. It was marked little-endian, and a
+  reader that checks this refused the media.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
