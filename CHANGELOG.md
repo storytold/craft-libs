@@ -42,6 +42,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come, go or
   change places.
 
+### craft-ui-shell: the screen mode follows the window out of full screen on Wayland
+
+- When the window system takes the window out of full screen on Wayland, `AppShell` sets its screen mode to Standard, and
+  a presentation page no longer holds full screen. The shell kept its full-screen layout there, and choosing full screen
+  again did not reach the window.
+- Full screen chosen again right after it was left stays on when the window reports the shell's own exit late, if the
+  window is back in full screen within a second. The report counted as an exit by the window system.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
