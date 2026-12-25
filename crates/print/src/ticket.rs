@@ -334,6 +334,16 @@ pub(crate) fn names_paper(display: Option<&str>, name: &str) -> bool {
 /// A driver paper offered for the job: its size in micrometres (as the driver lists it), its
 /// display name, and whether its option is a Print Schema keyword (`psk:ISOA4`) rather than a
 /// vendor's own.
+/// The sides, in micrometres, a driver's custom paper is set to for a sheet of `short` × `long`
+/// micrometres, given the width and height its parameters take (`MinValue`..=`MaxValue`):
+/// portrait when the sheet fits that way, else turned, as a roll whose width is below the
+/// sheet's long side can still take it lengthwise. `None` when it fits neither way.
+#[cfg(any(windows, test))]
+pub(crate) fn custom_paper_sides(widths: (u32, u32), heights: (u32, u32), short: u32, long: u32) -> Option<(u32, u32)> {
+    let fits = |w: u32, h: u32| (widths.0..=widths.1).contains(&w) && (heights.0..=heights.1).contains(&h);
+    [(short, long), (long, short)].into_iter().find(|&(w, h)| fits(w, h))
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct Paper<'a> {
@@ -490,8 +500,10 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
     let document = crate::xml::parse(xml).map_err(spool_error)?;
     let feature = |name: &str| document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name));
     let media = feature("PageMediaSize").ok_or_else(|| spool_error("the printer's driver did not confirm the paper size; nothing was sent"))?;
-    let width = integer(&document, media, "ScoredProperty", "MediaSizeWidth").filter(|w| *w > 0);
-    let height = integer(&document, media, "ScoredProperty", "MediaSizeHeight").filter(|h| *h > 0);
+    // A PostScript driver's custom paper (`PSCustomMediaSize`) gives its sides as `PSWidth` and `PSHeight`.
+    let side = |names: [&str; 2]| names.into_iter().find_map(|name| integer(&document, media, "ScoredProperty", name)).filter(|v| *v > 0);
+    let width = side(["MediaSizeWidth", "PSWidth"]);
+    let height = side(["MediaSizeHeight", "PSHeight"]);
     let without_a_size = spool_error("the printer's driver gave a paper without a size (a roll?); nothing was sent");
     let size = match (width, height, paper) {
         (Some(w), Some(h), _) => (w, h),

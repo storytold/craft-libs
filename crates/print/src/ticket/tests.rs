@@ -856,3 +856,42 @@ fn the_ticket_asks_the_driver_for_no_scaling() {
         assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
     }
 }
+
+/// A validated ticket with a custom paper whose sides are in parameters: the Print Schema's own
+/// (`CustomMediaSize`, `MediaSize…`) or a PostScript driver's (`PSCustomMediaSize`, `PS…`).
+fn custom_paper_ticket(option: &str, prefix: &str, paper: (u32, u32)) -> String {
+    format!(
+        r#"<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+<psf:Feature name="psk:PageMediaSize"><psf:Option name="psk:{option}">
+<psf:ScoredProperty name="psk:{prefix}Width"><psf:ParameterRef name="psk:PageMediaSize{prefix}Width"/></psf:ScoredProperty>
+<psf:ScoredProperty name="psk:{prefix}Height"><psf:ParameterRef name="psk:PageMediaSize{prefix}Height"/></psf:ScoredProperty>
+</psf:Option></psf:Feature>
+<psf:Feature name="psk:PageOrientation"><psf:Option name="psk:Portrait"/></psf:Feature>
+<psf:ParameterInit name="psk:PageMediaSize{prefix}Width"><psf:Value xsi:type="xsd:integer">{}</psf:Value></psf:ParameterInit>
+<psf:ParameterInit name="psk:PageMediaSize{prefix}Height"><psf:Value xsi:type="xsd:integer">{}</psf:Value></psf:ParameterInit>
+</psf:PrintTicket>"#,
+        paper.0, paper.1
+    )
+}
+
+#[trial]
+fn a_custom_paper_is_read_from_its_parameters() {
+    let card = (100_000, 150_000);
+    assert_eq!(verify_ticket(&custom_paper_ticket("CustomMediaSize", "MediaSize", card), Some(card), false), Ok(card));
+    assert_eq!(verify_ticket(&custom_paper_ticket("PSCustomMediaSize", "PS", card), Some(card), false), Ok(card));
+    assert!(verify_ticket(&custom_paper_ticket("PSCustomMediaSize", "PS", (210_000, 297_000)), Some(card), false).is_err(), "the driver changed it");
+    assert!(verify_ticket(&custom_paper_ticket("PSCustomMediaSize", "PS", (0, 0)), None, false).is_err(), "no size");
+}
+
+/// A custom paper is set portrait when the sheet fits the driver's limits that way, turned when
+/// it fits only that way, and refused when it fits neither.
+#[trial]
+fn a_custom_paper_fits_the_drivers_limits_either_way_round() {
+    let sheet = (100_000, 150_000);
+    assert_eq!(custom_paper_sides((50_000, 300_000), (50_000, 300_000), sheet.0, sheet.1), Some(sheet));
+    // A roll 120 mm wide at most takes the sheet only lengthwise.
+    assert_eq!(custom_paper_sides((50_000, 120_000), (50_000, 1_000_000), sheet.0, sheet.1), Some(sheet));
+    assert_eq!(custom_paper_sides((120_000, 200_000), (50_000, 120_000), sheet.0, sheet.1), Some((150_000, 100_000)), "turned");
+    assert_eq!(custom_paper_sides((50_000, 90_000), (50_000, 90_000), sheet.0, sheet.1), None);
+    assert_eq!(custom_paper_sides((sheet.0, sheet.0), (sheet.1, sheet.1), sheet.0, sheet.1), Some(sheet), "limits are inclusive");
+}

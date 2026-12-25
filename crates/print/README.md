@@ -88,7 +88,10 @@ captured output.
   orientation and "no scaling" travel in a PrintTicket that the driver validates first; a
   driver that would change the paper, orientation or scaling is refused before anything is
   sent. Paper is the driver's own option for the sheet's size (to 0.25 mm), preferring the one
-  named like the standard size ("ARCH D" over a custom 24 × 36 in entry). Windows' ticket merge
+  named like the standard size ("ARCH D" over a custom 24 × 36 in entry). An exact-size sheet the
+  driver doesn't list goes on its custom paper (`CustomMediaSize`, or `PSCustomMediaSize` on
+  PostScript drivers) sized to the sheet, either way round, within the limits the driver gives;
+  outside them the error names those limits. Windows' ticket merge
   renames a driver's vendor namespace prefix (`brpsk` to `ns0000`) once the ticket uses one of
   its names, and a Brother driver then fails every page with `0x80040003`; the validated ticket
   is given the prefixes of the driver's own default ticket back (`ticket::respell`). This backend
