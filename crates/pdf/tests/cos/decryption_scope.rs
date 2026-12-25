@@ -118,7 +118,7 @@ endstream"
 }
 
 /// `bytes` with its cross-reference table rewritten from where its object headers are.
-fn renumber_xref(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn renumber_xref(bytes: &[u8]) -> Vec<u8> {
     // The table, not `startxref`.
     let xref = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
     let mut out = bytes[..xref].to_vec();
@@ -293,6 +293,30 @@ fn an_edited_catalog_metadata_saved_incrementally_reads_back() {
     let doc = Document::open(Arc::new(bytes)).unwrap();
     assert_eq!(data_of(&doc, 6), PAGE_XMP.as_bytes(), "the page's metadata read as the file held it");
     assert_eq!(data_of(&doc, 5), DOC_XMP.as_bytes(), "the document's former metadata decrypted from plaintext");
+}
+
+/// From the review of this change: a damaged file whose page metadata stream's cross-reference
+/// entry says generation 1 where its header says 0 is reached by either. Pointing the catalog at
+/// it by the header's generation and saving incrementally writes it again (its clear scope moved),
+/// keeping both generations, so the catalog as saved still reaches it and not null.
+#[test]
+fn a_moved_metadata_stream_keeps_both_generations_of_a_damaged_object() {
+    let mut bytes = encrypted_by_hand(Algorithm::Aes128);
+    let table = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap();
+    // Rows of 20 bytes after the subsection's line; object 6's generation, the same length.
+    let row = table + b"\nxref\n0 9\n".len() + 6 * 20;
+    assert_eq!(&bytes[row + 11..row + 18], b"00000 n");
+    bytes.splice(row + 11..row + 18, b"00001 n".iter().copied());
+    let mut doc = Document::open_with_password(Arc::new(bytes), Some("own")).unwrap();
+    assert_eq!(data_of(&doc, 6), PAGE_XMP.as_bytes());
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"Metadata".to_vec(), Object::Ref(craft_pdf::cos::ObjRef::new(6, 0)))).unwrap();
+    let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let doc = Document::open_with_password(Arc::new(saved), Some("own")).unwrap();
+    let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap();
+    let metadata = doc.resolve(catalog.get(b"Metadata").unwrap());
+    let Object::Stream(s) = &*metadata else { panic!("the catalog's /Metadata reads as {metadata:?}, not the stream") };
+    assert_eq!(s.decoded().unwrap(), PAGE_XMP.as_bytes());
 }
 
 /// A catalog `/Metadata` whose generation doesn't reach the object names no stream: the object

@@ -256,6 +256,37 @@ fn an_external_embedded_file_is_not_held_as_stored() {
     assert!(doc.reads_as_stored(&embedded), "a null /F is an absent one");
 }
 
+/// From the review of this change: with `/EncryptMetadata false` (`/V` 4 or 5) the stream the
+/// catalog's `/Metadata` names is read in the clear (ISO 32000-2 Table 21). A document opened
+/// without its embedded files' password holds a metadata stream encrypted with their crypt filter
+/// as stored; pointing the catalog at it would have a reader with the password take that
+/// ciphertext for the metadata, and only the key could write what it reads as. Neither save
+/// writes it, and a save that doesn't move the metadata still works.
+#[test]
+fn moving_the_metadata_onto_a_locked_stream_is_refused() {
+    for algorithm in [Algorithm::Aes128, Algorithm::Aes256] {
+        let bytes = fixture_with(algorithm, "EFOpen", true);
+        let patch = |bytes: Vec<u8>, from: &[u8], to: &[u8]| {
+            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+            [&bytes[..at], to, &bytes[at + from.len()..]].concat()
+        };
+        let bytes = patch(bytes, b"/StrF /Identity", b"/StrF /Identity /EncryptMetadata false");
+        let bytes = patch(bytes, b"/Type /EmbeddedFile /Filter", b"/Type /Metadata /Subtype /XML /Filter");
+        let bytes = super::decryption_scope::renumber_xref(&bytes);
+        let mut doc = Document::open(Arc::new(bytes)).unwrap();
+        assert!(doc.embedded_files_locked(), "{algorithm:?}");
+        assert!(doc.reads_as_stored_at(EMBEDDED.num, &stream(&doc, EMBEDDED)), "{algorithm:?}");
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Lang".to_vec(), Object::String(craft_pdf::cos::PdfString::text("en")))).unwrap();
+        write_incremental(&doc, &SaveOptions::default()).unwrap();
+        doc.update_dict(root, |c| c.set(b"Metadata".to_vec(), Object::Ref(EMBEDDED))).unwrap();
+        assert!(matches!(write_incremental(&doc, &SaveOptions::default()), Err(CosError::Security(_))), "{algorithm:?}");
+        if algorithm == Algorithm::Aes256 {
+            assert!(matches!(write_full(&doc, &SaveOptions::default()), Err(CosError::Security(_))), "{algorithm:?}");
+        }
+    }
+}
+
 /// The attachment the names tree lists, as `doc` holds it, and its object number.
 fn listed_attachment(doc: &Document) -> (u32, craft_pdf::cos::Stream) {
     let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap();

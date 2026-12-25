@@ -187,6 +187,19 @@ pub(super) fn keyless_check(doc: &Document) -> Result<(), CosError> {
         }
         return refuse("an edited or added embedded file can't be encrypted");
     }
+    // An edit of the catalog's `/Metadata` that moves `/EncryptMetadata false`'s clear scope onto or
+    // off a stream held as stored: that stream would have to be written as what it reads as, and
+    // only the key knows it. Written as it is, a reader with the password would take its ciphertext
+    // for the metadata in the clear (see `rewrite_moved_metadata`).
+    if crate::cos::security::metadata_scope_moved(doc).into_iter().any(|num| {
+        let o = doc.get(ObjRef::new(num, doc.generation(num)));
+        matches!(&*o, Object::Stream(s) if doc.reads_as_stored_at(num, s))
+    }) {
+        if !locked {
+            return Err(unsupported_stream());
+        }
+        return refuse("the document's metadata can't be moved onto or off an encrypted stream");
+    }
     Ok(())
 }
 
@@ -246,6 +259,10 @@ fn unreadable_encryption_check(doc: &Document) -> Result<(), CosError> {
 /// named before decrypted while it is plaintext. An incremental save writes both again, from what
 /// they read as, so each is written as the saved catalog has it. A stream held as stored has
 /// nothing it reads as, and stays as it is.
+///
+/// The stream is set with [`Document::set_existing`], which keeps both generations of a damaged
+/// object whose cross-reference entry and header disagree, so a catalog naming it by either still
+/// reaches it; such an object then needs a full save, which the caller checks for afterwards.
 fn rewrite_moved_metadata(doc: &mut Document) {
     for num in crate::cos::security::metadata_scope_moved(doc) {
         if doc.overlay_entries().any(|(n, _, _)| n == num) {
@@ -256,7 +273,9 @@ fn rewrite_moved_metadata(doc: &mut Document) {
         if let Object::Stream(s) = &*o
             && !doc.reads_as_stored_at(num, s)
         {
-            doc.set(r, (*o).clone());
+            // `doc.get(r)` returned a stream, so `r` is a live reference and this can't fail; if
+            // it ever did, the stream would be left as the file holds it, as before the move.
+            let _ = doc.set_existing(r, (*o).clone());
         }
     }
 }
@@ -326,8 +345,11 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
         return write_full(doc, opts);
     }
     let mut doc = doc.clone();
-    stamp_mod_date(&mut doc, opts);
     rewrite_moved_metadata(&mut doc);
+    if doc.full_save_required() {
+        return write_full(&doc, opts);
+    }
+    stamp_mod_date(&mut doc, opts);
     let original = doc.bytes().clone();
     // The revision is written on its own and joined to the original at the end, so the result is
     // allocated once at its exact size: growing a buffer that holds a large original past a
