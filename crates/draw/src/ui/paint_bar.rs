@@ -228,6 +228,8 @@ struct Percents {
     tip: Option<Label>,
     /// Show an empty field while the field is disabled, and keep the value it holds.
     blank_when_disabled: bool,
+    /// Empty text that commits is reported out of range; the value stays either way.
+    alert_emptied: bool,
 }
 
 impl Percents {
@@ -242,6 +244,7 @@ impl Percents {
             key: None,
             tip: None,
             blank_when_disabled: false,
+            alert_emptied: false,
         }
     }
 
@@ -269,6 +272,11 @@ impl Percents {
     /// The same percents, showing an empty field while disabled.
     fn blank_when_disabled(self) -> Self {
         Percents { blank_when_disabled: true, ..self }
+    }
+
+    /// The same percents, reporting empty text that commits as out of range when `on` is set.
+    fn alert_emptied(self, on: bool) -> Self {
+        Percents { alert_emptied: on, ..self }
     }
 }
 
@@ -346,7 +354,8 @@ pub struct PaintBarOutput<M> {
     pub mixer_load: bool,
     /// Clean Brush was chosen from the load swatch's menu.
     pub mixer_clean: bool,
-    /// A value was typed out of range, the last one this pass.
+    /// A value was typed out of range, the last one this pass. The Brush's Flow or Smoothing emptied and committed is
+    /// reported here too: the field keeps its value, and `typed` and `kept` are both that value.
     pub out_of_range: Option<RangeAlert>,
     /// A keystroke left a percent field's text outside its range in the pass it was typed, before any commit; the
     /// last one this pass. `Some` here means `values` holds the range's end the field wrote, not what was typed, so
@@ -525,11 +534,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
+                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing).alert_emptied(brush);
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            let smoothing = Percents::any(pass.values.smoothing.enabled);
+            let smoothing = Percents::any(pass.values.smoothing.enabled).alert_emptied(brush);
             pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
@@ -629,7 +638,7 @@ impl<M: Value> Pass<'_, M> {
     /// A percent field over a fraction 0..1, holding `percents`: the range its values stay in (in shown percent), whether
     /// it takes input, its tooltip and what it shows while it is disabled.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled } = percents;
+        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled, alert_emptied } = percents;
         let bar = self.bar_fields;
         let bar_steps = self.bar_steps;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
@@ -668,8 +677,9 @@ impl<M: Value> Pass<'_, M> {
             for event in field.edit.events.clone() {
                 sink.0.push(event);
             }
-            if field.out_of_range.is_some() {
-                sink.1 = field.out_of_range;
+            let alert = field.out_of_range.or(field.emptied.filter(|_| alert_emptied));
+            if alert.is_some() {
+                sink.1 = alert;
             }
             if field.live_out_of_range.is_some() {
                 sink.2 = field.live_out_of_range;
