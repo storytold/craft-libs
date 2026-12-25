@@ -85,9 +85,9 @@ const SAVE_POLL_SECONDS: f64 = 0.1;
 /// could bring the modal's window over it.
 const MODAL_FOCUS_WAIT: f64 = 0.2;
 
-/// How long, in seconds, the app is not away after a popup window that had the OS focus closed and handed it back to
-/// the window it was opened from: the OS takes the focus from the closed window at once and gives it to the opener
-/// only once it ran the request, a frame or more later.
+/// How long, in seconds, the app is not away after a popup window that had the OS focus, or a submenu's that was taking
+/// it, closed and handed it back to the window it was opened from: the OS takes the focus from the closed window at once
+/// and gives it to the opener only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
 /// How long, in seconds, a window the app hid can still report the focus it had: X11 sends the focus loss later.
@@ -210,12 +210,17 @@ pub(crate) struct Shared {
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
-    /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
-    focus_handoff: Option<f64>,
+    /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
+    /// window had not reported the focus itself: the opener's report can be older than the loss to the popup window.
+    focus_handoff: Option<(Option<ViewportId>, f64)>,
+    /// The windows whose popup windows closed in this frame before the focus on its way to them arrived
+    /// ([`viewport::settle_owed_focus`]).
+    focus_owed: Vec<ViewportId>,
     /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
     /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
-    /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again.
-    focus_opening: Vec<(ViewportId, f64)>,
+    /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again. The
+    /// flag tells whether it reported one.
+    focus_opening: Vec<(ViewportId, f64, bool)>,
     /// The windows a palette shown again hands the focus back to, each with that palette and the pass time until which
     /// the focus is on its way ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or
     /// is no longer shown, a third window has the focus, the user moves the focus, or its wait is over.
@@ -1958,6 +1963,7 @@ fn follow_activity(ctx: &Context) -> bool {
     let opened = windows.iter().copied().filter(|viewport| !live.contains(viewport));
     let open: Vec<ViewportId> =
         live.iter().copied().filter(|viewport| windows.contains(viewport) || !mounted(ctx, *viewport)).chain(opened).collect();
+    viewport::settle_owed_focus(ctx, &open);
     let top_modal = overlay::app_modal_with_opened_among(ctx, open);
     let modal = top_modal.map(|(viewport, _)| viewport);
     // A windowless root is never minimized: the app is minimized when every document window is.
@@ -1977,7 +1983,8 @@ fn follow_activity(ctx: &Context) -> bool {
     // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
     // window takes it. A popup window that reported the focus can lose it again while the windows settle, and each
     // window's focus is read in its own pass, so a frame in which it moves between two of them can show none focused:
-    // the wait of an opened popup window runs to its end.
+    // the wait of an opened popup window runs to its end. The OS can also give the focus of a closed popup window to a
+    // third window before the opener gets it, so only the opener's report ends that wait.
     // A window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
     let reported: Vec<ViewportId> = windows
         .iter()
@@ -1991,10 +1998,11 @@ fn follow_activity(ctx: &Context) -> bool {
         if shared.tracked_move.is_some_and(|tracked| !windows.contains(&tracked)) {
             shared.tracked_move = None;
         }
-        if !focused.is_empty() {
-            shared.focus_handoff = None;
-        }
-        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && now < *due);
+        shared.focus_handoff = shared.focus_handoff.filter(|(to, due)| now < *due && !to.is_some_and(|to| reported.contains(&to)));
+        shared.focus_opening.retain_mut(|(popup, due, had)| {
+            *had |= reported.contains(popup);
+            windows.contains(popup) && now < *due
+        });
         // A focus return can go to a window the app opens itself, which is not among the shown windows: every window the
         // root's input lists is still open.
         let returns = |(to, from, due): &(ViewportId, ViewportId, f64)| {
@@ -2003,9 +2011,9 @@ fn follow_activity(ctx: &Context) -> bool {
         };
         shared.focus_returning.retain(&returns);
         shared.focus_return_pending.retain(&returns);
-        let opening = shared.focus_opening.iter().map(|(_, due)| *due);
+        let opening = shared.focus_opening.iter().map(|(_, due, _)| *due);
         let returning = shared.focus_returning.iter().map(|(_, _, due)| *due);
-        shared.focus_handoff.into_iter().chain(opening).chain(returning).chain(lifting).filter(|due| now < *due).reduce(f64::max)
+        shared.focus_handoff.map(|(_, due)| due).into_iter().chain(opening).chain(returning).chain(lifting).filter(|due| now < *due).reduce(f64::max)
     });
     // The system tells whether the app is active where it can: an app it reports inactive is away whatever its windows
     // last reported, so a focus loss the app never received (one dropped while the computer slept) does not keep the

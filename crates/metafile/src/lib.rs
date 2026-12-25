@@ -33,6 +33,7 @@ mod dib;
 mod emf;
 mod emfplus;
 mod eof;
+mod frame;
 mod geom;
 pub mod pict;
 mod place;
@@ -87,8 +88,9 @@ pub struct Picture {
     pub height: f32,
     pub items: Vec<Item>,
     /// Records of a type the reader does not know (neither drawn nor known to change nothing that
-    /// is kept). A caller can tell its user that part of the file was not read. An EMF+ metafile
-    /// image adds the records skipped inside it once, the first time it is drawn.
+    /// is kept), and region paints and gradient fills whose data cannot be read or that are past a
+    /// limit (see the README). A caller can tell its user that part of the file was not read. An EMF+
+    /// metafile image adds the records skipped inside it once, the first time it is drawn.
     pub skipped_records: u32,
     /// The reader returned partial artwork after reaching a limit, such as the item budget,
     /// clip depth or the number of operations in a path bracket. Truncation reported by a nested
@@ -110,15 +112,15 @@ pub struct Picture {
     /// without it, for shapes past the README's limits, and once the file has used up its work
     /// budget, a GDI clip stays as it was, an EMF+ union is drawn as the rectangle around both areas
     /// and the other EMF+ modes keep the area they started from. Regions of more rectangles than are
-    /// read, and WMF regions that cannot be read, are counted too. Drawing after a counted change may
+    /// read, and regions that cannot be read, are counted too. Drawing after a counted change may
     /// show more or less than the file asks. A change that cannot alter the clip is not counted.
     pub ignored_clips: u32,
     /// Raster operations that need the pixels already drawn, which a picture does not hold: those
-    /// that invert some of them, such as `DSTINVERT`, or `PATINVERT` with a brush that is not black.
-    /// The bits an operation takes from the source and the brush are drawn. An operation that reads
-    /// the brush when none is selected draws its source as copied and is counted as well. In a
-    /// QuickDraw picture, the drawing whose transfer mode the reader does not know, or whose result
-    /// can differ from QuickDraw's (see the README).
+    /// that invert some of them, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush
+    /// that is not black. The bits an operation takes from the source and the brush are drawn. An
+    /// operation that reads the brush when none is selected draws its source as copied and is counted
+    /// as well. In a QuickDraw picture, the drawing whose transfer mode the reader does not know, or
+    /// whose result can differ from QuickDraw's (see the README).
     pub unplayed_raster_ops: u32,
 }
 

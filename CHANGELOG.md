@@ -9,12 +9,77 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `BezierOverlay::hidden_anchor_move` (off by default): under `BezierTool::Convert` a drag from an anchor the selection
   does not show moves it and draws the path's anchors, and a click on empty canvas hides them. A click still converts.
 
+### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
+
+- Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
+  opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
+  nothing.
+
+### craft-pathops: outlines that touch at a point close the area between them
+
+- `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
+  at the contact. Three circles that touch each other now enclose a fourth region with the gap off and at every gap
+  length. The area between them is a region of its own inside another shape too, and `FaceMerger` merges it alone.
+- Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
+  circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
+  bridge. The work limit is unchanged.
+- `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
+
+### craft-xfl: fill regions and stroke groups built in one pass over the edges
+
+- `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
+  style's segments in one pass, `fill_region_loops` chains a style's segments into loops and counts the loops that do
+  not return to their start (it adds no closing segment), `group_strokes` groups the stroked edges by style, and
+  `stroke_runs` splits their segments into continuous runs. An app that scanned every edge once per style no longer
+  has to.
+- The loops and runs come out in the same order as that per-style scan, so an app that builds its paths from them
+  draws the same outlines, apart from the curve case below.
+- Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
+  control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
+  skipped.
+
+### craft-ui-patterns and craft-menu: a shared What's New list
+
+- `patterns::whats_new` shows a version's main new features: a picture, a name, one line and Show Me for each, and a
+  Turn On switch for a feature with a setting. The app supplies the entries and does what the buttons ask for.
+- `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
+  The user can turn the dot off in the list.
+- `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
+
+### craft-ui-widgets: large document tabs are only taller
+
+- `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
+  and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
+  `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
   level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
+### craft-ui-contract: Undo in the same frame as the typing before it takes that typing back
+
+- When typing, a paste or an input method's text and an Undo arrived in one frame, a text field or an editor that had
+  nothing to undo before that frame sent the Undo to the app, which took back a step of the document. The Undo now
+  waits for the next frame, with the input after it, so the field or editor takes back its own edit. Redo does the same
+  after an Undo. An editor that keeps no history still passes both on to the app, in the order they were pressed.
+- Two Undo or two Redo presses in one frame take two steps; only the first one counted before. When the first press takes
+  the last step of an editor's own history, the second one goes on to the app.
+
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
+
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -34,6 +99,93 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
+
+### craft-svg: the nesting limit measures the markup in an entity's value as XML readers do
+
+- `guard::prescan` and `guard::deeper_than` hold the elements that a file's entities build to the nesting limit. An
+  entity whose tags do not balance, which XML does not allow as an element's content, is over the limit: `preflight`
+  and `tree` refuse a file that declares one with `TooDeep`.
+- `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
+  entities.
+
+### craft-svg: the attribute limits count an entity's elements at each reference
+
+- `guard::too_wide` adds the attributes in an entity's value each time the file refers to the entity, as an XML reader
+  builds those elements again. It counted them once.
+- An entity that ends inside a tag with attributes, which XML does not allow, is over the limit where it is referenced.
+- `guard::too_wide` and `guard::entity_holds_markup` are true of a file that declares an entity whose name is longer
+  than 256 bytes. `preflight` and `tree` already refused these files.
+- `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
+  whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
+
+### craft-xml: a DTD's names end at XML's own white space
+
+- `dtd::parse` ends names only at a space, tab, carriage return or line feed, so a name keeps the other characters that
+  XML allows in it.
+- `dtd::parse` returns an error for a declaration whose parts are separated by white space that XML does not have, such
+  as a no-break space. It read such a declaration as if it had an ordinary space.
+- `dtd::parse` reads no declaration, comment or parameter entity reference inside a processing instruction, and returns
+  an error for a processing instruction that does not end.
+- `dtd::parse` reads a `<!--` in a quoted string as text. It took it for the start of a comment.
+- `dtd::parse` expands no parameter entity reference inside a quoted string. An entity's value is expanded where the
+  entity is referenced. A referenced value that held the string's quote ended the string early.
+
+### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
+
+- craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
+  0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
+  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about.
+- `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
+  binds. Before, that part was left out, and the key could be reported as protected.
+- A Public key is read without a subkey that can't be read. Before, some faults in a subkey left out the whole key.
+- A version 4 Public key with a subkey of another version isn't read (RFC 9580 §10.1.3). Before, a version 6 subkey was
+  kept and others were left out.
+- A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
+  packets didn't count what followed such a packet.
+- An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
+### craft-openpgp: revocations and secret keys that reading missed
+
+- `secret::read` returns `Error::Unreadable` for a file with a public subkey that can't be read or that no signature
+  binds, and `Error::SeveralKeys` for one with more packets after the end of its key, such as a Public key. Before, a
+  revocation there was left out, and `can_sign` could be true for a revoked subkey.
+- `secret::read` also returns `Error::Unreadable` for a file with a signature that can't be read, or with a revocation
+  by the key itself that doesn't check, such as one after another part of the key than the one it is for. Before, both
+  were left out.
+- `can_sign` is false when the primary key is revoked.
+- When a key holds the same subkey more than once, a revocation on any copy counts. Before, it could be missed.
+- `KeyRing::insert` takes a subkey's revocation from a copy of the key that lacks the signature binding the subkey.
+- `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
+  message.
+
+### craft-svg: a drawing with many gradients opens in time that grows with their number
+
+- `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
+  without comparing each with every one before it, and reads the content of a shared one once. The lists and their order
+  are the same. An app gets it with
+  `usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
+
+### craft-svg: the checks before parsing read a damaged document type once
+
+- `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
+  and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
+
+### craft-svg: the entity limits read entity names as XML readers do
+
+- `guard::entities_expand_past` and `guard::entity_holds_markup` end an entity's name where XML readers end it, so an
+  entity counts under the name that the file's references use. There is no API change.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
@@ -68,8 +220,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   signing out in one removed it for both. `Store::at` and `Store::open` follow the folder, so apps change nothing.
 - Nobody is signed out by the update. The first time such a folder uses an account an earlier build signed in, the token
   is copied to the folder's own entry, on each computer the folder is used on. The earlier entry stays for the installed
-  apps, and nothing removes it when they do not use it. The copy is the same session on the server, so the first place
-  that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+  apps, and nothing removes it when they do not use it. The copy is of the token the earlier entry holds at that
+  moment, which is a newer one when the installed apps signed in again since. It is the same session on the server, so
+  the first place that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+- `migrate::adopt` removes an app's own session file only after the folder's own entry holds a token. When the
+  token can't be copied there, also because the folder can't be written or locked, it returns an error and the file
+  stays. Without a usable keychain it still returns `Adopted::Kept`. An app that signs the person out while its file is
+  still there removes the file too.
 - The folder's id is in the new file `keychain-entries.json` beside `accounts.json`. A portable folder that is moved
   stays signed in. On one computer, a copy of the folder shares its entries.
 - Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
@@ -297,6 +454,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
   in a sentence on one line where the line can hold them.
 
+### craft-ui-panels: a tool rail counts the buttons in its footer, and can hold them in one row
+
+- `ToolRail::footer_cells(n)` counts `n` buttons of the host's footer as cells of the rail, so a toolbar of commands
+  takes more than one column when its panel is widened. Count them in the panel's `DockGrid::rail` as well. The default
+  is none, and the rail lays out as before.
+- With `ToolRail::footer_in_row` the footer follows the rail's buttons in the same row where the width holds all of
+  them. `RailFooter::in_row` tells the footer that it stands there. A narrower rail, or one that shows a caption, keeps
+  the footer under its buttons (vectorcraft#15057).
+- craft-ui-contract: a control of a footer that stands in a scrolling body (`FooterPlace::Body`) is scrolled into view
+  when it takes the focus.
+- craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
+  that stands in the body is as wide as its content right to left too.
+
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.
@@ -502,6 +672,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
+
+- `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
+  or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the
+  top layer goes to it. Off, the default, Tab opens the field of the next renamable row and keeps the selection.
+- `List::rename_tab` and `Collection::rename_tab` say so for the rows of any list, with `RenameTab`.
+
 ### craft-layers, craft-ui-contract: a rename can ignore the Down arrow
 
 - With `LayersPanel::rename_ignores_down(true)`, the plain Down arrow does nothing in the name field: it stays open on its
@@ -620,6 +797,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
 
+### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
+
+- `TextEditorHost::alt_delete_keys` returns the host's `AltDeleteKeys`, which gets both keys with the selection. A host
+  without them keeps today's keys: a word delete on the Mac and nothing elsewhere.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
@@ -681,6 +863,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store, craft-font-manager: font previews load again after their threads could not start
+
+- `Previews::request` gives a request back as the new `PreviewError::NotStarted` when no thread of the pool can start,
+  and the next request tries again. Before, that request and every later one stayed queued until the app was restarted.
+- In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
+  Retry instead of no text. An update of the font sources that could not start shows the error too.
+
+### craft-font-store, craft-font-manager: a panic while a font preview loads fails that preview only
+
+- `Previews` gives a request whose load panics back as the new `PreviewError::Stopped`, and its thread goes on to the
+  next request. Before, the preview stayed loading and the thread ended. Once every thread had ended, no preview loaded
+  until the app was restarted.
+- A cached file that panics the WOFF2 decoder is removed and fetched again.
+- The Fonts panel offers the whole-family preview for a family whose preview panicked, and does not ask for that preview
+  again on its 30-second retry. It asks again when the preview settings change, and when Try Again or a finished
+  download ends the notice about a preview server that doesn't answer.
+- After a change of the preview settings, the Fonts panel ignores failures that waited from before it.
+- A panic in the `Previews::on_ready` callback no longer ends the worker thread that called it.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
@@ -787,6 +988,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
+
+### craft-ui-patterns, craft-draw: an open preset picker can scroll to a preset
+
+- `PresetPicker::reveal` scrolls a preset into view in the open popover, once, and `PresetState::open_around` opens the
+  groups a row stands in.
+- `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
 
 ### craft-ui: five layouts that kept another size than they drew
 
@@ -1690,6 +1897,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
+  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
+  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
@@ -2003,11 +2213,10 @@ even when the embedding binary disables defaults.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
-- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a document tab's title under
   `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
-  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
-  unaffected.
+  widens the tabs to fit. An app can offer it as a preference. The other document tab looks are unaffected.
 
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
@@ -2829,6 +3038,14 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
 
 ### Windows tool windows
 
