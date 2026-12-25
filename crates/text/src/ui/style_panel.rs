@@ -403,6 +403,33 @@ fn pick_after<E>(
     shifted.map(|after| (after, None))
 }
 
+/// The modifiers a pick of this pass reads: those of its click in a pass with a release, else the held ones.
+fn pass_mods(ctx: &egui::Context, released: bool) -> craft_keymap::Mods {
+    if released { craft_ui::runtime::pointer::frame(ctx).click_mods } else { craft_ui::runtime::pointer::mods(ctx) }
+}
+
+/// Asks the list `list` for the rename this pass wants of it: `asked` opens the field of the style Rename is on offer for.
+/// `before` are the facts of the last pass.
+fn ask_rename(ctx: &egui::Context, list: egui::Id, before: &Facts, now: &Facts, asked: bool) {
+    // A field left open would still report a name after the app turned renaming off.
+    if !before.renamable.is_empty() && now.renamable.is_empty() {
+        cancel_rename::<u64>(ctx, list);
+    }
+    if let Some(id) = now.renames().filter(|_| asked) {
+        // A field already open ends with its typed name before the new one opens.
+        commit_rename::<u64>(ctx, list);
+        request_rename(ctx, list, &id);
+    }
+}
+
+/// The rename to report for `typed` in the field of the style `id`: `None` for an empty name or the one it has. The field
+/// opens on the plain name, also where the row shows the name with its "+".
+fn new_name(rows: &[TextStyleRow], id: u64, typed: &str) -> Option<TextStyleRename> {
+    let name = typed.trim();
+    let same = rows.iter().any(|row| row.id == id && (row.name == typed || row.name == name));
+    (!name.is_empty() && !same).then(|| TextStyleRename { id, name: name.to_owned() })
+}
+
 /// The row whose menu the last context request opened.
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
@@ -664,10 +691,6 @@ impl<'a> TextStylesPanel<'a> {
         let shown =
             Panel::new(label.clone()).pad(Pad::None).collection_body().command_scope(TextStyleCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
                 let before = cx.memory::<Facts>().clone();
-                // A field left open would still report a name after the app turned renaming off.
-                if !before.renamable.is_empty() && !renamable {
-                    cancel_rename::<u64>(ui.ctx(), list_id);
-                }
                 let mut rename = false;
                 let mut taken = Vec::new();
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
@@ -688,13 +711,9 @@ impl<'a> TextStylesPanel<'a> {
                     picked,
                     selected: held.items.clone(),
                     pick_several,
-                    renamable: if renamable { rows.iter().map(|row| row.id).filter(|id| *id != 0).collect() } else { Vec::new() },
+                    renamable: rows.iter().map(|row| row.id).filter(|id| renamable && *id != 0).collect(),
                 };
-                if let Some(id) = facts.renames().filter(|_| rename) {
-                    // A field already open ends with its typed name before the new one opens.
-                    commit_rename::<u64>(ui.ctx(), list_id);
-                    request_rename(ui.ctx(), list_id, &id);
-                }
+                ask_rename(ui.ctx(), list_id, &before, &facts, rename);
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
@@ -716,11 +735,7 @@ impl<'a> TextStylesPanel<'a> {
                 // release, not those of another button's later one. The presses and releases are the panel's inputs, and the
                 // whole pointer only in a pass with a release: a pointer that moves over the window leaves the panel alone.
                 let pointer = craft_ui::runtime::pointer::press_state(ui.ctx());
-                let mods = if pointer.release.is_some() {
-                    craft_ui::runtime::pointer::frame(ui.ctx()).click_mods
-                } else {
-                    craft_ui::runtime::pointer::mods(ui.ctx())
-                };
+                let mods = pass_mods(ui.ctx(), pointer.release.is_some());
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -859,12 +874,7 @@ impl<'a> TextStylesPanel<'a> {
                             }
                         }
                         CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
-                            let name = after.name.trim();
-                            // The field opens on the plain name, also where the row shows the name with its "+".
-                            let same = rows.iter().any(|row| row.id == after.key && (row.name == after.name || row.name == name));
-                            if !name.is_empty() && !same {
-                                renamed.replace(Some(TextStyleRename { id: after.key, name: name.to_owned() }));
-                            }
+                            renamed.replace(new_name(rows, after.key, &after.name));
                         }
                         CollectionEvent::Delete(keys) if keys.len() > 1 => action.set(Some(TextStyleAction::DeleteHighlighted)),
                         CollectionEvent::Delete(keys) => {
