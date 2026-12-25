@@ -160,6 +160,43 @@ fn index(token: &str, len: usize) -> Option<u32> {
     (0..len).contains(&value).then(|| u32::try_from(value).ok()).flatten()
 }
 
+/// The entries of one pool that the corners of `parts` use (`of` picks the pool's index from a
+/// corner), each once and in pool order. `table` is `NONE` for every entry of the pool before the
+/// call; afterwards `table[entry]` is the entry's place in the returned list. Call [`release`]
+/// when the places have been read.
+fn number_used(table: &mut Vec<u32>, pool: usize, parts: &[Part], of: fn(&Corner) -> u32) -> Vec<u32> {
+    if table.len() < pool {
+        table.resize(pool, NONE);
+    }
+    let mut used = Vec::new();
+    for i in parts.iter().flat_map(|p| p.corners.iter().map(of)) {
+        if i != NONE
+            && let Some(slot) = table.get_mut(i as usize)
+            && *slot == NONE
+        {
+            // Marked as seen; the place comes after the sort.
+            *slot = 0;
+            used.push(i);
+        }
+    }
+    used.sort_unstable();
+    for (place, i) in used.iter().enumerate() {
+        if let Some(slot) = table.get_mut(*i as usize) {
+            *slot = place as u32;
+        }
+    }
+    used
+}
+
+/// Sets the entries [`number_used`] numbered back to `NONE`, leaving the rest of the table alone.
+fn release(table: &mut [u32], used: &[u32]) {
+    for i in used {
+        if let Some(slot) = table.get_mut(*i as usize) {
+            *slot = NONE;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Object {
     name: String,
@@ -180,13 +217,10 @@ pub struct ReadOptions {
     pub groups_as_objects: bool,
 }
 
-struct Reader<'a> {
+struct Reader<'a, 'r> {
     limits: &'a Limits,
     options: ReadOptions,
-    v: Vec<[f64; 3]>,
-    colors: Vec<[f32; 4]>,
-    vt: Vec<[f32; 2]>,
-    vn: Vec<[f64; 3]>,
+    resolve: Resolver<'r>,
     objects: Vec<Object>,
     scene: Scene,
     material_ids: HashMap<String, usize>,
@@ -199,8 +233,10 @@ struct Reader<'a> {
     slot: Option<usize>,
     triangles: usize,
     parts: usize,
-    bad_lines: usize,
     data_bytes: usize,
+    /// Per pool (positions, normals, UVs), as long as the pool: `NONE` except while `finish`
+    /// numbers the entries one object uses. Kept between objects, so no object scans a pool.
+    remap: [Vec<u32>; 3],
 }
 
 const NAN3: [f64; 3] = [f64::NAN; 3];
@@ -214,26 +250,25 @@ fn numbers<'a, const N: usize>(mut it: impl Iterator<Item = &'a str>) -> Option<
     Some(out)
 }
 
-impl Reader<'_> {
-    fn pool_room(&self, len: usize, what: &str) -> Result<()> {
-        if len >= self.limits.max_vertices {
-            return Err(too_large(KIND, format!("more than {} {what}", self.limits.max_vertices)));
+impl<'a, 'r> Reader<'a, 'r> {
+    fn new(limits: &'a Limits, options: ReadOptions, resolve: Resolver<'r>) -> Self {
+        Reader {
+            limits,
+            options,
+            resolve,
+            objects: vec![],
+            scene: Scene::default(),
+            material_ids: HashMap::new(),
+            libraries: HashSet::new(),
+            material: None,
+            group: String::new(),
+            smoothing: 0,
+            slot: None,
+            triangles: 0,
+            parts: 0,
+            data_bytes: 0,
+            remap: [Vec::new(), Vec::new(), Vec::new()],
         }
-        Ok(())
-    }
-
-    fn vertex(&mut self, rest: &[&str]) -> Result<()> {
-        self.pool_room(self.v.len(), "vertices")?;
-        let p = numbers::<3>(rest.iter().copied());
-        // Keep the numbering: later faces count vertices by position.
-        self.v.push(p.unwrap_or(NAN3));
-        self.bad_lines += usize::from(p.is_none());
-        // `v x y z r g b`: vertices without a colour are white.
-        if let (true, Some([r, g, b])) = (rest.len() >= 6, numbers::<3>(rest.iter().skip(3).copied())) {
-            self.colors.resize(self.v.len() - 1, [1.0; 4]);
-            self.colors.push([r as f32, g as f32, b as f32, 1.0]);
-        }
-        Ok(())
     }
 
     fn start_object(&mut self, name: String) -> Result<()> {
@@ -272,7 +307,7 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn library(&mut self, name: &str, resolve: Resolver) -> Result<()> {
+    fn library(&mut self, name: &str) -> Result<()> {
         // A library named again is already read: reading it again would add its materials and
         // images a second time and count its bytes against the limit once per line.
         if name.is_empty() || !self.libraries.insert(name.to_string()) {
@@ -284,7 +319,7 @@ impl Reader<'_> {
         self.scene.external.push(name.to_string());
         // The name as written (it may hold spaces), then each of several names, then the file
         // name of a path from another machine.
-        let Some(bytes) = std::iter::once(name).chain(name.split_whitespace()).chain(sibling_name(name)).find_map(resolve) else {
+        let Some(bytes) = std::iter::once(name).chain(name.split_whitespace()).chain(sibling_name(name)).find_map(&mut *self.resolve) else {
             self.scene.warnings.push(format!("material library `{name}` was not supplied"));
             return Ok(());
         };
@@ -312,15 +347,6 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn corner(&self, token: &str) -> Option<Corner> {
-        let mut fields = token.split('/');
-        let position = index(fields.next()?, self.v.len())?;
-        self.v.get(position as usize).filter(|p| p[0].is_finite())?;
-        let uv = fields.next().and_then(|t| index(t, self.vt.len())).filter(|i| self.vt.get(*i as usize).is_some_and(|t| t[0].is_finite()));
-        let normal = fields.next().and_then(|t| index(t, self.vn.len())).filter(|i| self.vn.get(*i as usize).is_some_and(|n| n[0].is_finite()));
-        Some(Corner { position, normal: normal.unwrap_or(NONE), uv: uv.unwrap_or(NONE) })
-    }
-
     fn part(&mut self) -> Result<Option<&mut Part>> {
         if self.objects.is_empty() {
             self.objects.push(Object::default());
@@ -345,8 +371,310 @@ impl Reader<'_> {
         Ok(object.parts.get_mut(slot))
     }
 
-    fn face<'a>(&mut self, rest: impl Iterator<Item = &'a str>) -> Result<()> {
-        let mut corners = Vec::new();
+    fn count_triangles(&mut self, triangles: usize) -> Result<()> {
+        self.triangles = self.triangles.saturating_add(triangles);
+        if self.triangles > self.limits.max_triangles {
+            return Err(too_large(KIND, format!("more than {} triangles", self.limits.max_triangles)));
+        }
+        Ok(())
+    }
+
+    /// The part the next faces go to, after counting their triangles.
+    fn part_for(&mut self, triangles: usize) -> Result<Option<&mut Part>> {
+        self.count_triangles(triangles)?;
+        self.part()
+    }
+
+    fn replay(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Change(change) => self.change(change.map(String::as_str)),
+            Event::Faces(run) => {
+                // `plan` reads a file in stretches only when all its faces fit the triangle limit,
+                // so this count does not trip here; it stays as a safety net.
+                if let Some(part) = self.part_for(run.triangles)? {
+                    add_run(part, run);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Each object as a mesh holding only the vertices it uses.
+    fn finish(mut self, lines: Lines<'_>) -> Result<Scene> {
+        if self.options.strict && lines.bad_lines > 0 {
+            return Err(malformed(KIND, "invalid vertex or face line"));
+        }
+        // Vertices after the last coloured one are white.
+        let colored = !lines.colors.is_empty();
+        let mut meshes = Vec::new();
+        for object in std::mem::take(&mut self.objects) {
+            if object.parts.is_empty() {
+                continue;
+            }
+            let mut mesh = Mesh { name: object.name, parts: object.parts, ..Mesh::default() };
+            // The file's order is kept within each pool.
+            let [pt, nt, ut] = &mut self.remap;
+            let pu = number_used(pt, lines.v.len(), &mesh.parts, |c| c.position);
+            let nu = number_used(nt, lines.vn.len(), &mesh.parts, |c| c.normal);
+            let tu = number_used(ut, lines.vt.len(), &mesh.parts, |c| c.uv);
+            let place = |table: &[u32], i: u32| if i == NONE { NONE } else { table.get(i as usize).copied().unwrap_or(NONE) };
+            for c in mesh.parts.iter_mut().flat_map(|p| p.corners.iter_mut()) {
+                *c = Corner { position: place(pt.as_slice(), c.position), normal: place(nt.as_slice(), c.normal), uv: place(ut.as_slice(), c.uv) };
+            }
+            release(pt, &pu);
+            release(nt, &nu);
+            release(ut, &tu);
+            mesh.positions = pu.iter().map(|i| lines.v.get(*i as usize).copied().unwrap_or_default()).collect();
+            if colored {
+                mesh.colors = pu.iter().map(|i| lines.colors.get(*i as usize).copied().unwrap_or([1.0; 4])).collect();
+            }
+            mesh.normals = nu.iter().map(|i| lines.vn.get(*i as usize).copied().unwrap_or_default()).collect();
+            let uvs: Vec<[f32; 2]> = tu.iter().map(|i| lines.vt.get(*i as usize).copied().unwrap_or_default()).collect();
+            if !uvs.is_empty() {
+                mesh.uv_sets.push(uvs);
+            }
+            meshes.push(mesh);
+        }
+        if meshes.is_empty() {
+            return Err(malformed(KIND, "no faces"));
+        }
+        let mut scene = Scene::from_meshes(meshes, std::mem::take(&mut self.scene.materials));
+        scene.images = std::mem::take(&mut self.scene.images);
+        scene.external = std::mem::take(&mut self.scene.external);
+        scene.warnings = std::mem::take(&mut self.scene.warnings);
+        count_warning(&mut scene.warnings, lines.bad_lines, "vertex or face line(s) could not be read and were left out");
+        Ok(scene)
+    }
+}
+
+impl Sink for Reader<'_, '_> {
+    fn face(&mut self, corners: &[Corner]) -> Result<()> {
+        if let Some(part) = self.part_for(corners.len() - 2)? {
+            add_face(&mut part.corners, &mut part.face_sizes, corners);
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, change: Change<&str>) -> Result<()> {
+        match change {
+            Change::Object(name) => self.start_object(name.to_string()),
+            Change::Group(name) if self.options.groups_as_objects => {
+                self.group.clear();
+                self.start_object(name.to_string())
+            }
+            Change::Group(name) => {
+                self.slot = None;
+                self.group = name.to_string();
+                Ok(())
+            }
+            Change::Material(name) => self.use_material(name),
+            Change::Smoothing(smoothing) => {
+                self.slot = None;
+                self.smoothing = smoothing;
+                Ok(())
+            }
+            Change::Library(name) => self.library(name),
+        }
+    }
+}
+
+/// A line that changes the part the next faces go to, or names a material library.
+enum Change<S> {
+    Object(S),
+    Group(S),
+    Material(S),
+    Smoothing(u32),
+    Library(S),
+}
+
+impl<S> Change<S> {
+    fn map<'s, T>(&'s self, f: impl Fn(&'s S) -> T) -> Change<T> {
+        match self {
+            Change::Object(s) => Change::Object(f(s)),
+            Change::Group(s) => Change::Group(f(s)),
+            Change::Material(s) => Change::Material(f(s)),
+            Change::Smoothing(n) => Change::Smoothing(*n),
+            Change::Library(s) => Change::Library(f(s)),
+        }
+    }
+}
+
+/// Where the faces and changes of the lines go: straight into the scene ([`Reader`]), or into
+/// a record of one stretch of the file that is replayed in file order ([`Recorder`]).
+trait Sink {
+    /// One face that passed its checks: at least three corners.
+    fn face(&mut self, corners: &[Corner]) -> Result<()>;
+    fn change(&mut self, change: Change<&str>) -> Result<()>;
+}
+
+/// Adds one face to the corners and face sizes of a part or run. Sizes are only kept once a face
+/// is not a triangle.
+fn add_face(corners: &mut Vec<Corner>, face_sizes: &mut Vec<u32>, face: &[Corner]) {
+    if face.len() != 3 && face_sizes.is_empty() {
+        *face_sizes = vec![3; corners.len() / 3];
+    }
+    if face.len() != 3 || !face_sizes.is_empty() {
+        face_sizes.push(face.len() as u32);
+    }
+    corners.extend_from_slice(face);
+}
+
+/// Faces that follow each other with no change between them, built by [`add_face`].
+#[derive(Default)]
+struct Run {
+    corners: Vec<Corner>,
+    face_sizes: Vec<u32>,
+    triangles: usize,
+}
+
+/// Adds the faces of a run to a part, as [`add_face`] would one by one.
+fn add_run(part: &mut Part, run: Run) {
+    if part.corners.is_empty() {
+        part.corners = run.corners;
+        part.face_sizes = run.face_sizes;
+        return;
+    }
+    if !run.face_sizes.is_empty() || !part.face_sizes.is_empty() {
+        if part.face_sizes.is_empty() {
+            part.face_sizes = vec![3; part.corners.len() / 3];
+        }
+        if run.face_sizes.is_empty() {
+            let sizes = part.face_sizes.len() + run.corners.len() / 3;
+            part.face_sizes.resize(sizes, 3);
+        } else {
+            part.face_sizes.extend_from_slice(&run.face_sizes);
+        }
+    }
+    part.corners.extend_from_slice(&run.corners);
+}
+
+enum Event {
+    Change(Change<String>),
+    Faces(Run),
+}
+
+/// The faces and changes of one stretch of the file, in order.
+struct Recorder {
+    events: Vec<Event>,
+}
+
+impl Sink for Recorder {
+    fn face(&mut self, corners: &[Corner]) -> Result<()> {
+        let triangles = corners.len() - 2;
+        match self.events.last_mut() {
+            Some(Event::Faces(run)) => {
+                run.triangles = run.triangles.saturating_add(triangles);
+                add_face(&mut run.corners, &mut run.face_sizes, corners);
+            }
+            _ => {
+                let mut run = Run { triangles, ..Run::default() };
+                add_face(&mut run.corners, &mut run.face_sizes, corners);
+                self.events.push(Event::Faces(run));
+            }
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, change: Change<&str>) -> Result<()> {
+        self.events.push(Event::Change(change.map(|s| (*s).to_owned())));
+        Ok(())
+    }
+}
+
+/// The vertex data of the file, or of one stretch of it, and the reading of its lines.
+struct Lines<'a> {
+    limits: &'a Limits,
+    options: ReadOptions,
+    /// The entries of each pool (positions, texture coordinates, normals) that come before these
+    /// lines in the file.
+    base: [usize; 3],
+    v: Vec<[f64; 3]>,
+    colors: Vec<[f32; 4]>,
+    vt: Vec<[f32; 2]>,
+    vn: Vec<[f64; 3]>,
+    /// Some entry here has a first value that is not finite: a face that uses such a vertex is left
+    /// out, and a corner that uses such a texture coordinate or normal goes without it. A face in
+    /// a later stretch cannot see that (see [`read_stretches`]).
+    unusable: bool,
+    bad_lines: usize,
+    /// The corners of the face line being read, kept between lines so no line allocates.
+    scratch: Vec<Corner>,
+}
+
+/// Whether entry `i` of a pool may be used, where `pool` holds its entries from `base` on. An
+/// entry before `base` belongs to an earlier stretch; [`read_stretches`] reads the file in one
+/// pass when an earlier stretch holds an entry that may not be used.
+fn usable<T>(pool: &[T], base: usize, i: u32, finite: fn(&T) -> bool) -> bool {
+    (i as usize).checked_sub(base).is_none_or(|j| pool.get(j).is_some_and(finite))
+}
+
+impl<'a> Lines<'a> {
+    /// `room`: how many entries of each pool the lines hold, to reserve.
+    fn new(limits: &'a Limits, options: ReadOptions, base: [usize; 3], room: [usize; 3]) -> Self {
+        // Not past the limit: the read stops there.
+        let room: [usize; 3] = std::array::from_fn(|k| room[k].min(limits.max_vertices.saturating_sub(base[k])));
+        Lines {
+            limits,
+            options,
+            base,
+            v: Vec::with_capacity(room[0]),
+            colors: vec![],
+            vt: Vec::with_capacity(room[1]),
+            vn: Vec::with_capacity(room[2]),
+            unusable: false,
+            bad_lines: 0,
+            scratch: Vec::new(),
+        }
+    }
+
+    fn pool_room(&self, len: usize, what: &str) -> Result<()> {
+        if len >= self.limits.max_vertices {
+            return Err(too_large(KIND, format!("more than {} {what}", self.limits.max_vertices)));
+        }
+        Ok(())
+    }
+
+    fn vertex(&mut self, rest: &[&str]) -> Result<()> {
+        self.pool_room(self.base[0] + self.v.len(), "vertices")?;
+        let p = numbers::<3>(rest.iter().copied());
+        // Keep the numbering: later faces count vertices by position.
+        self.v.push(p.unwrap_or(NAN3));
+        self.unusable |= p.is_none();
+        self.bad_lines += usize::from(p.is_none());
+        // `v x y z r g b`: vertices without a colour are white.
+        if let (true, Some([r, g, b])) = (rest.len() >= 6, numbers::<3>(rest.iter().skip(3).copied())) {
+            self.colors.resize(self.v.len() - 1, [1.0; 4]);
+            self.colors.push([r as f32, g as f32, b as f32, 1.0]);
+        }
+        Ok(())
+    }
+
+    fn corner(&self, token: &str) -> Option<Corner> {
+        let mut fields = token.split('/');
+        let position = index(fields.next()?, self.base[0] + self.v.len())?;
+        if !usable(&self.v, self.base[0], position, |p| p[0].is_finite()) {
+            return None;
+        }
+        let uv =
+            fields.next().and_then(|t| index(t, self.base[1] + self.vt.len())).filter(|i| usable(&self.vt, self.base[1], *i, |t| t[0].is_finite()));
+        let normal =
+            fields.next().and_then(|t| index(t, self.base[2] + self.vn.len())).filter(|i| usable(&self.vn, self.base[2], *i, |n| n[0].is_finite()));
+        Some(Corner { position, normal: normal.unwrap_or(NONE), uv: uv.unwrap_or(NONE) })
+    }
+
+    fn face<'t>(&mut self, rest: impl Iterator<Item = &'t str>, sink: &mut impl Sink) -> Result<()> {
+        let mut corners = std::mem::take(&mut self.scratch);
+        corners.clear();
+        let result = match self.face_corners(rest, &mut corners) {
+            Ok(true) => sink.face(&corners),
+            other => other.map(|_| ()),
+        };
+        self.scratch = corners;
+        result
+    }
+
+    /// The corners of a face line. `false`: the line cannot be read, and is counted.
+    fn face_corners<'t>(&mut self, rest: impl Iterator<Item = &'t str>, corners: &mut Vec<Corner>) -> Result<bool> {
         let mut invalid = false;
         for token in rest {
             // Check before collecting tokens or corners: one line can hold millions of them.
@@ -363,112 +691,110 @@ impl Reader<'_> {
         }
         if invalid || corners.len() < 3 {
             self.bad_lines += 1;
-            return Ok(());
+            return Ok(false);
         }
-        self.triangles = self.triangles.saturating_add(corners.len() - 2);
-        if self.triangles > self.limits.max_triangles {
-            return Err(too_large(KIND, format!("more than {} triangles", self.limits.max_triangles)));
-        }
-        let Some(part) = self.part()? else { return Ok(()) };
-        // Sizes are only kept once a face is not a triangle.
-        if corners.len() != 3 && part.face_sizes.is_empty() {
-            part.face_sizes = vec![3; part.corners.len() / 3];
-        }
-        if corners.len() != 3 || !part.face_sizes.is_empty() {
-            part.face_sizes.push(corners.len() as u32);
-        }
-        part.corners.extend(corners);
-        Ok(())
+        Ok(true)
     }
 
-    fn line(&mut self, line: &str, resolve: Resolver) -> Result<()> {
+    fn line(&mut self, line: &str, sink: &mut impl Sink) -> Result<()> {
         let mut it = line.split_whitespace();
         let Some(key) = it.next() else { return Ok(()) };
         let after = line.get(key.len()..).unwrap_or("").trim();
         match key {
-            "v" => self.vertex(&it.take(6).collect::<Vec<_>>())?,
+            "v" => {
+                let mut tokens = [""; 6];
+                let mut n = 0;
+                for (slot, tok) in tokens.iter_mut().zip(it) {
+                    *slot = tok;
+                    n += 1;
+                }
+                self.vertex(tokens.get(..n).unwrap_or_default())?;
+            }
             "vt" => {
-                self.pool_room(self.vt.len(), "texture coordinates")?;
+                self.pool_room(self.base[1] + self.vt.len(), "texture coordinates")?;
                 // `vt u` alone is a 1D coordinate; OBJ's v axis points up the image.
                 let uv = numbers::<2>(it.chain(["0"]));
-                self.vt.push(uv.map_or([f32::NAN; 2], |[u, v]| [u as f32, 1.0 - v as f32]));
+                let t = uv.map_or([f32::NAN; 2], |[u, v]| [u as f32, 1.0 - v as f32]);
+                // A finite `u` can still be too large for an `f32`.
+                self.unusable |= !t[0].is_finite();
+                self.vt.push(t);
                 self.bad_lines += usize::from(uv.is_none());
             }
             "vn" => {
-                self.pool_room(self.vn.len(), "normals")?;
+                self.pool_room(self.base[2] + self.vn.len(), "normals")?;
                 let n = numbers::<3>(it);
                 self.vn.push(n.unwrap_or(NAN3));
+                self.unusable |= n.is_none();
                 self.bad_lines += usize::from(n.is_none());
             }
             "s" if self.options.groups_as_objects => {}
             "s" => {
-                self.slot = None;
-                self.smoothing = match it.next() {
+                let smoothing = match it.next() {
                     Some("off" | "0") | None => 0,
                     Some("on") => 1,
                     Some(v) => v.parse::<u32>().unwrap_or(0),
                 };
+                sink.change(Change::Smoothing(smoothing))?;
             }
-            "o" => self.start_object(after.to_string())?,
-            "g" if self.options.groups_as_objects => {
-                self.group.clear();
-                self.start_object(after.to_string())?;
-            }
-            "g" => {
-                self.slot = None;
-                self.group = after.to_string();
-            }
-            "usemtl" => self.use_material(after)?,
-            "mtllib" if !self.options.ignore_material_libraries => self.library(after, resolve)?,
-            "f" => self.face(it)?,
+            "o" => sink.change(Change::Object(after))?,
+            "g" => sink.change(Change::Group(after))?,
+            "usemtl" => sink.change(Change::Material(after))?,
+            "mtllib" if !self.options.ignore_material_libraries => sink.change(Change::Library(after))?,
+            "f" => self.face(it, sink)?,
             _ => {}
         }
         Ok(())
     }
 
-    /// Each object as a mesh holding only the vertices it uses.
-    fn finish(mut self) -> Result<Scene> {
-        let colored = !self.colors.is_empty();
-        self.colors.resize(self.v.len(), [1.0; 4]);
-        let mut meshes = Vec::new();
-        for object in std::mem::take(&mut self.objects) {
-            if object.parts.is_empty() {
-                continue;
-            }
-            let mut mesh = Mesh { name: object.name, parts: object.parts, ..Mesh::default() };
-            // The file's order is kept within each pool.
-            let used = |of: fn(&Corner) -> u32| {
-                let mut u: Vec<u32> = mesh.parts.iter().flat_map(|p| p.corners.iter().map(of)).filter(|i| *i != NONE).collect();
-                u.sort_unstable();
-                u.dedup();
-                u
-            };
-            let (pu, nu, tu) = (used(|c| c.position), used(|c| c.normal), used(|c| c.uv));
-            let place = |u: &[u32], i: u32| if i == NONE { NONE } else { u.binary_search(&i).map_or(NONE, |k| k as u32) };
-            for c in mesh.parts.iter_mut().flat_map(|p| p.corners.iter_mut()) {
-                *c = Corner { position: place(&pu, c.position), normal: place(&nu, c.normal), uv: place(&tu, c.uv) };
-            }
-            mesh.positions = pu.iter().map(|i| self.v.get(*i as usize).copied().unwrap_or_default()).collect();
-            if colored {
-                mesh.colors = pu.iter().map(|i| self.colors.get(*i as usize).copied().unwrap_or([1.0; 4])).collect();
-            }
-            mesh.normals = nu.iter().map(|i| self.vn.get(*i as usize).copied().unwrap_or_default()).collect();
-            let uvs: Vec<[f32; 2]> = tu.iter().map(|i| self.vt.get(*i as usize).copied().unwrap_or_default()).collect();
-            if !uvs.is_empty() {
-                mesh.uv_sets.push(uvs);
-            }
-            meshes.push(mesh);
-        }
-        if meshes.is_empty() {
-            return Err(malformed(KIND, "no faces"));
-        }
-        let mut scene = Scene::from_meshes(meshes, std::mem::take(&mut self.scene.materials));
-        scene.images = std::mem::take(&mut self.scene.images);
-        scene.external = std::mem::take(&mut self.scene.external);
-        scene.warnings = std::mem::take(&mut self.scene.warnings);
-        count_warning(&mut scene.warnings, self.bad_lines, "vertex or face line(s) could not be read and were left out");
-        Ok(scene)
+    /// Reads `text`, which is whole lines. `first`: it starts the file.
+    fn read(&mut self, text: &str, first: bool, sink: &mut impl Sink) -> Result<()> {
+        let limits = self.limits;
+        logical_lines(text, first, limits, |line| self.line(line, sink))
     }
+
+    /// Adds the entries of the stretch that follows.
+    fn append(&mut self, next: &Lines<'_>) {
+        if !next.colors.is_empty() {
+            self.colors.resize(self.v.len(), [1.0; 4]);
+            self.colors.extend_from_slice(&next.colors);
+        }
+        self.v.extend_from_slice(&next.v);
+        self.vt.extend_from_slice(&next.vt);
+        self.vn.extend_from_slice(&next.vn);
+        self.bad_lines += next.bad_lines;
+    }
+}
+
+/// A line without the `\` that continues it on the next, or `None` when it does not continue.
+/// The caller cuts the comment off first.
+fn continued(line: &str) -> Option<&str> {
+    line.trim_end().strip_suffix('\\')
+}
+
+/// Calls `f` with each line of `text` (whole lines), its comment cut off and the lines that
+/// continue it joined. `first`: `text` starts the file, so a byte order mark is passed over.
+fn logical_lines(text: &str, first: bool, limits: &Limits, mut f: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    let mut joined = String::new();
+    for (i, raw) in text.lines().enumerate() {
+        let raw = if first && i == 0 { raw.trim_start_matches('\u{feff}') } else { raw };
+        let line = raw.split('#').next().unwrap_or("");
+        if line.len() > limits.max_data_bytes || joined.len().checked_add(line.len()).is_none_or(|n| n > limits.max_data_bytes) {
+            return Err(too_large(KIND, "a continued line exceeds the memory limit"));
+        }
+        if let Some(head) = continued(line) {
+            joined.push_str(head);
+            joined.push(' ');
+            continue;
+        }
+        if joined.is_empty() {
+            f(line.trim())?;
+        } else {
+            joined.push_str(line);
+            f(joined.trim())?;
+            joined.clear();
+        }
+    }
+    f(joined.trim())
 }
 
 /// Read an OBJ file. Its material libraries are asked of `resolve` by the name the file
@@ -478,59 +804,201 @@ pub fn read(bytes: &[u8], limits: &Limits, resolve: Resolver) -> Result<Scene> {
     read_with_options(bytes, limits, resolve, &ReadOptions::default())
 }
 
+/// Files smaller than this are read in one pass on the calling thread: handing stretches to
+/// other threads would cost more than it saves.
+const STRETCHED_FROM: usize = 256 * 1024;
+/// The smallest stretch a larger file is cut into.
+const STRETCH_MIN: usize = 64 * 1024;
+
+/// The threads a read can use: rayon's, none on wasm32.
+fn threads() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::current_num_threads()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+}
+
 /// Read an OBJ using the selected compatibility behavior.
 pub fn read_with_options(bytes: &[u8], limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
-    // Lossy UTF-8 conversion can allocate, so bound it before copying invalid input.
-    if std::str::from_utf8(bytes).is_err() && bytes.len() > limits.max_data_bytes {
-        return Err(too_large(KIND, "invalid UTF-8 text exceeds the memory limit"));
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let mut r = Reader {
-        limits,
-        options: *options,
-        v: vec![],
-        colors: vec![],
-        vt: vec![],
-        vn: vec![],
-        objects: vec![],
-        scene: Scene::default(),
-        material_ids: HashMap::new(),
-        libraries: HashSet::new(),
-        material: None,
-        group: String::new(),
-        smoothing: 0,
-        slot: None,
-        triangles: 0,
-        parts: 0,
-        bad_lines: 0,
-        data_bytes: 0,
+    // Several stretches per thread, so a thread that finishes early takes another. A small file
+    // does not ask for threads, which would start rayon's.
+    let threads = if bytes.len() >= STRETCHED_FROM { threads() } else { 1 };
+    let size = (threads > 1).then(|| (bytes.len() / threads.saturating_mul(4)).max(STRETCH_MIN));
+    read_in_stretches(bytes, limits, resolve, options, size)
+}
+
+/// [`read_with_options`], reading stretches of about `size` bytes on several threads, or the
+/// whole file in one pass for `None`. The scene, warnings and errors are the same either way.
+pub(crate) fn read_in_stretches(bytes: &[u8], limits: &Limits, resolve: Resolver, options: &ReadOptions, size: Option<usize>) -> Result<Scene> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => std::borrow::Cow::Borrowed(text),
+        // Lossy UTF-8 conversion can allocate, so bound it before copying invalid input.
+        Err(_) if bytes.len() > limits.max_data_bytes => return Err(too_large(KIND, "invalid UTF-8 text exceeds the memory limit")),
+        Err(_) => String::from_utf8_lossy(bytes),
     };
-    // A line ending in `\` continues on the next.
-    let mut joined = String::new();
-    for (i, raw) in text.lines().enumerate() {
-        let raw = if i == 0 { raw.trim_start_matches('\u{feff}') } else { raw };
-        let line = raw.split('#').next().unwrap_or("");
-        if line.len() > limits.max_data_bytes || joined.len().checked_add(line.len()).is_none_or(|n| n > limits.max_data_bytes) {
-            return Err(too_large(KIND, "a continued line exceeds the memory limit"));
-        }
-        if let Some(head) = line.trim_end().strip_suffix('\\') {
-            joined.push_str(head);
-            joined.push(' ');
-            continue;
-        }
-        if joined.is_empty() {
-            r.line(line.trim(), resolve)?;
-        } else {
-            joined.push_str(line);
-            r.line(joined.trim(), resolve)?;
-            joined.clear();
+    match size {
+        Some(size) => read_stretches(&text, size, limits, resolve, options),
+        None => read_whole(&text, limits, resolve, options),
+    }
+}
+
+fn read_whole(text: &str, limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
+    let mut reader = Reader::new(limits, *options, resolve);
+    let mut lines = Lines::new(limits, *options, [0; 3], [0; 3]);
+    lines.read(text, true, &mut reader)?;
+    reader.finish(lines)
+}
+
+/// `text` cut after line ends into stretches of `size` bytes or a little more. A line that
+/// continues on the next stays in the stretch of the line it continues on.
+fn split(text: &str, size: usize) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let line_end = |from: usize| bytes.get(from..).and_then(|rest| rest.iter().position(|b| *b == b'\n')).map(|at| from + at);
+    let mut stretches = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut from = start.saturating_add(size.max(1) - 1);
+        let end = loop {
+            let Some(end) = line_end(from) else { break text.len() };
+            let line_start = bytes.get(..end).and_then(|b| b.iter().rposition(|b| *b == b'\n')).map_or(0, |at| at + 1);
+            let line = text.get(line_start..end).unwrap_or("");
+            if continued(line.split('#').next().unwrap_or("")).is_none() {
+                break end + 1;
+            }
+            from = end + 1;
+        };
+        stretches.push(text.get(start..end).unwrap_or(""));
+        start = end;
+    }
+    stretches
+}
+
+/// `f` with each stretch and its number, in order, on several threads where there are any.
+fn each<T: Send>(stretches: &[&str], f: impl Fn(usize, &str) -> T + Sync) -> Vec<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        stretches.par_iter().enumerate().map(|(i, s)| f(i, s)).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        stretches.iter().enumerate().map(|(i, s)| f(i, s)).collect()
+    }
+}
+
+/// What the counting pass finds in one stretch.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counts {
+    /// Vertex, texture coordinate and normal lines.
+    pools: [usize; 3],
+    faces: usize,
+    /// The most triangles the face lines can give: each line's references less two.
+    triangles: usize,
+    /// Object and group lines.
+    objects: usize,
+    /// Material, material library and smoothing lines.
+    changes: usize,
+}
+
+impl Counts {
+    fn and(self, other: &Counts) -> Counts {
+        Counts {
+            pools: std::array::from_fn(|k| self.pools[k].saturating_add(other.pools[k])),
+            faces: self.faces.saturating_add(other.faces),
+            triangles: self.triangles.saturating_add(other.triangles),
+            objects: self.objects.saturating_add(other.objects),
+            changes: self.changes.saturating_add(other.changes),
         }
     }
-    r.line(joined.trim(), resolve)?;
-    if options.strict && r.bad_lines > 0 {
-        return Err(malformed(KIND, "invalid vertex or face line"));
+}
+
+fn count_lines(text: &str, first: bool, limits: &Limits, options: &ReadOptions) -> Counts {
+    let mut counts = Counts::default();
+    // A line over the limit ends the count; the read stops at the same line.
+    let _ = logical_lines(text, first, limits, |line| {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("v") => counts.pools[0] += 1,
+            Some("vt") => counts.pools[1] += 1,
+            Some("vn") => counts.pools[2] += 1,
+            Some("f") => {
+                counts.faces += 1;
+                counts.triangles = counts.triangles.saturating_add(words.count().saturating_sub(2));
+            }
+            Some("o" | "g") => counts.objects += 1,
+            // Only the lines the read passes on: the others are not kept.
+            Some("usemtl") => counts.changes += 1,
+            Some("mtllib") if !options.ignore_material_libraries => counts.changes += 1,
+            Some("s") if !options.groups_as_objects => counts.changes += 1,
+            _ => {}
+        }
+        Ok(())
+    });
+    counts
+}
+
+/// The stretches of `text` and what each holds, or `None` when the file is better read in one
+/// pass. Every stretch keeps its faces until they are joined, so a file whose faces may give more
+/// triangles than the limit is read in one pass, which stops where the limit trips. Objects of a
+/// face or two (an object or group line for every two faces) are also read in one pass: joining
+/// them costs more than it saves. Every stretch also keeps a copy of each material, library and
+/// smoothing line, so a file with more of those lines than its faces can give triangles is read in
+/// one pass, which keeps none. The copies then stay under the triangle limit.
+pub(crate) fn plan<'t>(text: &'t str, size: usize, limits: &Limits, options: &ReadOptions) -> Option<(Vec<&'t str>, Vec<Counts>)> {
+    let stretches = split(text, size);
+    if stretches.len() < 2 {
+        return None;
     }
-    r.finish()
+    let counts = each(&stretches, |i, s| count_lines(s, i == 0, limits, options));
+    let total = counts.iter().fold(Counts::default(), Counts::and);
+    let one_pass = total.triangles > limits.max_triangles || total.objects.saturating_mul(2) > total.faces || total.changes > total.triangles;
+    (!one_pass).then_some((stretches, counts))
+}
+
+/// Reads stretches of the file on several threads, then puts their entries, faces and changes
+/// together in file order on this one.
+fn read_stretches(text: &str, size: usize, limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
+    let Some((stretches, counts)) = plan(text, size, limits, options) else {
+        return read_whole(text, limits, resolve, options);
+    };
+    // Where each stretch's entries start in the file's numbering, which negative and
+    // out-of-range references need.
+    let mut bases = Vec::with_capacity(counts.len());
+    let mut total = [0usize; 3];
+    for count in &counts {
+        bases.push(total);
+        for (t, n) in total.iter_mut().zip(count.pools) {
+            *t = t.saturating_add(n);
+        }
+    }
+    let read = each(&stretches, |i, s| {
+        let base = bases.get(i).copied().unwrap_or_default();
+        let room = counts.get(i).map_or([0; 3], |c| c.pools);
+        let mut lines = Lines::new(limits, *options, base, room);
+        let mut recorder = Recorder { events: Vec::new() };
+        let end = lines.read(s, i == 0, &mut recorder);
+        (lines, recorder.events, end)
+    });
+    // A face cannot see whether an entry of an earlier stretch may be used. Such entries come
+    // from lines that cannot be read, so files that hold one are read in one pass.
+    if read.iter().rev().skip(1).any(|(lines, ..)| lines.unusable) {
+        drop(read);
+        return read_whole(text, limits, resolve, options);
+    }
+    let mut reader = Reader::new(limits, *options, resolve);
+    let mut whole = Lines::new(limits, *options, [0; 3], total);
+    for (lines, events, end) in read {
+        whole.append(&lines);
+        for event in events {
+            reader.replay(event)?;
+        }
+        end?;
+    }
+    reader.finish(whole)
 }
 
 /// A name as one OBJ token: whitespace and control characters become `_`.

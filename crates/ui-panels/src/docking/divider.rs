@@ -4,11 +4,18 @@
 //! the mirroring for right-to-left. A component that draws its own dividers (a column bar, a margin handle) calls
 //! [`declare_focusing`] in its parts, `pointer` and [`keys`] in its update, and [`describe`] in its access, and declares `KeyUse::SPLITTER` for the arrow keys.
 
-use crate::contract::{Access, Component, Cx, Focus as _, Name, Numeric, PartBuilder, PartsCx, Pointer as _, Role};
+use crate::contract::{Access, Component, Cx, Focus as _, MemoProps, Name, Numeric, PartBuilder, PartsCx, Pointer as _, Role};
+use crate::runtime::access::SubNode;
+use crate::runtime::env::EnvValue;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, Sense};
 use egui::{Pos2, Rect};
+
+/// The distance a rail's scroll bar clears the divider at its end edge, in points.
+/// This distance is zero where the divider is at the rail's start edge or the rail is outside a dock column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, EnvValue, MemoProps)]
+pub(crate) struct EdgeReach(pub(crate) f32);
 
 /// A divider as its container lays it out, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +63,11 @@ impl Divider {
             DockEdge::End => rect.right() - coord,
             _ => coord - rect.left(),
         }
+    }
+
+    /// A pointer coordinate along this divider's axis in reading order.
+    pub(super) fn along(&self, rect: Rect, rtl: bool, pos: Pos2) -> f32 {
+        if self.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y }
     }
 
     fn cursor(&self) -> CursorIcon {
@@ -110,8 +122,21 @@ fn along_y(mv: NavMove) -> NavMove {
 /// them to resize. `rect` is the container's rect, which the bar is mirrored across for right-to-left. The part is
 /// returned for what a caller adds (a tooltip that names the edge).
 pub fn declare<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect, key: PartKey, index: u64, divider: &Divider) -> PartBuilder<'a> {
+    declare_excluding(cx, rect, key, index, divider, Vec::new())
+}
+
+/// [`declare`] with the discs `holes` (a centre and a radius each, on screen) cut out of the bar.
+fn declare_excluding<'a, C: Component>(
+    cx: &'a mut PartsCx<'_, C>,
+    rect: Rect,
+    key: PartKey,
+    index: u64,
+    divider: &Divider,
+    holes: Vec<(Pos2, f32)>,
+) -> PartBuilder<'a> {
     let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
-    cx.part(key.at(index), bar)
+    let shape = if holes.is_empty() { HitShape::Rect(bar) } else { HitShape::excluding(HitShape::Rect(bar), holes) };
+    cx.part(key.at(index), shape)
         .sense(Sense::DRAG | Sense::KEEP_FOCUS)
         .priority(HitPriority::new(HitLevel::Edge, 0))
         .cursor(divider.cursor())
@@ -125,18 +150,36 @@ pub fn declare_focusing<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect
     declare(cx, rect, key, index, divider).sense(Sense::DRAG | Sense::TAKE_FOCUS)
 }
 
+/// [`declare_focusing`] with the discs `holes` (a centre and a radius each, on screen) cut out of the bar: a divider
+/// drawn over another control's handles (a margin edge over the ruler's indent markers) leaves them to that control.
+pub fn declare_focusing_excluding<'a, C: Component>(
+    cx: &'a mut PartsCx<'_, C>,
+    rect: Rect,
+    key: PartKey,
+    index: u64,
+    divider: &Divider,
+    holes: Vec<(Pos2, f32)>,
+) -> PartBuilder<'a> {
+    declare_excluding(cx, rect, key, index, divider, holes).sense(Sense::DRAG | Sense::TAKE_FOCUS)
+}
+
 /// What the pointer did to the divider `key.at(index)` this pass.
 pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<Drag> {
     drag(cx.part(key.at(index)).press.phase, cx.rect, cx.flow.is_rtl(), divider)
 }
 
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is
-/// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`.
+/// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`. A secondary press moves nothing: a
+/// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it.
 pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Option<Drag> {
-    let along = |pos: Pos2| if divider.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y };
     match phase {
-        PressPhase::DragStart { pos, .. } => Some(Drag::Start(along(pos))),
-        PressPhase::Drag { pos, .. } => Some(Drag::To(along(pos))),
+        PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } | PressPhase::Release { start, .. }
+            if start.button == PointerButton::Secondary =>
+        {
+            None
+        }
+        PressPhase::DragStart { pos, .. } => Some(Drag::Start(divider.along(rect, rtl, pos))),
+        PressPhase::Drag { pos, .. } => Some(Drag::To(divider.along(rect, rtl, pos))),
         PressPhase::Release { .. } => Some(Drag::Release),
         _ => None,
     }
@@ -166,9 +209,11 @@ pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Di
     Some((focused, value as f32))
 }
 
-/// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate.
-pub fn describe(access: &mut Access, key: PartKey, index: u64, divider: &Divider, name: &str, step: f32) {
+/// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate. It
+/// returns the node, for a container that keys it with its host's name.
+pub fn describe<'n>(access: &'n mut Access, key: PartKey, index: u64, divider: &Divider, name: &str, step: f32) -> &'n mut SubNode {
     let node = access.node(key.at(index), Role::SPLITTER);
     node.name = Name::Text(name.to_owned());
     node.numeric = Some(Numeric::new(f64::from(divider.at), f64::from(divider.lo)..=f64::from(divider.hi)).step(f64::from(step)));
+    node
 }

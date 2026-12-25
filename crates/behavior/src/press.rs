@@ -99,6 +99,13 @@ pub struct PointerSample {
     pub tilt: [f32; 2],
     /// Barrel rotation, in radians.
     pub rotation: f32,
+    /// Whether this reading includes a valid rotation axis: `Some(true)` includes a measured
+    /// zero, `Some(false)` means no reading, and `None` means the producer cannot establish it.
+    /// Numeric zero alone says nothing about a device's capabilities.
+    /// A runtime may interpolate the numeric rotation between producer readings while taking
+    /// availability from its target reading; availability does not certify each intermediate
+    /// angle as a direct measurement.
+    pub rotation_available: Option<bool>,
     /// The eraser end of a pen.
     pub eraser: bool,
     /// An airbrush pen's finger wheel, 0 to 1; `None` when the pen has none.
@@ -106,9 +113,26 @@ pub struct PointerSample {
 }
 
 impl PointerSample {
-    /// A sample with no tilt or rotation.
+    /// A sample with neutral tilt and rotation and unknown rotation availability. Legacy callers
+    /// may fill the numeric field afterwards; producers with an axis reading use `with_rotation`.
     pub const fn new(pressure: f32) -> Self {
-        PointerSample { pressure, tilt: [0.0, 0.0], rotation: 0.0, eraser: false, wheel: None }
+        PointerSample { pressure, tilt: [0.0, 0.0], rotation: 0.0, rotation_available: None, eraser: false, wheel: None }
+    }
+
+    /// Record a known rotation reading, including zero, or that this producer supplied none.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: Option<f32>) -> Self {
+        match rotation {
+            Some(rotation) => {
+                self.rotation = rotation;
+                self.rotation_available = Some(true);
+            }
+            None => {
+                self.rotation = 0.0;
+                self.rotation_available = Some(false);
+            }
+        }
+        self
     }
 
     /// The sample with every field in range: pressure within 0 to 1, tilt and rotation finite radians, a stray value
@@ -121,9 +145,9 @@ impl PointerSample {
         let pressure = if self.pressure.is_nan() { 1.0 } else { self.pressure.clamp(0.0, 1.0) };
         let quarter = std::f32::consts::FRAC_PI_2;
         let tilt = self.tilt.map(|tilt| if tilt.is_finite() { tilt.clamp(-quarter, quarter) } else { 0.0 });
-        let rotation = if self.rotation.is_finite() { self.rotation } else { 0.0 };
+        let (rotation, rotation_available) = if self.rotation.is_finite() { (self.rotation, self.rotation_available) } else { (0.0, Some(false)) };
         let wheel = self.wheel.filter(|wheel| wheel.is_finite()).map(|wheel| wheel.clamp(0.0, 1.0));
-        PointerSample { pressure, tilt, rotation, eraser: self.eraser, wheel }
+        PointerSample { pressure, tilt, rotation, rotation_available, eraser: self.eraser, wheel }
     }
 }
 
@@ -139,12 +163,20 @@ pub struct MultiTouch {
     pub rotation: f32,
     /// The centre of the fingers.
     pub center: Pos2,
+    /// The number of fingers on the screen.
+    pub fingers: u8,
 }
 
 impl MultiTouch {
     /// A gesture around `center`.
     pub const fn new(translation: Vec2, zoom: f32, rotation: f32, center: Pos2) -> Self {
-        MultiTouch { translation, zoom, rotation, center }
+        MultiTouch { translation, zoom, rotation, center, fingers: 2 }
+    }
+
+    /// The same gesture with `n` fingers.
+    pub const fn fingers(mut self, n: u8) -> Self {
+        self.fingers = n;
+        self
     }
 }
 
@@ -302,7 +334,7 @@ impl PressPhase {
 pub struct PressState {
     /// The phase.
     pub phase: PressPhase,
-    /// The modifiers held.
+    /// The modifiers held; in a `Down` or `Release` phase, the ones the button's own event carried.
     pub mods: Mods,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
@@ -311,6 +343,7 @@ pub struct PressState {
     /// Where a secondary press made during another open press came up on this part in this pass
     /// ([`PressStep::aside`]): a context request beside the running phase, which goes on.
     pub context: Option<Pos2>,
+    dragged: bool,
 }
 
 impl PressState {
@@ -319,7 +352,19 @@ impl PressState {
 
     /// A state in `phase` with no modifiers, sample, capture or aside context request.
     pub const fn new(phase: PressPhase) -> Self {
-        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None }
+        PressState { phase, mods: Mods::NONE, sample: None, captured: false, context: None, dragged: false }
+    }
+
+    /// Whether the press has passed slop as a drag.
+    pub const fn with_dragged(mut self, dragged: bool) -> Self {
+        self.dragged = dragged;
+        self
+    }
+
+    /// Whether the press passed slop and began a drag: true from the drag's start until the press ends, a `Cancel`
+    /// of a press that dragged included, so a cancel reader tells it from a press that never moved.
+    pub const fn passed_slop(&self) -> bool {
+        self.dragged
     }
 
     /// The aside secondary press that came up on the part at `at` in this pass.
@@ -364,6 +409,10 @@ impl Default for PressState {
 
 /// The longest gap between presses that still count as one multi-click, in seconds.
 pub const MULTI_CLICK_TIME: f64 = 0.3;
+
+/// The longest a press may stay down within slop and still be a click, in seconds (egui's longest click): a press
+/// held longer on a part that senses a drag starts the drag where the pointer is.
+pub const MAX_CLICK_TIME: f64 = 0.8;
 
 /// The longest the fingers of a multi-finger tap may stay down, in seconds.
 pub const MULTI_TAP_TIME: f64 = 0.5;
@@ -462,12 +511,21 @@ pub struct PassInput<'a> {
     pub held: bool,
     /// A reason the captured press ends now.
     pub cancel: Option<PressCancel>,
+    /// The pass time, in seconds, on the clock of [`PressStart::time`]: a press held past [`MAX_CLICK_TIME`] by then
+    /// starts its drag. `None` leaves a press within slop held however long it stays down.
+    pub time: Option<f64>,
 }
 
 impl<'a> PassInput<'a> {
-    /// A pass with these events, no movement and no cancel.
+    /// A pass with these events, no movement, no cancel and no time.
     pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self {
-        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None }
+        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, time: None }
+    }
+
+    /// The pass time, on the clock of the presses' [`PressStart::time`].
+    pub const fn time(mut self, time: f64) -> Self {
+        self.time = Some(time);
+        self
     }
 
     /// The pointer movement of the pass.
@@ -589,6 +647,7 @@ impl<T> Open<T> {
     /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
     /// within slop clicks.
     fn reach(&mut self, at: Pos2, slop: f32) {
+        let slop = if self.sense.contains(Sense::DRAG | Sense::DESKTOP_DRAG) { slop.max(6.0) } else { slop };
         if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;
@@ -598,6 +657,21 @@ impl<T> Open<T> {
             } else {
                 self.abandoned = true;
             }
+        }
+    }
+
+    /// The press has stayed down until `now`: past [`MAX_CLICK_TIME`], a target that senses a drag starts one within
+    /// slop, as egui's drag does. A silent press leaves its click to the shape above, which passes it on only by a move.
+    fn hold(&mut self, now: f64) {
+        if self.released_at.is_none()
+            && !self.dragging
+            && !self.abandoned
+            && !self.silent
+            && self.passing.is_none()
+            && self.sense.contains(Sense::DRAG)
+            && now - self.start.time > MAX_CLICK_TIME
+        {
+            self.dragging = true;
         }
     }
 
@@ -613,18 +687,55 @@ pub struct PressMachine<T> {
     open: Option<Open<T>>,
     /// The secondary press held beside the open primary press, with its target and start.
     aside: Option<(T, PressStart)>,
+    /// A press [`remove`](Self::remove) ended, with whether it had dragged: the next pass reports its `Cancel`.
+    removed: Option<(T, PressStart, bool)>,
+    /// A press [`let_go`](Self::let_go) ended, with where and whether its drag had been reported: the next pass
+    /// reports its `Release`.
+    let_go: Option<(T, PressStart, Pos2, bool)>,
 }
 
 impl<T> Default for PressMachine<T> {
     fn default() -> Self {
-        PressMachine { open: None, aside: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
     }
 }
 
 impl<T: Copy> PressMachine<T> {
     /// A machine with no press.
     pub const fn new() -> Self {
-        PressMachine { open: None, aside: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
+    }
+
+    /// Ends the open press for its target with its button still down, as a release at `at` that is no click: the press
+    /// goes on as another target's ([`take_over`](Self::take_over)), and the target it leaves ends what it began as on
+    /// the button's release. The next [`step`](Self::step) reports that `Release` once and nothing else; a press taken
+    /// over before it reports its own first phase in the step after, so every target reads one phase per pass. A press
+    /// whose target has heard nothing of it yet, or a silent one, ends unreported.
+    pub fn let_go(&mut self, at: Pos2) {
+        if let Some(open) = self.open.take()
+            && open.reported
+            && !open.silent
+        {
+            self.let_go = Some((open.target, open.start, at, open.drag_reported));
+        }
+        self.aside = None;
+    }
+
+    /// Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next
+    /// [`step`](Self::step), when the owner is shown again, reports its `Cancel` with [`PressCancel::Removed`] once, so
+    /// the owner ends what the press began. A silent press reports nothing.
+    pub fn remove(&mut self) {
+        if let Some(open) = self.open.take()
+            && !open.silent
+        {
+            self.removed = Some((open.target, open.start, open.dragging));
+        }
+        self.aside = None;
+    }
+
+    /// Whether a press [`remove`](Self::remove) ended still waits to report its `Cancel`.
+    pub fn removal_pending(&self) -> bool {
+        self.removed.is_some()
     }
 
     /// The target of the open press.
@@ -648,7 +759,8 @@ impl<T: Copy> PressMachine<T> {
     }
 
     /// Takes over a press whose button is down and went down elsewhere, as a drag of `target` from `start`: the next
-    /// pass reports `DragStart`, and later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
+    /// pass reports `DragStart` (the pass after it when a [`let_go`](Self::let_go) release is still to be reported), and
+    /// later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
     /// with a start that says it was handed over ([`PressStart::handed`]). A press this machine holds already stays as
     /// it is.
     // PLAN: the sheet's Files table has no row for this file; the handover of a held press (decision q346) needs the
@@ -685,8 +797,9 @@ impl<T: Copy> PressMachine<T> {
         let mut pos = input.pos;
         // The press released or cancelled in this pass, and whether it was silent: one that ends silent reports nothing.
         let mut released: Option<(T, PressStart, Pos2, bool, bool, bool)> = None;
-        let mut cancelled: Option<(T, PressStart, PressCancel, bool)> = None;
+        let mut cancelled: Option<(T, PressStart, PressCancel, bool, bool)> = None;
         let mut aside: Option<PressAside<T>> = None;
+        let left = self.let_go.take();
         // A press passed in the last pass that no shape took is abandoned; that pass reported its `Down`.
         if let Some(open) = &mut self.open
             && open.passing.is_some()
@@ -702,9 +815,16 @@ impl<T: Copy> PressMachine<T> {
             released = Some((open.target, open.start, at, open.dragging, click, open.silent));
             self.open = None;
         }
-        if let (Some(reason), Some(open)) = (input.cancel, self.open) {
-            cancelled = Some((open.target, open.start, reason, open.silent));
+        if let Some((target, start, dragging)) = self.removed.take() {
+            cancelled = Some((target, start, PressCancel::Removed, false, dragging));
+        } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
+            cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
+        }
+        // The press was held through to this pass: judged before its events, so a release in this pass after the hold
+        // ends a drag, not a click.
+        if let (Some(open), Some(now)) = (&mut self.open, input.time) {
+            open.hold(now);
         }
         for event in input.events {
             match *event {
@@ -817,12 +937,18 @@ impl<T: Copy> PressMachine<T> {
             self.aside = None;
         }
         let quiet = PressStep { aside, ..PressStep::default() };
-        if let Some((target, start, reason, silent)) = cancelled {
+        // The target a press was handed away from hears its release before anything else. A cancel in this pass ends
+        // the press that took over before it reported anything, so its new target is owed nothing.
+        if let Some((target, start, at, dragged)) = left {
+            let phase = PressPhase::Release { start, pos: at, click: false };
+            return PressStep { target: Some(target), phase: Some(phase), dragging: dragged, ..quiet };
+        }
+        if let Some((target, start, reason, silent, dragged)) = cancelled {
             if silent {
                 return quiet;
             }
             let phase = PressPhase::Cancel { start, reason };
-            return PressStep { target: Some(target), phase: Some(phase), ..quiet };
+            return PressStep { target: Some(target), phase: Some(phase), dragging: dragged, ..quiet };
         }
         if let Some((target, start, at, was_dragging, click, silent)) = released {
             if silent {
@@ -901,6 +1027,27 @@ mod tests {
     }
 
     #[test]
+    fn desktop_drag_rejects_click_drift_but_keeps_the_whole_crossing_move() {
+        let from = pos2(4.0, 10.0);
+        let drag = Sense::CLICK | Sense::DRAG;
+        let step = |sense, slop, offset| {
+            let mut machine = PressMachine::new();
+            let to = from + Vec2::new(0.0, offset);
+            let mut pass =
+                |events: &[PointerEvent]| machine.step(PassInput::new(events, slop, to, true), |_, _| Some(PressPick::new(1, sense))).phase;
+            let _ = pass(&[PointerEvent::pressed(from, 1.0, 1)]);
+            pass(&[PointerEvent::moved(to, None)])
+        };
+        assert!(matches!(step(drag, 3.0, 4.0), Some(PressPhase::DragStart { .. })));
+        let wide = drag | Sense::DESKTOP_DRAG;
+        for dy in [4.0, 5.0, 6.0] {
+            assert!(matches!(step(wide, 3.0, dy), Some(PressPhase::Held { .. })));
+        }
+        assert!(matches!(step(wide, 3.0, 8.0), Some(PressPhase::DragStart { start, pos }) if start.origin == from && pos.y == from.y + 8.0));
+        assert!(matches!(step(wide, 9.0, 8.0), Some(PressPhase::Held { .. })), "retain a wider theme radius");
+    }
+
+    #[test]
     fn a_release_and_a_new_press_in_one_pass_activate_the_first_click() {
         let mut machine = PressMachine::new();
         pass(&mut machine, &[press(0.0, 1.0)], Sense::CLICK);
@@ -969,6 +1116,28 @@ mod tests {
             .join(" ")
     }
 
+    /// A cancelled press reports whether it had begun a drag, so a cancel reader tells a drag that is abandoned from a
+    /// press that never moved.
+    #[test]
+    fn a_cancel_reports_whether_the_press_had_dragged() {
+        let cancel = |moved: bool| {
+            let mut machine = PressMachine::new();
+            let at = pos2(0.0, 0.0);
+            let mut step = |events: &[PointerEvent], cancel| {
+                let input = PassInput::new(events, SLOP, at, true).cancel(cancel);
+                machine.step(input, |_, _| Some(PressPick::new(1u8, Sense::DRAG)))
+            };
+            step(&[press(0.0, 1.0)], None);
+            if moved {
+                step(&[PointerEvent::Moved { at: pos2(40.0, 0.0), sample: None }], None);
+            }
+            step(&[], Some(PressCancel::Escape))
+        };
+        let (dragged, still) = (cancel(true), cancel(false));
+        assert!(matches!(dragged.phase, Some(PressPhase::Cancel { .. })) && dragged.dragging);
+        assert!(matches!(still.phase, Some(PressPhase::Cancel { .. })) && !still.dragging);
+    }
+
     /// A press of the held button, where nothing takes a press (a modal opened over the drag's target), leaves the open
     /// press its drag, and the release ends that press from its own start. Replacing it would end the drag with no
     /// release, and its owner would never see the button come up.
@@ -1028,6 +1197,33 @@ mod tests {
             "coming back does not bring the click back"
         );
         assert_eq!(phases(&[&[press(0.0, 1.0)], &[moved(0.0)], &[up(0.0)]], Sense::CLICK), "D H R!", "a press that stays in still clicks");
+    }
+
+    /// A press held past the longest click within slop starts the drag of a part that senses one, as egui's did, so a
+    /// slow small drag of a fader moves it (L-204); its release is no click. A part that only clicks keeps its click.
+    #[test]
+    fn a_press_held_past_the_longest_click_starts_its_drag_within_slop() {
+        let near = SLOP / 2.0;
+        let run = |sense: Sense, wait: f64| {
+            let mut machine = PressMachine::new();
+            let mut timed = |events: &[PointerEvent], time: f64| {
+                machine.step(PassInput::new(events, SLOP, pos2(near, 0.0), true).time(time), |_, _| Some(PressPick::new(1u8, sense)))
+            };
+            timed(&[press(0.0, 1.0)], 1.0);
+            let held = timed(&[moved(near)], 1.0 + wait);
+            let up = timed(&[up(near)], 1.0 + wait);
+            (held.phase, up)
+        };
+        let late = MAX_CLICK_TIME * 2.0;
+        let (held, up) = run(Sense::CLICK | Sense::DRAG, late);
+        assert!(matches!(held, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(near, 0.0)), "{held:?}");
+        assert!(up.dragging && up.activated.is_none(), "the release ends the drag with no click: {up:?}");
+        let (held, up) = run(Sense::CLICK | Sense::DRAG, MAX_CLICK_TIME / 2.0);
+        assert!(matches!(held, Some(PressPhase::Held { .. })), "a short press within slop is still held: {held:?}");
+        assert_eq!(up.activated, Some(1), "and clicks");
+        let (held, up) = run(Sense::CLICK, late);
+        assert!(matches!(held, Some(PressPhase::Held { .. })), "a click-only part never drags: {held:?}");
+        assert_eq!(up.activated, Some(1));
     }
 
     #[test]
@@ -1255,5 +1451,29 @@ mod tests {
         assert!(!end.dragging, "a click-only part never drags");
         assert_eq!(end.activated, None, "the abandoned click activates nothing");
         assert!(machine.target().is_none(), "the release ends the press");
+    }
+}
+
+#[cfg(test)]
+mod rotation_availability_tests {
+    use super::PointerSample;
+    #[test]
+    fn confirmed_zero_absent_and_unknown_are_distinct_without_changing_other_axes() {
+        let mut unknown = PointerSample::new(0.4);
+        unknown.eraser = true;
+        unknown.wheel = Some(0.3);
+        unknown.tilt = [0.2, -0.1];
+        assert_eq!(unknown.sanitized().rotation_available, None);
+        let zero = unknown.with_rotation(Some(0.0)).sanitized();
+        let absent = unknown.with_rotation(None).sanitized();
+        assert_eq!((zero.rotation, zero.rotation_available), (0.0, Some(true)));
+        assert_eq!((absent.rotation, absent.rotation_available), (0.0, Some(false)));
+        for sample in [zero, absent] {
+            assert_eq!((sample.pressure, sample.tilt, sample.eraser, sample.wheel), (unknown.pressure, unknown.tilt, true, unknown.wheel));
+        }
+        assert_eq!(unknown.with_rotation(Some(f32::NAN)).sanitized().rotation_available, Some(false));
+        let mut legacy = unknown;
+        legacy.rotation = 1.0;
+        assert_eq!(legacy.sanitized().rotation_available, None, "a numeric value alone does not claim capability");
     }
 }

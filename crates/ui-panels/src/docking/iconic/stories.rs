@@ -4,7 +4,9 @@ use super::CELL;
 use crate::buttons::Button;
 use crate::contract::ShowContainer as _;
 use crate::contract::{Bind, BodyCx, Show as _, Validity};
-use crate::docking::{ColumnBar, ColumnCards, DockSizes, GroupAt, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicMode, PanelSpec};
+use crate::docking::{
+    ColumnBar, ColumnCards, DockGripMarks, DockSizes, GroupAt, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicMode, PanelSpec,
+};
 use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::{Env, Message, with_env};
 use crate::sections::Panel;
@@ -252,4 +254,21 @@ fn a_flush_docks_column_and_its_flyout(ui: &mut Ui, data: &mut StoryData) -> Sto
         None
     })
     .into()
+}
+
+/// The icon groups of an app that sets `DockGripMarks::Hidden` at its root (PdfCraft's): the grip strips stay and drag
+/// their groups, with no marks painted. The default groups, with marks, are the story above.
+#[story(IconicColumn<'static, u8>, covers = [], drive = Drive::Never, title = "Icon groups with hidden grip marks")]
+fn icon_groups_with_hidden_grip_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let column = Column::new(vec![Group::new(vec![0, 1], 0), Group::new(vec![2], 0)]);
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DockGripMarks::Hidden);
+        },
+        |ui| {
+            let column = IconicColumn::new("Panels", global("iconic column", "hidden marks story"), &column, Bind::kept(), &spec);
+            at_stage(ui, column, |_, _, _, _| None).into()
+        },
+    )
 }

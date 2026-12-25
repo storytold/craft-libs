@@ -975,4 +975,33 @@ mod pdfcraft_password_tests {
             assert_eq!(get(&dict.unwrap(), b"", b"").err(), Some(expected), "/Length {length}");
         }
     }
+
+    /// A page content stream with no bytes is complete content in an encrypted file too, while
+    /// one whose decryption fails (AES data shorter than its 16-byte IV) is reported incomplete.
+    #[test]
+    #[cfg(feature = "std")]
+    fn page_content_that_fails_to_decrypt_is_incomplete_but_an_empty_stream_is_not() {
+        let encrypt = rev56_dict(5, b"", b"owner", &[9; 32]);
+        let read = |stream: &[u8]| {
+            let mut pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+                3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n"
+                .to_vec();
+            pdf.extend_from_slice(format!("4 0 obj << /Filter /FlateDecode /Length {} >> stream\n", stream.len()).as_bytes());
+            pdf.extend_from_slice(stream);
+            pdf.extend_from_slice(b"\nendstream endobj\n5 0 obj ");
+            pdf.extend_from_slice(&encrypt);
+            pdf.extend_from_slice(b" endobj\ntrailer << /Root 1 0 R /Encrypt 5 0 R /ID [<00> <00>] >>\n%%EOF\n");
+            let doc = crate::Pdf::new(pdf).expect("opens with the empty user password");
+            let page = doc.pages().first().expect("one page");
+            let mut content = page.content_reader();
+            let mut out = Vec::new();
+            while content.read_into(&mut out, 7) > 0 {}
+            (out, content.truncated())
+        };
+        assert_eq!(read(b""), (Vec::new(), false));
+        let (out, incomplete) = read(b"short");
+        assert!(out.is_empty());
+        assert!(incomplete, "a stream that failed to decrypt must not look complete");
+    }
 }

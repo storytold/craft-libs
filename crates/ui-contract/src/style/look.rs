@@ -45,6 +45,64 @@ impl From<Color32> for DataColor {
     }
 }
 
+/// A name of a data colour in the theme: the one a colour channel is drawn in (`tokens.color.data.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DataChannel {
+    /// Luminance.
+    Luma,
+    /// The red channel.
+    Red,
+    /// The green channel.
+    Green,
+    /// The blue channel.
+    Blue,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+    /// Yellow.
+    Yellow,
+}
+
+impl DataChannel {
+    /// The channel's colour among the theme's data colours: the one mapping every channel reader (style step, paint,
+    /// imaging's plots) goes through, so a theme's data colours apply everywhere alike.
+    pub fn token(self, data: &craft_theme::DataColors) -> craft_theme::Rgba {
+        match self {
+            DataChannel::Luma => data.luma,
+            DataChannel::Red => data.red,
+            DataChannel::Green => data.green,
+            DataChannel::Blue => data.blue,
+            DataChannel::Cyan => data.cyan,
+            DataChannel::Magenta => data.magenta,
+            DataChannel::Yellow => data.yellow,
+        }
+    }
+}
+
+/// A colour that inks a part in place of its tone: a data colour or a named channel colour.
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Hue {
+    /// A colour from data.
+    Data(DataColor),
+    /// A channel colour, resolved per theme.
+    Channel(DataChannel),
+}
+
+impl From<DataColor> for Hue {
+    fn from(color: DataColor) -> Self {
+        Hue::Data(color)
+    }
+}
+
+impl From<DataChannel> for Hue {
+    fn from(channel: DataChannel) -> Self {
+        Hue::Channel(channel)
+    }
+}
+
 /// How a text field looks where it sits: one value picks its fill, its edge and its placeholder together, so they
 /// cannot come apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,6 +118,49 @@ pub enum FieldLook {
     /// A field set in running text (an outline's titles and paragraphs): [`StyleCx::inline_field`](crate::style::StyleCx::inline_field)'s
     /// look, no fill or edge at rest, and the muted placeholder, which reads on the surface under it.
     Inline,
+}
+
+/// What an [`Inline`](FieldLook::Inline) field shows under the pointer before it takes focus. An app sets it once at its
+/// root (`RootEnv::values`); the default is `Fill`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InlineHover {
+    /// The hover fill under the pointer.
+    #[default]
+    Fill,
+    /// No fill until the field takes focus, so it stays text under the pointer; its own ink, cursor and drag still
+    /// answer the pointer. FilmCraft's hot numbers.
+    Plain,
+}
+
+/// What a canvas handle ([`StyleCx::handle`](crate::style::StyleCx::handle): a path's anchors, a transform box's
+/// handles) shows under the pointer and while pressed. An app sets it once at its root (`RootEnv::values`); the default
+/// is `Tint`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HandleHover {
+    /// The accent's hover and pressed fills.
+    #[default]
+    Tint,
+    /// The resting fill: the handle keeps its look and the pointer's cursor alone answers it. FilmCraft's mask
+    /// vertices and transform handles.
+    Plain,
+}
+
+/// How a disabled solid button (primary, danger) looks. An app sets it once at its root (`RootEnv::values`); the
+/// default is `Dimmed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DisabledSolidLook {
+    /// Its solid colour dimmed, so it keeps its tone and stays unlike the enabled button.
+    #[default]
+    Dimmed,
+    /// The disabled filled neutral button's fill and label, as a disabled button beside it: FilmCraft's disabled
+    /// primary buttons.
+    Neutral,
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
@@ -96,7 +197,7 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
-    /// The app's colour as a surface: the strong accent, square corners, no edge.
+    /// The app's colour as a surface: the accent fill, square corners, no edge.
     Brand,
 }
 
@@ -121,10 +222,29 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentFill,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
-            SurfaceKind::Scrim | SurfaceKind::Brand => super::Ink::OnDark,
+            SurfaceKind::Scrim => super::Ink::OnDark,
+            SurfaceKind::Brand => super::Ink::OnAccentFill,
             _ => super::Ink::OnPanel,
         }
     }
@@ -195,6 +315,14 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// A ring at the outer edge that frames the rest of the look: in a state where it shows (any colour but clear),
+    /// the kind's surface, the border and the inner line stand inside it, so it covers none of a bevel, as Windows
+    /// frames its default push button.
+    pub ring: Option<Stateful<StyleColor>>,
+    /// The ring width.
+    pub ring_width: f32,
+    /// The surface casts no shadow, whatever its kind casts; its edge and fill stay the kind's.
+    pub shadowless: bool,
 }
 
 impl SurfaceLook {
@@ -211,6 +339,9 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            ring: None,
+            ring_width: 0.0,
+            shadowless: false,
         }
     }
 
@@ -258,11 +389,96 @@ impl SurfaceLook {
         self
     }
 
+    /// Drops the kind's shadow ([`SurfaceLook::shadowless`]).
+    pub fn shadowless(mut self) -> Self {
+        self.shadowless = true;
+        self
+    }
+
     /// Sets the border colours and width.
     pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self {
         self.border = Some(border);
         self.border_width = width;
         self
+    }
+
+    /// Sets the ring colours and width.
+    pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self {
+        self.ring = Some(ring);
+        self.ring_width = width;
+        self
+    }
+
+    /// The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the
+    /// surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's
+    /// edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look)
+    /// returns it.
+    pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        use egui::emath::GuiRounding as _;
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let inset = if ring.is_some() { self.ring_width } else { 0.0 };
+        let edge = style.map_or(0.0, |style| style.edge.thickness(pixels_per_point));
+        let border = if self.border.is_some() { border_width } else { 0.0 };
+        // A kind's surface lies on the pixel grid.
+        let rect = if style.is_some() { rect.round_to_pixels(pixels_per_point) } else { rect };
+        rect.shrink(inset + edge.max(border))
+    }
+
+    /// How this look lays its edges in `state`: the kind's surface style, the ring when it shows in `state` (the rest
+    /// stands `ring_width` inside it), and the width the border draws at. Under a bevel the border (a state line:
+    /// invalid, focus) is a bevel ring wide and covers the outer ring exactly, so the inner ring still shows.
+    pub(crate) fn edges(
+        &self,
+        tokens: &super::UiTokens,
+        state: &super::StateSet,
+        pixels_per_point: f32,
+    ) -> (Option<super::surface::SurfaceStyle>, Option<StyleColor>, f32) {
+        let style = self.kind_in(state).map(|kind| self.kind_style(tokens, kind));
+        let ring = self.ring.as_ref().map(|ring| state.resolve(ring)).filter(|ring| ring.egui().a() > 0);
+        let border_width = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Bevel { width, .. }) => super::surface::ring_width(width, pixels_per_point),
+            _ => self.border_width,
+        };
+        (style, ring, border_width)
+    }
+
+    /// Whether this look shows an edge in the disabled `state`: the kind's line or bevel, the border, the ring, or the
+    /// inner line, which a disabled look draws a hairline wide at high contrast whatever its border's width is.
+    pub(crate) fn shows_edge(&self, tokens: &super::UiTokens, state: &super::StateSet, pixels_per_point: f32) -> bool {
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let kind = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Border(line)) => !line.is_empty(),
+            Some(super::surface::SurfaceEdge::Bevel { .. }) => true,
+            _ => false,
+        };
+        let line = |line: &Option<Stateful<StyleColor>>| line.as_ref().is_some_and(|line| state.resolve(line).egui().a() > 0);
+        kind || ring.is_some() || self.disabled_inner(state).is_some() || (border_width > 0.0 && line(&self.border))
+    }
+
+    /// The inner line a disabled look shows in `state`, its own line for a control that is on. A mixed value is not on,
+    /// and the disabled value of a `Stateful` does not read the flags.
+    pub(crate) fn disabled_inner(&self, state: &super::StateSet) -> Option<StyleColor> {
+        let inner = self.inner.as_ref().filter(|_| !state.flags.contains(craft_theme::Flags::MIXED))?;
+        Some(state.resolve(inner)).filter(|inner| inner.egui().a() > 0)
+    }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, no flat edge when the border replaces it, and no shadow when the look casts none. The state fill
+    /// replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        if self.shadowless {
+            style.shadow = None;
+        }
+        style
     }
 }
 
@@ -325,8 +541,84 @@ pub enum TrackFill {
     /// `text.muted` on a `line.control_edge` groove.
     #[default]
     Muted,
-    /// `accent.solid` on a `line.outline` groove: VectorCraft's.
+    /// `accent.indicator` on a `line.button_edge` groove: VectorCraft's.
     Accent,
+    /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
+    Plain,
+}
+
+/// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
+/// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it and the
+/// commands the modal rule blocks do not fire there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ModalBackdrop {
+    /// The `surface.scrim` colour over the window; the controls whose commands the modal blocks show disabled.
+    #[default]
+    Dim,
+    /// Nothing: the window behind stays as it is, the dialog standing on its own shadow, and its controls keep their
+    /// look though the modal blocks them (a current tool stays lit): FilmCraft's.
+    Clear,
+    /// Black at this alpha (0 to 255) over the window, whatever the theme's scrim: FilmCraft's Preferences, which dimmed
+    /// the window as egui's modal did (black at 100). A dialog sets it around itself (`with_env`) over a root
+    /// [`Clear`](Self::Clear), so the controls behind keep their look as they do there.
+    Shade(u8),
+}
+
+/// How a scroll bar whose thumb ends zoom (a `ScrollSpan` with `resize_ends`, as a timeline's zoom bar) shows those
+/// ends. An app sets it once at its root (`RootEnv::values`); the default is the plain thumb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ZoomEnds {
+    /// The thumb alone: its ends zoom without a mark.
+    #[default]
+    Plain,
+    /// A round grip at each end of the thumb, ringed in the text ink on the track's fill: FilmCraft's zoom bars.
+    Grips,
+}
+
+/// How a collection whose rows scroll marks an edge past which rows are hidden. An app sets it at its root
+/// (`RootEnv::values`) or a panel around itself (`with_env`); the default is the soft fade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollFades {
+    /// A long fade into the surface the rows sit on, at half its opacity at the edge.
+    #[default]
+    Soft,
+    /// A thin line in `line.divider` at the edge, and the slightest fade beside it: a timeline's track panes, whose
+    /// clips the soft fade would dim.
+    Slight,
+}
+
+/// How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the
+/// pointer is away from it. An app sets it once at its root (`RootEnv::values`); the default is the thin line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarRest {
+    /// A thin dim thumb along the track's outer edge on a clear track; the bar takes its whole thickness under the
+    /// pointer.
+    #[default]
+    Thin,
+    /// The thumb at the bar's whole thickness on a tinted track in every state, in a colour that shows on the track at
+    /// rest: FilmCraft's.
+    Solid,
+}
+
+/// How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are. An app sets it once at
+/// its root (`RootEnv::values`); the default is the standard size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarSize {
+    /// As thick as a standard icon.
+    #[default]
+    Standard,
+    /// Between a small and a standard icon: FilmCraft's.
+    Slim,
 }
 
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
@@ -337,10 +629,6 @@ pub struct TrackLook {
     pub unfilled: Stateful<StyleColor>,
     /// The part of the groove the value fills.
     pub filled: Stateful<StyleColor>,
-    /// The edge around the groove, for a track drawn as a bar.
-    pub edge: Stateful<StyleColor>,
-    /// The width of the edge.
-    pub edge_width: f32,
     /// The thickness of the groove.
     pub thickness: f32,
     /// The thickness of the groove when a gradient ramp is its face.

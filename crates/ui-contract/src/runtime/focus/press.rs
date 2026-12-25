@@ -59,6 +59,8 @@ struct Plan {
 pub(crate) struct PressState {
     plan: Option<Plan>,
     pub(super) commit_now: Option<Id>,
+    /// `commit_now` was asked for by a close, a chord or a drop (`commit_focused`), not by the press.
+    pub(super) commit_asked: bool,
     /// A Tab (`true`) or Shift+Tab (`false`) moved focus this pass, from nothing as well as from a stop.
     pub(super) tabbed: Option<bool>,
     /// The widget a Tab or Shift+Tab moved focus off this pass, and whether the move was forward.
@@ -78,6 +80,7 @@ impl PressState {
     pub(super) fn rotate(&mut self, focused: Option<Id>) {
         self.plan = None;
         self.commit_now = None;
+        self.commit_asked = false;
         self.tabbed = None;
         self.tabbed_from = None;
         self.by_keys = false;
@@ -140,6 +143,11 @@ impl State {
         let plan = self.press.plan.as_ref().filter(|plan| plan.kind == PressFocus::Take)?;
         let owner = plan.owner?;
         self.press_stop(owner, plan.part).map(|rec| rec.stop.key())
+    }
+
+    /// Whether this pass's press keeps the focus where it is (`PressFocus::Keep`).
+    pub(super) fn press_keeps(&self) -> bool {
+        self.press.plan.as_ref().is_some_and(|plan| plan.kind == PressFocus::Keep)
     }
 
     /// The stop a press on `part` of `owner` takes focus for: the part's own stop, else the owner's.

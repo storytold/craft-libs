@@ -80,7 +80,7 @@ impl<'a> PerspectiveCropBar<'a> {
                 changed = true;
             }
             Divider::vertical().show(ui);
-            Checkbox::new(show_grid.reborrowed()).label(words.show_grid.clone()).show(ui);
+            Checkbox::new(show_grid.reborrowed()).label(words.show_grid.clone()).tooltip(words.show_grid_tip.clone()).show(ui);
         });
         PerspectiveCropBarOutput { response: shown.output, changed, out_of_range }
     }

@@ -14,7 +14,7 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_ui::canvas::{CanvasTool, CropApply, CropOverlay, CropOverlayOutput, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
-use craft_ui::primitives::Draw;
+use craft_ui::primitives::{Draw, ToolIcon};
 use craft_ui::runtime::env::{Env, Units};
 use craft_ui::runtime::pointer;
 use egui::{Pos2, Rect, Ui};
@@ -186,6 +186,8 @@ impl<'a> CropInput<'a> {
 ///   Classic Mode), P toggles Classic Mode; I is Front Image. The tool keeps these keys only while a crop
 ///   is pending (a frame drawn or changed) and no drag runs: over the untouched default frame they stay
 ///   the app's, as in Photoshop.
+/// - Ratio and size: choosing one starts the crop ([`refit`](Self::refit)). One that was set before the tool was
+///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -243,6 +245,14 @@ impl CropTool {
         self.dragging
     }
 
+    /// The view an image-mode gesture of this pass moved, which the host takes in the next pass; the frame of this pass
+    /// shows through it. A control hung on the frame later in the same pass maps the frame through it too, so it does
+    /// not jump by the step for a pass. It holds this pass's canvas rect, as the frame paints. `None` when no gesture moved
+    /// the view.
+    pub fn pending_view(&self) -> Option<CanvasView> {
+        self.view
+    }
+
     /// This pass's tool for the host, borrowing `input`'s data. `shown` is what [`show_frame`](Self::show_frame)
     /// reported in this pass's canvas body; `None` when the body showed no frame. Its events come first in the
     /// pass's output, and the host takes its snap lines and scroll request.
@@ -271,7 +281,8 @@ impl CropTool {
         let mut overlay = CropOverlay::new(words.frame.clone(), Bind::bound(frame))
             .guide((settings.guide, settings.guide_orientation))
             .guide_show(settings.guide_show)
-            .shield(settings.shield.clone());
+            .shield(settings.shield.clone())
+            .draw_icon(ToolIcon::Crop.icon());
         if let Some(ratio) = ratio {
             overlay = overlay.ratio(ratio);
         }
@@ -296,6 +307,9 @@ impl CropTool {
         if dismissed {
             overlay = overlay.hidden();
         }
+        if document.upright {
+            overlay = overlay.upright();
+        }
         let shown = overlay.show_at(ui, canvas_rect);
         self.take(shown, input, &units, ui.input(|i| i.time))
     }
@@ -305,8 +319,21 @@ impl CropTool {
     /// second pass of the frame reads its own overlay output and never repeats an edit, a Straighten line or a
     /// scroll request.
     fn take(&mut self, shown: CropOverlayOutput, input: &CropInput<'_>, units: &Units, time: f64) -> CropShown {
-        let CropOverlayOutput { edit, apply, discard, straightened, straighten_ended, view, snapped, dragging, nudged, scrolls_at, context, .. } =
-            shown;
+        let CropOverlayOutput {
+            edit,
+            apply,
+            discard,
+            straightened,
+            straighten_ended,
+            view,
+            snapped,
+            dragging,
+            nudged,
+            scrolls_at,
+            context,
+            reveal,
+            ..
+        } = shown;
         let mut out = CropShown { events: Vec::new(), snapped, scrolls_at, context };
         self.dragging = dragging;
         if let Some(view) = view {
@@ -315,6 +342,12 @@ impl CropTool {
         if !edit.events.is_empty() {
             // The first edit of a hidden default frame draws a new frame.
             self.session.show_frame();
+        }
+        if reveal {
+            // A click on the hidden overlay brings the default frame back as it is: no edit and no box step. This pass
+            // painted nothing, so another one shows it.
+            self.session.show_frame();
+            craft_ui::runtime::frame::request_repaint(input.ctx);
         }
         for event in edit.events {
             match &event {
@@ -340,15 +373,35 @@ impl CropTool {
                 self.straightened(angle, fit, input.document, &mut out.events);
             }
         }
-        if let Some(cause) = apply
-            && let Some(event) = self.apply_for(Some(cause), input.settings, input.document, units)
-        {
-            out.events.push(event);
+        if let Some(cause) = apply {
+            // Enter over a frame that only waits for the crop to start starts it; the next Enter applies it.
+            let started = if cause == CropApply::Enter { self.start_fitted(input.settings, input.document, units) } else { None };
+            out.events.extend(started.or_else(|| self.apply_for(Some(cause), input.settings, input.document, units)));
         }
         if discard && let Some(event) = self.discard() {
             out.events.push(event);
         }
         out
+    }
+
+    /// Starts the crop of the untouched default frame that a ratio or size set before the tool was picked fitted: the
+    /// frame stays as it is and is pending from here on, as one box step. `None` for any other frame: a free one, a
+    /// selection's (Enter applies it), a hidden one and a default frame that the ratio does not fit (as after an Undo).
+    fn start_fitted(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
+        let session = &self.session;
+        if !session.is_default() || session.from_selection() || session.dismissed() {
+            return None;
+        }
+        let ratio = settings.ratio_value(document, units)?;
+        let frame = session.frame()?;
+        // An Undo can bring back a default frame that the ratio no longer fits: Enter leaves that one alone.
+        // The aspect is compared with a tolerance: the rounding of an extreme ratio's thin frame exceeds the exact fit.
+        let rect = frame.rect.abs();
+        if rect.height() <= 0.0 || ((rect.width() / rect.height()) / ratio - 1.0).abs() >= 1e-6 {
+            return None;
+        }
+        self.end_nudges();
+        Some(CropEvent::Frame(self.session.set(frame, false, &self.step)))
     }
 
     /// A Straighten line levelled the frame by `angle`, as one box step: with `fit` (the button was armed)
@@ -396,7 +449,8 @@ impl CropTool {
 
     /// The bar changed the ratio or W x H x Resolution ([`CropBarOutput::ratio`](super::CropBarOutput::ratio)):
     /// the frame refits to [`CropSettings::ratio_value`] about its centre, from the frame the field edit
-    /// began with while `editing`, as one box step. Returns the frame's `Set` for the host's mirror, or
+    /// began with while `editing`, as one box step. Choosing a ratio or size starts the crop: the untouched default
+    /// frame is pending from here on, also when it already fits. Returns the frame's `Set` for the host's mirror, or
     /// `None` when nothing changed. In image mode the next pass turns the view with the frame.
     pub fn refit(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, editing: bool) -> Option<CropEvent> {
         self.session.show_frame();
@@ -413,12 +467,11 @@ impl CropTool {
         let sized = settings.target(document, units).is_some();
         // The untouched selection frame leaves its state with the first refit, even when it already fits.
         let selection = self.session.from_selection();
-        if next == current && !selection && (editing || !sized) {
+        // The untouched default frame never returns early: a typed ratio that already fits it starts the crop too.
+        if next == current && !selection && !self.session.is_default() && (editing || !sized) {
             return None;
         }
-        // Fitting the untouched default frame to a ratio alone is not an edit.
-        let keep_default = !editing && !sized && self.session.is_default();
-        let event = self.session.set(next, keep_default, &self.step);
+        let event = self.session.set(next, false, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
     }
@@ -491,6 +544,8 @@ impl CropTool {
             return None;
         }
         let frame = self.session.frame()?;
+        // An upright document never commits a turn, even before a pass has levelled its frame.
+        let frame = if document.upright { CropBox::upright(frame.rect) } else { frame };
         self.end_nudges();
         let view = self.seen_view.filter(|_| settings.image_mode());
         let commit = CropCommit { cause, ..CropCommit::new(frame, settings, document, units) };
@@ -685,6 +740,17 @@ impl CanvasTool for CropToolPass<'_> {
         let dragging = self.tool.dragging;
         let ratio = self.input.settings.ratio_value(document, &cx.units());
         if self.tool.session.ensure_frame(document, dragging, ratio) {
+            self.tool.synced = None;
+        }
+        // A document that turns upright under a pending turned frame (its mode changed on the same document) levels the
+        // frame about its rect, as one box step, so the overlay shows and a commit crops the upright frame.
+        if document.upright
+            && !dragging
+            && let Some(frame) = self.tool.session.frame().filter(|frame| frame.angle != 0.0)
+        {
+            self.tool.end_nudges();
+            let event = self.tool.session.set(CropBox::upright(frame.rect), false, &self.tool.step);
+            self.push(CropEvent::Frame(event));
             self.tool.synced = None;
         }
         if let Some(view) = self.tool.view.take() {

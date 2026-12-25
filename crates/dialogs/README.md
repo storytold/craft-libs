@@ -15,15 +15,30 @@ Browse button).
 `craft_dialogs::save` is File › Save and Save As with their guards, on the file service's pickers and
 craft-platform's `FileWatch`. It has no egui dependency: `SaveFlow::start` takes a `SaveDocument`
 and a `SaveTarget` (`InPlace`, `As`, `Copy`) and answers a `SaveStep` the app acts on: `Picking`,
-`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Write`
+`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Picking`
+also covers the comparison of the document's own file with its disk copy; `take_pick` (or
+`wait_check`) gives the next step once the comparison ends; the comparison's thread calls the
+watcher's `Wake`, so an app that only asks at Save time passes a real `Wake` to `FileWatch::new`
+(not `Wake::none`) or the save waits for the next input event. `Write`
 carries the index of the file type picked in the panel (`file_type`, `None` for the document's own
 file). The app serializes and writes, then reports with `written` (which records the new file
-version unless the target is a copy) or `failed`.
+version unless the target is a copy) or `failed`. An app whose writes can still finish after their
+save was canceled takes `running_write` with the `Write` step and reports with `written_id` or
+`failed_id`, so each result applies to its own write. If the app cancels before starting the write
+(for example, in a format options dialog), it calls `cancel` and then `abandoned` with that id.
+`written_id` ignores ids that are no longer outstanding. A successful running write reported by id
+also removes canceled writes of the same document, except a Save a Copy, which removes only its own
+entry. With `written` or `written_comparing`, a
+completion for the running write removes canceled writes of the same document to the same path
+after applying their comparison policy to that completion.
 
 - A document without a file, Save As, and an email attachment's temporary copy (`is_mail_temp_copy`)
   open the save picker in the document's folder (`save_dialog_folder`, or `SaveDocument::directory`
   when the app sets one) with the document's name and the extension suggested.
-- A save onto an existing file that changed on disk since it was opened or last saved asks first.
+- A save onto the document's own file checks its stamp against the one recorded when it was
+  opened or last saved. When the stamp changed, the save asks first unless the file's bytes match
+  `SaveDocument::saved` or, when the app passes no bytes, the digest taken when the version was
+  recorded; without either, it asks. An unchanged stamp saves without reading the file.
   The app answers with `replace`, `save_elsewhere` (the picker again, keeping both files) or
   `cancel`. The check also runs when a picked path is the document's own file, for every target.
 - Messages are `PlatformText` constants (`SAVE_FAILED`, `SAVE_IN_PROGRESS`, `SAVED`).
@@ -99,7 +114,14 @@ self.dialogs.show_pending(Some(frame));
   into winit's handler. Under `panic = "abort"` a panic while showing aborts the app; the crate
   checks what rfd would otherwise panic on (on macOS, a parent view that isn't in a window) before
   it calls rfd.
-- `Unavailable` means no dialog could be shown; report it as an error, not as Cancel.
+- `Unavailable` means no dialog could be shown, it stopped without an answer, or a macOS Save sheet did
+  not take the name of the format chosen in its Format menu; report it as an error, not as Cancel.
+  With `FilePanels::pump_with` (feature `ui`) the in-app chooser opens instead. After a Save panel that
+  opened, it starts with the name, the folder and the file type the user gave that panel. On Linux and the
+  BSDs that panel does not tell the type picked, so the chooser starts on the type the panel started on. A
+  folder in the document portal is not used.
+- `ui::UnavailableWords::sentence` is the text for the user. It names the packages to install only on
+  Linux and the BSDs.
 - `set_override` answers every request without a native dialog, for tests and automation. The
   answers still arrive through `take_answers` after `show_pending`.
 - Filter extensions match in any letter case on every platform. On Linux and the BSDs, where rfd
@@ -121,17 +143,22 @@ show this panel: its async dialogs always begin a sheet, on the main or first wi
 parent is given (`backend/macos/modal_future.rs:71-102`). The crate shows it with objc2-app-kit's
 safe bindings. A request made while the panel is open brings the panel to the front.
 
-Save and message boxes are sheets through rfd's async dialogs. rfd falls back to the blocking
+Message boxes are sheets through rfd's async dialogs, and so is a Save whose parent window can't
+be found. rfd falls back to the blocking
 `runModal` when the app isn't running or has no window (`modal_future.rs:79-118`), so on macOS
 they start only with a parent in a running app, and answer `Unavailable` otherwise. Dialogs needed
 before the event loop starts or after it ends (startup and crash messages) stay blocking `rfd`
 calls in the app.
 
-A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
+A Save with a parent window on screen is a sheet the crate makes itself, so rfd's panel, which
+orders the window that was key when it opened front again when it closes, can't bring back a
+dialog window the app closed as it saved. A Save that offers two or more file types has a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the
-extension in the name field, and the answer is `Saved` with the chosen type's index in `filter`.
+extension in the name field, also between two types macOS counts as one (`svg` and `svgz`), and the
+answer is `Saved` with the chosen type's index in `filter`.
 The menu's label is `FileDialog::format_label`, set from `FilePanels::set_format_label` (English
-"Format:" when unset). A Save with one type is rfd's sheet, which has no menu.
+"Format:" when unset). A Save with one type or none has no menu, allows that type's extensions (any
+file for none or `*`) and answers `Saved` with no `filter`.
 
 ## Follow-ups
 

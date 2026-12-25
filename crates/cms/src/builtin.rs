@@ -54,11 +54,21 @@ pub enum Builtin {
     /// Amd 1, paper type 1/2): 330 % total ink, medium GCR. The colours of documents whose
     /// CMYK profile is Coated FOGRA39 or ISO Coated v2 (see [`Builtin::stand_in_for`]).
     CoatedFogra39,
+    /// Gray, gamma 1.8.
+    GrayGamma18,
+    /// Our synthetic Dot Gain 10% approximation; not a measured press curve or another vendor's profile.
+    DotGain10Approx,
+    /// Our synthetic Dot Gain 15% approximation.
+    DotGain15Approx,
+    /// Our synthetic Dot Gain 25% approximation.
+    DotGain25Approx,
+    /// Our synthetic Dot Gain 30% approximation.
+    DotGain30Approx,
 }
 
 impl Builtin {
     /// Every built-in profile, in a fixed order for building a profile picker.
-    pub const ALL: [Builtin; 13] = [
+    pub const ALL: [Builtin; 18] = [
         Builtin::Srgb,
         Builtin::DisplayP3,
         Builtin::AdobeRgbCompat,
@@ -72,6 +82,23 @@ impl Builtin {
         Builtin::LabD50,
         Builtin::CoatedCmyk,
         Builtin::CoatedFogra39,
+        Builtin::GrayGamma18,
+        Builtin::DotGain10Approx,
+        Builtin::DotGain15Approx,
+        Builtin::DotGain25Approx,
+        Builtin::DotGain30Approx,
+    ];
+
+    /// Gray working spaces in picker order. Existing IDs and profiles are retained, including the fitted 20% curve.
+    pub const GRAY_WORKING_SPACES: [Builtin; 8] = [
+        Builtin::DotGain10Approx,
+        Builtin::DotGain15Approx,
+        Builtin::DotGain20Compat,
+        Builtin::DotGain25Approx,
+        Builtin::DotGain30Approx,
+        Builtin::GrayGamma18,
+        Builtin::GrayGamma22,
+        Builtin::SGray,
     ];
 
     /// Stable identifier used by commands and settings.
@@ -90,6 +117,11 @@ impl Builtin {
             Builtin::LabD50 => "lab-d50",
             Builtin::CoatedCmyk => "coated-cmyk",
             Builtin::CoatedFogra39 => "coated-fogra39",
+            Builtin::GrayGamma18 => "gray-gamma-1.8",
+            Builtin::DotGain10Approx => "dot-gain-10-approx",
+            Builtin::DotGain15Approx => "dot-gain-15-approx",
+            Builtin::DotGain25Approx => "dot-gain-25-approx",
+            Builtin::DotGain30Approx => "dot-gain-30-approx",
         }
     }
 
@@ -109,6 +141,11 @@ impl Builtin {
             Builtin::LabD50 => "Lab D50 identity (PhotoCraft)",
             Builtin::CoatedCmyk => crate::synth::DESCRIPTION,
             Builtin::CoatedFogra39 => COATED_FOGRA39_DESCRIPTION,
+            Builtin::GrayGamma18 => "Gray Gamma 1.8 (PhotoCraft)",
+            Builtin::DotGain10Approx => "Dot Gain 10% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain15Approx => "Dot Gain 15% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain25Approx => "Dot Gain 25% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain30Approx => "Dot Gain 30% (synthetic approximation, PhotoCraft)",
         }
     }
 
@@ -123,6 +160,11 @@ impl Builtin {
             "linearsrgb" | "srgblinear" | "linear" => Some(Builtin::LinearSrgb),
             "rec2020" | "bt2020" => Some(Builtin::Rec2020),
             "gray" | "graygamma22" | "gamma22" => Some(Builtin::GrayGamma22),
+            "graygamma18" | "gamma18" => Some(Builtin::GrayGamma18),
+            "dotgain10" | "dotgain10approx" => Some(Builtin::DotGain10Approx),
+            "dotgain15" | "dotgain15approx" => Some(Builtin::DotGain15Approx),
+            "dotgain25" | "dotgain25approx" => Some(Builtin::DotGain25Approx),
+            "dotgain30" | "dotgain30approx" => Some(Builtin::DotGain30Approx),
             "sgray" | "graysrgb" => Some(Builtin::SGray),
             "dotgain20" | "dotgain20compat" | "dotgain" => Some(Builtin::DotGain20Compat),
             "aces-cg" | "acescg" => Some(Builtin::AcesCg),
@@ -166,7 +208,7 @@ impl Builtin {
 
     /// The profile (built once per process).
     pub fn profile(self) -> &'static Profile {
-        static CELLS: [OnceLock<Profile>; 13] = [const { OnceLock::new() }; 13];
+        static CELLS: [OnceLock<Profile>; 18] = [const { OnceLock::new() }; 18];
         // `ALL` lists the variants in declaration order (checked by `all_in_declaration_order`),
         // so the discriminant is the cell index.
         CELLS[self as usize].get_or_init(|| build(self))
@@ -279,6 +321,7 @@ fn rgb(desc: &str, space: RgbSpace, trc: Curve) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -302,6 +345,7 @@ fn gray(desc: &str, trc: Curve) -> Profile {
         gray_trc: Some(trc),
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -326,6 +370,7 @@ fn lab() -> Profile {
         gray_trc: None,
         a2b: [Some(ident()), None, None],
         b2a: [Some(ident()), None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -392,6 +437,13 @@ fn build(b: Builtin) -> Profile {
         Builtin::GrayGamma22 => gray(b.description(), Curve::Gamma(2.2)),
         Builtin::SGray => gray(b.description(), srgb_trc()),
         Builtin::DotGain20Compat => gray(b.description(), Curve::Gamma(1.732)),
+        Builtin::GrayGamma18 => gray(b.description(), Curve::Gamma(1.8)),
+        // Our one-parameter approximations set the 50% device-gray reflectance to 0.5 - gain/100:
+        // gamma = ln(reflectance) / ln(0.5). No other measured curve is implied; the fitted 20% stays exact above.
+        Builtin::DotGain10Approx => gray(b.description(), Curve::Gamma(0.4f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain15Approx => gray(b.description(), Curve::Gamma(0.35f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain25Approx => gray(b.description(), Curve::Gamma(0.25f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain30Approx => gray(b.description(), Curve::Gamma(0.2f64.ln() / 0.5f64.ln())),
         Builtin::LabD50 => lab(),
         // The shipped bytes are `synth::coated_cmyk()` (checked by the `regen` test).
         Builtin::CoatedCmyk => shipped_cmyk(COATED_CMYK_ICC, b),
@@ -421,6 +473,7 @@ fn shipped_cmyk(bytes: &[u8], b: Builtin) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     })
@@ -462,5 +515,55 @@ mod tests {
         assert!(cicp_rgb(9, 16, false).is_none());
         assert!(cicp_rgb(2, 13, false).is_none());
         assert!(cicp_rgb(u16::MAX, u16::MAX, true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod gray_working_tests {
+    use super::*;
+
+    #[test]
+    fn gray_picker_order_keeps_the_existing_identifiers_and_fitted_curve() {
+        assert_eq!(
+            Builtin::GRAY_WORKING_SPACES.map(Builtin::id),
+            [
+                "dot-gain-10-approx",
+                "dot-gain-15-approx",
+                "dot-gain-20-compat",
+                "dot-gain-25-approx",
+                "dot-gain-30-approx",
+                "gray-gamma-1.8",
+                "gray-gamma-2.2",
+                "sgray"
+            ]
+        );
+        assert_eq!(Builtin::DotGain20Compat.profile().gray_trc, Some(Curve::Gamma(1.732)));
+        assert_eq!(Builtin::GrayGamma18.profile().gray_trc, Some(Curve::Gamma(1.8)));
+        assert_eq!(Builtin::GrayGamma22.profile().gray_trc, Some(Curve::Gamma(2.2)));
+        for (index, builtin) in Builtin::ALL.into_iter().enumerate() {
+            assert_eq!(builtin as usize, index);
+        }
+    }
+
+    #[test]
+    fn synthetic_dot_gain_profiles_are_monotone_and_encode_the_declared_midpoint_model() {
+        for (builtin, target) in
+            [(Builtin::DotGain10Approx, 0.4), (Builtin::DotGain15Approx, 0.35), (Builtin::DotGain25Approx, 0.25), (Builtin::DotGain30Approx, 0.2)]
+        {
+            let profile = builtin.profile();
+            assert!(profile.description.contains("synthetic approximation"));
+            let curve = profile.gray_trc.as_ref().unwrap();
+            assert_eq!((curve.eval64(0.0), curve.eval64(1.0)), (0.0, 1.0));
+            assert!((curve.eval64(0.5) - target).abs() < 1e-10);
+            for sample in 1..=256 {
+                assert!(curve.eval64(f64::from(sample) / 256.0) >= curve.eval64(f64::from(sample - 1) / 256.0));
+            }
+            let parsed = Profile::parse(&profile.to_bytes()).unwrap();
+            assert_eq!(parsed.color_space, ColorSpace::Gray);
+            assert_eq!(parsed.description, profile.description);
+            assert!((parsed.gray_trc.as_ref().unwrap().eval64(0.5) - target).abs() < 0.002);
+            assert_eq!(Builtin::from_id(builtin.id()), Some(builtin));
+            assert_eq!(Builtin::from_profile_name(builtin.description()), Some(builtin));
+        }
     }
 }

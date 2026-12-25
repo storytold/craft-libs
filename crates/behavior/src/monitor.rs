@@ -69,4 +69,13 @@ impl Monitor {
         let px = self.rect_px();
         Rect::from_min_max(px.min / scale, px.max / scale)
     }
+
+    /// The part windows may use ([`work_px`](Self::work_px), else the whole monitor) in points of a window whose scale
+    /// is `window_scale`.
+    pub fn work_points_at(&self, window_scale: f32) -> Rect {
+        let scale = window_scale.max(f32::EPSILON);
+        let ([x, y], [width, height]) = self.work_px.unwrap_or((self.pos_px, self.size_px));
+        let px = Rect::from_min_size(Pos2::new(x as f32, y as f32), vec2(width as f32, height as f32));
+        Rect::from_min_max(px.min / scale, px.max / scale)
+    }
 }

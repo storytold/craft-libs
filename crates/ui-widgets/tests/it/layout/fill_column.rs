@@ -3,8 +3,10 @@
 //! column holds its fill children and shows them across the width it settles on. A collection that fills the width
 //! follows the same rule as a container.
 
-use craft_behavior::keyed;
-use craft_ui::buttons::Button;
+use craft_behavior::{IconId, keyed};
+use craft_theme::Srgba;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -106,6 +108,34 @@ fn a_content_column_in_a_popover_holds_its_fill_children() {
     assert!(hug.button < hug.column, "a button keeps its own width");
 }
 
+/// A fill-width well on a fill-width row (a colour bar: the well, then its eyedropper) in a popover that sizes to its
+/// content takes the content's width: the popover stays narrower than the screen and as wide as its widest
+/// content-sized member, and the well spans the row's rest inside it.
+#[trial]
+fn a_fill_width_well_in_a_popover_takes_the_contents_width_not_the_screens() {
+    let (screen, frame, button, well, dropper) =
+        (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    Frames::new().idle(4, |ui| {
+        screen.set(ui.ctx().content_rect());
+        let shown = Popover::new("Settings", Bind::given(true)).show(ui, |ui, _| {
+            button.set(Button::new(LONG).show(ui).rect);
+            Row::new().fill_width().show(ui, |ui, _| {
+                well.set(Swatch::new("Colour", Srgba::rgb(0.2, 0.4, 0.8)).sizing(Sizing::FillWidth).show(ui).response.rect);
+                dropper.set(IconButton::new(IconId::new("eyedropper")).label("Pick").show(ui).rect);
+            });
+        });
+        frame.set(shown.output.response.rect);
+    });
+    let (screen, frame, button, well, dropper) = (screen.get(), frame.get(), button.get(), well.get(), dropper.get());
+    assert!(frame.is_positive() && well.is_positive(), "the popover shows its well: {frame:?} {well:?}");
+    assert!(frame.width() < screen.width(), "the popover is narrower than the screen: {frame:?} in {screen:?}");
+    assert!(frame.width() + SNAP >= button.width(), "the popover is as wide as its widest content-sized member: {frame:?} vs {button:?}");
+    let row = well.union(dropper);
+    assert!(frame.contains_rect(row), "the well and its eyedropper lie inside the popover: {row:?} in {frame:?}");
+    assert!(row.width() <= button.width() + SNAP, "the fill-width row never sets the width, its widest member does: {row:?} vs {button:?}");
+    assert!(well.width() > well.height(), "the well spans the row's rest, wider than its square: {well:?}");
+}
+
 /// A box the overlay places at its least width lays the column in it out across that width: a search field in the
 /// column's header and the list under it span the box's inner width, as they do in a column given its width, and the
 /// box keeps its least width rather than its content's.
@@ -166,6 +196,123 @@ fn a_content_column_that_passes_its_width_measures_as_often_as_a_fill_width_one(
     assert!(hug > 0, "the first frame measures the column");
     assert_eq!(hug, fill, "the content column measures as often as the fill-width one");
     assert!(hug_settled.is_empty() && fill_settled.is_empty(), "a settled frame measures nothing: {hug_settled:?} {fill_settled:?}");
+}
+
+/// Two columns that share the width.
+static HALVES: [craft_behavior::ColumnWidth; 2] = [craft_behavior::ColumnWidth::fill(1.0), craft_behavior::ColumnWidth::fill(1.0)];
+/// Two columns that share the width a quarter and three quarters.
+static QUARTERS: [craft_behavior::ColumnWidth; 2] = [craft_behavior::ColumnWidth::fill(1.0), craft_behavior::ColumnWidth::fill(3.0)];
+/// Two fill columns, the first of no weight.
+static WEIGHTLESS_FIRST: [craft_behavior::ColumnWidth; 2] = [craft_behavior::ColumnWidth::fill(0.0), craft_behavior::ColumnWidth::fill(1.0)];
+/// Two fill columns of no weight.
+static WEIGHTLESS: [craft_behavior::ColumnWidth; 2] = [craft_behavior::ColumnWidth::fill(0.0), craft_behavior::ColumnWidth::fill(0.0)];
+
+/// What a popover whose only content is a fill grid showed: its rect, each of its two fields' rect with its glyph
+/// label's, and whether that grid asked its columns for their least widths.
+struct FillGridPopover {
+    popover: Rect,
+    fields: [(Rect, Rect); 2],
+    /// The field containers that fill the two grid columns.
+    columns: [Rect; 2],
+    probed: bool,
+}
+
+/// A popover whose only content is a fill-width grid over `columns`, each column holding a field with the glyph of
+/// `glyphs` beside it; `least` gives the popover a least width.
+fn fill_grid_popover(columns: &'static [craft_behavior::ColumnWidth; 2], glyphs: [&'static str; 2], least: Option<LeastWidth>) -> FillGridPopover {
+    use craft_ui::contract::{GlyphLabel, LabelKind, SideLabel};
+    use craft_ui::form::Field;
+    use craft_ui::layout_components::Grid;
+    use craft_ui::text::NumberField;
+    let grid = egui::Id::unique("fill grid");
+    let fields: std::rc::Rc<std::cell::RefCell<Vec<(Rect, Rect)>>> = std::rc::Rc::default();
+    let seen = fields.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut seen = seen.borrow_mut();
+        seen.clear();
+        let popover = Popover::new("Size", Bind::given(true)).at_point(egui::pos2(40.0, 40.0));
+        let popover = match least {
+            Some(least) => popover.least_width(least),
+            None => popover,
+        };
+        popover.show(ui, |ui, _| {
+            Grid::new(columns).id(grid).fill_width().show(ui, |ui, _| {
+                for glyph in glyphs {
+                    let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph)));
+                    let mut control = Rect::NOTHING;
+                    let shown = Field::new(format!("Field {glyph}")).side(side).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                        let field = NumberField::new(format!("Value {glyph}"), Bind::given(Some(1200.0))).sizing(Sizing::FillWidth);
+                        control = field.show(ui).response.rect;
+                    });
+                    seen.push((control, shown.output.rect));
+                }
+            });
+        });
+    });
+    fixture.room(egui::vec2(800.0, 600.0)).record_paint();
+    fixture.settle();
+    let popover = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|target| target.rect).expect("the popover shows");
+    let texts = fixture.texts();
+    let label = |glyph: &str| texts.iter().find(|text| text.text.trim_end_matches(':') == glyph).map(|text| text.rect).expect("the glyph shows");
+    let fields = fields.borrow();
+    let [(w, w_column), (h, h_column)] = fields[..] else { panic!("two fields show: {fields:?}") };
+    let layout = craft_ui::runtime::memory::sub(grid, "layout");
+    let probed = craft_ui::testing::shrink_least_runs(fixture.ctx()).iter().any(|(id, _)| *id == layout);
+    FillGridPopover { popover, fields: [(w, label(glyphs[0])), (h, label(glyphs[1]))], columns: [w_column, h_column], probed }
+}
+
+/// A content-sized popover whose only content is a fill grid gives no fill column less than its least: each field
+/// shows whole inside the popover with its glyph beside it on its line, and the two fields do not overlap. It holds
+/// with and without a least width on the popover, when the columns share the width unevenly, and when one or both have
+/// no weight. Guards against the
+/// popover's width, shared by weight, laying a column out narrower than its cells took, so its field dropped under its
+/// glyph and ran out of the popover.
+#[trial]
+fn a_popover_holding_only_a_fill_grid_shows_its_fields_beside_their_labels() {
+    for (columns, least) in [(&HALVES, None), (&HALVES, Some(LeastWidth::Palette)), (&QUARTERS, None), (&WEIGHTLESS_FIRST, None), (&WEIGHTLESS, None)]
+    {
+        let shown = fill_grid_popover(columns, ["W", "H"], least);
+        let (popover, [(w, w_label), (h, h_label)]) = (shown.popover, shown.fields);
+        assert!(shown.probed, "{least:?} {columns:?}: the squeezed grid asks its columns for their least widths");
+        for (field, label) in [(w, w_label), (h, h_label)] {
+            assert!(
+                popover.contains_rect(field),
+                "{least:?} {columns:?}: the field {field:?} beside {label:?} shows whole inside the popover {popover:?}; W {w:?} {w_label:?}, H {h:?} {h_label:?}"
+            );
+            assert!(
+                label.right() <= field.left() + 0.5 && field.y_range().contains(label.center().y),
+                "{least:?} {columns:?}: the glyph {label:?} stands beside its field {field:?}"
+            );
+        }
+        assert!(!w.intersects(h) && w.right() <= h_label.left() + 0.5, "{least:?} {columns:?}: the fields do not overlap: {w:?} {h_label:?} {h:?}");
+    }
+}
+
+/// A balanced fill grid in a content-sized popover asks no column for its least width and shows both fields whole.
+#[trial]
+fn a_popover_holding_a_balanced_fill_grid_shows_its_fields_without_probing_its_columns() {
+    let shown = fill_grid_popover(&HALVES, ["W", "W"], None);
+    assert!(!shown.probed, "a grid whose columns took their shares does not ask them for their least widths");
+    let [(w, _), (h, _)] = shown.fields;
+    assert!(shown.popover.contains_rect(w) && shown.popover.contains_rect(h), "both fields show whole: {w:?} {h:?} in {:?}", shown.popover);
+}
+
+/// A content-sized popover keeps a fill column's declared least and shows the other field whole beside its glyph.
+#[trial]
+fn a_popover_holding_a_fill_grid_keeps_a_declared_column_least_beside_the_other_field() {
+    /// Two equal-weight columns whose first keeps a declared least width.
+    const COLUMNS: [craft_behavior::ColumnWidth; 2] =
+        [craft_behavior::ColumnWidth::fill_at_least(1.0, 150.0), craft_behavior::ColumnWidth::fill(1.0)];
+    let shown = fill_grid_popover(&COLUMNS, ["W", "H"], None);
+    let [(w, _), (h, h_label)] = shown.fields;
+    assert!(shown.columns[0].width() >= COLUMNS[0].least(), "the first field's column keeps its declared least: {:?}", shown.columns[0]);
+    assert!(shown.popover.contains_rect(w) && shown.popover.contains_rect(h), "both fields show whole: {w:?} {h:?} in {:?}", shown.popover);
+    assert!(h_label.right() <= h.left() && h.y_range().contains(h_label.center().y), "the second field stands beside its glyph: {h_label:?} {h:?}");
+    assert!(
+        !w.intersects(h) && w.right() <= h_label.left() && !shown.columns[0].intersects(shown.columns[1]),
+        "the fields and their columns do not overlap: {w:?} {h_label:?} {h:?}, {:?}",
+        shown.columns
+    );
 }
 
 const ROWS: [&str; 2] = ["Exposure", "ISO"];

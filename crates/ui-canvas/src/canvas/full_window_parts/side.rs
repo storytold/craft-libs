@@ -99,8 +99,9 @@ impl Outcome for FullWindowSideOutput {
 ///   [`headerless`](Self::headerless); the body padded by the panel tier.
 /// - **Body.** Scrolls vertically when taller than the room; [`unscrolled`](Self::unscrolled) leaves the scroll out
 ///   for a pane that bounds itself.
-/// - **Size.** As wide as its content; as high as its content, at most the room of the side columns. Its paragraphs
-///   (a message, a failure) wrap at a dialog's line length, so a long one does not widen the column past it.
+/// - **Size.** As wide as its content, or the rest of the side region with [`fill_rest`](Self::fill_rest); as high as
+///   its content, at most the room of the side columns. Its paragraphs (a message, a failure) wrap at a dialog's line
+///   length, so a long one does not widen the column past it.
 /// - **Footer.** None of its own: the dialog's buttons sit in the dialog's footer, which [`SideFooter`] places among
 ///   the side columns.
 /// - **Keyboard and AccessKit.** A group named by the label, an F6 pane; Tab goes top to bottom.
@@ -134,6 +135,15 @@ impl FullWindowSide {
     pub fn headerless(mut self) -> Self {
         self.titled = false;
         self.props.header = None;
+        self
+    }
+
+    /// The last column: as wide as its content, or as the side region when the dialog's footer among the columns is
+    /// wider, so no empty strip stands between the column and the dialog's edge. Only the last column takes it: an
+    /// earlier one would push the columns after it out of the region.
+    #[must_use]
+    pub fn fill_rest(mut self) -> Self {
+        self.props.sizing = Sizing::FillWidth;
         self
     }
 

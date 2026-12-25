@@ -7,7 +7,7 @@ use backend::configure::PdfVersion;
 use backend::geom::{PathBuilder, Rect, Size};
 use backend::page::PageSettings;
 use backend::paint::Fill;
-use craft_pdf::write::{self, Metadata, WriteError, Writer, backend};
+use craft_pdf::write::{self, Metadata, Writer, backend};
 
 fn document(compress: bool) -> Vec<u8> {
     let metadata = Metadata {
@@ -49,6 +49,7 @@ fn fixed_input_does_not_read_a_clock_or_change_pdf_bytes() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn retaining_a_writer_after_page_unwind_cannot_serialize_missing_pages() {
+    use craft_pdf::write::WriteError;
     for mode in ["page", "surface", "explicit finish"] {
         let settings = backend::SerializeSettings { enable_tagging: false, ..Default::default() };
         let mut writer = Writer::new(settings, Metadata::default());

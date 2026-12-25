@@ -114,6 +114,24 @@ fn nice_scale_rounds_to_round_steps() {
 }
 
 #[test]
+fn a_fixed_axis_end_past_all_the_data_is_kept_and_hides_the_bars() {
+    // Values 1, 2, 3 under a fixed minimum of 10, and -1, -2, -3 over a fixed maximum of -10.
+    for (vals, scaling) in [(["1", "2", "3"], r#"<c:min val="10"/>"#), (["-1", "-2", "-3"], r#"<c:max val="-10"/>"#)] {
+        let plot = format!(
+            r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>{scaling}</c:scaling></c:valAx>"#,
+            ser(0, "S", Some("FF0000"), &["Q1", "Q2", "Q3"], &vals),
+        );
+        let bars = filled(&chart_items(&space(&plot), &theme(), 300.0, 200.0));
+        assert_eq!(bars.len(), 3, "{scaling}");
+        assert!(bars.iter().all(|(_, lo, hi)| hi - lo < 1e-3), "{scaling}: every bar is outside the axis, so none shows: {bars:?}");
+    }
+    let low = nice_scale(0.0, 3.0, true, Some(10.0), None);
+    assert!(low.lo == 10.0 && low.hi > low.lo, "{low:?}");
+    let high = nice_scale(-3.0, 0.0, true, None, Some(-10.0));
+    assert!(high.hi == -10.0 && high.lo < high.hi, "{high:?}");
+}
+
+#[test]
 fn number_formats() {
     assert_eq!(format_value(1234567.0, "#,##0", 1.0), "1,234,567");
     assert_eq!(format_value(-1500.0, "#,##0", 500.0), "-1,500");
@@ -199,6 +217,20 @@ fn radar_charts_draw_spokes_grid_and_series_polygons() {
     let f = filled(&solid);
     assert_eq!(f.len(), 2);
     assert!(f.iter().any(|(c, ..)| *c == Rgb(0xFF, 0, 0)) && f.iter().any(|(c, ..)| *c == Rgb(0, 0, 0xFF)));
+}
+
+#[test]
+fn radar_markers_take_the_series_marker_fill() {
+    let cats = ["Speed", "Power", "Range"];
+    // A blue series line; with a red marker fill of its own, then without.
+    let blue = ser(0, "A", Some("0000FF"), &cats, &["3", "4", "5"]);
+    let red_marks =
+        blue.replacen("</c:spPr>", r#"</c:spPr><c:marker><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:marker>"#, 1);
+    let dots = |items: &[GraphicItem]| -> Vec<Rgb> {
+        items.iter().filter_map(|it| if let GraphicItem::Shape { kind: ShapeKind::Ellipse, fill, .. } = it { *fill } else { None }).collect()
+    };
+    assert_eq!(dots(&radar_chart("marker", &[red_marks])), [Rgb(0xFF, 0, 0); 3], "the series' marker fill");
+    assert_eq!(dots(&radar_chart("marker", &[blue])), [Rgb(0, 0, 0xFF); 3], "else the series colour");
 }
 
 #[test]

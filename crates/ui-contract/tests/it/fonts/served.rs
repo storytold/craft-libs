@@ -2,9 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use craft_fonts_build::ServedFace;
-use craft_ui::fonts::{Family, FetchDone, FetchWake, FontFetcher, FontRef, I18nScripts, SystemFonts, UiFonts};
+use craft_fonts_build::{EmbeddedFace, ServedFace};
+use craft_ui::fonts::{CjkRows, Family, FetchDone, FetchWake, FontFetcher, FontRef, I18nScripts, SystemFonts, UiFonts};
 use craft_ui::testing::{Frames, trial};
+use egui::epaint::text::Blob;
 use egui::{FontFamily, FontId};
 
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
@@ -246,6 +247,134 @@ fn a_failed_download_moves_on_and_is_retried_later() {
 }
 
 const ARABIC_URL: &str = "fonts/noto-sans-arabic/NotoSansArabic.ttf";
+
+/// A fitted CJK fallback regains its original tweaks when it becomes a family lead.
+#[trial]
+fn a_configured_cjk_fallback_restores_its_tweak_when_promoted() {
+    let proportional = FontRef::proportional();
+    let monospace = FontRef::monospace();
+    let cjk = EmbeddedFace {
+        family: "Noto Sans CJK SC",
+        style: "Regular",
+        scripts: &["Hans"],
+        bytes: include_bytes!("../../fonts/NotoSansCJKsc-test.otf"),
+        index: 0,
+        role: None,
+    };
+    let name = cjk.name();
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale *= 0.25;
+    primary.tweak.y_offset += 0.25;
+    // The bold download backs up the proportional primary. The regular monospace family skips it.
+    let latin = served("Served Latin", "Bold", &["Latn"], NOTO_SANS_URL, 0);
+    let fonts = |rows| {
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", primary.clone(), &[proportional.clone(), monospace.clone()])
+            .family(Family::proportional().weight(600))
+            .craft_faces(&[cjk])
+            .served_faces(&[latin])
+            .system_fonts(SystemFonts::Off)
+            .cjk_rows(rows)
+    };
+    let original = fonts(CjkRows::Grow).stack().flat_definitions();
+    let original = &original.font_data[&name].tweak;
+    let mut stack = fonts(CjkRows::Fit).stack();
+    assert_ne!(&stack.flat_definitions().font_data[&name].tweak, original, "the configured fallback starts out fitted");
+
+    stack.remove("ui");
+    assert_eq!(stack.chain(&monospace).first(), Some(&name), "the CJK face now leads the monospace family");
+    assert_eq!(stack.chain(&proportional).first(), Some(&latin.name()), "the proportional family waits for its served lead");
+    let bytes: Blob = Arc::new(NOTO_SANS_LATIN);
+    stack.provide(latin.url, &bytes);
+    assert_eq!(&stack.flat_definitions().font_data[&name].tweak, original, "the new monospace lead regains its original scale and offsets");
+}
+
+/// An embedded CJK fallback waits for the served lead and then fits the same rows as with an embedded lead.
+#[trial]
+fn an_embedded_cjk_fallback_waits_for_the_served_lead() {
+    let arabic = served("Noto Sans Arabic", "Regular", &["Arab"], ARABIC_URL, 0);
+    let embedded_arabic = EmbeddedFace { family: arabic.family, style: arabic.style, scripts: arabic.scripts, bytes: ARABIC, index: 0, role: None };
+    let cjk = EmbeddedFace {
+        family: "Noto Sans CJK SC",
+        style: "Regular",
+        scripts: &["Hans"],
+        bytes: include_bytes!("../../fonts/NotoSansCJKsc-test.otf"),
+        index: 0,
+        role: None,
+    };
+    let mut latin = egui_face("Ubuntu-Light");
+    latin.tweak.scale *= 0.25;
+    let fonts = || {
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", latin.clone(), &[FontRef::proportional()])
+            .craft_faces(&[cjk])
+            .ui_language("ar")
+            .system_fonts(SystemFonts::Off)
+    };
+    let name = cjk.name();
+    let baseline = fonts().cjk_rows(CjkRows::Grow).stack().flat_definitions();
+    let mut stack = fonts().served_faces(&[arabic]).stack();
+    assert_eq!(stack.chain(&FontRef::proportional()).first(), Some(&arabic.name()), "the pending Arabic face leads the chain");
+    assert_eq!(stack.flat_definitions().font_data[&name].tweak, baseline.font_data[&name].tweak, "the fallback waits for the Arabic lead");
+
+    let bytes: Blob = Arc::new(ARABIC);
+    stack.provide(ARABIC_URL, &bytes);
+    let fitted = stack.flat_definitions();
+    let reference = fonts().craft_faces(&[embedded_arabic]).stack().flat_definitions();
+    assert_ne!(fitted.font_data[&name].tweak, baseline.font_data[&name].tweak, "the fallback fits once the Arabic lead arrives");
+    assert_eq!(fitted.font_data[&name].tweak, reference.font_data[&name].tweak, "the downloaded lead gives the same fit as the embedded lead");
+}
+
+/// A served CJK fallback downloaded before the lead fits when the lead arrives.
+#[trial]
+fn a_served_cjk_fallback_waits_for_the_served_lead() {
+    let arabic = served("Noto Sans Arabic", "Regular", &["Arab"], ARABIC_URL, 0);
+    let cjk = served("Noto Sans CJK SC", "Regular", &["Hans"], "fonts/cjk.otf", 0);
+    let fonts = web_fonts("ar", &[arabic, cjk]);
+    let arabic_bytes: Blob = Arc::new(ARABIC);
+    let cjk_bytes: Blob = Arc::new(include_bytes!("../../fonts/NotoSansCJKsc-test.otf").as_slice());
+    let name = cjk.name();
+    let mut stack = fonts.stack();
+    assert_eq!(stack.chain(&FontRef::proportional()).first(), Some(&arabic.name()), "the pending Arabic face leads the chain");
+    stack.provide(cjk.url, &cjk_bytes);
+    let waiting = stack.flat_definitions();
+    let mut baseline = egui::FontData::from_blob(Arc::clone(&cjk_bytes), cjk.index).tweak;
+    baseline.set_baseline_fallback(true);
+    assert_eq!(waiting.font_data[&name].tweak, baseline, "the downloaded fallback waits with its baseline metrics");
+
+    stack.provide(arabic.url, &arabic_bytes);
+    let fitted = stack.flat_definitions();
+    let mut reference = fonts.stack();
+    reference.provide(arabic.url, &arabic_bytes);
+    reference.provide(cjk.url, &cjk_bytes);
+    assert_ne!(fitted.font_data[&name].tweak, baseline, "the fallback fits when the lead arrives");
+    assert_eq!(fitted.font_data[&name].tweak, reference.flat_definitions().font_data[&name].tweak, "both download orders give the same fit");
+}
+
+/// Replacing a fitted served fallback preserves the replacement file's weight coordinates.
+#[trial]
+fn a_replaced_served_cjk_fallback_is_fitted_with_its_own_tweak() {
+    const URL: &str = "fonts/cjk.otf";
+    let face = served("Noto Sans CJK SC", "Regular", &["Hans"], URL, 0);
+    let name = face.name();
+    let cjk: Blob = Arc::new(include_bytes!("../../fonts/NotoSansCJKsc-test.otf").as_slice());
+    let variable: Blob = Arc::new(ARABIC);
+    for system in [SystemFonts::Off, SystemFonts::BeforeCraft] {
+        let fonts = web_fonts("en", &[face]).system_fonts(system).cjk_rows(CjkRows::Fit);
+        let mut stack = fonts.stack();
+        stack.provide(URL, &cjk);
+        let original = stack.flat_definitions();
+
+        let mut fresh = fonts.stack();
+        fresh.provide(URL, &variable);
+        let fresh = fresh.flat_definitions();
+        let expected = &fresh.font_data[&name].tweak;
+        assert_ne!(original.font_data[&name].tweak.coords, expected.coords, "the replacement has different weight coordinates");
+
+        stack.provide(URL, &variable);
+        assert_eq!(&stack.flat_definitions().font_data[&name].tweak, expected, "the replacement fits like a fresh download");
+    }
+}
 
 /// A language change installs the fonts anew in the same context: a face fetched before it stays, and is not fetched
 /// again.

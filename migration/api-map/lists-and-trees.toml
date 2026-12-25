@@ -207,7 +207,7 @@ name = "EventLog"
 old = "craft_ui::list::events::EventLog"
 new = "craft_ui::list::EventLog"
 status = "replaced"
-note = "`EventLog` is the item source (events at or above `EventLogState::min_level`, newest first, keyed by event id) shown by `EventList`, which is striped, with `LogEvent::row(age, words, icx.row.striped)`. The bar (level select, counts, Clear All) and the details box are not ported: they need `Button`, `Select`, `Notice` and a `Pattern` type that this revision lacks. `EventLogState::selected` is the app's `Selection<u64>`; `EventLogOutput::clear_all` goes with the bar. `EventLogLabels` is `EventWords`."
+note = "`EventLog` is the item source (events at or above `EventLogState::min_level`, newest first, keyed by event id) shown by `EventList`. `EventsPanel` supplies the filter bar, counts, Clear All and selected-event details. The host owns the selection and log. `EventLogLabels` is `EventWords`."
 
 [[type]]
 name = "UndoList"
@@ -436,7 +436,7 @@ new = "FindingsSummary::new(&findings)` shown above `FindingsList::new(label)"
 [[setter]]
 type = "EventLog"
 old = "new(id_salt, &events, &mut state, now_ms).show(ui)"
-new = "EventLog::new(&events, &state)` with `EventList::new(label).show_items(..)"
+new = "EventsPanel::new(label, &events, state, selection, age).show(ui)"
 
 [[call]]
 old = "craft_ui::list::toggle::ToggleColumn"

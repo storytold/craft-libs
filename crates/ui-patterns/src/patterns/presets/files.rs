@@ -66,6 +66,12 @@ pub enum PresetFileRequest {
         /// What to write.
         bytes: Vec<u8>,
     },
+    /// Show Folder: the host opens the folder of the preset files of `purpose`.
+    #[non_exhaustive]
+    RevealFolder {
+        /// The purpose whose folder to show.
+        purpose: String,
+    },
 }
 
 impl PresetFileRequest {
@@ -149,8 +155,8 @@ type Export<'a, K> = Box<dyn Fn(Option<&K>) -> Option<PresetExport> + 'a>;
 /// Whether Save… is enabled for the selected key.
 type CanExport<'a, K> = Box<dyn Fn(Option<&K>) -> bool + 'a>;
 
-/// The file entries of a preset kind: which of Load…, Replace… and Save… the panel menu offers, and the dialog each
-/// one asks the host for. The host shows the dialog, reads or writes the file and reports the result with
+/// The file entries of a preset kind: which of Load…, Replace…, Save… and Show Folder the panel menu offers, and the
+/// dialog or folder each one asks the host for. The host shows the dialog, reads or writes the file and reports the result with
 /// [`PresetFileRequest::loaded`], [`saved`](PresetFileRequest::saved) or [`failed`](PresetFileRequest::failed).
 pub struct PresetFiles<'a, K> {
     purpose: String,
@@ -159,6 +165,7 @@ pub struct PresetFiles<'a, K> {
     replace: bool,
     export: Option<Export<'a, K>>,
     can_export: Option<CanExport<'a, K>>,
+    reveal_folder: bool,
 }
 
 impl<'a, K> PresetFiles<'a, K> {
@@ -173,7 +180,15 @@ impl<'a, K> PresetFiles<'a, K> {
             replace: false,
             export: None,
             can_export: None,
+            reveal_folder: false,
         }
+    }
+
+    /// Offers a Show Folder entry, reported as [`PresetFileRequest::RevealFolder`]; the host opens the folder.
+    #[must_use]
+    pub fn reveal_folder(mut self, on: bool) -> Self {
+        self.reveal_folder = on;
+        self
     }
 
     /// Offers Replace… beside Load….
@@ -208,6 +223,9 @@ impl<'a, K> PresetFiles<'a, K> {
         if self.export.is_some() {
             commands.push(PresetCommands::Save);
         }
+        if self.reveal_folder {
+            commands.push(PresetCommands::RevealFolder);
+        }
         commands
     }
 
@@ -220,7 +238,8 @@ impl<'a, K> PresetFiles<'a, K> {
     }
 
     /// The dialog `command` asks the host for; `None` for another command, for Replace… without
-    /// [`replace`](Self::replace), and for Save… when the export has nothing to write.
+    /// [`replace`](Self::replace), for Save… when the export has nothing to write, and for Show Folder without
+    /// [`reveal_folder`](Self::reveal_folder).
     pub fn request(&self, command: PresetCommands, selected: Option<&K>) -> Option<PresetFileRequest> {
         let (purpose, filter, extensions) = (self.purpose.clone(), self.name.clone(), self.extensions.clone());
         match command {
@@ -230,6 +249,7 @@ impl<'a, K> PresetFiles<'a, K> {
                 let export = self.export.as_ref().and_then(|export| export(selected))?;
                 Some(PresetFileRequest::Save { purpose, filter, extensions, file_name: export.file_name, bytes: export.bytes })
             }
+            PresetCommands::RevealFolder if self.reveal_folder => Some(PresetFileRequest::RevealFolder { purpose }),
             _ => None,
         }
     }

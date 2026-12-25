@@ -1,7 +1,7 @@
 //! What New Document needs of an app's settings: [`DocumentSettings`], the cards and the details rows built from it,
 //! and the raster implementation's setup and session memory.
 
-use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocumentPresetWords, Orientation, PresetCategory};
+use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocumentPresetWords, Orientation, PresetCategory, RESOLUTION_UNITS};
 use super::{NewDocumentWords, cards, details, restore_all};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::presets::PresetId;
@@ -47,11 +47,25 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
     fn set_resolutions(setup: &mut Self::Setup, print: Option<f64>, screen: Option<f64>) {
         let _ = (setup, print, screen);
     }
+    /// Sets the units print and screen presets show their resolution in, each the host gave
+    /// ([`NewDocumentDialog::print_resolution_unit`](super::NewDocumentDialog::print_resolution_unit)); nothing by
+    /// default.
+    fn set_resolution_units(setup: &mut Self::Setup, print: Option<UnitKind>, screen: Option<UnitKind>) {
+        let _ = (setup, print, screen);
+    }
     /// Fills what the dialog adds to the settings it opens on: the clipboard's size and the default name `untitled`.
     fn open(&mut self, setup: &Self::Setup, untitled: &str);
     /// The card of a built-in `preset`.
     fn preset_card(preset: &Self::Preset, cx: &CardCx<'_, Self>) -> DocumentCard<Self>;
+    /// Whether these settings are the ones the preset card holding `card` applies. While no card is picked, the grid
+    /// shows that card selected, so the dialog opens on the current preset. Default: none is.
+    fn shows_card(&self, _card: &Self) -> bool {
+        false
+    }
     /// The cards of the Recent tab.
+    /// Also supplies the cards of the one tab of a [`DocumentTabs::Presets`](super::DocumentTabs::Presets) dialog
+    /// without categories. For that tab, this is called with an empty recent list, and only cards whose source is
+    /// [`CardSource::Preset`] are shown.
     fn recent_cards(cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>>;
     /// The card of the saved preset `name` with the settings `saved`.
     fn saved_card(name: &str, saved: &Self, cx: &CardCx<'_, Self>) -> DocumentCard<Self>;
@@ -75,12 +89,21 @@ pub struct DocumentCard<S> {
     pub settings: S,
     /// Where the card comes from.
     pub source: CardSource,
+    /// The name of the picture the card shows in place of its page outline.
+    pub picture: Option<String>,
 }
 
 impl<S> DocumentCard<S> {
     /// A card titled `title` with the second `line`, applying `settings`.
     pub fn new(title: impl Into<Label>, line: impl Into<String>, settings: S, source: CardSource) -> Self {
-        DocumentCard { title: title.into(), line: line.into(), tooltip: None, settings, source }
+        DocumentCard { title: title.into(), line: line.into(), tooltip: None, settings, source, picture: None }
+    }
+
+    /// The picture the card shows, named for the dialog's thumbnails.
+    #[must_use]
+    pub fn picture(mut self, key: impl Into<String>) -> Self {
+        self.picture = Some(key.into());
+        self
     }
 
     /// The card's hover text.
@@ -223,7 +246,8 @@ impl<'a, S: DocumentSettings> DetailsCx<'a, S> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct RasterSetup {
-    /// The cards Recent shows after the recent documents.
+    /// The cards Recent shows after the recent documents, and the cards of the one tab of a
+    /// [`DocumentTabs::Presets`](super::DocumentTabs::Presets) dialog without categories.
     pub recent_defaults: Vec<DocumentPreset>,
     /// The clipboard holds an image of this size.
     pub clipboard: Option<PixelSize>,
@@ -233,6 +257,10 @@ pub struct RasterSetup {
     pub print_ppi: f64,
     /// The resolution screen presets open at, in pixels per inch.
     pub screen_ppi: f64,
+    /// The unit print presets show their resolution in: pixels per inch or per centimetre.
+    pub print_resolution_unit: UnitKind,
+    /// The unit screen presets show their resolution in: pixels per inch or per centimetre.
+    pub screen_resolution_unit: UnitKind,
     /// The colour profiles each mode offers.
     pub profiles: Vec<ColorProfiles>,
     /// The profile id of the Don't Color Manage entry, when the app offers one.
@@ -251,6 +279,8 @@ impl Default for RasterSetup {
             background: [1.0; 3],
             print_ppi: 300.0,
             screen_ppi: 72.0,
+            print_resolution_unit: UnitKind::PixelsPerInch,
+            screen_resolution_unit: UnitKind::PixelsPerInch,
             profiles: Vec::new(),
             unmanaged_profile: None,
             app_name: None,
@@ -314,11 +344,19 @@ impl DocumentSettings for DocumentOptions {
         setup.screen_ppi = screen.unwrap_or(setup.screen_ppi);
     }
 
+    fn set_resolution_units(setup: &mut Self::Setup, print: Option<UnitKind>, screen: Option<UnitKind>) {
+        // Another unit cannot show a resolution and leaves the setup's.
+        let usable = |unit: Option<UnitKind>| unit.filter(|unit| RESOLUTION_UNITS.contains(unit));
+        setup.print_resolution_unit = usable(print).unwrap_or(setup.print_resolution_unit);
+        setup.screen_resolution_unit = usable(screen).unwrap_or(setup.screen_resolution_unit);
+    }
+
     fn open(&mut self, setup: &Self::Setup, untitled: &str) {
         if let Some(size) = setup.clipboard {
             self.size = size;
             self.unit = UnitKind::Pixels;
             self.pixels_per_inch = setup.screen_ppi;
+            self.resolution_unit = setup.screen_resolution_unit;
         }
         if self.name.is_empty() {
             untitled.clone_into(&mut self.name);
@@ -337,7 +375,7 @@ impl DocumentSettings for DocumentOptions {
         cards::raster_saved_card(name, saved, cx)
     }
 
-    /// A recent document or saved preset restores everything but the name, a built-in card sets the size and unit.
+    /// A recent document or saved preset restores everything but the name, a built-in card sets the size and units.
     fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &Self::Setup, memory: &mut Self::Memory) {
         match &card.source {
             CardSource::Recent | CardSource::Saved(_) => {
@@ -348,6 +386,8 @@ impl DocumentSettings for DocumentOptions {
                 self.size = card.settings.size;
                 self.pixels_per_inch = card.settings.pixels_per_inch;
                 self.unit = card.settings.unit;
+                self.resolution_unit = card.settings.resolution_unit;
+                self.paper = card.settings.paper;
                 let artboard = match source {
                     CardSource::Preset { artboard } => *artboard,
                     _ => None,

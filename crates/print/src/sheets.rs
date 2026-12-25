@@ -56,7 +56,7 @@ pub(crate) use plan::{Edit, Fit, plan};
 pub(crate) use read::read;
 #[cfg(any(test, windows))]
 pub(crate) use read::{Sheet, Sheets};
-#[cfg(windows)]
+#[cfg(any(test, windows))]
 pub(crate) use update::Repeat;
 
 #[cfg(test)]

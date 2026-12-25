@@ -504,6 +504,21 @@ fn scan_falls_back_to_a_byte_search() {
     assert!(!has_entry_named(&b[..300], "", &limits));
 }
 
+/// A reserved value in the middle of the directory chain looks like a terminator: the entries
+/// read so far are listed, but `has_entry_named` still searches the bytes for a name past it.
+#[test]
+fn scan_falls_back_when_a_link_in_the_directory_chain_is_free() {
+    let limits = Limits::default();
+    let mut b = unlinked(&["a", "b", "c", "d", "EncryptedPackage"]);
+    let first = u32::from_le_bytes(b[48..52].try_into().unwrap()) as usize;
+    let link = 512 + first * 4; // the FAT is sector 0
+    assert_ne!(u32::from_le_bytes(b[link..link + 4].try_into().unwrap()), ENDOFCHAIN, "a chain of two sectors");
+    put_u32(&mut b, link, FREESECT);
+    assert_eq!(directory_names(&b, &limits).unwrap(), ["Root Entry", "a", "b", "c"]);
+    assert!(has_entry_named(&b, "EncryptedPackage", &limits));
+    assert!(!has_entry_named(&b, "Workbook", &limits));
+}
+
 // ---- exhaustive damage ---------------------------------------------------------------------
 
 /// Everything the crate offers on bytes that may be anything. Streams that read back from a file
@@ -593,6 +608,99 @@ fn strict_root_validation_rejects_a_loop_beyond_declared_mini_stream() {
     put_u32(&mut file, 512 + start as usize * 4, start);
     let cf = CompoundFile::open(&file).unwrap();
     assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn strict_root_validation_rejects_a_root_starting_at_freesect() {
+    let data = pattern(100, 1);
+    let mut file = foreign_file(&[("Small", &data)]);
+    let root = dir_at(&file, 0);
+    put_u32(&mut file, root + 116, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn strict_root_validation_rejects_a_root_chain_cut_by_freesect() {
+    let data = pattern(300, 1);
+    let mut file = foreign_file(&[("A", &data), ("B", &data)]);
+    let root = dir_at(&file, 0);
+    let start = u32::from_le_bytes(file[root + 116..root + 120].try_into().unwrap());
+    let size = u32::from_le_bytes(file[root + 120..root + 124].try_into().unwrap());
+    assert!(512 < size && size <= 1024, "the mini stream needs more than one sector: {size}");
+    put_u32(&mut file, 512 + start as usize * 4, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn a_looped_root_chain_keeps_the_mini_streams_before_the_damage() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    // Mutate the mini-stream's regular sector chain so that it loops, while letting the root
+    // entry's size cover the loop: a truncated copy of the scout's recipe, in Rust.
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_sector = u32_at(&file, 76) as usize;
+    let mut fat = vec![0u32; 128];
+    for (i, slot) in fat.iter_mut().enumerate() {
+        *slot = u32_at(&file, ss + fat_sector * ss + 4 * i);
+    }
+    let first_dir = u32_at(&file, 48) as usize;
+    let root_off = ss + first_dir * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = fat[s as usize];
+    }
+    assert!(chain.len() >= 2, "need a multi-sector mini stream");
+    // Loop the last sector back into the middle.
+    fat[chain[chain.len() - 1] as usize] = chain[chain.len() / 2];
+    put_u32(&mut file, ss + fat_sector * ss + 4 * chain[chain.len() - 1] as usize, chain[chain.len() / 2]);
+    // Root size now spans the loop.
+    let old_size = u32_at(&file, root_off + 120);
+    put_u32(&mut file, root_off + 120, old_size + 4 * 512);
+    let cf = CompoundFile::open(&file).unwrap();
+    // "a" fits entirely in the readable prefix.
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    // "b" needs mini sectors beyond the damage.
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+}
+
+#[test]
+fn a_stream_cut_off_inside_its_last_mini_sector_fails_instead_of_coming_back_short() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_off = ss + u32_at(&file, 76) as usize * ss;
+    let root_off = ss + u32_at(&file, 48) as usize * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = u32_at(&file, fat_off + 4 * s as usize);
+    }
+    // Move the mini stream's last regular sector to the end of the file so that cutting the file
+    // truncates the root chain and leaves the kept prefix ending inside "b"'s last mini sector
+    // (the sector's last 64 bytes), of which "b" needs 32.
+    let (prev, last) = (chain[chain.len() - 2], chain[chain.len() - 1] as usize);
+    let moved = (file.len() - ss) / ss;
+    let sector = file[ss + last * ss..ss + (last + 1) * ss].to_vec();
+    file.extend_from_slice(&sector);
+    put_u32(&mut file, fat_off + 4 * prev as usize, moved as u32);
+    put_u32(&mut file, fat_off + 4 * moved, 0xFFFFFFFE);
+    // Cut 32 bytes in, "b" has every byte it needs; 16 bytes in, it fails rather than coming
+    // back short.
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 32]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 16]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert!(cf.read_path("b").is_err());
 }
 
 #[test]

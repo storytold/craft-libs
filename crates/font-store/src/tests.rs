@@ -6,19 +6,112 @@ const COMMIT: &str = "45e3d5269e4a17d823f6d84470bc084dc5ae46f6";
 
 /// A font with the tables a scan and [`is_font`] need: `name`, `OS/2` and an empty `glyf`.
 fn font(family: &str, style: &str, weight: u16) -> Vec<u8> {
+    font_as(&Spec { family, style, weight, italic: style.contains("Italic"), ..Spec::default() })
+}
+
+/// What [`font_as`] builds.
+struct Spec<'a> {
+    family: &'a str,
+    style: &'a str,
+    weight: u16,
+    /// `usWidthClass`.
+    width_class: u16,
+    italic: bool,
+    /// `fsSelection` bit 9 (oblique).
+    oblique: bool,
+    /// `head`'s `macStyle` italic bit: a `head` table is added when this or `mac_bold` is set.
+    mac_italic: bool,
+    /// `head`'s `macStyle` bold bit.
+    mac_bold: bool,
+    /// No `OS/2` table.
+    no_os2: bool,
+    /// The PostScript name; `<family>-<style>` without spaces when empty.
+    postscript: &'a str,
+    /// The typographic family (ID 16), with `family` as the legacy one (ID 1).
+    typographic: Option<&'a str>,
+    /// `fvar` axes: tag, min, default, max.
+    axes: &'a [(&'a [u8; 4], f32, f32, f32)],
+}
+
+impl Default for Spec<'_> {
+    fn default() -> Self {
+        Spec {
+            family: "Test Sans",
+            style: "Regular",
+            weight: 400,
+            width_class: 5,
+            italic: false,
+            oblique: false,
+            mac_italic: false,
+            mac_bold: false,
+            no_os2: false,
+            postscript: "",
+            typographic: None,
+            axes: &[],
+        }
+    }
+}
+
+fn font_as(spec: &Spec<'_>) -> Vec<u8> {
     use write_fonts::FontBuilder;
+    use write_fonts::tables::fvar::{AxisInstanceArrays, Fvar, VariationAxisRecord};
     use write_fonts::tables::name::{Name, NameRecord};
-    use write_fonts::tables::os2::Os2;
-    use write_fonts::types::{NameId, Tag};
-    let ps = format!("{}-{}", family.replace(' ', ""), style.replace(' ', ""));
-    let mut records: Vec<NameRecord> = [(1, family.to_string()), (2, style.to_string()), (4, format!("{family} {style}")), (6, ps)]
-        .into_iter()
-        .map(|(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.into()))
-        .collect();
+    use write_fonts::tables::os2::{Os2, SelectionFlags};
+    use write_fonts::types::{Fixed, NameId, Tag};
+    let (family, style) = (spec.family, spec.style);
+    let ps = if spec.postscript.is_empty() { format!("{}-{}", family.replace(' ', ""), style.replace(' ', "")) } else { spec.postscript.to_string() };
+    let mut texts = vec![(1, family.to_string()), (2, style.to_string()), (4, format!("{family} {style}")), (6, ps)];
+    if let Some(t) = spec.typographic {
+        texts.push((16, t.to_string()));
+    }
+    let mut records: Vec<NameRecord> = texts.into_iter().map(|(id, text)| NameRecord::new(3, 1, 0x409, NameId::new(id), text.into())).collect();
     records.sort_by_key(|r| r.name_id);
     let mut builder = FontBuilder::new();
     builder.add_table(&Name::new(records)).unwrap();
-    builder.add_table(&Os2 { us_weight_class: weight, ul_code_page_range_1: Some(1), ul_code_page_range_2: Some(0), ..Default::default() }).unwrap();
+    let mut fs_selection = if spec.italic { SelectionFlags::ITALIC } else { SelectionFlags::REGULAR };
+    if spec.oblique {
+        fs_selection |= SelectionFlags::OBLIQUE;
+    }
+    if spec.mac_italic || spec.mac_bold {
+        use write_fonts::tables::head::{Head, MacStyle};
+        let mut mac_style = MacStyle::empty();
+        if spec.mac_italic {
+            mac_style.insert(MacStyle::ITALIC);
+        }
+        if spec.mac_bold {
+            mac_style.insert(MacStyle::BOLD);
+        }
+        builder.add_table(&Head { mac_style, ..Default::default() }).unwrap();
+    }
+    if !spec.no_os2 {
+        builder
+            .add_table(&Os2 {
+                us_weight_class: spec.weight,
+                us_width_class: spec.width_class,
+                fs_selection,
+                ul_code_page_range_1: Some(1),
+                ul_code_page_range_2: Some(0),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    if !spec.axes.is_empty() {
+        let axes = spec
+            .axes
+            .iter()
+            .map(|&(tag, min, default, max)| {
+                VariationAxisRecord::new(
+                    Tag::new(tag),
+                    Fixed::from_f64(min.into()),
+                    Fixed::from_f64(default.into()),
+                    Fixed::from_f64(max.into()),
+                    0,
+                    NameId::new(256),
+                )
+            })
+            .collect();
+        builder.add_table(&Fvar::new(AxisInstanceArrays::new(axes, Vec::new()))).unwrap();
+    }
     builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
     builder.build()
 }
@@ -215,6 +308,100 @@ fn format_1_2_adds_tags_and_samples_and_1_1_still_loads() {
     reject(&mut check, &|v| &mut v["families"][3]["notice_file"]["path"], json!("apache/testvar/TestVar[wght].ttf"), "notice named like a font");
 }
 
+/// An excerpt of craft-font-index's ArtCraft Fonts index, format 1.3.
+const ARTCRAFT_1_3: &str = include_str!("testdata/artcraft-fonts-1.3.json");
+
+#[test]
+fn format_1_3_reads_entry_urls_sha256_templates_archives_and_more_licences() {
+    let v: serde_json::Value = serde_json::from_str(ARTCRAFT_1_3).unwrap();
+    let index = index_of(&v).unwrap();
+    let mirror = |kind: &str, sha: &str| format!("https://fonts.artcraft.build/v1/{kind}/{sha}");
+
+    // The source's templates: the mirror by sha256, then GitHub by path.
+    let aboreto = index.family("Aboreto").unwrap();
+    let file = &aboreto.files[0];
+    let urls = index.file_urls(aboreto, file);
+    assert_eq!(urls[0], mirror("files", &file.sha256));
+    assert!(urls[1].starts_with("https://cdn.jsdelivr.net/gh/domija/Aboreto@") && urls[1].ends_with(&file.path), "{urls:?}");
+    assert_eq!(aboreto.license_spdx.as_deref(), Some("OFL-1.1"));
+    // An extra file is located like the licence, by its own templates.
+    let extra = &aboreto.extra_files[0];
+    assert_eq!(extra.kind.as_deref(), Some("authors"));
+    assert_eq!(index.text_file_urls(aboreto, extra)[0], mirror("licences", &extra.sha256));
+    assert_eq!(index.license_urls(aboreto)[0], mirror("licences", &aboreto.license_file.as_ref().unwrap().sha256));
+
+    // A family's own templates replace the source's: GitLab, not GitHub.
+    let adwaita = index.family("Adwaita Mono").unwrap();
+    let urls = index.file_urls(adwaita, &adwaita.files[0]);
+    assert_eq!(urls.len(), 2);
+    assert!(urls[1].starts_with("https://gitlab.gnome.org/") && urls[1].ends_with("/mono/AdwaitaMono-Bold.ttf"), "{urls:?}");
+
+    // A file in an archive has no URL by path upstream.
+    let cascadia = index.family("Cascadia Code NF").unwrap();
+    let file = &cascadia.files[0];
+    assert_eq!(index.file_urls(cascadia, file), [mirror("files", &file.sha256)]);
+    assert_eq!(file.archive.as_ref().map(|a| a.member.as_str()), Some(file.path.as_str()));
+
+    // A licence this build doesn't know is kept from a built-in source and shown as written, and
+    // left out of a user's; a known one is kept from both.
+    let mut other = v.clone();
+    other["families"][0]["license"] = json!("IPA");
+    let built_in = index_of(&other).unwrap();
+    assert_eq!(built_in.family("Aboreto").unwrap().license, "IPA");
+    assert_eq!(built_in.family("Agave").unwrap().license, "MIT");
+    let user = Index::from_user_bytes(other.to_string().as_bytes(), "https://fonts.example.org/index.json").unwrap();
+    assert!(user.families_named("Aboreto").next().is_none() && user.families_named("Agave").next().is_some());
+    assert!(user.sources()[0].warnings.iter().any(|w| w.contains("IPA")));
+
+    // A file whose name the store can't write is left out; an unsafe path still refuses the index.
+    let mut odd = v.clone();
+    odd["families"][0]["files"][0]["path"] = json!("fonts/ttf/Aboreto 体.ttf");
+    let read = index_of(&odd).unwrap();
+    assert_eq!(read.family("Aboreto").unwrap().files.len(), 1);
+    assert!(read.sources()[0].warnings.iter().any(|w| w.starts_with("Aboreto has files left out")));
+    odd["families"][0]["files"][0]["path"] = json!("fonts/../Aboreto-Regular.ttf");
+    assert!(index_of(&odd).is_err());
+
+    // Templates name a path or a sha256, on an https host; archives are https with a relative member.
+    let rejected = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut bad = v.clone();
+        edit(&mut bad);
+        index_of(&bad).is_err()
+    };
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://fonts.artcraft.build/v1/files/")));
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://{sha256}.example.org/")));
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://mirror-{sha256}.example.org/{path}")));
+    assert!(rejected(&|b| b["families"][1]["file_urls"][1] = json!("http://gitlab.gnome.org/{path}")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["url"] = json!("http://example.org/a.zip")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["member"] = json!("../ttf/CascadiaCodeNF.ttf")));
+    assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["sha256"] = json!("abc")));
+    // A licence without a sha256 needs a template that names its path.
+    assert!(rejected(&|b| {
+        b["source_info"]["file_urls"] = json!(["https://fonts.artcraft.build/v1/files/{sha256}"]);
+        b["families"][0]["license_file"] = json!(null);
+        b["families"][0]["license_path"] = json!("OFL.txt");
+    }));
+
+    // A host's consumers fetch by URL only: a file there needs one besides its archive.
+    let host = |v: &serde_json::Value| Index::from_host_bytes(v.to_string().as_bytes(), "fonts-host");
+    assert!(host(&v).is_ok());
+    let mut archive_only = v.clone();
+    archive_only["families"][2]["file_urls"] = json!(["https://github.com/microsoft/cascadia-code/releases/download/{ref}/{path}"]);
+    assert!(index_of(&archive_only).is_ok());
+    assert!(host(&archive_only).is_err());
+}
+
+/// The compiled-in copy is the pinned `sources.json` and every index it lists, and each reads.
+#[cfg(feature = "bundled-index")]
+#[test]
+fn the_bundled_indexes_are_the_pinned_ones_and_load() {
+    let index = Index::bundled().unwrap();
+    let listed = SourcesFile::from_json(include_bytes!("../index/sources.json")).unwrap();
+    let ids: Vec<&str> = index.sources().iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, listed.indexes.iter().map(|e| e.source.as_str()).collect::<Vec<_>>());
+    assert!(index.problems().is_empty() && index.sources().iter().all(|s| s.families > 0));
+}
+
 const NOTO_COMMIT: &str = "93fac8abebe6c7fed0c5b7d2456d8fa484fa146c";
 const VAR_PATH: &str = "fonts/NotoSerifTest/full/variable-ttf/NotoSerifTest[wdth,wght].ttf";
 const CJK_PATH: &str = "Sans/OTF/Japanese/NotoSansCJKtest-Regular.otf";
@@ -294,6 +481,460 @@ fn a_user_index_is_never_curated_and_cant_shadow_a_built_in_source() {
     assert_eq!(merged.sources().len(), 2);
     assert!(merged.family("Noto Sans CJK Test").unwrap().is_curated());
     assert!(Index::from_user_bytes(v.to_string().as_bytes(), "http://fonts.example.org/index.json").is_err());
+}
+
+/// A host's index: Test Sans (Bold, Italic) and a variable Test Var, behind an https template.
+fn host_index() -> serde_json::Value {
+    let mut v = fixture().index;
+    v["source"] = json!("fonts-host");
+    v["families"] = json!(
+        v["families"].as_array().unwrap().iter().filter(|f| ["Test Sans", "Test Var"].contains(&f["family"].as_str().unwrap())).collect::<Vec<_>>()
+    );
+    v["source_info"] =
+        json!({"id": "fonts-host", "name": "The host's fonts", "curated": true, "file_urls": ["https://fonts.host.example/files/{path}"]});
+    v.as_object_mut().unwrap().remove("base_url");
+    v.as_object_mut().unwrap().remove("fallback_base_url");
+    for f in v["families"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("license_path");
+    }
+    v
+}
+
+fn host_index_read() -> Index {
+    Index::from_host_bytes(host_index().to_string().as_bytes(), "page").unwrap()
+}
+
+// Invariant: a host's index is its own source, `host:<id>`, and never curated, whatever its file
+// declares, so it can't stand in for a built-in source (breaks if: the file's ID or `curated` is
+// kept, or `host:` is dropped from the ID). `host_index_read` and the `verify_face` tests below
+// read a host's index too.
+#[test]
+fn a_host_index_is_never_curated_and_cant_shadow_another_source() {
+    let v = host_index();
+    let index = Index::from_host_bytes(v.to_string().as_bytes(), "page.1").unwrap();
+    let source = &index.sources()[0];
+    // The file's `curated: true` and its ID `fonts-host` are not kept.
+    assert_eq!((source.id.as_str(), source.curated, source.user_url.as_deref()), ("host:page.1", false, None));
+    let sans = index.family("Test Sans").unwrap();
+    assert_eq!((sans.source.as_str(), sans.is_curated()), ("host:page.1", false));
+    let dir = sans.dir().to_string();
+    assert!(dir.starts_with("host-page-1-") && dir.ends_with("/test-sans"), "{dir}");
+    let face = index.find_face("Test Sans", "Bold").unwrap();
+    assert_eq!(index.file_urls(face.family, face.file), ["https://fonts.host.example/files/ofl/testsans/TestSans-Bold.ttf"]);
+    // Gzipped, the same.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, v.to_string().as_bytes()).unwrap();
+    let zipped = Index::from_host_bytes(&gz.finish().unwrap(), "page.1").unwrap();
+    assert_eq!(zipped.sources()[0].id, "host:page.1");
+    // An ID that spells a user's (`user:<host>/<id>`) is not a valid declared ID, for a host's index
+    // or a user's.
+    let mut user_like = v.clone();
+    user_like["source"] = json!("user:fonts.host.example/index");
+    user_like["source_info"]["id"] = json!("user:fonts.host.example/index");
+    let bytes = user_like.to_string().into_bytes();
+    assert!(matches!(Index::from_host_bytes(&bytes, "page.1"), Err(IndexError::Invalid(_))));
+    assert!(Index::from_user_bytes(&bytes, "https://fonts.host.example/index.json").is_err());
+    // One that merely looks like one, with no colon, is accepted and the source is still `host:<id>`.
+    user_like["source"] = json!("user-fonts.host.example/index");
+    user_like["source_info"]["id"] = json!("user-fonts.host.example/index");
+    let user_like = Index::from_host_bytes(user_like.to_string().as_bytes(), "page.1").unwrap();
+    assert_eq!((user_like.sources()[0].id.as_str(), user_like.sources()[0].user_url.as_deref()), ("host:page.1", None));
+    // A host's index that declares a built-in source's ID is still its own source.
+    let mut google = v.clone();
+    google["source"] = json!(GOOGLE_FONTS);
+    google["source_info"]["id"] = json!(GOOGLE_FONTS);
+    let merged = Index::merge([index_of(&fixture().index).unwrap(), Index::from_host_bytes(google.to_string().as_bytes(), "page.1").unwrap()]);
+    assert_eq!(merged.sources().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [GOOGLE_FONTS, "host:page.1"]);
+    assert!(merged.problems().is_empty());
+    assert!(merged.family("Test Sans").unwrap().is_curated(), "lookups prefer the built-in source");
+    assert!(!merged.family_from("host:page.1", "Test Sans").unwrap().is_curated());
+    // One face at a time is an index too.
+    let mut one = v.clone();
+    one["families"] = json!([v["families"][0]]);
+    one["families"][0]["files"] = json!([v["families"][0]["files"][0]]);
+    assert_eq!(Index::from_host_bytes(one.to_string().as_bytes(), "one").unwrap().families()[0].files.len(), 1);
+}
+
+#[test]
+fn a_host_index_is_refused_whole_by_the_rules_of_a_users() {
+    let good = host_index();
+    let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = good.clone();
+        edit(&mut v);
+        v.to_string().into_bytes()
+    };
+    let refused = [
+        with(&|v| v["families"][0]["files"][1]["sha256"] = json!("0".repeat(63))),
+        with(&|v| v["families"][0]["files"][1]["sha256"] = json!("A".repeat(64))),
+        with(&|v| v["source_info"]["file_urls"] = json!(["http://fonts.host.example/files/{path}"])),
+        with(&|v| v["source_info"]["file_urls"] = json!(["https://fonts.host.example/files/"])),
+        with(&|v| v["families"][1]["files"][0]["path"] = json!("../outside/Evil.ttf")),
+        with(&|v| v["families"][1]["files"][0]["path"] = json!("/etc/Evil.ttf")),
+        with(&|v| v["families"][1]["files"][0]["path"] = json!("a\\b/Evil.ttf")),
+        with(&|v| v["families"][1]["files"][0]["size"] = json!(0)),
+        with(&|v| v["version"] = json!("2.0")),
+        // A collection is held to the rules first, then left out.
+        with(&|v| v["families"][1]["files"][0]["path"] = json!("../outside/Evil.ttc")),
+        with(&|v| {
+            v["families"][1]["files"][0]["path"] = json!("ofl/testvar/Var.otc");
+            v["families"][1]["files"][0]["sha256"] = json!("0".repeat(63));
+        }),
+        with(&|v| {
+            let mut copy = v["families"][0].clone();
+            copy["files"] = json!([{"path": "ofl/other/x.ttc", "size": 5, "sha256": "0".repeat(64), "weight": 400, "style": "normal", "width": 100.0, "postscript": []}]);
+            v["families"].as_array_mut().unwrap().push(copy);
+        }),
+        b"not json".to_vec(),
+    ];
+    for bytes in &refused {
+        assert!(Index::from_host_bytes(bytes, "page").is_err(), "{}", String::from_utf8_lossy(bytes));
+        // The rules are a user's: the same bytes are refused there too.
+        assert!(Index::from_user_bytes(bytes, "https://fonts.host.example/index.json").is_err());
+    }
+    let ok = good.to_string().into_bytes();
+    assert!(Index::from_host_bytes(&ok, "page").is_ok());
+    // The host's own name for the index is checked.
+    for id in ["", ".hidden", "a/b", "a b", "a:b", "é", &"x".repeat(65)] {
+        assert!(matches!(Index::from_host_bytes(&ok, id), Err(IndexError::Invalid(_))), "{id:?}");
+    }
+    assert!(Index::from_host_bytes(&ok, &"x".repeat(64)).is_ok());
+}
+
+/// Sets the limit on an index's files for this thread until dropped (then back to what it was), even if the test panics.
+struct FileLimit(usize);
+
+impl FileLimit {
+    fn set(limit: usize) -> Self {
+        FileLimit(crate::source::TEST_MAX_FILES.replace(limit))
+    }
+}
+
+impl Drop for FileLimit {
+    fn drop(&mut self) {
+        crate::source::TEST_MAX_FILES.set(self.0);
+    }
+}
+
+// Invariant: a host's index leaves out a collection file, and a family with no other file, with a
+// warning, since `verify_face` refuses every collection; the rest of the index loads, and a
+// user's index keeps the collection (breaks if: the host check is dropped, or refuses the index).
+#[test]
+fn a_host_index_leaves_out_collections_with_a_warning() {
+    let user = |bytes: &[u8]| Index::from_user_bytes(bytes, "https://fonts.host.example/index.json").unwrap();
+    // What distinguishes the forms of the warning is the text before its reason.
+    let form = |w: &str| w.split(':').next().unwrap().to_string();
+    let mut one = String::new();
+    for path in ["ofl/testsans/TestSans-Bold.ttc", "ofl/testsans/TestSans-Bold.OTC"] {
+        let mut v = host_index();
+        let kept = v["families"][0]["files"].as_array().unwrap().len();
+        v["families"][0]["files"][1]["path"] = json!(path);
+        let bytes = v.to_string().into_bytes();
+        let index = Index::from_host_bytes(&bytes, "page").unwrap();
+        assert_eq!(index.family("Test Sans").unwrap().files.len(), kept - 1, "{path}");
+        assert!(index.family("Test Var").is_some());
+        let warnings = &index.sources()[0].warnings;
+        assert!(warnings.len() == 1 && warnings[0].contains("Test Sans") && warnings[0].contains("TestSans-Bold."), "{warnings:?}");
+        one = warnings[0].clone();
+        assert_eq!(user(&bytes).family("Test Sans").unwrap().files.len(), kept, "{path}");
+    }
+    // Two collections of three files: the warning's form differs from one file's.
+    let mut v = host_index();
+    let kept_path = v["families"][0]["files"][0]["path"].as_str().unwrap().to_string();
+    let kept_name = kept_path.rsplit('/').next().unwrap().to_string();
+    v["families"][0]["files"][1]["path"] = json!("ofl/testsans/A.ttc");
+    v["families"][0]["files"][2]["path"] = json!("ofl/testsans/B.ttc");
+    let index = Index::from_host_bytes(v.to_string().as_bytes(), "page").unwrap();
+    let two = &index.sources()[0].warnings[0];
+    assert!(two.contains("A.ttc") && two.contains("B.ttc") && !two.contains(&kept_name), "{two}");
+    assert_ne!(form(two), form(&one));
+    // A family with only collections is left out whole.
+    let mut v = host_index();
+    v["families"][1]["files"][0]["path"] = json!("ofl/testvar/TestVar[wght].ttc");
+    let bytes = v.to_string().into_bytes();
+    let index = Index::from_host_bytes(&bytes, "page").unwrap();
+    assert!(index.family("Test Var").is_none() && index.family("Test Sans").is_some());
+    let whole = index.sources()[0].warnings.iter().find(|w| w.contains("Test Var")).unwrap();
+    assert!(whole.contains("TestVar[wght].ttc"), "{whole}");
+    assert!(form(whole).contains("Test Var") && form(whole) != form(two) && form(whole) != form(&one).replace("Test Sans", "Test Var"), "{whole}");
+    assert!(user(&bytes).family("Test Var").is_some());
+    // The warning names the first three collections and counts the rest.
+    let many = |n: usize| {
+        let mut v = host_index();
+        let mut fam = v["families"][0].clone();
+        fam["family"] = json!("Test Many");
+        let file = fam["files"][0].clone();
+        fam["files"] = json!(
+            (0..n)
+                .map(|i| {
+                    let mut f = file.clone();
+                    f["path"] = json!(format!("ofl/testmany/Many-{i}.ttc"));
+                    f
+                })
+                .collect::<Vec<_>>()
+        );
+        v["families"].as_array_mut().unwrap().push(fam);
+        v.to_string().into_bytes()
+    };
+    let index = Index::from_host_bytes(&many(4), "page").unwrap();
+    let warning = index.sources()[0].warnings.iter().find(|w| w.contains("Test Many")).unwrap();
+    assert_eq!(warning.matches(".ttc").count(), 3, "{warning}");
+    assert!(["Many-0.ttc", "Many-1.ttc", "Many-2.ttc"].iter().all(|n| warning.contains(n)) && !warning.contains("Many-3.ttc"), "{warning}");
+    assert!(warning.contains("1 more"), "{warning}");
+    // Exactly three are all named, with no count of the rest.
+    let index = Index::from_host_bytes(&many(3), "page").unwrap();
+    let warning = index.sources()[0].warnings.iter().find(|w| w.contains("Test Many")).unwrap();
+    assert!(warning.contains("Many-2.ttc") && !warning.contains("more"), "{warning}");
+    // A long path shows its file name, not a prefix of the path.
+    let mut v = host_index();
+    let dir = ["a".repeat(60), "b".repeat(60), "c".repeat(60)].join("/");
+    v["families"][0]["files"][1]["path"] = json!(format!("{dir}/Long.ttc"));
+    let index = Index::from_host_bytes(v.to_string().as_bytes(), "page").unwrap();
+    assert!(index.sources()[0].warnings[0].contains("Long.ttc"), "{:?}", index.sources()[0].warnings);
+    // Every file counts toward the limit, collections too: the user's rule, exactly.
+    let base: usize = host_index_read().families().iter().map(|f| f.files.len()).sum();
+    let limit = base + 8;
+    let _reset = FileLimit::set(limit);
+    let user = |bytes: &[u8]| Index::from_user_bytes(bytes, "https://fonts.host.example/index.json");
+    let over = many(limit - base + 1);
+    assert!(matches!(Index::from_host_bytes(&over, "page"), Err(IndexError::Invalid(m)) if m == "too many files"));
+    assert!(matches!(user(&over), Err(IndexError::Invalid(m)) if m == "too many files"));
+    let at = many(limit - base);
+    Index::from_host_bytes(&at, "page").unwrap();
+    user(&at).unwrap();
+}
+
+/// The Test Sans family of [`host_index`] and its `style` file's entry, made to describe `bytes`
+/// instead (its size and sha256), as an index that lists the wrong file would.
+fn entry_for(index: &Index, style: &str, bytes: &[u8]) -> (Family, FontFile) {
+    let face = index.find_face("Test Sans", style).unwrap();
+    let mut file = face.file.clone();
+    file.size = bytes.len() as u64;
+    file.sha256 = sha256_hex(bytes);
+    (face.family.clone(), file)
+}
+
+// Invariant: a collection is refused by `verify_face` even when its size and sha256 are the
+// entry's (breaks if: the `ttcf` check is dropped, so the error becomes `NotAFont` instead of `Collection`).
+#[test]
+fn a_collection_is_refused_by_verify_face() {
+    let index = host_index_read();
+    let mut bytes = b"ttcf".to_vec();
+    bytes.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0, 0]);
+    let (family, file) = entry_for(&index, "Bold", &bytes);
+    assert_eq!(verify_face(&family, &file, &bytes), Err(VerifyError::Collection));
+    // The size and sha256 are checked first.
+    let (_, mut other) = entry_for(&index, "Bold", &bytes);
+    other.size += 1;
+    assert!(matches!(verify_face(&family, &other, &bytes), Err(VerifyError::Size { .. })));
+    let (_, mut wrong) = entry_for(&index, "Bold", &bytes);
+    wrong.sha256 = "0".repeat(64);
+    assert_eq!(verify_face(&family, &wrong, &bytes), Err(VerifyError::Sha256));
+}
+
+// Invariant: a file with the index's sha256 is still refused when it is not the family or the
+// PostScript name its entry says (breaks if: the family check or the
+// PostScript check is dropped or loosened to accept a lookalike). Either
+// the typographic or the legacy name may be the family, and a name past 1,024 characters is not
+// cut short and compared.
+#[test]
+fn a_face_must_be_the_family_and_postscript_name_its_entry_says() {
+    let index = host_index_read();
+    let bold = Spec { style: "Bold", weight: 700, ..Spec::default() };
+    // Each file below has the sha256 and size its entry lists, as a wrong index would give.
+    let check = |spec: Spec<'_>| {
+        let bytes = font_as(&spec);
+        let (family, file) = entry_for(&index, "Bold", &bytes);
+        verify_face(&family, &file, &bytes)
+    };
+    assert_eq!(check(Spec { ..bold }), Ok(()));
+    assert!(matches!(check(Spec { family: "Other Sans", ..bold }), Err(VerifyError::Family { .. })));
+    // The legacy name alone is enough; so is the typographic name beside another legacy one.
+    assert_eq!(check(Spec { family: "Test Sans Bold", typographic: Some("Test Sans"), postscript: "TestSans-Bold", ..bold }), Ok(()));
+    assert_eq!(check(Spec { typographic: Some("Test Sans Typographic"), ..bold }), Ok(()));
+    // A family name followed by more than 1,024 characters is not the family.
+    let long = format!("Test Sans{}", " ".repeat(1100));
+    assert!(matches!(check(Spec { family: &long, postscript: "TestSans-Bold", ..bold }), Err(VerifyError::Family { .. })));
+    assert!(matches!(check(Spec { postscript: "TestSansLookalike-Bold", ..bold }), Err(VerifyError::PostScript { .. })));
+    // The Bold file for the Regular entry: another style's PostScript name.
+    let bytes = font_as(&bold);
+    let (family, file) = entry_for(&index, "Regular", &bytes);
+    assert!(matches!(verify_face(&family, &file, &bytes), Err(VerifyError::PostScript { .. })));
+}
+
+// Invariant: with no PostScript names, how a generator reads a font's OS/2 and head fields is
+// accepted and nothing else is (breaks if: a reading is dropped or widened: the legacy classes
+// 250 and 275, class 0 as 1 or 100, a width class past 9, either reading of the italic flag, an
+// axis stopping its comparison's skip, or the PostScript names stopping the comparison).
+#[test]
+fn without_postscript_names_a_style_is_one_of_the_files_readings() {
+    let index = host_index_read();
+    let check = |spec: Spec<'_>, edit: &dyn Fn(&mut FontFile)| {
+        let bytes = font_as(&spec);
+        let (family, mut file) = entry_for(&index, "Regular", &bytes);
+        file.postscript.clear();
+        edit(&mut file);
+        verify_face(&family, &file, &bytes)
+    };
+    let style = |r: Result<(), VerifyError>| matches!(r, Err(VerifyError::Style { .. }));
+    let spec = Spec::default;
+    assert_eq!(check(spec(), &|_| {}), Ok(()));
+    // Weight: the class, or the CSS weight of a legacy class; class 0 is 1.
+    assert_eq!(check(Spec { weight: 250, ..spec() }, &|f| f.weight = 100), Ok(()));
+    assert_eq!(check(Spec { weight: 250, ..spec() }, &|f| f.weight = 250), Ok(()));
+    assert_eq!(check(Spec { weight: 275, ..spec() }, &|f| f.weight = 200), Ok(()));
+    assert_eq!(check(Spec { weight: 0, ..spec() }, &|f| f.weight = 1), Ok(()));
+    assert!(style(check(Spec { weight: 300, ..spec() }, &|f| f.weight = 100)));
+    assert!(style(check(Spec { weight: 250, ..spec() }, &|f| f.weight = 200)));
+    // Width: the class's percentage; outside 1 to 9 the end or 100.
+    assert_eq!(check(Spec { width_class: 0, ..spec() }, &|f| f.width = 100.0), Ok(()));
+    assert_eq!(check(Spec { width_class: 0, ..spec() }, &|f| f.width = 50.0), Ok(()));
+    assert_eq!(check(Spec { width_class: 12, ..spec() }, &|f| f.width = 100.0), Ok(()));
+    assert_eq!(check(Spec { width_class: 12, ..spec() }, &|f| f.width = 200.0), Ok(()));
+    assert!(style(check(Spec { width_class: 12, ..spec() }, &|f| f.width = 150.0)));
+    assert!(style(check(Spec { width_class: 3, ..spec() }, &|f| f.width = 100.0)));
+    assert_eq!(check(Spec { width_class: 3, ..spec() }, &|f| f.width = 75.2), Ok(()));
+    // Italic: fsSelection italic or oblique, or fsSelection italic or head's macStyle.
+    let italic = |f: &mut FontFile| f.style = "italic".into();
+    assert_eq!(check(Spec { italic: true, ..spec() }, &italic), Ok(()));
+    assert_eq!(check(Spec { oblique: true, ..spec() }, &italic), Ok(()));
+    assert_eq!(check(Spec { mac_italic: true, ..spec() }, &italic), Ok(()));
+    // An `ital` axis in the entry skips the comparison: an upright file passes an italic entry.
+    let italic_axis = |f: &mut FontFile| {
+        italic(f);
+        f.axes = vec![Axis { tag: "ital".into(), min: 0.0, max: 1.0 }];
+    };
+    let axes: &[(&[u8; 4], f32, f32, f32)] = &[(b"ital", 0.0, 0.0, 1.0)];
+    assert_eq!(check(Spec { axes, ..spec() }, &italic_axis), Ok(()));
+    assert!(style(check(spec(), &italic)), "an upright file is not an italic entry's");
+    assert!(style(check(Spec { italic: true, ..spec() }, &|_| {})), "an italic file is not an upright entry's");
+    // Without an OS/2 table: the weight is bold or regular by macStyle, the width 100, the italic
+    // flag macStyle's.
+    let bare = |bold, italic| Spec { no_os2: true, mac_bold: bold, mac_italic: italic, ..spec() };
+    assert_eq!(check(bare(false, false), &|_| {}), Ok(()));
+    assert_eq!(check(bare(true, true), &|f| (f.weight, f.style) = (700, "italic".into())), Ok(()));
+    assert!(style(check(bare(true, false), &|_| {})));
+    assert!(style(check(bare(false, false), &|f| f.weight = 700)));
+    assert!(style(check(bare(false, false), &|f| f.width = 75.0)));
+    // A variable file's entry gives the default instance's or a convention's: its axes skip the
+    // comparison of what they cover, and only that.
+    let variable = |f: &mut FontFile| {
+        f.weight = 100;
+        f.axes = vec![Axis { tag: "wght".into(), min: 100.0, max: 900.0 }, Axis { tag: "wdth".into(), min: 50.0, max: 200.0 }];
+    };
+    let axes: &[(&[u8; 4], f32, f32, f32)] = &[(b"wght", 100.0, 100.0, 900.0), (b"wdth", 50.0, 100.0, 200.0)];
+    assert_eq!(check(Spec { weight: 400, axes, ..spec() }, &variable), Ok(()));
+    assert_eq!(check(Spec { width_class: 3, axes, ..spec() }, &variable), Ok(()));
+    let narrower = |f: &mut FontFile| {
+        variable(f);
+        f.axes.retain(|a| a.tag != "wght");
+    };
+    let axes: &[(&[u8; 4], f32, f32, f32)] = &[(b"wdth", 50.0, 100.0, 200.0)];
+    assert!(style(check(Spec { weight: 400, axes, ..spec() }, &narrower)));
+    // With PostScript names listed, the weight, width and italic flag are not compared.
+    let bytes = font_as(&Spec { weight: 300, width_class: 3, italic: true, postscript: "TestSans-Regular", ..spec() });
+    let (family, file) = entry_for(&index, "Regular", &bytes);
+    assert_eq!(verify_face(&family, &file, &bytes), Ok(()));
+}
+
+// Invariant: a style error names only the attributes compared and failed, not one an axis
+// exempts (breaks if: the message lists the weight, width and italic flag whatever differs).
+#[test]
+fn a_style_error_names_only_what_was_compared_and_failed() {
+    let index = host_index_read();
+    let check = |spec: Spec<'_>, edit: &dyn Fn(&mut FontFile)| {
+        let bytes = font_as(&spec);
+        let (family, mut file) = entry_for(&index, "Regular", &bytes);
+        file.postscript.clear();
+        edit(&mut file);
+        verify_face(&family, &file, &bytes)
+    };
+    let spec = Spec::default;
+    // A `wdth` axis exempts the width: only the weight is named.
+    let axes: &[(&[u8; 4], f32, f32, f32)] = &[(b"wdth", 50.0, 100.0, 200.0)];
+    let width_axis = |f: &mut FontFile| {
+        (f.weight, f.width) = (100, 75.0);
+        f.axes = vec![Axis { tag: "wdth".into(), min: 50.0, max: 200.0 }];
+    };
+    let Err(VerifyError::Style { expected, found }) = check(Spec { weight: 400, axes, ..spec() }, &width_axis) else { panic!("not a style") };
+    assert!(expected.contains("weight") && found.contains("weight"), "{expected} / {found}");
+    assert!(!expected.contains("width") && !found.contains("width"), "{expected} / {found}");
+    // Both attributes differ: both are named.
+    let Err(VerifyError::Style { expected, found }) = check(Spec { width_class: 3, ..spec() }, &|f| (f.weight, f.width) = (700, 100.0)) else {
+        panic!("not a style")
+    };
+    assert!(["weight", "width"].iter().all(|a| expected.contains(a) && found.contains(a)), "{expected} / {found}");
+    assert!(!expected.contains("italic") && !found.contains("upright"), "{expected} / {found}");
+    // An italic entry for an upright file: the readings agree, so each is said once.
+    let Err(VerifyError::Style { expected, found }) = check(spec(), &|f| f.style = "italic".into()) else { panic!("not a style") };
+    assert!(expected.contains("italic") && !expected.contains("weight") && !found.contains("weight"), "{expected} / {found}");
+    assert_eq!(found.matches("upright").count(), 1, "the readings agree, so it is said once: {found}");
+}
+
+// Invariant: a file is variable exactly when its entry lists axes, with at least each axis's
+// range (breaks if: either direction of the static/variable check, the range comparison, or the
+// lookup of an axis by tag changes).
+#[test]
+fn a_variable_file_must_have_the_axes_its_entry_lists() {
+    let index = host_index_read();
+    let family = index.family("Test Var").unwrap();
+    let entry = |bytes: &[u8]| {
+        let mut file = family.files[0].clone();
+        file.size = bytes.len() as u64;
+        file.sha256 = sha256_hex(bytes);
+        file
+    };
+    let var =
+        |axes: &'static [(&'static [u8; 4], f32, f32, f32)]| Spec { family: "Test Var", postscript: "TestVar-Regular", axes, ..Spec::default() };
+    let right = font_as(&var(&[(b"wght", 300.0, 400.0, 700.0)]));
+    assert_eq!(verify_face(family, &entry(&right), &right), Ok(()));
+    let wider = font_as(&var(&[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 100.0)]));
+    assert_eq!(verify_face(family, &entry(&wider), &wider), Ok(()), "a file may reach more than its entry says");
+    let narrow = font_as(&var(&[(b"wght", 400.0, 400.0, 700.0)]));
+    assert!(matches!(verify_face(family, &entry(&narrow), &narrow), Err(VerifyError::Axis { tag, .. }) if tag == "wght"));
+    let other_axis = font_as(&var(&[(b"wdth", 75.0, 100.0, 100.0)]));
+    assert!(matches!(verify_face(family, &entry(&other_axis), &other_axis), Err(VerifyError::Axis { tag, .. }) if tag == "wght"));
+    let static_file = font_as(&var(&[]));
+    assert!(matches!(verify_face(family, &entry(&static_file), &static_file), Err(VerifyError::Style { .. })));
+    // A static entry is not met by a variable file.
+    let variable_bold = font_as(&Spec { style: "Bold", weight: 700, axes: &[(b"wght", 300.0, 700.0, 700.0)], ..Spec::default() });
+    let (sans, static_entry) = entry_for(&index, "Bold", &variable_bold);
+    assert!(matches!(verify_face(&sans, &static_entry, &variable_bold), Err(VerifyError::Style { .. })));
+}
+
+// Invariant: damaged or hostile font bytes make `verify_face` answer, never panic: every prefix of
+// a font and each byte of it set to 0x00 and to 0xFF, each against two entries that list the
+// bytes' own size and sha256, so the checks after it are reached: one with a PostScript name and
+// one with none, which reaches the comparison of the style; the font has a `head` table, so that
+// is mutated too (breaks if: a table read or a name record is trusted). One small font: the sweep is quadratic in its size.
+#[test]
+fn hostile_font_bytes_never_panic_verify_face() {
+    let index = host_index_read();
+    let original = font_as(&Spec {
+        style: "Bold",
+        weight: 700,
+        mac_italic: true,
+        typographic: Some("Test Sans"),
+        axes: &[(b"wght", 300.0, 700.0, 700.0)],
+        ..Spec::default()
+    });
+    let check = |bytes: &[u8]| {
+        let (family, mut file) = entry_for(&index, "Bold", bytes);
+        file.axes = vec![Axis { tag: "wght".into(), min: 300.0, max: 700.0 }];
+        let mut bare = file.clone();
+        bare.postscript.clear();
+        (verify_face(&family, &file, bytes).is_ok(), verify_face(&family, &bare, bytes).is_ok())
+    };
+    assert_eq!(check(&original), (true, true), "the unchanged file passes both entries, so the sweep reaches the checks");
+    for end in 0..original.len() {
+        check(&original[..end]);
+    }
+    for at in 0..original.len() {
+        for byte in [0x00, 0xFF] {
+            let mut bytes = original.clone();
+            bytes[at] = byte;
+            check(&bytes);
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +1075,38 @@ mod store {
     }
 
     fn none(_: Progress) {}
+
+    #[test]
+    fn canceling_an_install_stops_waiting_for_the_store_lock() {
+        const HANG: Duration = Duration::from_secs(10);
+
+        let server = Server::start();
+        let fixture = fixture();
+        server.serve_fixture(&fixture);
+        let index = index_of(&fixture.index).unwrap();
+        let dir = temp("cancel-lock");
+        let mut store = user_store(&server, &dir).with_preview_env(None);
+        let lock = store.lock().unwrap();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let (contended, waiting) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        store.lock_contended = Some(contended);
+        let installer = std::thread::spawn(move || {
+            let family = index.family("Test Sans").unwrap();
+            let result = store.install_family(&index, family, &flag, &mut none);
+            done.send(result).unwrap();
+        });
+
+        waiting.recv_timeout(HANG).expect("the installer reached the held lock");
+        cancel.cancel();
+        let result = finished.recv_timeout(HANG).expect("the installer stopped while the lock was held");
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(lock);
+        installer.join().unwrap();
+        assert_no_family_files(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn preview_service_is_a_mirror_tried_first() {
@@ -589,6 +1262,32 @@ mod store {
         assert!(client.service_is_down("https://fonts.example.com/a"));
     }
 
+    /// A request fails on the network after the user asked again: it started before that, so the service is not down.
+    /// Asking another service again has no part in it.
+    #[test]
+    fn a_request_from_before_a_retry_does_not_mark_the_service_down() {
+        for (retried, other) in [(false, false), (true, false), (false, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/x", listener.local_addr().unwrap());
+            let client = Client::default();
+            let (retry, service) = (client.clone(), url.clone());
+            let server = std::thread::spawn(move || {
+                let (request, _) = listener.accept().unwrap();
+                if retried {
+                    retry.clear_service_down(&service);
+                }
+                if other {
+                    retry.clear_service_down("https://other.example.com");
+                }
+                // Closes both without an answer.
+                drop((request, listener));
+            });
+            assert!(client.get_from_service(&url, 100, &Cancel::new(), &mut |_| {}).is_err_and(|e| e.is_network()));
+            server.join().unwrap();
+            assert_eq!(client.service_is_down(&url), !retried);
+        }
+    }
+
     #[test]
     fn loopback_http_is_refused_outside_the_preview_service() {
         let server = Server::start();
@@ -691,6 +1390,107 @@ mod store {
     }
 
     #[test]
+    fn a_file_in_an_archive_is_unpacked_from_a_checked_archive_and_a_plain_member() {
+        use craft_zip::{Compression, Writer};
+
+        use crate::store::archive::unpack_member;
+
+        let regular = font("Test Sans", "Regular", 400);
+        let bold = font("Test Sans", "Bold", 700);
+        let licence = b"SIL Open Font License".to_vec();
+        let mut w = Writer::new();
+        w.add_directory("ttf/").unwrap();
+        w.add("ttf/TestSans-Regular.ttf", &regular, Compression::Deflated).unwrap();
+        w.add("ttf/TestSans-Bold.ttf", &bold, Compression::Stored).unwrap();
+        w.add("OFL.txt", &licence, Compression::Deflated).unwrap();
+        let zip = w.finish().unwrap();
+
+        // Only a file member, within the size asked for, comes out.
+        assert_eq!(unpack_member(&zip, "ttf/TestSans-Bold.ttf", 1 << 20).unwrap(), bold);
+        assert!(unpack_member(&zip, "ttf/", 1 << 20).is_err(), "a folder");
+        assert!(unpack_member(&zip, "ttf/Missing.ttf", 1 << 20).is_err(), "a missing member");
+        assert!(unpack_member(&zip, "ttf/TestSans-Regular.ttf", regular.len() as u64 - 1).is_err(), "a member over the size");
+        assert!(unpack_member(b"not a zip", "OFL.txt", 1 << 20).is_err());
+
+        // An install fetches the archive once, after the mirror's 404, and checks each file.
+        let server = Server::start();
+        server.serve("user", "release.zip", Reply::Ok(zip.clone()));
+        let archive = |member: &str| json!({"url": "https://fonts.example.org/release.zip", "sha256": sha256_hex(&zip), "member": member});
+        let entry = |path: &str, bytes: &[u8], weight: u16| {
+            let mut e = file_entry(path, bytes, "normal", weight, json!([]), &[]);
+            e["archive"] = archive(path);
+            e
+        };
+        let mut v = json!({
+            "schema": 1, "version": "1.3", "source": "artcraft-fonts", "commit": COMMIT,
+            "source_info": {"id": "artcraft-fonts", "name": "ArtCraft Fonts", "curated": true,
+                "file_urls": ["https://fonts.example.org/v1/files/{sha256}", "https://raw.githubusercontent.com/{repo}/{ref}/{path}"]},
+            "families": [{"family": "Test Sans", "license": "OFL", "license_spdx": "OFL-1.1", "repo": "owner/name", "ref": "v1",
+                "license_file": {"path": "OFL.txt", "size": licence.len(), "sha256": sha256_hex(&licence), "archive": archive("OFL.txt"),
+                    "file_urls": ["https://fonts.example.org/v1/licences/{sha256}"]},
+                "files": [entry("ttf/TestSans-Bold.ttf", &bold, 700), entry("ttf/TestSans-Regular.ttf", &regular, 400)]}]
+        });
+        let index = index_of(&v).unwrap();
+        let dir = temp("archive");
+        let store = user_store(&server, &dir);
+        let family = index.family("Test Sans").unwrap();
+        let mut seen = Vec::new();
+        store.install_family(&index, family, &Cancel::new(), &mut |p| seen.push(p)).unwrap();
+        assert_eq!(entries(&dir.join(family.dir())), ["OFL.txt", "TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
+        assert_eq!(server.requests().iter().filter(|r| r.as_str() == "/user/release.zip").count(), 1, "{:?}", server.requests());
+        assert!(server.requests().iter().all(|r| !r.starts_with("/raw/")), "a file in an archive has no URL by path");
+        // Files from the archive count towards the progress.
+        assert_eq!(seen.last().map(|p| p.done), Some(family.size()));
+        store.remove_family(&family.source, &family.family).unwrap();
+
+        // Downloading without installing gets every file, from the archive too.
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        assert_eq!(store.download_files(&index, family, &files, &Cancel::new(), &mut |_| {}).unwrap(), [bold.clone(), regular.clone()]);
+        // A cancel stops the next file even when it comes from the archive already downloaded.
+        let mut by_path = v.clone();
+        by_path["source_info"]["file_urls"] = json!(["https://raw.githubusercontent.com/{repo}/{ref}/{path}"]);
+        let index = index_of(&by_path).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        let cancel = Cancel::new();
+        let got = store.download_files(&index, family, &files, &cancel, &mut |_| cancel.cancel());
+        assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
+
+        // Each file's own declared archive size holds, also when another file downloaded the archive.
+        let mut sized = v.clone();
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len() + 1);
+        let index = index_of(&sized).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        assert!(store.install_family(&index, family, &Cancel::new(), &mut none).is_err());
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len());
+        let index = index_of(&sized).unwrap();
+        store.install_family(&index, index.family("Test Sans").unwrap(), &Cancel::new(), &mut none).unwrap();
+        store.remove_family(&family.source, &family.family).unwrap();
+
+        // An archive that isn't the one the index names is not unpacked.
+        v["families"][0]["files"][0]["archive"]["sha256"] = json!(sha256_hex(b"another archive"));
+        let index = index_of(&v).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let face = index.find_face("Test Sans", "Bold").unwrap();
+        assert!(store.install_face(&index, face, &Cancel::new(), &mut none).is_err());
+        assert!(!dir.join(family.dir()).join("TestSans-Bold.ttf").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_archives_one_install_keeps_stay_within_a_budget() {
+        use crate::store::archive::Archives;
+
+        let mut archives = Archives::with_budget(15);
+        archives.insert("a".into(), Ok(vec![0; 10]));
+        archives.insert("failed".into(), Err("404".into()));
+        archives.make_room(5);
+        assert_eq!(archives.retained(), 10);
+        archives.make_room(6);
+        assert_eq!(archives.retained(), 0);
+    }
+
+    #[test]
     fn install_verify_and_remove_a_family() {
         let server = Server::start();
         let f = fixture();
@@ -703,6 +1503,9 @@ mod store {
         catalog.rescan();
         assert!(catalog.by_postscript_name("TestSans-Bold").is_none());
         let store = user_store(&server, &dir).with_catalog(catalog.clone());
+        let host = host_index_read();
+        let refused = store.install_family(&host, host.family("Test Sans").unwrap(), &Cancel::new(), &mut none);
+        assert!(matches!(refused, Err(Error::HostFamily(_))), "{refused:?}");
 
         let mut seen = Vec::new();
         let family = index.family("Test Sans").unwrap();
@@ -1018,16 +1821,173 @@ mod store {
         assert!(!shared.exists(), "nothing copied");
         assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
 
-        // The same file is no conflict: the system has it, so it isn't copied or recorded.
+        // The ledger records a reference to the identical system file.
         std::fs::write(&other, std::fs::read(dir.join("testsans/TestSans-Bold.ttf")).unwrap()).unwrap();
         let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
         assert_eq!(copies, ["TestSans-Italic.ttf", "TestSans-Regular.ttf"].map(|n| shared.join("testsans").join(n)));
+
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", None).unwrap());
+        assert!(!store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Bold.ttf".into()])).unwrap());
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Italic.ttf".into()])).unwrap());
+
+        let pending_removal = copies[0].with_file_name(".craft-TestSans-Italic.ttf.removing");
+        std::fs::rename(&copies[0], &pending_removal).unwrap();
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Bold.ttf".into()]).unwrap();
+        assert!(other.is_file());
+        assert!(pending_removal.is_file());
+        assert!(!copies[0].exists());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_agent_removal_keeps_references_to_system_fonts() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, shared) = shared_store(&server, "os-fonts-failed-agent-removal");
+        let system = root.join("usr/share/fonts");
+        std::fs::create_dir_all(&system).unwrap();
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = installed.files.iter().map(|file| file.name.clone()).collect();
+        for file in &files {
+            std::fs::copy(dir.join(&installed.dir).join(file), system.join(file)).unwrap();
+        }
+        assert!(store.make_available(GOOGLE_FONTS, "Test Sans").unwrap().is_empty());
+        let before = ledger(&dir);
+        let family_folder = dir.join(&installed.dir);
+        let before_entries = entries(&family_folder);
+        let assert_unchanged = |store: &FontStore| {
+            assert!(store.is_available(GOOGLE_FONTS, "Test Sans"));
+            assert_eq!(ledger(&dir), before);
+            assert_eq!(store.installed_family(GOOGLE_FONTS, "Test Sans"), Some(installed.clone()));
+            assert_eq!(entries(&family_folder), before_entries);
+            assert!(store.verify().is_empty());
+        };
+
+        let staging = dir.join(".removing");
+        std::fs::write(&staging, b"blocks staging").unwrap();
+        let mut agent = FontStore::new(dir.clone(), Caller::Agent);
+        let mut with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
+        for store in [&agent, &with_os_fonts] {
+            assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+            assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+            assert_unchanged(store);
+        }
+        std::fs::remove_file(staging).unwrap();
+
+        for store in [&mut agent, &mut with_os_fonts] {
+            for name in ["os-fonts.json", "manifest.json"] {
+                let target = dir.join(name);
+                let backup = target.with_extension("backup");
+                store.before_write = Some(Box::new({
+                    let dir = dir.clone();
+                    let target = target.clone();
+                    let backup = backup.clone();
+                    let family_folder = family_folder.clone();
+                    let before_entries = before_entries.clone();
+                    move |path| {
+                        if path == target.as_path() {
+                            assert!(before_entries.iter().all(|file| !family_folder.join(file).exists()));
+                            if name == "manifest.json" {
+                                assert_eq!(ledger(&dir)["families"], json!([]), "ledger was written first");
+                            }
+                            // Keep the old contents while a directory blocks atomic replacement.
+                            std::fs::rename(path, &backup).unwrap();
+                            std::fs::create_dir(path).unwrap();
+                        }
+                    }
+                }));
+                for whole_family in [true, false] {
+                    let result = if whole_family {
+                        store.remove_family(GOOGLE_FONTS, "Test Sans")
+                    } else {
+                        store.remove_files(GOOGLE_FONTS, "Test Sans", &files)
+                    };
+                    assert!(matches!(result, Err(Error::Io { what, .. }) if what == format!("saving {name}")));
+                    std::fs::remove_dir(&target).unwrap();
+                    std::fs::rename(&backup, &target).unwrap();
+                    assert_unchanged(store);
+                }
+            }
+            store.before_write = None;
+        }
+
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!agent.is_available(GOOGLE_FONTS, "Test Sans"));
+        assert!(files.iter().all(|file| system.join(file).is_file()));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_removal_that_cannot_start_keeps_the_copies_in_the_os_folder() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, _) = shared_store(&server, "os-fonts-removal-without-stage");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().files.into_iter().map(|file| file.name).collect();
+        let before = ledger(&dir);
+        std::fs::write(dir.join(".removing"), b"blocks staging").unwrap();
+        assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+        assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+        assert!(!copies.is_empty() && copies.iter().all(|copy| copy.is_file()));
+        assert_eq!(ledger(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_removal_rollback_keeps_the_font_for_recovery() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (mut store, dir, root, _) = shared_store(&server, "font-removal-rollback");
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let file = &installed.files[0].name;
+        let original = dir.join(&installed.dir).join(file);
+        let bytes = std::fs::read(&original).unwrap();
+        let manifest = dir.join("manifest.json");
+        store.before_write = Some(Box::new({
+            let original = original.clone();
+            move |path| {
+                if path == manifest.as_path() {
+                    // Directories block both file renames on Unix and Windows.
+                    std::fs::create_dir(&original).unwrap();
+                    std::fs::rename(path, path.with_extension("backup")).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }
+        }));
+
+        let error = store.remove_files(GOOGLE_FONTS, "Test Sans", std::slice::from_ref(file)).unwrap_err().to_string();
+        let recovery = dir.join(".removing");
+        let stages = entries(&recovery);
+        assert_eq!(stages.len(), 1);
+        let stage = recovery.join(&stages[0]);
+        assert!(error.contains("saving manifest.json"), "{error}");
+        assert!(error.contains(&stage.display().to_string()), "{error}");
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+            std::fs::File::open(&stage).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        }
+        store.sweep_staging();
+        assert_eq!(std::fs::read(stage.join(file)).unwrap(), bytes);
+        assert!(original.is_dir());
+        let catalog = catalog_of(&dir, &root);
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
+
+        // The same files in the folder of interrupted installs and removals that were saved.
+        let staging = dir.join(".staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::rename(&recovery, &staging).unwrap();
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&staging))));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
     }
 
     /// A catalog of the same system as [`shared_store`]'s, to look at what a scan sees.
-    #[cfg(unix)]
     fn catalog_of(dir: &Path, root: &Path) -> Catalog {
         let env = FontEnv {
             os: Os::Unix,
@@ -1147,6 +2107,31 @@ mod store {
     }
 
     #[test]
+    fn reinstalling_an_available_family_checks_cancellation_before_restoring_a_copy() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let index = index_of(&fixture().index).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let (mut store, dir, root, _) = shared_store(&server, "os-fonts-reinstall");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        std::fs::remove_file(&copies[0]).unwrap();
+
+        let canceled = Cancel::new();
+        canceled.cancel();
+        assert!(matches!(store.install_family(&index, family, &canceled, &mut none), Err(Error::Cancelled)));
+        assert!(!copies[0].exists());
+
+        store.after_share = Some(Cancel::cancel);
+        let cancel = Cancel::new();
+        store.install_family(&index, family, &cancel, &mut none).unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(copies[0].is_file());
+        assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_agent_never_changes_the_os_font_folder() {
         let server = Server::start();
         server.serve_fixture(&fixture());
@@ -1161,7 +2146,9 @@ mod store {
         // An agent's install stays in the store, listed as not yet available.
         let agent =
             FontStore::new(dir.clone(), Caller::Agent).with_client(server.client()).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
-        agent.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        let italic = index.find_face("Test Sans", "Italic").unwrap();
+        let installed = agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(installed.available_to_all, None);
         assert_eq!(entries(&family), before);
         assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
 
@@ -1172,10 +2159,40 @@ mod store {
         assert_eq!(entries(&family), before);
         agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
 
-        store.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        store.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
         assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Italic.ttf", "TestSans-Regular.ttf"], "the user's install copies it");
         assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
         store.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+
+        let choice = || store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().available_to_all;
+        let regular = index.find_face("Test Sans", "Regular").unwrap();
+        let bold = index.find_face("Test Sans", "Bold").unwrap();
+        agent.install_face(&index, regular, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        store.install_face(&index, bold, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", true).unwrap();
+        store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let before = ledger(&dir);
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(true));
+        assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
+        assert_eq!(ledger(&dir), before);
+        assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", false).unwrap();
+        store.withdraw(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(store.installed_family(GOOGLE_FONTS, "Test Sans").is_none());
         assert!(!family.exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);

@@ -4,13 +4,16 @@
 //! flat list of [`Tag`]s, splits them into sections and entities, and writes tags back. [`model`]
 //! reads the tags as a drawing (header variables, tables, blocks, entities, objects); mapping
 //! that onto an application's own document is left to the caller. [`drawing`] writes an ASCII
-//! file around a pre-built `ENTITIES` section (VectorCraft's writer). Written from Autodesk's
-//! published DXF Reference; depends on no other Craft crate. Moved from CADCraft's `cadcraft-dxf`.
+//! file around a pre-built `ENTITIES` section (VectorCraft's writer). [`acis`] reads a REGION's
+//! solid-modeler data as its outline (moved from `vectorcraft-cad`: `crates/cad/src/import/acis.rs`,
+//! and `region_data` and `hex_bytes` in `reader.rs`). Written from Autodesk's published DXF
+//! Reference; depends on no other Craft crate. The rest moved from CADCraft's `cadcraft-dxf`, apart from `drawing`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
 
+pub mod acis;
 pub mod drawing;
 pub mod lin_pat;
 pub mod model;
@@ -247,22 +250,35 @@ const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Most group codes read from one file by default. A `Tag` takes 40 bytes plus its text, so this
 /// bounds the tag list to about 4 GB plus text. 50 million rejected large DWGs that converted fine
-/// (a 172 MB drawing has 56 million, issue #1948). The file-size limits bound memory too: 512 MB
-/// for a DXF opened directly, 1 GB for a DWG's DXF rendition. Set `CADCRAFT_MAX_DXF_TAGS` to
-/// raise or lower it.
+/// (a 172 MB drawing has 56 million, issue #1948). The file-size limit bounds memory too: 512 MB
+/// for a DXF opened directly. This default is unchanged: [`parse`] and [`parse_recovering`] still
+/// stop at it, and it is not raised for a DWG's rendition. A caller that converts a DWG with the
+/// limits-aware options of `craft_dwg` reads the rendition with [`parse_with_limit`] at the group-code
+/// budget those options give (`LimitOptions::max_tags`). That budget is set by a valid
+/// `CADCRAFT_MAX_DXF_TAGS` when one is present, and otherwise scales with the DXF byte limit: it
+/// stays at this default up to the default byte limit and grows in proportion above it. The byte
+/// limit and the tag budget are independent ceilings.
 pub const MAX_TAGS: usize = 100_000_000;
 
 /// Environment variable overriding [`MAX_TAGS`] (a positive integer).
 pub const MAX_TAGS_ENV: &str = "CADCRAFT_MAX_DXF_TAGS";
 
-/// The group-code limit in effect: [`MAX_TAGS_ENV`] when set to a positive integer, else
+/// The group-code limit `CADCRAFT_MAX_DXF_TAGS` sets: [`configured_max_tags`] when it is set, else
 /// [`MAX_TAGS`].
 pub fn max_tags() -> usize {
-    max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+    configured_max_tags().unwrap_or(MAX_TAGS)
 }
 
-fn max_tags_from(v: Option<&str>) -> usize {
-    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(MAX_TAGS)
+/// The group-code limit that [`MAX_TAGS_ENV`] sets, when it is set to a positive integer (underscores
+/// allowed). `None` when the variable is unset, empty, zero, negative, or not a number, so a caller
+/// can tell an operator's valid choice from the default, including one equal to [`MAX_TAGS`]. A
+/// valid value is used as it is, higher or lower than [`MAX_TAGS`].
+pub fn configured_max_tags() -> Option<usize> {
+    configured_max_tags_from(std::env::var(MAX_TAGS_ENV).ok().as_deref())
+}
+
+fn configured_max_tags_from(v: Option<&str>) -> Option<usize> {
+    v.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok()).filter(|&n| n > 0)
 }
 
 mod codepage;
@@ -342,6 +358,38 @@ pub fn parse_with_limit(bytes: &[u8], max_tags: usize) -> Result<Vec<Tag>> {
         return Err(DxfError::TooLarge { tags, limit: max_tags });
     }
     parse_ascii_counted(&codepage::decode_ascii_file(bytes), max_tags, tags)
+}
+
+/// Visit a DXF file's tags in order without retaining the complete tag list.
+///
+/// Decoding and the explicit group-code limit are the same as [`parse_with_limit`]. ASCII
+/// input may still need a decoded text buffer. Binary input is inspected first to select its
+/// code page, so the callback receives only the final decoding, once per tag.
+///
+/// # Errors
+///
+/// As [`parse_with_limit`], except no memory is reserved for a tag list. On error, the callback
+/// may already have received a valid prefix; callers must discard any partial result.
+pub fn visit_with_limit(bytes: &[u8], max_tags: usize, mut visit: impl FnMut(Tag)) -> Result<()> {
+    if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL) {
+        let mut text = codepage::BinaryText::default();
+        visit_binary_pass(body, max_tags, &mut text, |_| Ok(()))?;
+        let mut text = if text.needs_code_page_pass() { codepage::BinaryText::code_page_pass() } else { codepage::BinaryText::default() };
+        return visit_binary_pass(body, max_tags, &mut text, |tag| {
+            visit(tag);
+            Ok(())
+        });
+    }
+    let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    let tags = count_ascii_pairs(bytes);
+    if tags > max_tags {
+        return Err(DxfError::TooLarge { tags, limit: max_tags });
+    }
+    visit_ascii_tags(&codepage::decode_ascii_file(bytes), max_tags, false, |tag| {
+        visit(tag);
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 /// The four hex digits of a `\U+XXXX` escape starting at `chars[i]`, if there is one.
@@ -512,10 +560,19 @@ fn unescape_invalid(code: i32, s: String) -> String {
 /// The tags of ASCII DXF text. With `recover`, a line that is no group code, or a group code
 /// with no value after it, ends the reading instead of failing it: the tags before it are
 /// returned with the 1-based number of that line.
-#[allow(clippy::while_let_loop)]
 fn ascii_tags(text: &str, max_tags: usize, expected: usize, recover: bool) -> Result<(Vec<Tag>, Option<usize>)> {
     let mut tags = Vec::new();
     tags.try_reserve_exact(expected.min(max_tags)).map_err(|_| DxfError::OutOfMemory { tags: expected })?;
+    let damaged = visit_ascii_tags(text, max_tags, recover, |tag| {
+        tags.push(tag);
+        Ok(())
+    })?;
+    Ok((tags, damaged))
+}
+
+#[allow(clippy::while_let_loop)]
+fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<Option<usize>> {
+    let mut count = 0;
     let mut lines = ascii_lines(text.strip_prefix('\u{feff}').unwrap_or(text)).enumerate();
     let mut damaged = None;
     loop {
@@ -525,14 +582,14 @@ fn ascii_tags(text: &str, max_tags: usize, expected: usize, recover: bool) -> Re
             continue;
         }
         let Ok(code) = ct.parse::<i32>() else {
-            if recover && !tags.is_empty() {
+            if recover && count != 0 {
                 damaged = Some(ln + 1);
                 break;
             }
             return Err(DxfError::BadCode { line: ln + 1, text: ct.chars().take(40).collect() });
         };
         let Some((_, val)) = lines.next() else {
-            if recover && !tags.is_empty() {
+            if recover && count != 0 {
                 damaged = Some(ln + 1);
                 break;
             }
@@ -545,18 +602,19 @@ fn ascii_tags(text: &str, max_tags: usize, expected: usize, recover: bool) -> Re
             o => o,
         };
         let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
-        tags.push(Tag { code, value: v });
-        if tags.len() > max_tags {
-            return Err(DxfError::TooLarge { tags: tags.len(), limit: max_tags });
+        visit(Tag { code, value: v })?;
+        count += 1;
+        if count > max_tags {
+            return Err(DxfError::TooLarge { tags: count, limit: max_tags });
         }
         if eof {
             break;
         }
     }
-    if tags.is_empty() {
+    if count == 0 {
         return Err(DxfError::NotDxf);
     }
-    Ok((tags, damaged))
+    Ok(damaged)
 }
 
 struct Cur<'a> {
@@ -647,8 +705,18 @@ fn parse_binary_with_limit(b: &[u8], max_tags: usize) -> Result<Vec<Tag>> {
 }
 
 fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText) -> Result<Vec<Tag>> {
-    let mut c = Cur { b, p: 0 };
     let mut tags = Vec::new();
+    visit_binary_pass(b, max_tags, text, |tag| {
+        reserve_tags(&mut tags, 1)?;
+        tags.push(tag);
+        Ok(())
+    })?;
+    Ok(tags)
+}
+
+fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<()> {
+    let mut c = Cur { b, p: 0 };
+    let mut count = 0;
     let legacy = legacy_binary_layout(b);
     while c.p < b.len() {
         // 255 escapes a 2-byte code only in the 1-byte layout; in R13+ it is an ordinary code.
@@ -682,19 +750,19 @@ fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText)
             }
         };
         let eof = code == 0 && matches!(&v, Value::Str(s) if s.trim_end() == "EOF");
-        reserve_tags(&mut tags, 1)?;
-        tags.push(Tag { code, value: v });
-        if tags.len() > max_tags {
-            return Err(DxfError::TooLarge { tags: tags.len(), limit: max_tags });
+        visit(Tag { code, value: v })?;
+        count += 1;
+        if count > max_tags {
+            return Err(DxfError::TooLarge { tags: count, limit: max_tags });
         }
         if eof {
             break;
         }
     }
-    if tags.is_empty() {
+    if count == 0 {
         return Err(DxfError::NotDxf);
     }
-    Ok(tags)
+    Ok(())
 }
 
 /// Format a real the way DXF writers usually do (shortest round-trip, with a decimal point).
@@ -1135,6 +1203,21 @@ pub fn record_slices(tags: &[Tag]) -> Vec<(String, &[Tag])> {
 mod tests {
     use super::*;
 
+    /// Only a positive integer is an operator's configured budget; anything else (unset, zero,
+    /// negative, not a number) is no configuration, so the default applies. A valid value is kept
+    /// whether it is above or below the default, and underscores are allowed.
+    #[test]
+    fn a_configured_tag_budget_is_only_a_valid_positive_integer() {
+        assert_eq!(configured_max_tags_from(None), None);
+        for invalid in ["", "0", "-5", "abc", "1.5", " "] {
+            assert_eq!(configured_max_tags_from(Some(invalid)), None, "{invalid:?}");
+        }
+        assert_eq!(configured_max_tags_from(Some("500")), Some(500), "a lower budget is kept");
+        assert_eq!(configured_max_tags_from(Some(" 1_000 ")), Some(1000), "spaces and underscores");
+        let default = MAX_TAGS.to_string();
+        assert_eq!(configured_max_tags_from(Some(default.as_str())), Some(MAX_TAGS), "an explicit default is still configured");
+    }
+
     /// The writer's own code and real formatting gives the text `format!` gave.
     #[test]
     fn fast_code_and_real_formatting_match_format() {
@@ -1249,6 +1332,65 @@ mod tests {
         assert_eq!(tags[5], Tag::i(62, 5));
         assert_eq!(tags[6], Tag::s(1001, "APP"));
         assert_eq!(tags.last(), Some(&Tag::s(0, "EOF")));
+    }
+
+    #[test]
+    fn visiting_tags_matches_ascii_and_both_binary_layouts() {
+        let ascii = b"\xEF\xBB\xBF\r\n0\rSECTION\r2\rOBJECTS\r0\rVISUALSTYLE\r5\rE\r100\rAcDbVisualStyle\r176\r0\r177\r0\r1\r\\U+0041\r0\rENDSEC\r0\rEOF\rnot a group\r";
+        let tags = parse(ascii).unwrap();
+        for bytes in [ascii.to_vec(), write_binary(&tags, true).unwrap(), r12_binary(), b"176\n0\n177\n0\n".to_vec()] {
+            let expected = parse(&bytes).unwrap();
+            let mut visited = Vec::new();
+            visit_with_limit(&bytes, expected.len(), |tag| visited.push(tag)).unwrap();
+            assert_eq!(visited, expected);
+        }
+    }
+
+    #[test]
+    fn visiting_legacy_code_pages_emits_only_the_final_decoding() {
+        // The first string looks like UTF-8 but is two Shift-JIS katakana. The second
+        // establishes the code page, so a binary visitor must not emit its provisional pass.
+        let groups: [(i16, &[u8]); 5] = [(9, b"$DWGCODEPAGE"), (3, b"ANSI_932"), (1, b"\xC3\xB1"), (1, b"\x90\x7D\x96\xCA"), (0, b"EOF")];
+        let mut ascii = Vec::new();
+        let mut binary = BINARY_SENTINEL.to_vec();
+        for (code, value) in groups {
+            ascii.extend_from_slice(code.to_string().as_bytes());
+            ascii.push(b'\n');
+            ascii.extend_from_slice(value);
+            ascii.push(b'\n');
+            binary.extend_from_slice(&code.to_le_bytes());
+            binary.extend_from_slice(value);
+            binary.push(0);
+        }
+        for bytes in [ascii, binary] {
+            let mut visited = Vec::new();
+            visit_with_limit(&bytes, bytes.len(), |tag| visited.push(tag)).unwrap();
+            assert_eq!(visited, parse(&bytes).unwrap(), "each tag is delivered exactly once");
+            assert_eq!(visited[2].str(), "\u{FF83}\u{FF71}");
+            assert_eq!(visited[3].str(), "\u{56F3}\u{9762}");
+        }
+    }
+
+    #[test]
+    fn visiting_tags_preserves_errors_and_limits() {
+        let mut truncated_binary = BINARY_SENTINEL.to_vec();
+        truncated_binary.extend_from_slice(&0i16.to_le_bytes());
+        truncated_binary.extend_from_slice(b"VISUALSTYLE\0");
+        truncated_binary.extend_from_slice(&40i16.to_le_bytes());
+        truncated_binary.extend_from_slice(&[1, 2, 3]);
+        for bytes in [b"".as_slice(), b"0\nVISUALSTYLE\nbad\nvalue\n", b"0\nVISUALSTYLE\n176\n", &truncated_binary] {
+            let expected = parse_with_limit(bytes, bytes.len()).unwrap_err();
+            let error = visit_with_limit(bytes, bytes.len(), |_| {}).unwrap_err();
+            assert_eq!(error.to_string(), expected.to_string());
+        }
+        let tags = [Tag::i(176, 0), Tag::i(177, 0)];
+        for bytes in [b"176\n0\n177\n0\n".to_vec(), write_binary(&tags, true).unwrap()] {
+            let error = visit_with_limit(&bytes, 1, |_| {}).unwrap_err();
+            assert!(matches!(error, DxfError::TooLarge { tags: 2, limit: 1 }), "{error}");
+        }
+        let mut visited = Vec::new();
+        visit_with_limit(b"0\nEOF\n\n\n", 1, |tag| visited.push(tag)).unwrap();
+        assert_eq!(visited, [Tag::s(0, "EOF")]);
     }
 
     #[test]

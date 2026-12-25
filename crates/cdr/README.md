@@ -18,22 +18,57 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | The hidden and locked flags of layers, groups and objects | flags |
 | Guidelines (object type 0x16, and the version 7 `guid` chunk) | guidelines at their point and angle |
 | Groups (`LIST grp `) | groups |
+| Linked groups that hold objects (`LIST lnkg`: the steps of a contour, the strokes of a brush), with the matrix that places them | groups of those objects; the link to the contoured object or the brushed path is not read |
 | Clipping containers and the groups of `LIST clpt` they clip | the container with the objects it clips |
 | Curves (point lists of moves, lines and cubic curves) and paths (object type 0x25, version 10 on) | paths |
 | Rectangles (one corner radius, four from version 9) | rectangles with each corner's radius |
 | Ellipses, arcs and pies | ellipses, and paths for arcs and pies |
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
+| Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
-| Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
+| The arrowheads that outlines name, from version 6 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
+| Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
+| Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
+| Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
 
-Text, bitmaps, linked groups (blends, contours, brush strokes), B-spline curves, fountain,
-pattern, texture and PostScript fills, outline arrowheads, lenses, transparency other than uniform
-transparency of version 13 and later, and merge modes without a VectorCraft blend mode are not
-read; the drawing's
-`warnings` name each kind it held. Drawings of versions after 27 are refused, and so are packages
+In text, a byte reads in the code page of its font's character set, and a carriage return becomes
+a line break. The symbol set (2) reads its bytes from 0x80 as the private-use characters U+F080 to
+U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
+read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
+A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
+and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
+hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript
+are not read and are reported with the unsupported-objects warning. Text set along a path is read
+as straight text, and characters that their style turns or shifts are read in place, with the
+unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
+warning.
+
+Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
+start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
+change with its shape on one that is turned or scaled, reads as plain tiles with the
+unsupported-fills warning. The matrix of a linked group places the shape, and the tiles then start
+at the corner of its box there. A texture whose bitmap the file does not hold, tiles on text or on
+a bitmap, and tiles whose place is past what a 64-bit float holds are left out with that warning.
+The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
+it.
+
+The reader looks up an arrowhead only for a shape with an outline and an open subpath. When the file
+does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
+refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
+
+Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
+linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
+vector pattern and PostScript fills, pattern and texture fills before version 6, outline
+arrowheads before version 6, lenses, transparency other than uniform transparency of version 7 and
+later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a text object
+would clip are not read; the drawing's `warnings` name each kind it held.
+Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
+left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
+or text object counts there when it names a group to clip that holds objects, whether the object
+itself is read or left out. Drawings of versions after 27 are refused, and so are packages
 that are encrypted, ZIP64 archives or split across files.
 
 VectorCraft reads a uniform transparency's stored value as the transparency in percent (0 opaque,
@@ -103,8 +138,8 @@ sizes, layers with their names, groups, and curves with uniform fills and outlin
 holds differently from the drawing is reported, as below. Rectangles and ellipses are
 written as curves, and a clipping container as a group of its fill, the objects it clips
 (unclipped) and its outline. A rounded rectangle scaled differently along its two sides gets round
-corners, not stretched ones. Hidden layers, groups and shapes, guide and grid layers, guidelines
-and master layers are left out; opacity, blend modes, fill rules and locked states are not
+corners, not stretched ones. Hidden layers, groups and shapes, guide and grid layers, guidelines,
+master layers and text are left out; opacity, blend modes, fill rules and locked states are not
 written, desktop layers are written as drawing layers, and a spot color with no name opens as a
 process color; every use of a named spot color takes the look of its use at the strongest tint
 among the uses whose look is known. Each color entry holds the color twice: as the property list
@@ -188,9 +223,9 @@ shorter side (a radius within that is written as half), a color value, tint or o
 to 1, more than 10 dash lengths, a negative one or one that rounds past 65,535, a pattern whose
 lengths all round to 0, a name longer than 256 UTF-16 units or holding a NUL, a spot color without
 a name, at a tint that rounds to 0 percent or at a tint too low for its look to read back within
-one step of 1/255, objects on the master page's grid layer, and a guideline at the edge of the
+one step of 1/255, objects on the master page's grid layer, a guideline at the edge of the
 coordinate range with no room for a second point on it whose rounded coordinates lie within 1
-degree of its angle.
+degree of its angle, and text.
 
 ## Provenance
 
@@ -204,7 +239,9 @@ The test inputs are synthetic drawings built by `src/synth.rs` and `src/synth_cm
 
 `Limits` bounds the input size, the bytes inflated from compressed lists and package members, the
 size of one package member, the number of members, the nesting depth, the chunk count, the
-objects, the coordinates and the outline dashes of one read. Past a limit the reader stops with an
+objects, the coordinates, the outline dashes, the bytes that one bitmap decodes to, the bytes
+that all bitmaps of one read decode to, masks included, and the paragraphs, characters and character styles of text of one read. A bitmap's sizes are checked against its record's
+bytes and these limits before its pixels are decoded. Past a limit the reader stops with an
 error or leaves the rest out with a warning; it does not recurse and does not panic. Each record
 of a version 1 or 2 file counts toward the chunk count, and the transform entries of a version 3
 object are held to the arguments one record may have. A package's

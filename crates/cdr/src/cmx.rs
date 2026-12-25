@@ -10,7 +10,7 @@ use crate::bytes::{Rd, u32_at};
 use crate::geometry::path_of;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::model::{Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Pt, Shape};
+use crate::model::{Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, LeftOut, Matrix, Object, Outline, Page, Pt, Shape};
 use crate::records::{name, property_color};
 use crate::riff::{LIST, push};
 use crate::{Error, Warning};
@@ -158,8 +158,14 @@ fn read_drawing(bytes: &[u8], budget: &mut Budget, recover: bool) -> Result<Draw
         }
     }
     pages.sort_by_key(|(start, _)| *start);
-    let pages = pages.into_iter().map(|(_, page)| page).collect();
-    Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn })
+    let mut left_out = LeftOut::default();
+    for (_, (_, on_page)) in &pages {
+        left_out.text += on_page.text;
+        left_out.bitmaps += on_page.bitmaps;
+        left_out.other += on_page.other;
+    }
+    let pages = pages.into_iter().map(|(_, (page, _))| page).collect();
+    Ok(Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: warn, left_out })
 }
 
 /// The chunks of the file in order, those inside `LIST` chunks in place (R53). With `recover`, the
@@ -437,7 +443,7 @@ fn judgement(c: &Chunk, budget: &Budget) -> Result<(bool, bool, bool), Error> {
     let tables = Tables { quiet: true, ..Tables::default() };
     let mut scratch = budget.clone();
     let mut warn = Vec::new();
-    let page = PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(c)?;
+    let (page, _) = PageRead::new(&tables, 1.0, &mut scratch, &mut warn).read(c)?;
     Ok((!page.layers.is_empty(), warn.contains(&Warning::Damaged), warn.contains(&Warning::TooDeep)))
 }
 
@@ -661,16 +667,30 @@ struct PageRead<'t, 'b> {
     open: Option<LayerRead>,
     /// Groups nested past the depth limit that are still open; their content is left out.
     skipped: usize,
+    /// The objects of the page left out, counted.
+    left_out: LeftOut,
 }
 
 impl<'t, 'b> PageRead<'t, 'b> {
     fn new(tables: &'t Tables, unit: f64, budget: &'b mut Budget, warn: &'b mut Vec<Warning>) -> Self {
-        PageRead { tables, unit, budget, warn, size: None, center: (0.0, 0.0), layers: Vec::new(), open: None, skipped: 0 }
+        PageRead {
+            tables,
+            unit,
+            budget,
+            warn,
+            size: None,
+            center: (0.0, 0.0),
+            layers: Vec::new(),
+            open: None,
+            skipped: 0,
+            left_out: LeftOut::default(),
+        }
     }
 
     /// The instructions of a page chunk: a u16 size counting the whole instruction and an i16 code,
-    /// or 0xFFFF, a u32 size and the code; then the code's field lists (R60).
-    fn read(mut self, c: &Chunk) -> Result<Page, Error> {
+    /// or 0xFFFF, a u32 size and the code; then the code's field lists (R60). The page comes with
+    /// the objects it left out.
+    fn read(mut self, c: &Chunk) -> Result<(Page, LeftOut), Error> {
         let d = c.body;
         let mut pos = 0usize;
         while pos.saturating_add(4) <= d.len() {
@@ -719,7 +739,7 @@ impl<'t, 'b> PageRead<'t, 'b> {
         let mut layers = self.layers;
         layers.retain(|l| !l.objects.is_empty());
         layers.reverse();
-        Ok(Page { size: self.size, layers })
+        Ok((Page { size: self.size, layers }, self.left_out))
     }
 
     fn instruction(&mut self, code: i16, body: &[u8]) {
@@ -773,7 +793,19 @@ impl<'t, 'b> PageRead<'t, 'b> {
                     }
                 }
             }
-            BEGIN_TEXT | GLYPH_RUN | ELLIPSE | RECTANGLE | IMAGE | ADD_CLIP => push(self.warn, Warning::UnsupportedObjects),
+            BEGIN_TEXT | GLYPH_RUN | ELLIPSE | RECTANGLE | IMAGE | ADD_CLIP => {
+                push(self.warn, Warning::UnsupportedObjects);
+                // A text object counts once, at its start; its drawn characters and clipping
+                // paths are not objects. Objects in groups past the limits are not counted.
+                if self.skipped == 0 {
+                    match code {
+                        BEGIN_TEXT => self.left_out.text += 1,
+                        IMAGE => self.left_out.bitmaps += 1,
+                        ELLIPSE | RECTANGLE => self.left_out.other += 1,
+                        _ => {}
+                    }
+                }
+            }
             // These and the other codes (text styles and characters, color contexts) draw nothing
             // on their own.
             END_PAGE | END_TEXT | REMOVE_CLIP => {}

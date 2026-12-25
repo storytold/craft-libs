@@ -1,4 +1,17 @@
 use super::*;
+use craft_testkit::deadline::{Signal, wait_until};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+/// How long a test waits for the renders or the background draw it expects before it fails as hung
+/// (`CRAFT_TEST_TIMEOUT_SECS` replaces it).
+const HANG: Duration = Duration::from_secs(20);
+
+/// Raised by a render each time it takes a clone of the slot of a tile another render is drawing.
+pub(super) static WAITING: LazyLock<Signal> = LazyLock::new(Signal::new);
+
+/// Raised each time a background draw ([`draw_in_background`]) ends.
+pub(super) static BACKGROUND_DRAWN: LazyLock<Signal> = LazyLock::new(Signal::new);
 
 /// The draws [`hold_for_waiters`] holds, by cache: how many renders wait for each, and how many
 /// draws are left to hold.
@@ -14,11 +27,7 @@ pub(super) fn hold_for_waiters(d: &Drawing) {
         h.2 -= 1;
         h.1
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while Arc::strong_count(&d.done) < 2 + waiters {
-        assert!(std::time::Instant::now() < deadline, "the renders never waited");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    until_waiting(d, waiters);
 }
 
 /// The caches [`evict_before_waking`] empties.
@@ -34,11 +43,7 @@ pub(super) fn evict_before_waking(cache: &Cache, d: &Drawing) {
 
 /// Waits until `n` renders wait for the draw of `d`.
 fn until_waiting(d: &Drawing, n: usize) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while Arc::strong_count(&d.done) < 2 + n {
-        assert!(std::time::Instant::now() < deadline, "the renders never waited");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_until(HANG, "the renders to wait for the tile", &WAITING, || Arc::strong_count(&d.done) >= 2 + n);
 }
 
 /// The field rendered at `long` px per long edge on an `n × n` patch starting at pixel `origin`.
@@ -120,7 +125,6 @@ fn small_render_is_the_downscaled_reference() {
                 .collect();
             let small = patch(&t, REF_LONG / k as f64, n, 0);
             let worst = down.iter().zip(&small).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            eprintln!("DIAG downscale size {size} roughness {rough} 1/{k}: worst {worst} (limit 2e-3)");
             assert!(worst < 2e-3, "size {size} roughness {rough} 1/{k}: differs by {worst}");
         }
     }
@@ -139,7 +143,6 @@ fn strength_matches_the_target_at_mid_grey() {
             })
             .collect();
         let want = strength_levels(a, s, r);
-        eprintln!("DIAG strength {a}/{s}/{r}: deviation {:.4} (limit 0.06)", std(&lum) / want - 1.0);
         assert!((std(&lum) / want - 1.0).abs() < 0.06, "{a}/{s}/{r}: {} levels, want {want}", std(&lum));
     }
 }
@@ -390,22 +393,21 @@ fn a_drag_takes_the_last_tile_while_the_next_is_drawn() {
     let (seed, fresh) = (0x0d4a_0001, 0x0d4a_0002);
     let (a, b) = (CrystalLook::new(30.0, 50.0), CrystalLook::new(31.0, 50.0));
     let exact = |look: CrystalLook, seed: u32| patch(&CrystalTile::new(look, seed).expect("tile"), REF_LONG, 32, 0);
-    let drawing = std::time::Instant::now();
     let first = tile(a, seed, true).expect("tile");
-    eprintln!("DIAG crystal tile at size 30: {:?}", drawing.elapsed());
     assert_eq!(first.look, a);
     let stand_in = tile(b, seed, false).expect("tile");
     assert_eq!(stand_in.look, a, "the draft waited for its tile");
     // the drag's next renders get the new tile once it is drawn
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let drawn = loop {
+    // (asked again after each background draw ends: another test's draw holds the one-at-a-time
+    // slot until then)
+    let mut drawn = None;
+    wait_until(HANG, "the background tile", &BACKGROUND_DRAWN, || {
         let t = tile(b, seed, false).expect("tile");
-        if t.look == b {
-            break t;
-        }
-        assert!(std::time::Instant::now() < deadline, "the background tile never arrived");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+        let arrived = t.look == b;
+        drawn = Some(t);
+        arrived
+    });
+    let drawn = drawn.expect("the tile was asked for");
     let exact_b = exact(b, seed);
     assert_eq!(patch(&drawn, REF_LONG, 32, 0), exact_b);
     assert_eq!(patch(&tile(b, seed, true).expect("tile"), REF_LONG, 32, 0), exact_b);
@@ -508,7 +510,6 @@ fn width_matches_lightroom_classic() {
     let lrc = [(0.0, 50.0, 0.5), (25.0, 50.0, 1.13), (100.0, 50.0, 3.38), (25.0, 0.0, 0.86), (25.0, 100.0, 1.54)];
     for (s, r, want) in lrc {
         let got = half_width(&patch(&tile_of(s, r), REF_LONG, 256, 0), 256);
-        eprintln!("DIAG width size {s} roughness {r}: {got:.3} want {want} (limit 10 percent)");
         assert!((got / want - 1.0).abs() < 0.1, "size {s} roughness {r}: width {got:.3}, want {want}");
     }
 }

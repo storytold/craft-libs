@@ -114,8 +114,8 @@ pub(crate) fn with<R>(ctx: &Context, f: impl FnOnce(&mut Clipboard) -> R) -> R {
     };
     let copy = copies.lock().unwrap_or_else(PoisonError::into_inner).take();
     match copy {
-        Some(EguiCopy::Text(text)) => ctx.copy_text(text),
-        Some(EguiCopy::Image(image)) => ctx.copy_image(image),
+        Some(EguiCopy::Text(text)) => super::root::copy_text(ctx, text),
+        Some(EguiCopy::Image(image)) => super::root::copy_image(ctx, image),
         None => {}
     }
     result
@@ -162,5 +162,5 @@ pub(crate) fn copy_text(ctx: &Context, text: String) {
 
 /// Asks the platform for the clipboard text, which arrives as a paste event.
 pub(crate) fn request_paste(ctx: &Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    ctx.send_viewport_cmd_to(super::root::target(ctx, ctx.viewport_id()), egui::ViewportCommand::RequestPaste);
 }

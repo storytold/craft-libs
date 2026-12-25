@@ -29,7 +29,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::FirePhase;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Rect, Response, Ui, pos2};
 
 /// The columns of the statistics grid: label and value, twice.
@@ -129,7 +129,7 @@ impl<'a> ScopePanel<'a> {
         let words = env.words::<ScopeWords>();
         let mut pass = Pass { panel: self, words, env, report: Report::default() };
         let label = pass.words.histogram.clone();
-        let shown = Stack::new().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
+        let shown = Stack::new().fill_width().label(label).command_scope(ScopeCommand::SCOPE).show(ui, |ui, cx| pass.rows(ui, cx));
         let Report { settings_changed, refresh, source_changed, channel_changed, zone, hovered_level, clipping_toggled } = pass.report;
         ScopePanelOutput {
             response: shown.output,
@@ -274,7 +274,7 @@ impl Pass<'_> {
         if view == ScopeView::AllChannels {
             for channel in set.channels.iter().filter(|channel| channel.color_channel) {
                 Text::new(channel.label.to_owned()).role(TypeRole::Caption).show(ui);
-                let ink = if colored { channel.ink } else { ChannelColor::Neutral };
+                let ink = if colored { channel.ink } else { ChannelColor::Channel(DataChannel::Luma) };
                 let data = HistogramData::tone(channel.bins, ink);
                 let value = Label::from(words.histogram_value.fill(&[("channel", channel.label), ("source", source)]));
                 Histogram::new(words.histogram.clone(), &data).id_salt(channel.key).value(value).height(PlotHeight::Short).show(ui);

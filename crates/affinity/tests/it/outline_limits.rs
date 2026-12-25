@@ -280,3 +280,29 @@ fn a_shape_too_large_to_compute_imports_as_its_box() {
         assert!(document.warnings.iter().any(|w| w.contains("too large to compute")), "{:?}", document.warnings);
     }
 }
+
+/// A curve with `corners` slots in each `CnrD` array, shared by `placements` nodes. The reader
+/// scans both arrays for each placement, so they are charged to the document's work every time.
+fn shared_curve_with_corners(corners: usize, placements: usize) -> Document {
+    let live_corners = F::Pos(vec![F::U8(0), F::Records(4, vec![vec![0; 4]; corners]), F::Records(8, vec![vec![0; 8]; corners])]);
+    let data = F::Pos(vec![F::U8(0), F::U32(1), F::Bool(true), F::Records(18, vec![vec![0; 18]; 4])]);
+    let curve = F::Def(
+        100,
+        vec![tag(b"PCrv")],
+        vec![(tag(b"Crvs"), F::Def(101, vec![tag(b"PCvD")], vec![(tag(b"Data"), data), (tag(b"CnrD"), live_corners)]))],
+    );
+    read(vec![curve, group(200, vec![F::Ref(100); placements])], 200)
+}
+
+#[test]
+fn live_corner_arrays_of_a_shared_curve_are_charged_for_every_visit() {
+    // 100,000 slots in two arrays, placed 100 times: 20 million, over the 2^24.
+    let document = shared_curve_with_corners(100_000, 100);
+    assert!(document.warnings.iter().any(|w| w.contains("geometry work limit")), "{:?}", document.warnings);
+    let shapes = document.spreads[0].nodes[0].children.iter().filter(|n| matches!(n.kind, Kind::Shape { .. })).count();
+    assert!(shapes > 0 && shapes < 100, "{shapes}");
+    // The same curve placed a few times is read in full.
+    let document = shared_curve_with_corners(100_000, 10);
+    assert!(document.warnings.is_empty(), "{:?}", document.warnings);
+    assert_eq!(document.spreads[0].nodes[0].children.len(), 10);
+}

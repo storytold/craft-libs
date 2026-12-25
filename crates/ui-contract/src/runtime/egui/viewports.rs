@@ -1,9 +1,11 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
+use crate::runtime::overlay;
 use craft_host::target::{Backend, WindowChrome};
 use egui::{
     Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -37,36 +39,54 @@ pub(crate) struct Spec<'a> {
     pub resizable: bool,
     /// Whether the window has a taskbar or Dock entry.
     pub taskbar: bool,
-    /// Whether the window opens hidden; [`set_visible`] reveals it.
-    pub hidden: bool,
+    /// Whether the window has the Windows tool-window style (no taskbar or Alt-Tab entry); other platforms ignore it.
+    pub tool_window: bool,
     /// Whether the window takes OS focus when it opens.
     pub active: bool,
     /// Whether pointer input passes through the window.
     pub passes_pointer: bool,
+    /// Whether the window is transparent where its content draws nothing.
+    pub transparent: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The window icon; egui sends it to the OS only when it is another `Arc` than the one the window has.
+    pub icon: Option<std::sync::Arc<egui::IconData>>,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
     pub x11_type: X11WindowType,
+    /// The viewport whose window owns this one on Windows: the window stays above it, minimizes with it and has no
+    /// taskbar or Alt-Tab entry of its own. Other platforms ignore it.
+    pub owner: Option<ViewportId>,
+    /// Whether the OS refuses input to the owner while the window is open, as under a modal dialog (Windows only).
+    pub modal: bool,
 }
 
-/// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call.
-pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> T {
-    let mut builder =
-        ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
+/// The viewport builder for `spec`, without the window's visibility and its maximized and fullscreen state, which the
+/// caller adds before [`show_immediate`].
+pub(crate) fn builder(spec: &Spec<'_>) -> ViewportBuilder {
+    let mut builder = ViewportBuilder::default()
+        .with_title(spec.title)
+        .with_resizable(spec.resizable)
+        .with_taskbar(spec.taskbar)
+        .with_tool_window(spec.tool_window)
+        .with_mouse_passthrough(spec.passes_pointer)
+        .with_window_level(spec.level);
+    if let Some(owner) = spec.owner {
+        builder = builder.with_owner(owner).with_modal(spec.modal);
+    }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);
-    }
-    if spec.hidden {
-        builder = builder.with_visible(false);
     }
     if !spec.active {
         builder = builder.with_active(false);
     }
-    if spec.passes_pointer {
-        builder = builder.with_mouse_passthrough(true);
-    }
+
+    // Always set, so a window that stops being transparent becomes opaque again.
+    builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
+    }
+    if let Some(icon) = &spec.icon {
+        builder = builder.with_icon(std::sync::Arc::clone(icon));
     }
     builder = match spec.chrome {
         WindowChrome::Integrated => builder.with_decorations(false),
@@ -85,15 +105,44 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if let Some(size) = spec.max_size {
         builder = builder.with_max_inner_size(size);
     }
+    // A window fixed at one size has nothing to maximize to: Windows and the Wayland title bar would still offer it.
+    if !spec.resizable && spec.max_size.is_some() && spec.min_size == spec.max_size {
+        builder = builder.with_maximize_button(false);
+    }
     if let Some(pos) = spec.pos {
         builder = builder.with_position(pos);
     }
-    ctx.show_viewport_immediate(id, builder, |ui, _| body(ui))
+    builder
+}
+
+/// Opens (or keeps) the OS viewport `id` with `builder` and runs `body` once for each pass the viewport gets in this
+/// call; `None` when the window could not be opened.
+///
+/// A panic of `body` goes on to the caller once egui has ended the window's pass. Unwinding through egui would leave the
+/// window on its stack of running viewports, and a host that catches the panic would then end the window's pass where it
+/// means its own.
+pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, builder: ViewportBuilder, mut body: impl FnMut(&mut Ui) -> T) -> Option<T> {
+    let mut panicked = None;
+    // A window or surface that fails to attach never runs the body: None, not a panic.
+    let shown = ctx.try_show_viewport_immediate(id, builder, |ui, _| {
+        // egui may run the window again to lay it out: a body that panicked does not run twice.
+        if panicked.is_some() {
+            return None;
+        }
+        let outside = overlay::begin_window_run(ctx);
+        let ran = catch_unwind(AssertUnwindSafe(|| body(ui))).map_err(|payload| panicked = Some(payload)).ok();
+        overlay::end_window_run(ctx, outside);
+        ran
+    });
+    if let Some(payload) = panicked {
+        resume_unwind(payload);
+    }
+    shown.flatten()
 }
 
 /// Shows or hides the window of viewport `id`.
 pub(crate) fn set_visible(ctx: &Context, id: ViewportId, visible: bool) {
-    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(visible));
+    ctx.send_viewport_cmd_to(super::root::target(ctx, id), egui::ViewportCommand::Visible(visible));
 }
 
 /// The viewport id of the container `id`.
@@ -118,6 +167,8 @@ pub struct Facts {
     pub outer: Option<Rect>,
     /// Physical pixels per point of the monitor, without interface zoom.
     pub native_scale: Option<f32>,
+    /// The interface zoom `inner` and `outer` were recorded at; `None` where the current zoom applies.
+    pub zoom: Option<f32>,
     /// The window is drawn: false while minimized or fully covered, when only the app's logic runs.
     pub visible: bool,
     /// The OS asked the window to close.
@@ -135,6 +186,7 @@ pub(crate) fn facts_of(info: &ViewportInfo) -> Facts {
         inner: info.inner_rect,
         outer: info.outer_rect,
         native_scale: info.native_pixels_per_point,
+        zoom: None,
         visible: info.visible() != Some(false),
         close_requested: info.close_requested(),
     }
@@ -146,9 +198,83 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// Whether the last input of `viewport` says it has the keys (`RawInput::focused`): the web tells the page's focus here
+/// and not in the window's facts.
+pub(crate) fn input_focused(ctx: &Context, viewport: ViewportId) -> bool {
+    ctx.input_for(viewport, |input| input.focused)
+}
+
+/// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Built {
+    pub level: Option<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+    /// The viewport whose window owns this one on Windows.
+    pub owner: Option<ViewportId>,
+}
+
+impl Built {
+    /// What `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        Self { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
+    }
+
+    /// These settings with those of a `later` builder, which leaves what it does not set as it is
+    /// (`ViewportBuilder::patch`).
+    pub(crate) fn patched(self, later: Self) -> Self {
+        Self {
+            level: later.level.or(self.level),
+            passes_pointer: later.passes_pointer.or(self.passes_pointer),
+            visible: later.visible.or(self.visible),
+            owner: later.owner.or(self.owner),
+        }
+    }
+}
+
+/// What a pass's commands to a viewport say of where its window stands; `None` for what no command sets.
+pub(crate) struct Commanded<'a> {
+    pub viewport: ViewportId,
+    /// The viewport's builder, which reaches the window before the commands do.
+    pub builder: &'a ViewportBuilder,
+    /// The levels the commands give the window, in order.
+    pub levels: Vec<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+/// The viewports whose level, visibility or pointer passthrough the commands in `output` set, in the order the output
+/// lists them: the backend runs the commands in that order.
+pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
+    output.viewport_output.iter().filter_map(|(viewport, output)| {
+        let (mut levels, mut passes_pointer, mut visible) = (Vec::new(), None, None);
+        for command in &output.commands {
+            match command {
+                ViewportCommand::WindowLevel(level) => levels.push(*level),
+                ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
+                ViewportCommand::Visible(on) => visible = Some(*on),
+                _ => {}
+            }
+        }
+        let any = visible.is_some() || passes_pointer.is_some() || !levels.is_empty();
+        any.then_some(Commanded { viewport: *viewport, builder: &output.builder, levels, passes_pointer, visible })
+    })
+}
+
+/// The running viewport's builder, as its opener last gave it.
+pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
+    ctx.viewport(|viewport| viewport.builder.clone())
+}
+
 /// The facts of every viewport the last root input reported, from outside a pass.
 pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())
+}
+
+/// The title the platform last reported for `viewport`'s window; `None` for a window with no title, and on X11 and
+/// Wayland, which report an empty one.
+pub(crate) fn title_of(ctx: &Context, viewport: ViewportId) -> Option<String> {
+    ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.title.clone())).filter(|title| !title.is_empty())
 }
 
 /// The window that has the keys: the one the running pass's input reports focused, else the root. Where it reports
@@ -170,12 +296,16 @@ pub(crate) fn command(ctx: &Context, viewport: ViewportId, command: ViewportComm
     if !crate::runtime::measure::effect(ctx, "viewports::command") {
         return;
     }
+    // A windowless root has no window to command, except to close it: that ends the app.
+    let viewport =
+        if matches!(command, ViewportCommand::Close | ViewportCommand::CancelClose) { viewport } else { super::root::target(ctx, viewport) };
     ctx.send_viewport_cmd_to(viewport, command);
 }
 
 /// Raises `viewport` and gives it OS focus. A minimized window ignores `Focus`, so it is restored first. A Wayland
 /// compositor lets no client focus an existing window: there the window asks for the user's attention instead.
 pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
+    let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::Minimized(false));
     if crate::runtime::windows::shell_of(ctx, viewport).backend == Backend::Wayland {
         command(ctx, viewport, ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
@@ -190,9 +320,18 @@ pub(crate) fn raise(ctx: &Context, viewport: ViewportId) {
 /// window holding a modal usually has it; on Windows the level change also puts the window in front of the ordinary
 /// windows that were made ordinary before it. A Wayland compositor gives clients no stacking control.
 pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
+    let viewport = super::root::target(ctx, viewport);
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
     command(ctx, viewport, ViewportCommand::WindowLevel(level));
     ctx.request_repaint_of(viewport);
+}
+
+/// Brings `viewport`'s window in front of the others at `level`, its own level, without giving it focus: it leaves the
+/// level and comes back to it, as a window system ignores a level a window has.
+pub(crate) fn restack(ctx: &Context, viewport: ViewportId, level: WindowLevel) {
+    let away = if level == WindowLevel::AlwaysOnTop { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop };
+    command(ctx, viewport, ViewportCommand::WindowLevel(away));
+    command(ctx, viewport, ViewportCommand::WindowLevel(level));
 }
 
 /// Cancels an OS close request of the running viewport so the owner can decide.
@@ -229,7 +368,7 @@ pub(crate) fn resize_direction(edge: crate::runtime::windows::ResizeEdge) -> egu
 /// Runs and paints the next pass of `viewport` even while its window is hidden, for a screenshot or an automation
 /// client.
 pub(crate) fn paint_while_hidden(ctx: &Context, viewport: ViewportId) {
-    ctx.send_viewport_cmd_to(viewport, ViewportCommand::RequestPaintWhileHidden);
+    ctx.send_viewport_cmd_to(super::root::target(ctx, viewport), ViewportCommand::RequestPaintWhileHidden);
 }
 
 /// The pass number and movable flag the title bar of the running viewport last recorded.

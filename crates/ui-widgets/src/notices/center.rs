@@ -4,7 +4,7 @@
 use crate::contract::{NoValue, Outcome, Politeness};
 use crate::runtime::env::{Label, WindowKey, WordSet};
 use crate::runtime::memory::{SaveKey, saved_value, set_saved_value, unique, with_session};
-use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
+use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId, ToastKind};
 use crate::runtime::words::CommonWords;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
@@ -35,6 +35,10 @@ pub struct PostedNotice {
     /// Stays until dismissed, whatever the center's timeout (an error the user must read).
     #[prop(flag)]
     sticky: bool,
+    /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
+    /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
+    #[prop(must_use, optional, quantity = "seconds")]
+    timeout: Option<f32>,
     /// How far the job has got, between 0 and 1: the card shows a progress bar and the percentage.
     #[prop(quantity = "fraction done")]
     progress: Option<f32>,
@@ -44,6 +48,15 @@ pub struct PostedNotice {
     /// The message under the title: a title and a message on one card.
     #[prop(into)]
     message: Option<String>,
+    /// The script name of the toast card; its action and close are parts of it.
+    #[prop(into)]
+    automation_key: Option<std::sync::Arc<str>>,
+    /// The part name of the notice's own action under the card's key.
+    #[prop]
+    action_key: &'static str,
+    /// What the notice is for: a passing message, or a decision drawn as a card with button actions and a Close.
+    #[prop]
+    kind: ToastKind,
 }
 
 impl PostedNotice {
@@ -55,10 +68,22 @@ impl PostedNotice {
             tone: Tone::Neutral,
             dismiss_key: None,
             sticky: false,
+            timeout: None,
             progress: None,
             action: None,
             message: None,
+            automation_key: None,
+            action_key: "action",
+            kind: ToastKind::Passing,
         }
+    }
+
+    /// The notice asks the user to decide (a fallback mode with a way back): it shows as a floating card with its
+    /// action and a Close as buttons, not as a passing toast.
+    #[must_use]
+    pub fn card(mut self) -> Self {
+        self.kind = ToastKind::Decision;
+        self
     }
 }
 
@@ -84,6 +109,10 @@ pub enum NoticeEnd {
     },
 }
 
+/// The id `NoticeCenter::enqueue` gives a queued notice; `NoticeCenterOutput::delivered` names it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NoticeId(u64);
+
 /// What `NoticeCenter::show` reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -92,6 +121,9 @@ pub struct NoticeCenterOutput {
     pub response: Response,
     /// The notices that ended since the last pass.
     pub ends: Vec<NoticeEnd>,
+    /// The queued notices that produced a toast this pass, each with its toast id; a notice silenced by its dismiss
+    /// key is not listed.
+    pub delivered: Vec<(NoticeId, ToastId)>,
 }
 
 impl Outcome for NoticeCenterOutput {
@@ -137,7 +169,10 @@ fn posted_slot() -> egui::Id {
 
 #[derive(Debug, Default)]
 struct Delivery {
-    notices: Vec<PostedNotice>,
+    /// The queued notices in posting order, each under the id `enqueue` returned for it.
+    notices: Vec<(NoticeId, PostedNotice)>,
+    /// The id the next queued notice gets; shared by every sender clone, so ids stay unique across threads.
+    next_id: u64,
     wake: Option<craft_host::Wake>,
 }
 
@@ -190,16 +225,20 @@ impl NoticeCenter {
         self
     }
 
-    /// Queues a notice from any thread for delivery at `show`, using the silenced keys current at delivery.
-    pub fn enqueue(&self, notice: PostedNotice) {
-        let wake = {
+    /// Queues a notice from any thread for delivery at `show`, using the silenced keys current at delivery, and
+    /// returns the id under which `show` reports its toast.
+    pub fn enqueue(&self, notice: PostedNotice) -> NoticeId {
+        let (id, wake) = {
             let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
-            pending.notices.push(notice);
-            pending.wake.clone()
+            let id = NoticeId(pending.next_id);
+            pending.next_id = pending.next_id.wrapping_add(1);
+            pending.notices.push((id, notice));
+            (id, pending.wake.clone())
         };
         if let Some(wake) = wake {
             wake.wake();
         }
+        id
     }
 
     /// Posts `notice` to the center's window in the running viewport; `None` when its dismiss key is saved as
@@ -219,15 +258,18 @@ impl NoticeCenter {
             return None;
         }
         let politeness = if notice.tone == Tone::Bad { Politeness::Assertive } else { Politeness::Polite };
-        let timeout = if notice.sticky { None } else { self.timeout };
+        let timeout = if notice.sticky { None } else { notice.timeout.or(self.timeout) };
         let message = notice.message.clone().map_or(Label::Empty, Label::from);
         let mut card = Toast::new(message).title(notice.title.clone()).lines(notice.lines.clone());
-        card = card.tone(notice.tone).timeout(timeout).politeness(politeness);
+        card = card.tone(notice.tone).timeout(timeout).politeness(politeness).kind(notice.kind);
         if let Some(fraction) = notice.progress {
             card = card.progress(fraction);
         }
+        if let Some(key) = &notice.automation_key {
+            card = card.automation_key(key.clone());
+        }
         if let Some(action) = &notice.action {
-            card = card.action(ToastAction::new(action.clone()));
+            card = card.action(ToastAction::new(action.clone()).part(notice.action_key));
         }
         if notice.dismiss_key.is_some() {
             card = card.action(ToastAction::new(dont_show_again()));
@@ -265,7 +307,7 @@ impl NoticeCenter {
         let ctx = ui.ctx().clone();
         let mut ends = Vec::new();
         if !crate::runtime::measure::effect(&ctx, "notices::show") {
-            return NoticeCenterOutput { response: ui.response(), ends };
+            return NoticeCenterOutput { response: ui.response(), ends, delivered: Vec::new() };
         }
         with_session(&ctx, posted_slot(), |posted: &mut Posted| {
             posted.0.retain(|tracked| {
@@ -291,10 +333,9 @@ impl NoticeCenter {
             let mut pending = self.pending.0.lock().unwrap_or_else(|error| error.into_inner());
             std::mem::take(&mut pending.notices)
         };
-        for notice in notices {
-            let _ = self.deliver(&ctx, &notice, &silenced);
-        }
-        NoticeCenterOutput { response: ui.response(), ends }
+        // The queue is taken in this pass, so a second pass of the frame lists only notices queued since.
+        let delivered = notices.into_iter().filter_map(|(id, notice)| self.deliver(&ctx, &notice, &silenced).map(|toast| (id, toast))).collect();
+        NoticeCenterOutput { response: ui.response(), ends, delivered }
     }
 }
 

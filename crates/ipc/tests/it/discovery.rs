@@ -4,9 +4,14 @@
 //! The parent test spawns that child, checks the live record, sends SIGKILL,
 //! and checks that `Discovery::scan` removed it. Drop does not run on SIGKILL.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// The line the child prints on its own stdout once its record is published.
+const READY: &str = "craft-hold: ready";
 
 use craft_ipc::{Discovery, InstanceRecord, RuntimeDir};
 
@@ -21,7 +26,10 @@ fn hold_until_killed() {
     let endpoint = runtime.unix_endpoint(app, pid).unwrap();
     let record = InstanceRecord::new(app, "0.8.3", pid, endpoint).unwrap();
     let held = Discovery::publish(&runtime, record).unwrap();
-    std::fs::write(runtime.path().join("ready"), b"ready").unwrap();
+    // Written to the process's stdout directly: the test harness captures `println!`.
+    let mut out = std::io::stdout();
+    writeln!(out, "{READY}").unwrap();
+    out.flush().unwrap();
     let _held = held;
     // park can wake without an unpark. Loop so Drop does not run until SIGKILL.
     loop {
@@ -35,22 +43,28 @@ fn sigkill_drops_the_record() {
     let _ = std::fs::remove_dir_all(&path);
     let runtime = RuntimeDir::at(&path).unwrap();
     let exe = std::env::current_exe().unwrap();
-    let child = Command::new(exe).args(["--exact", "discovery::hold_until_killed", "--test-threads=1"]).env("CRAFT_HOLD_DIR", &path).spawn().unwrap();
+    let mut child = Command::new(exe)
+        .args(["--exact", "discovery::hold_until_killed", "--test-threads=1"])
+        .env("CRAFT_HOLD_DIR", &path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
     let mut guard = HoldCleanup { dir: path.clone(), child: Some(child) };
-    let ready = runtime.path().join("ready");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if ready.is_file() {
-            break;
-        }
-        let child = guard.child.as_mut().unwrap();
-        if let Some(status) = child.try_wait().unwrap() {
+    // The child's stdout ends without the ready line when it exits first.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The harness prints "test <name> ... " without a newline before the test runs.
+        let ready = BufReader::new(stdout).lines().map_while(Result::ok).any(|line| line.ends_with(READY));
+        let _ = tx.send(ready);
+    });
+    // The timeout only keeps a broken build from hanging the test run.
+    let ready = rx.recv_timeout(Duration::from_secs(60)).expect("child did not print ready");
+    if !ready {
+        if let Some(status) = guard.child.as_mut().unwrap().try_wait().unwrap() {
             panic!("child exited before ready: {status}");
         }
-        if Instant::now() >= deadline {
-            panic!("child did not write ready");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        panic!("the child's stdout ended before the ready line");
     }
     let child_pid = guard.child.as_ref().unwrap().id();
     let live = Discovery::scan(&runtime).unwrap();

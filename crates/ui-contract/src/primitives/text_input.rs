@@ -1,6 +1,6 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::{ColorRanges, TextLayout};
+use crate::primitives::{ColorRanges, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::Ink;
 use craft_behavior::{PartKey, TextPos};
@@ -61,11 +61,15 @@ pub struct TextOptions {
     pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The maximum number of rows a growing field shows before scrolling.
+    pub max_lines: Option<usize>,
     /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
     /// line up (a paragraph edited in place).
     pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
+    /// An additional insertion budget in UTF-16 code units. Supplementary characters take two units and stay whole.
+    pub max_utf16_units: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
@@ -73,12 +77,19 @@ pub struct TextOptions {
     /// The owner of the current draft, when the same field can edit different values.
     /// A change retires the old draft, editor history and composition while preserving the field's focus.
     pub edit_target: Option<egui::IdSalt>,
-    /// Escape clears the text and commits the empty text while text shows, and goes on to the host once it is empty.
-    pub clear_on_escape: bool,
     /// Escape keeps the text: an open typing run commits once, editing ends by leaving focus, and the same Escape
-    /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
+    /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `EscapeRule::Clear`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Escape puts back the value the part had when it took the focus, undoing typed values that applied as they were
+    /// typed and steps alike, and the part gives up the focus: an options bar's field, where tool settings have no
+    /// undo. Ignored with `EscapeRule::Clear`, `EscapeRule::Keep` or `keep_on_escape`, on a disabled or read-only part,
+    /// and in a dialog that Escape closes (the dialog's Cancel discards its edits). On a read-only part and in such a
+    /// dialog an Enter also keeps the focus, even with `enter_leaves`, as a plain field's does.
+    pub restore_on_escape: bool,
+    /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
+    /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
+    pub cancel_rejected_submit: bool,
     /// Monospace text.
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
@@ -94,6 +105,9 @@ pub struct TextOptions {
     pub ink: Option<Ink>,
     /// What Tab does in this field.
     pub tab: TabKey,
+    /// A single-line part keeps plain Up and Down and hands each back in `EditResponse::up_down`; the caret does not
+    /// move. Multi-line parts ignore it.
+    pub up_down_reports: bool,
     /// The bound caret as a byte offset, read and written through its binding; the adapter keeps no caret of its own.
     pub caret: Option<usize>,
     /// Candidates for the text before the caret.
@@ -105,13 +119,43 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// Apply a pending draft before a routed value step (an Arrow or Page key, a wheel notch, an AccessKit Increment or
+    /// Decrement, or a press on one of `step_parts`), without claiming Alt+Arrow for fine steps. A part that steps its
+    /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
+    /// leaves the draft open.
+    pub commit_before_step: bool,
+    /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
+    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
+    pub commit_before_arrow_step: bool,
+    /// The parts of the component whose press steps the value (a number field's step halves): with
+    /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
+    pub step_parts: &'static [PartKey],
+    /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
+    /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
+    /// alert. Off, the character replaces the
+    /// selection and the codec's `filter` then drops it. Pasted and composed text is not typing: it meets only the
+    /// codec's `filter`.
+    pub refuse_keys: bool,
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key, the wheel, a step part
+    /// or an AccessKit step leaves the draft unapplied instead of applying it before the step (`steps_value`,
+    /// `commit_before_step`).
+    pub steps_draft: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// With `select_on_focus`, only the name is selected, the text before its last dot: a file name's extension stays
+    /// as it is while typing replaces the name, as a file browser renames a file. A text with no dot, or with only a
+    /// leading one (".hidden"), is selected whole.
+    pub select_name_on_focus: bool,
+    /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
+    pub pointer_caret_on_focus: bool,
+    /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
+    /// is one token, such as a number, which a word selection splits at a decimal point and misses beside the text.
+    pub double_click_selects_all: bool,
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
@@ -123,6 +167,18 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
+    /// The Enter that ends an edit (it commits a typed value, or refuses one that does not parse) is the field's, so the
+    /// enclosing dialog's default button does not act on it; an Enter with no edit under way goes on to that button. A
+    /// field the user types a value into, then presses Enter again to accept the dialog.
+    pub submits_edit: bool,
+    /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
+    /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
+    /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
+    pub enter_leaves: bool,
+    /// Leaving the field with a draft that is no value keeps the draft, marked invalid with its typing run open, instead
+    /// of putting the value back: a field whose typed text the user must see refused (a timecode in a dialog whose OK
+    /// waits for a time). Escape still puts the value back.
+    pub keeps_rejected: bool,
     /// The component's value is mixed: the part shows no text, whatever its codec, and typing starts from empty text.
     /// The value handed to the part is the start the codec parses against; committing empty text that the codec
     /// rejects leaves the value mixed.
@@ -144,6 +200,9 @@ pub struct TextOptions {
     /// A press on a part declared `holds_drafts`, or on a popup layer above the field, leaves the focused draft
     /// unapplied.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
+    /// the codec's form and selects it: a field whose draft is a search query.
+    pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.
     // PLAN: no `Send + Sync`: `Codec` and `PartsCx::text`'s codec are not `Send`.
@@ -151,6 +210,12 @@ pub struct TextOptions {
     /// The key that submits a multi-line text: under `Enter`, plain, Cmd and Ctrl+Enter submit and Shift+Enter breaks
     /// the line.
     pub submit_key: SubmitKey,
+    /// Inline value: while a scrubbing part not in edit is hovered or scrubbing, the text shows an underline in its ink.
+    pub inline: bool,
+    /// Digits take tabular figures.
+    pub tabular: bool,
+    /// What Escape does to a draft: `Clear` clears and commits the empty text, `Keep` commits and gives up focus.
+    pub escape: craft_behavior::EscapeRule,
     /// The text shown, and exposed as the part's accessible value, instead of the value's own text while the part has
     /// neither focus nor a draft (a derived number in parentheses). Focus, and any typing, start from the value's own
     /// text: this changes only what an idle part shows, never what the codec formats or parses.
@@ -160,6 +225,49 @@ pub struct TextOptions {
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
     /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
+    /// How an idle field lays out its line: an elided line is marked cut, so the field's tooltip gives the full text.
+    /// Editing shows the whole text whatever this is.
+    pub elide: Wrap,
+    /// Who splits and joins lines at the field's edges: the field itself, or the host of a document of lines.
+    pub breaks: LineBreaks,
+}
+
+/// Who acts on the keys that would break or join a line in a single-line text part.
+///
+/// A multi-line part breaks its own lines and ignores `Host`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreaks {
+    /// The field's own rules: Enter commits, Backspace at the start does nothing, a pasted line break becomes a space.
+    #[default]
+    Field,
+    /// The field edits one line of the host's document of lines: Enter, Backspace with the caret at the start and
+    /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
+    /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
+    Host,
+}
+
+/// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports
+/// for its host to apply. Offsets are byte offsets into the part's text, as the bound caret is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreak {
+    /// Enter: the line splits at `at`.
+    #[non_exhaustive]
+    Split {
+        /// The caret.
+        at: usize,
+    },
+    /// Backspace with the caret at the start and nothing selected: the line joins the one before it.
+    JoinPrevious,
+    /// A paste whose text holds a line break, in place of `selection`.
+    #[non_exhaustive]
+    Paste {
+        /// The pasted text, as copied.
+        text: String,
+        /// The selection the paste replaces; empty at the caret.
+        selection: std::ops::Range<usize>,
+    },
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -179,31 +287,46 @@ impl Default for TextOptions {
             placeholder: None,
             look: crate::style::FieldLook::Normal,
             lines: None,
+            max_lines: None,
             wraps: false,
             limit: None,
+            max_utf16_units: None,
             mask: false,
             live: false,
             edit_target: None,
-            clear_on_escape: false,
             keep_on_escape: false,
+            restore_on_escape: false,
+            cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
             size: None,
             top: false,
             ink: None,
             tab: TabKey::default(),
+            up_down_reports: false,
             caret: None,
             complete: None,
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            commit_before_step: false,
+            commit_before_arrow_step: false,
+            step_parts: &[],
+            refuse_keys: false,
             enabled: true,
             steps_value: false,
+            steps_draft: false,
             select_on_focus: false,
+            select_name_on_focus: false,
+            pointer_caret_on_focus: false,
+            double_click_selects_all: false,
             keep_caret_on_open: false,
             open_at_start: false,
             select_all: false,
             submits: false,
+            submits_edit: false,
+            enter_leaves: false,
+            keeps_rejected: false,
             mixed: false,
             centred: false,
             end_aligned: false,
@@ -211,10 +334,16 @@ impl Default for TextOptions {
             unparsed: None,
             own_menu: false,
             holds_drafts: false,
+            holds_as_typed: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
+            inline: false,
+            tabular: false,
+            escape: craft_behavior::EscapeRule::Restore,
             resting: None,
             color_ranges: None,
+            elide: Wrap::Wrap,
+            breaks: LineBreaks::Field,
         }
     }
 }
@@ -227,7 +356,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.wraps || self.lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1) || self.max_lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -239,8 +368,10 @@ impl std::fmt::Debug for TextOptions {
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
+            .field("up_down_reports", &self.up_down_reports)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
+            .field("holds_as_typed", &self.holds_as_typed)
             .finish_non_exhaustive()
     }
 }
@@ -368,7 +499,9 @@ pub struct EditorState<'a> {
     /// The editor draws the marked text of the pre-edits it is given ([`EditorState::marked`]). Such an editor that
     /// reports `composing: false` while the input method still composes ended the composition itself, even in the pass
     /// the pre-edit arrived in (a pre-edit and a refused deletion in one frame), and the OS composition is interrupted.
-    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit.
+    /// An editor that shows no marked text leaves it `false`, so the OS composes for it until the commit. When the
+    /// window loses the focus first, it gets the pre-edit as a commit, and an editor that draws marked text gets
+    /// `EditorInput::EndComposition`.
     pub shows_marked: bool,
     /// Whether undo and redo have something to do; false sends them to the app command (11.3).
     pub can_undo: bool,

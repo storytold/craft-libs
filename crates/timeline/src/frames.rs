@@ -409,6 +409,7 @@ impl<R: FrameRenderer> Shared<R> {
     /// update the render-cost estimate (prefetch jobs only, an exponential average with weight
     /// 0.2). `false` when the queue was empty.
     // filmcraft: crates/ui-egui/src/frames.rs (`run_job`, the worker loop).
+    #[cfg(not(target_arch = "wasm32"))]
     fn run_one(&self) -> bool {
         match self.run_next() {
             None => false,

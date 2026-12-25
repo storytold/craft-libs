@@ -60,6 +60,14 @@ fn smoothing_string(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     on_canvas(ui, |ui, at, _| StraightLinePreview::new("Smoothing string", Point::new(240.0, 235.0), Point::new(400.0, 155.0)).dot().show_at(ui, at))
 }
 
+#[story(StraightLinePreview, covers = [Default], drive = Drive::Never)]
+fn pulled_string(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let leash = DataColor::new(Color32::from_rgb(255, 74, 255));
+    on_canvas(ui, |ui, at, _| {
+        StraightLinePreview::new("Pulled string", Point::new(240.0, 235.0), Point::new(300.0, 205.0)).color(leash).ring(90.0).show_at(ui, at)
+    })
+}
+
 /// The strokes the stroke story painted, each its points in document units.
 type Strokes = Vec<Vec<Point>>;
 
@@ -133,7 +141,7 @@ impl CanvasTool for StrokePass<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        let color = style.color(style.tokens.color.accent.solid);
+        let color = style.color(style.tokens.color.accent.indicator);
         for stroke in self.strokes.iter().chain(std::iter::once(&self.tool.stroke)).filter(|stroke| stroke.len() > 1) {
             draw.stroke(&PaintShape::Path(stroke.iter().map(|&p| space.view.to_screen(p)).collect()), StrokeWidth::Thick, color);
         }

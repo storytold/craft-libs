@@ -227,8 +227,8 @@ mod tests {
     /// A blur sigma from a degenerate edit or a deep zoom (found by a UI campaign: a render
     /// worker's blur with a huge sigma) squared the box width past i32, which panics in a debug
     /// build and gave a radius of billions of pixels in a release one. Huge, infinite and NaN
-    /// sigmas give bounded radii, and a blur with them is quick and stays finite; every sigma that
-    /// worked before keeps exactly its radii.
+    /// sigmas give bounded radii, and a blur with them stays finite and costs no more multiply-adds
+    /// than the widest blur the image can show; every sigma that worked before keeps exactly its radii.
     #[test]
     fn huge_and_non_finite_sigmas_give_bounded_radii() {
         for sigma in [26_800.0, 46_341.0, 1e5, 1e9, f32::MAX, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -5.0] {
@@ -246,13 +246,13 @@ mod tests {
         assert_eq!(radii_for(f32::NAN, 1400, 900), None);
         assert_eq!(radii_for(0.2, 1400, 900), None);
         assert_eq!(radii_for(5.0, 0, 900), None);
-        let p = crate::raster::Plane { width: 4, height: 3, data: (0..12).map(|i| i as f32).collect() };
-        let t = std::time::Instant::now();
-        for sigma in [1e9, f32::INFINITY, f32::NAN] {
-            let b = gaussian(&p, sigma);
-            assert!(b.data.iter().all(|v| v.is_finite()), "{sigma}");
+        // a 4 × 3 image: twice its long side is a sigma of 8
+        let widest = madds_of_blur(8.0);
+        assert!(widest > 0, "a sigma of 8 blurs the image");
+        for sigma in [1e9, f32::INFINITY] {
+            assert_eq!(madds_of_blur(sigma), widest, "{sigma}: a huge sigma's blur makes as many multiply-adds as the widest blur the image shows");
         }
-        assert!(t.elapsed().as_secs_f64() < 30.0, "a huge sigma's blur is bounded");
+        assert_eq!(madds_of_blur(f32::NAN), 0, "a NaN sigma's blur is a copy");
         let mut s = 0.0f32;
         while s < 23_000.0 {
             assert_eq!(box_radii(s), box_radii_before(s), "sigma {s}");
@@ -261,6 +261,36 @@ mod tests {
     }
 
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The multiply-adds made with [`Counted`] pixels.
+    static MADDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A pixel that counts the multiply-adds a blur makes with it (only
+    /// `huge_and_non_finite_sigmas_give_bounded_radii` blurs these, so no other test adds to the count).
+    #[derive(Clone, Copy, Default)]
+    struct Counted(f32);
+
+    impl Pixel for Counted {
+        fn zero() -> Self {
+            Counted(0.0)
+        }
+        fn madd(self, o: Self, w: f32) -> Self {
+            MADDS.fetch_add(1, Ordering::Relaxed);
+            Counted(self.0 + o.0 * w)
+        }
+    }
+
+    /// How many multiply-adds [`gaussian`] makes blurring a 4 × 3 image by `sigma`; the blur must
+    /// stay finite.
+    fn madds_of_blur(sigma: f32) -> usize {
+        let p = Image { width: 4, height: 3, data: (0..12).map(|i| Counted(i as f32)).collect() };
+        let before = MADDS.load(Ordering::Relaxed);
+        let b = gaussian(&p, sigma);
+        let made = MADDS.load(Ordering::Relaxed) - before;
+        assert!(b.data.iter().all(|v| v.0.is_finite()), "{sigma}");
+        made
+    }
 
     #[test]
     fn preserves_constant_and_mass() {

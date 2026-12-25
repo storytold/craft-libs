@@ -4,6 +4,7 @@ use super::kit::{Count, Dismissed, List, ROW_H, Row, Words};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, SizeHint};
 use craft_keymap::{Chord, Mods};
 use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::keys;
 use craft_ui::testing::layout::in_region;
@@ -94,6 +95,60 @@ fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) 
     frames.idle(2, &mut *show);
 }
 
+/// A host testing the exposed row can hand off a press on the bar without guessing
+/// whether the content overflowed or how wide the theme draws the bar.
+#[trial]
+fn a_shown_row_excludes_the_docked_bar_only_while_it_scrolls() {
+    for count in [6, ROWS] {
+        let mut frames = Frames::new();
+        let words = Count(count);
+        let area = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::None).docked();
+                let out = list.show_items(ui, &words, &mut |_, _| Row::new());
+                area.set(out.shown.first().map(|row| (row.rect, row.visible_rect)));
+            });
+        };
+        frames.idle(3, &mut show);
+        let (row, visible) = area.get().expect("a visible row");
+        assert!(visible.contains(row.center()));
+        assert_eq!(visible.right() < row.right(), count == ROWS);
+    }
+}
+
+/// The end of each row remains clickable until the list actually needs its vertical scroll bar.
+#[trial]
+fn the_end_of_a_row_picks_it_only_while_the_scroll_bar_is_absent() {
+    for count in [6, ROWS] {
+        let words = Count(count);
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut held = selection.borrow().clone();
+                let list = List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held));
+                seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                *selection.borrow_mut() = held;
+            });
+        };
+        frames.idle(3, &mut show);
+        let first = seen.range().start;
+        let view = seen.rect.get();
+        // On the long list this is on the scroll bar track below the thumb.
+        let at = view.right_top() + Vec2::new(-3.0, ROW_H * 4.5);
+        pointer::click(&mut frames, at, &mut show);
+        frames.idle(3, &mut show);
+        if count == ROWS {
+            assert!(seen.range().start > first, "the visible track pages the list");
+            assert_eq!(selection.borrow().items, vec![0], "paging leaves the selection alone");
+        } else {
+            assert_eq!(selection.borrow().items, vec![4], "the click reaches the row under the pointer");
+        }
+    }
+}
+
 /// A list inside a scrolling panel takes the wheel while it can scroll and hands a gesture that starts at its end to the
 /// panel.
 #[trial]
@@ -167,6 +222,180 @@ fn a_row_range_bounds_the_list_and_it_scrolls_past_the_cap() {
     assert!(seen[0].range().start > first, "the capped list scrolls its rows under the wheel");
 }
 
+/// An uncapped list without the natural height, shown inside a panel that scrolls along its rows, has no room of its
+/// own to scroll: it takes its natural height there, every row shown, and the app goes on.
+#[trial]
+fn an_uncapped_list_in_a_scrolling_panel_takes_its_natural_height() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui_test_kit::body::Slab;
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                seen.take(List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new()));
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    assert_eq!(seen.range(), 0..ROWS, "the list shows every row");
+    assert!(seen.rect.get().height() > VIEW.y, "the list is as tall as its rows, past the panel: {:?}", seen.rect.get());
+}
+
+/// An end anchor alone follows the end but leaves rows shorter than the view at its start; aligned to the end, they sit
+/// against the view's end. A long end-anchored list starts at its end, and with lead room, scrolled to its start, shows
+/// a row's room before its first row, inside the scroll range.
+#[trial]
+fn an_end_anchored_list_sits_at_its_end_and_scrolls_to_room_before_its_first_row() {
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    let (short, long) = (Count(3), Count(ROWS));
+    let lists = [(&short, ContentAlign::Start, false), (&short, ContentAlign::End, true), (&long, ContentAlign::End, true)];
+    let shown: [RefCell<Vec<(usize, Rect)>>; 3] = Default::default();
+    let views = [Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING)];
+    let third = Vec2::new(VIEW.x / 3.0, VIEW.y);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        for (at, (source, align, lead)) in lists.into_iter().enumerate() {
+            in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(at as f32 * third.x, 0.0), third), |ui| {
+                let list = List::new(SelectMode::None).placed(ScrollAnchor::End, align, lead).id_salt(("list", at));
+                let out = list.show_items(ui, source, &mut |_, _| Row::new());
+                views[at].set(out.response.rect);
+                *shown[at].borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        }
+    };
+    frames.idle(3, &mut show);
+    let row = |at: usize, key: usize| shown[at].borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+
+    let (view, first) = (views[0].get(), row(0, 0).expect("the short list shows its first row"));
+    assert!((first.top() - view.top()).abs() < SAME, "an end anchor alone leaves short rows at the view's start: {first:?} in {view:?}");
+
+    let (view, first, last) = (views[1].get(), row(1, 0).expect("the short list shows its first row"), row(1, 2).expect("and its last"));
+    assert!((view.bottom() - last.bottom()).abs() < SAME, "aligned to the end, short rows sit against it: {last:?} in {view:?}");
+    assert!(first.top() > view.top() + SAME, "with room above them: {first:?} in {view:?}");
+
+    let view = views[2].get();
+    let end = row(2, ROWS - 1).expect("a long list starts at its end");
+    assert!((view.bottom() - end.bottom()).abs() < SAME, "its last row at the view's end: {end:?} in {view:?}");
+    frames.frame(vec![pointer::moved(view.center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(100_000.0)], &mut show);
+    }
+    let first = row(2, 0).expect("scrolled to its start, the list shows its first row");
+    assert!(first.top() - view.top() > first.height() - SAME, "the scroll range holds a row's room before the first row: {first:?} in {view:?}");
+}
+
+/// The bound scroll of a list aligned to its end is its distance from the end: 0 shows the end, a row's height shows
+/// the row before the last at the view's end, and a wheel turn away from the end writes a greater distance.
+#[trial]
+fn an_end_aligned_list_binds_its_scroll_as_the_distance_from_its_end() {
+    use craft_behavior::ScrollPos;
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    let held = Cell::new(ScrollPos::default());
+    let shown: RefCell<Vec<(usize, Rect)>> = RefCell::new(Vec::new());
+    let view = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut scroll = held.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::None).placed(ScrollAnchor::End, ContentAlign::End, true).scrolled(Bind::bound(&mut scroll));
+            let out = list.id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new());
+            view.set(out.response.rect);
+            *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+        });
+        held.set(scroll);
+    };
+    let row = |key: usize| shown.borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+    frames.idle(3, &mut show);
+    let last = row(ROWS - 1).expect("at a distance of 0 the list shows its last row");
+    assert!((view.get().bottom() - last.bottom()).abs() < SAME, "its last row at the view's end: {last:?} in {:?}", view.get());
+
+    held.set(ScrollPos { x: 0.0, y: f64::from(ROW_H) });
+    frames.idle(3, &mut show);
+    let before = row(ROWS - 2).expect("a row's height from the end shows the row before the last");
+    assert!(
+        (view.get().bottom() - before.bottom()).abs() < SAME,
+        "a row's height from the end puts the row before the last at the view's end: {before:?} in {:?}",
+        view.get()
+    );
+
+    let from_end = held.get().y;
+    frames.frame(vec![pointer::moved(view.get().center())], &mut show);
+    frames.frame(vec![pointer::wheel(WHEEL)], &mut show);
+    frames.idle(3, &mut show);
+    assert!(held.get().y > from_end, "a wheel turn toward the start writes a greater distance from the end: {from_end} to {}", held.get().y);
+}
+
+/// Rows of the given heights.
+struct Heights(Vec<f32>);
+
+impl DisplayOrder<usize> for Heights {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+}
+
+impl ItemSource<usize> for Heights {
+    fn size_hint(&self, at: usize) -> SizeHint {
+        SizeHint::Height(self.0[at])
+    }
+}
+
+/// Under the slight scroll fades, a list with a row's room before its first row shows no line at an end of its scroll
+/// range, however the room's fractional height rounds; a point short of the end, it still shows one.
+#[trial]
+fn slight_scroll_fades_show_no_line_at_the_end_a_list_is_scrolled_to() {
+    use craft_behavior::ScrollPos;
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ScrollFades;
+    // Whether a line lies along the top and the bottom edge of a list whose first row is `first` points high, 404 points
+    // of rows in all, scrolled to `from_end` points from its end.
+    let lines = |first: f32, from_end: f64| {
+        let source = Heights(vec![first, 404.0 - first]);
+        let view = Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 300.0));
+        let held = Cell::new(ScrollPos::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut scroll = held.get();
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(ScrollFades::Slight);
+                },
+                |ui| {
+                    in_region(ui, view, |ui| {
+                        let list = List::new(SelectMode::None).sized().placed(ScrollAnchor::End, ContentAlign::End, true);
+                        list.scrolled(Bind::bound(&mut scroll)).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new());
+                    });
+                },
+            );
+            held.set(scroll);
+        };
+        frames.idle(3, &mut show);
+        held.set(ScrollPos { x: 0.0, y: from_end });
+        frames.idle(3, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let thin = shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(_))).map(egui::Shape::visual_bounding_rect);
+        let thin: Vec<Rect> = thin.filter(|rect| rect.height() <= 2.0 && rect.width() > view.width() / 2.0).collect();
+        let at = |y: f32| thin.iter().any(|rect| (rect.center().y - y).abs() <= 2.0);
+        (at(view.top()), at(view.bottom()))
+    };
+    for first in (0..10).map(|tenths| 20.0 + tenths as f32 / 10.0) {
+        assert_eq!(lines(first, 0.0), (true, false), "scrolled to its end, with {first} pt of room before the first row");
+        assert_eq!(lines(first, 1.0), (true, true), "a point short of its end ({first} pt)");
+        assert_eq!(lines(first, 100_000.0), (false, true), "scrolled to its start ({first} pt)");
+    }
+}
+
 /// One tab stop; the lead moves by arrows, Home and End, Page and type-ahead; selection by Space, Shift and Ctrl.
 #[trial]
 fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
@@ -217,6 +446,31 @@ fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
     assert!(seen.selections().len() >= 3);
 }
 
+/// A list whose arrows move a cursor of its own (`ItemKeys::Cursor`) gets each arrow, with a modifier too, as a move
+/// in its `update` and moves no lead with it; End and Home still move the lead.
+#[trial]
+fn a_list_whose_arrows_move_its_own_cursor_takes_them_and_keeps_its_lead() {
+    use craft_behavior::NavMove;
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let moves = RefCell::new(Vec::<NavMove>::new());
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| show_words(ui, List::new(SelectMode::Single).cursor(&moves), &words, &seen);
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::End, Modifiers::NONE, &mut show);
+    let end = *seen.leads().last().expect("End moves the lead");
+    let before = seen.leads().len();
+    for (key, mods) in [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowUp, Modifiers::COMMAND), (Key::ArrowDown, Modifiers::SHIFT)] {
+        press(&mut frames, key, mods, &mut show);
+    }
+    assert_eq!(seen.leads().len(), before, "the arrows move no lead: {:?}", seen.leads());
+    assert_eq!(moves.borrow().as_slice(), &[NavMove::Up, NavMove::Up, NavMove::Down], "each arrow reaches the list's update once");
+    press(&mut frames, Key::Home, Modifiers::NONE, &mut show);
+    assert!(seen.leads().last().is_some_and(|lead| *lead < end), "Home still moves the lead: {:?}", seen.leads());
+}
+
 /// Where the arrows move the lead only, an arrow leaves the selection and Enter selects the lead and activates it.
 #[trial]
 fn enter_picks_the_lead_where_arrows_leave_the_selection() {
@@ -264,11 +518,13 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     let previewed = seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Preview(key) if *key == lead));
     assert!(previewed, "Space previews the lead");
     assert_eq!(selection.borrow().items, vec![0], "Space leaves the selection");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    let platform = craft_keymap::egui::platform(&frames.ctx);
+    let (key, mods) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(platform);
+    press(&mut frames, key, mods, &mut show);
     let mut items = selection.borrow().items.clone();
     items.sort_unstable();
     assert_eq!(items, vec![0, lead], "Ctrl+Space adds the lead");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    press(&mut frames, key, mods, &mut show);
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
 }
 
@@ -386,6 +642,40 @@ fn stacking_keys_move_the_selected_rows() {
     assert_eq!(seen.moves(), vec![(vec![2, 3], 1)], "Cmd+] moves both selected rows one place up");
     press(&mut frames, Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT, &mut show);
     assert_eq!(seen.moves(), vec![(vec![2, 3], 4)], "Shift+Cmd+[ moves them to the bottom");
+}
+
+/// A row drag of a collection set to `RowPreview::Item` shows the picture its `drag_picture` maps from the grabbed row,
+/// and none for a row the map gives no picture: that drag shows a name chip.
+#[trial]
+fn a_row_drag_with_an_item_preview_shows_the_picture_mapped_from_the_grabbed_row() {
+    use super::table::Table;
+    use craft_ui::contract::{CollectionProps, DragPicture, ListDrag, ReorderRule, RowPreview};
+    const PICTURE: egui::TextureId = egui::TextureId::User(11);
+    let source = Count(labels().len());
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let picture = DragPicture::new(|drag: &ListDrag<usize>| (drag.grabbed == 1).then_some(PICTURE));
+        let items =
+            CollectionProps::new().select(SelectMode::Single).reorder(ReorderRule::new()).drag_preview(RowPreview::Item).drag_picture(picture);
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+    };
+    frames.idle(3, &mut show);
+    for (row, shown) in [(1usize, true), (2, false)] {
+        let from = Pos2::new(ORIGIN.x + 20.0, ORIGIN.y + ROW_H * (row as f32 + 0.5));
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        for step in 1..=4 {
+            frames.frame(vec![pointer::moved(from + Vec2::new(0.0, ROW_H * 2.0 * step as f32 / 4.0))], &mut show);
+        }
+        frames.idle(1, &mut show);
+        let count = frames.frame_shapes(&mut show).iter().filter(|shape| shape.texture_id() == PICTURE).count();
+        assert_eq!(count > 0, shown, "row {row}: the ghost shows the mapped picture only for the row the map gives one for");
+        frames.frame(vec![pointer::release(from + Vec2::new(0.0, ROW_H * 2.0))], &mut show);
+        frames.idle(2, &mut show);
+    }
 }
 
 /// Under the Alt+arrow scheme Alt+Down moves the selected row one place later and Alt+Up one place earlier, and the
@@ -571,6 +861,267 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
+/// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.
+#[trial]
+fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+            seen.take(list.show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    let sorted = || {
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        items
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(sorted(), vec![1], "a plain click selects the row");
+    click_with(&mut frames, at(3), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![1, 3], "Cmd adds the row and keeps the other");
+    // Past the double-click time, so the next press on row 1 is a click of its own.
+    frames.advance(1.0);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![3], "Cmd on a selected row takes only that row out");
+}
+
+/// The context-menu key and Shift+F10 ask for the menu of the lead row, which need not be selected, and leave the
+/// selection as it is.
+#[trial]
+fn the_menu_key_asks_for_the_lead_rows_menu_and_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(0));
+    let mut frames = Frames::new();
+    // The Menu key is a PC key: macOS keyboards have none, and Shift+F10 stands in there.
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        show_words(ui, List::new(SelectMode::Multi).selection(Bind::bound(&mut held)), &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+    let lead = *seen.leads().last().expect("the lead moved");
+    assert!(!selection.borrow().contains(&lead), "the lead stands on an unselected row");
+    for (key, mods) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+        seen.events.borrow_mut().clear();
+        press(&mut frames, key, mods, &mut show);
+        let menus: Vec<usize> = seen
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| if let CollectionEvent::ContextMenu(request) = event { Some(request.key) } else { None })
+            .collect();
+        assert_eq!(menus, vec![lead], "{key:?} asks for the lead row's menu once");
+        assert!(seen.selections().is_empty(), "{key:?} reports no selection change");
+        assert_eq!(selection.borrow().items, vec![0], "{key:?} leaves the selection");
+    }
+}
+
+/// Copy on a collection that copies its rows puts the selected rows' text on the clipboard, one row per line in display
+/// order whatever order they were picked in. With nothing selected Copy is inactive: it resolves disabled and copies
+/// nothing.
+#[trial]
+fn a_copy_puts_the_selected_rows_text_on_the_clipboard_in_display_order_and_is_inactive_without_a_selection() {
+    use super::table::Table;
+    use craft_ui::contract::CollectionProps;
+    use craft_ui::runtime::commands::{EditCommands, resolve};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let items = CollectionProps::new().select(SelectMode::Multi).copy_rows(true);
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+    };
+    frames.idle(3, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    assert!(!resolve(&frames.ctx, EditCommands::Copy).enabled, "with nothing selected Copy resolves disabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    assert!(frames.copied().is_empty(), "a Copy with nothing selected writes nothing: {:?}", frames.copied());
+
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(3), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    frames.idle(1, &mut show);
+    assert!(resolve(&frames.ctx, EditCommands::Copy).enabled, "with rows selected Copy resolves enabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    let lines = labels();
+    assert_eq!(frames.copied(), [format!("{}\n{}", lines[1], lines[3])], "the picked rows, one per line, in display order");
+}
+
+/// Command-click toggles one row while a plain click replaces the selection.
+#[trial]
+fn a_command_click_toggles_and_a_plain_click_replaces() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            });
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert!(selection.borrow().items.contains(&0) && selection.borrow().items.contains(&2));
+    frames.idle(60, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert_eq!(selection.borrow().items, vec![0]);
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(selection.borrow().items, vec![1]);
+}
+
+/// The selection after a click on row 1 of a list of `source` shown in `direction`, two points inside the list's end
+/// edge (its left edge under right-to-left): where the scroll bar's track lies while it shows.
+fn click_at_row_end(source: &dyn ItemSource<usize>, direction: Direction) -> Vec<usize> {
+    let selection = RefCell::new(Selection::<usize>::default());
+    let (list, row) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                    let list_out =
+                        List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, source, &mut |key, cx| {
+                            if *key == 1 {
+                                row.set(cx.rect);
+                            }
+                            Row::new()
+                        });
+                    list.set(list_out.response.rect);
+                });
+            },
+        );
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let edge = list.get();
+    let x = if matches!(direction, Direction::Rtl) { edge.min.x + 2.0 } else { edge.max.x - 2.0 };
+    pointer::click(&mut frames, Pos2::new(x, row.get().center().y), &mut show);
+    selection.into_inner().items
+}
+
+/// Rows that all fit show no scroll bar, so a click at the list's end edge picks the row there; once the rows run past
+/// the view the bar's track along that edge takes the click.
+#[trial]
+fn a_click_at_the_end_edge_of_a_row_picks_it_while_the_rows_fit() {
+    let words = Words::flat(&labels());
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        assert_eq!(click_at_row_end(&words, direction), vec![1], "{direction:?}: no bar shows, so the row takes the click");
+    }
+    assert!(click_at_row_end(&Count(ROWS), Direction::Ltr).is_empty(), "the bar shows, so its track takes the click");
+}
+
+/// A context request retains a selected group, but selects an unselected row before asking for its menu.
+#[trial]
+fn a_menu_on_a_selected_row_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    for (row, expected) in [(0, vec![0, 2]), (1, vec![1])] {
+        seen.events.borrow_mut().clear();
+        let point = at(row);
+        frames.frame(vec![pointer::moved(point)], &mut show);
+        frames.frame(vec![pointer::secondary(point, true)], &mut show);
+        frames.frame(vec![pointer::secondary(point, false)], &mut show);
+        assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(request) if request.key == row)));
+        let mut selected = selection.borrow().items.clone();
+        selected.sort_unstable();
+        assert_eq!(selected, expected);
+    }
+}
+
+/// A list that names Delete, the rename key and Enter as its hover keys takes them over its rows while another list
+/// has the focus; one that names Delete only leaves the rename key and Enter to the focused list.
+#[trial]
+fn a_hovered_list_takes_the_item_keys_it_names_while_another_list_has_focus() {
+    use craft_ui::contract::HoverKeys;
+    for named in [HoverKeys::ALL, HoverKeys::DELETE] {
+        let words = Words::flat(&labels());
+        let (hovered, focused) = (Seen::default(), Seen::default());
+        let selection = RefCell::new(Selection::<usize>::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::Single).hover_keys(named).selection(Bind::bound(&mut held));
+                hovered.take(list.id_salt("hovered").show_items(ui, &words, &mut |_, _| Row::new()));
+            });
+            *selection.borrow_mut() = held;
+            in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW), |ui| {
+                focused.take(List::new(SelectMode::Single).id_salt("focused").show_items(ui, &words, &mut |_, _| Row::new()));
+            });
+        };
+        frames.idle(2, &mut show);
+        let row = hovered.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+        pointer::click(&mut frames, row, &mut show);
+        assert_eq!(selection.borrow().items, vec![1], "the press picks the row");
+        // A press on the other list's row gives it the focus and a lead of its own.
+        pointer::click(&mut frames, focused.rect.get().left_top() + Vec2::new(20.0, ROW_H * 0.5), &mut show);
+        frames.frame(vec![pointer::moved(row)], &mut show);
+        frames.idle(1, &mut show);
+        hovered.events.borrow_mut().clear();
+        focused.events.borrow_mut().clear();
+        for key in [Key::Delete, Key::Enter, Key::F2] {
+            press(&mut frames, key, Modifiers::NONE, &mut show);
+        }
+        let events = hovered.events.borrow();
+        let deleted = events.iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1]));
+        let activated = events.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+        let renamed = events.iter().any(|event| matches!(event, CollectionEvent::Rename(_)));
+        assert!(deleted, "{named:?}: Delete over the list deletes its pick");
+        assert_eq!((activated, renamed), (named.activate, named.rename), "{named:?}: Enter and F2 over the list act on its lead only where named");
+        let focused_activated = focused.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_)));
+        assert_eq!(focused_activated, !named.activate, "{named:?}: an Enter the hovered list does not name stays the focused list's");
+    }
+}
+
 /// A press the focused list takes as a move or a stacking move is gone from egui's input, where the app reads its
 /// own shortcuts: one press, one action. A chord the list does not take still reaches the app.
 #[trial]
@@ -611,4 +1162,145 @@ fn keys_the_list_takes_do_not_reach_the_app() {
     assert!(!app_saw.borrow().contains(&Key::CloseBracket), "the app reads no Cmd+] the list took");
     press(&mut frames, Key::E, Modifiers::COMMAND, &mut show);
     assert!(app_saw.borrow().contains(&Key::E), "a chord the list leaves reaches the app");
+}
+
+const LIST_DELETE_CHORDS: &[Chord] = &[Chord::new(Mods::NONE, craft_keymap::Key::Delete)];
+const LIST_BACKSPACE_CHORDS: &[Chord] = &[Chord::new(Mods::NONE, craft_keymap::Key::Backspace)];
+
+#[trial]
+fn a_hovered_list_takes_delete_before_an_unfocused_canvas_claim() {
+    hovered_list_takes_delete_key_before_unfocused_canvas_claim(Key::Delete, LIST_DELETE_CHORDS[0]);
+}
+
+#[trial]
+fn a_hovered_list_takes_backspace_before_an_unfocused_canvas_claim() {
+    hovered_list_takes_delete_key_before_unfocused_canvas_claim(Key::Backspace, LIST_BACKSPACE_CHORDS[0]);
+}
+
+fn hovered_list_takes_delete_key_before_unfocused_canvas_claim(key: Key, chord: Chord) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, claim, register_stop, take_claimed};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("document canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        claim(ui.ctx(), canvas, chord);
+        if take_claimed(ui.ctx(), canvas, chord) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+
+    assert!(!canvas_took_delete.get(), "the fallback canvas does not also delete");
+
+    request(&frames.ctx, FocusTarget::Id(canvas));
+    frames.idle(2, &mut show);
+    assert_eq!(craft_ui::runtime::focus::focused_rec(&frames.ctx).map(|rec| rec.stop.id), Some(canvas));
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "explicit canvas focus keeps its claimed key");
+    assert!(canvas_took_delete.get(), "the focused canvas receives its claim");
+}
+
+#[trial]
+fn a_hovered_list_takes_delete_before_a_declared_canvas_claim() {
+    hovered_list_takes_delete_key_before_declared_canvas_claim(Key::Delete, LIST_DELETE_CHORDS);
+}
+
+#[trial]
+fn a_hovered_list_takes_backspace_before_a_declared_canvas_claim() {
+    hovered_list_takes_delete_key_before_declared_canvas_claim(Key::Backspace, LIST_BACKSPACE_CHORDS);
+}
+
+fn hovered_list_takes_delete_key_before_declared_canvas_claim(key: Key, claims: &'static [Chord]) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, register_stop, take_claimed};
+    let chord = claims[0];
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("declaring canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS.with_claims(claims)));
+        if take_claimed(ui.ctx(), canvas, chord) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+    assert!(!canvas_took_delete.get(), "a canvas that only declares the key does not also delete");
+}
+
+#[trial]
+fn a_host_canvas_declaring_delete_keeps_it_under_a_hovered_list() {
+    host_canvas_declaring_delete_key_keeps_it_under_hovered_list(Key::Delete, LIST_DELETE_CHORDS);
+}
+
+#[trial]
+fn a_host_canvas_declaring_backspace_keeps_it_under_a_hovered_list() {
+    host_canvas_declaring_delete_key_keeps_it_under_hovered_list(Key::Backspace, LIST_BACKSPACE_CHORDS);
+}
+
+fn host_canvas_declaring_delete_key_keeps_it_under_hovered_list(key: Key, claims: &'static [Chord]) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("host canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let host_saw_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS.with_claims(claims));
+        if ui.input(|input| input.key_pressed(key)) {
+            host_saw_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "the list leaves the host's key");
+    assert!(host_saw_delete.get(), "the host canvas reads its declared key from egui");
 }

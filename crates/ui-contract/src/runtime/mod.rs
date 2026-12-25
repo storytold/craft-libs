@@ -25,24 +25,45 @@ pub mod lock_keys;
 pub mod measure;
 pub mod memory;
 pub mod motion;
+pub mod open;
 pub mod overlay;
 pub(crate) mod pass_state;
 pub mod pen;
 pub mod pending;
 pub mod pointer;
+pub mod pointer_hold;
 pub(crate) mod reads;
 pub(crate) mod replay;
 pub mod requests;
 pub mod sampler;
 pub(crate) mod shift;
+pub(crate) mod text_budget;
+pub(crate) mod tip;
 pub mod toast;
 pub(crate) mod toggle_sweep;
 pub mod wheel;
 pub mod windows;
 pub mod words;
 
+/// A pass of one viewport asked for from outside a pass: a component or tool keeps it instead of a context.
+pub use self::egui::repaint::Waker;
 pub use ::egui::RecordShift;
-pub use install::{InstallError, InstallSpec, install};
+pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]
-pub use replay::journal;
+pub use replay::{hole as shown_apart, journal, open_depth};
 pub use shift::{Clip, Shift};
+
+/// Whether the running code is a run of the replay audit (`CRAFT_UI_AUDIT_REPLAY=1`, test builds only): a run of a view
+/// that would replay, which state kept across passes treats as that replay. `false` outside test builds.
+#[doc(hidden)]
+pub fn in_audit_run(ctx: &::egui::Context) -> bool {
+    #[cfg(feature = "testing")]
+    {
+        replay::in_audit_run(ctx)
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = ctx;
+        false
+    }
+}

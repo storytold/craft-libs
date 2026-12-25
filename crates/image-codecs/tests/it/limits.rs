@@ -702,7 +702,6 @@ fn highly_compressible_jpeg_and_gif_still_decode() {
         Format::OpenExr,
     ] {
         let b = encode(&img, f, &EncodeOptions::default()).unwrap();
-        eprintln!("DIAG ratio {f:?}: {} bytes file, {} declared, {}:1", b.len(), side * side * 4, side * side * 4 / b.len());
         assert_eq!(decode(&b).unwrap().width() as usize, side, "{f:?}");
     }
 }

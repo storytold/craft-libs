@@ -34,13 +34,16 @@ pub struct KeyRole {
     pub reorder_axis: Axis,
     /// A collection with `CollectionProps.rename`.
     pub rename: bool,
-    /// `FocusPolicy.pages`: Ctrl+Tab switches pages.
+    /// A collection of pages (`CollectionProps.pages`): Ctrl+Tab and Ctrl+Shift+Tab switch pages, as do Cmd+Shift+] and
+    /// Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, except on a [`document`](Self::document)
+    /// canvas. They switch no pages on any other role.
     pub pages: bool,
     /// The component reads arrow nudges: arrows are not moves. One that deletes (a canvas control) takes only the
     /// plain Delete and Backspace; with a modifier held they are the app's.
     pub nudge: bool,
     /// A canvas with a view or a stop in its body: Page Up and Page Down with Cmd (Ctrl off macOS) scroll the view
-    /// sideways, as Photoshop's do, instead of switching pages.
+    /// sideways, as Photoshop's do, instead of switching pages, and Home and End with Cmd (Ctrl off macOS) are
+    /// moves with `lead`, outside a text role. Alt with Home and End is the app's there.
     pub document: bool,
     /// Typed letters reach the component as `Intent::Text` (type-ahead).
     pub type_ahead: bool,
@@ -56,11 +59,15 @@ pub struct KeyRole {
     /// `Intent::Delete`. Any other role leaves them to the command scope chain.
     pub deletes: bool,
     /// A collection of rows stacked one per line (a list or tree, no cells): Shift with Left or Right is no move, so it
-    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel).
+    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel), unless the arrows move a
+    /// cursor of its own (`cursor_arrows`), and Alt with Up or Down is no Open or Close.
     pub stacked: bool,
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
     pub owner_arrows: bool,
+    /// A collection whose arrow keys move a cursor of its own (`ItemKeys::Cursor`): they stay this role's moves, and
+    /// the collection moves no lead with them.
+    pub cursor_arrows: bool,
     /// The item that Ctrl or Cmd with Home goes to: the first one that is not frozen. Zero where nothing is frozen.
     pub home_row: usize,
 }
@@ -92,6 +99,7 @@ impl KeyRole {
             deletes: false,
             stacked: false,
             owner_arrows: false,
+            cursor_arrows: false,
             home_row: 0,
         }
     }
@@ -132,7 +140,7 @@ impl KeyRole {
         self
     }
 
-    /// Ctrl+Tab switches pages.
+    /// The page-switch keys switch pages (see [`KeyRole::pages`](field@KeyRole::pages)).
     pub const fn pages(mut self, on: bool) -> Self {
         self.pages = on;
         self
@@ -144,7 +152,8 @@ impl KeyRole {
         self
     }
 
-    /// Cmd (Ctrl off macOS) turns the page moves sideways: a document canvas.
+    /// A document canvas: Cmd (Ctrl off macOS) is the `lead` of the page moves, which turns them sideways, and of Home
+    /// and End outside a text role, where Alt leaves them to the app.
     pub const fn document(mut self, on: bool) -> Self {
         self.document = on;
         self
@@ -189,6 +198,12 @@ impl KeyRole {
     /// The arrow keys are the enclosing component's, not this role's moves.
     pub const fn owner_arrows(mut self, on: bool) -> Self {
         self.owner_arrows = on;
+        self
+    }
+
+    /// The arrow keys move the collection's own cursor, not its lead.
+    pub const fn cursor_arrows(mut self, on: bool) -> Self {
+        self.cursor_arrows = on;
         self
     }
 
@@ -303,6 +318,9 @@ fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Up | Key::Down | Key::Left | Key::Right)
 }
 
+/// The collection toggle uses the physical Control key. On macOS, Command+Space belongs to the system.
+pub const COLLECTION_TOGGLE_CHORD: Chord = Chord::new(Mods::CTRL, Key::Space);
+
 /// The intent a key press has for a stop of `role`, if any. `Enter` and `Space` as activation are not rows:
 /// they follow the focused component's `KeyUse`.
 pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
@@ -326,22 +344,28 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     {
         return Some(reorder);
     }
+    // Rows that keep no arrow for their lead open and close nothing with one: Alt+arrow is the app's there. Rows
+    // stacked one per line open and close nothing on Alt+Down and Alt+Up either: those stay the app's (a layer stack's
+    // Move Up and Move Down), and a tree row closes on Left and its layer on Escape.
+    let opens = !(role.owner_arrows || role.cursor_arrows || role.stacked);
     match key {
         Key::Delete | Key::Backspace if plain && role.resettable => return Some(Intent::Reset),
         Key::Space if plain && role.space => return Some(Intent::Space),
-        Key::Space if role.multi_select && only(if mac { Mods::CTRL } else { Mods::CMD }) => return Some(Intent::TogglePick),
+        _ if role.multi_select && Chord::new(mods, key) == COLLECTION_TOGGLE_CHORD.effective(os) => return Some(Intent::TogglePick),
         Key::Menu if plain && !mac => return Some(Intent::ContextMenu),
         Key::F10 if only(Mods::SHIFT) => return Some(Intent::ContextMenu),
         Key::F2 if plain && role.rename => return Some(Intent::Rename),
         Key::Enter if only(Mods::CMD) => return Some(Intent::SubmitForce),
-        Key::Down if only(Mods::ALT) => return Some(Intent::Open),
-        Key::Up if only(Mods::ALT) => return Some(Intent::Close),
-        Key::PageUp if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::PageDown if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
-        Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
-        Key::CloseBracket | Key::CloseCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
+        Key::Down if opens && only(Mods::ALT) => return Some(Intent::Open),
+        Key::Up if opens && only(Mods::ALT) => return Some(Intent::Close),
+        // Only a collection of pages reads a page switch: any other stop takes none, so Cmd+Shift+] stays free for an
+        // app's Bring to Front.
+        Key::PageUp if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::PageDown if !mac && role.pages && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
+        Key::OpenBracket | Key::OpenCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
+        Key::CloseBracket | Key::CloseCurlyBracket if mac && role.pages && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::Tab if role.pages => {
-            let ctrl = if mac { Mods::CTRL } else { Mods::CMD };
+            let ctrl = Mods::CTRL.effective(os);
             if only(ctrl) {
                 return Some(Intent::switch_page(true));
             }
@@ -354,10 +378,16 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     if role.owner_arrows && is_arrow(key) {
         return None;
     }
-    if role.stacked && mods.shift && matches!(key, Key::Left | Key::Right) {
+    // A cursor of the collection's own moves sideways in time or cells, so its Shift+Left and Right extend.
+    if role.stacked && !role.cursor_arrows && mods.shift && matches!(key, Key::Left | Key::Right) {
         return None;
     }
     movement(mac, key, mods, role)
+}
+
+/// Whether these modifiers extend a selection, for keyboard moves and pointer picks alike.
+pub const fn extends_selection(mods: Mods) -> bool {
+    mods.shift
 }
 
 /// Alt with an arrow on a value role: a fine move, the same on every OS. A text role keeps Left and Right for word
@@ -373,18 +403,22 @@ fn fine_move(key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         Key::Right if !role.text => NavMove::Forward,
         _ => return None,
     };
-    Some(Intent::Move(mv, MoveMods::new(mods.shift, false, Granularity::Unit).fine(true)))
+    Some(Intent::Move(mv, MoveMods::new(extends_selection(mods), false, Granularity::Unit).fine(true)))
 }
 
 /// The move rows: arrows, Home, End and the page keys, and the deletes.
 fn movement(mac: bool, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     let by_word = if mac { mods.alt } else { mods.cmd };
     let lead = mods.cmd;
-    let moved = |mv: NavMove, by: Granularity| Some(Intent::Move(mv, MoveMods::new(mods.shift, lead, by)));
+    let moved = |mv: NavMove, by: Granularity| Some(Intent::Move(mv, MoveMods::new(extends_selection(mods), lead, by)));
     let word_or_unit = if by_word { Granularity::Word } else { Granularity::Unit };
     // The Control key on macOS belongs to the OS (Ctrl+arrow switches spaces).
     let mac_control = mac && mods.ctrl;
     let plain_alt_free = !mods.alt || (mac && by_word);
+    // Home and End on a document canvas: Cmd (Ctrl off macOS) is the `lead` that takes the view to the overscroll
+    // limits, and Alt is the app's, as with the page moves. In a text field, on the canvas or not, and everywhere else,
+    // Cmd+Home and Cmd+End are not moves on macOS.
+    let ends_move = if role.document && !role.text { !mods.alt } else { !(mac && mods.cmd) };
     match key {
         Key::Left | Key::Right if mac && mods.cmd && !mods.alt => {
             moved(if key == Key::Left { NavMove::Start } else { NavMove::End }, Granularity::Line)
@@ -396,7 +430,7 @@ fn movement(mac: bool, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         }
         Key::Up if !mods.alt => moved(NavMove::Up, Granularity::Unit),
         Key::Down if !mods.alt => moved(NavMove::Down, Granularity::Unit),
-        Key::Home | Key::End if !mac || !mods.cmd => {
+        Key::Home | Key::End if ends_move => {
             let by = if mods.cmd { Granularity::Document } else { Granularity::Line };
             moved(if key == Key::Home { NavMove::Start } else { NavMove::End }, by)
         }

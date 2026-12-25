@@ -125,7 +125,7 @@ name = "DockContent"
 old = "craft_ui::docking::DockContent"
 new = ""
 status = "replaced"
-note = "`DockPanels<P>`: `spec(&P) -> PanelSpec` carries the label, icon, limits, heights, float size, native and window-kind policy; `body`, `group_view(panels, active, ui, at: GroupAt, cx) -> Option<f32>` (was `custom_group(panels, active, floating)`; it shows or measures the group and returns its height when it takes it), `group_header(panels, active, ui, cx)` and `panel_rows` stay hooks; a group is named by one of its panels. Permissions are the dock model's, read through `DockPanels::permissions`."
+note = "`DockPanels<P>`: `spec(&P) -> PanelSpec` carries the label, icon, limits, heights, float size, native and window-kind policy; `body`, `group_view(panels, active, ui, at: GroupAt, cx) -> Option<f32>` (was `custom_group(panels, active, floating)`; it shows or measures the group and returns its height when it takes it), `group_header(panels, active, ui, cx)` (before the tab strip, or after it with `header_place` returning `HeaderPlace::End { share }`) and `panel_rows` stay hooks; a group is named by one of its panels. Permissions are the dock model's, read through `DockPanels::permissions`."
 
 [[type]]
 name = "ZoneRule"
@@ -366,6 +366,7 @@ name = "WorkspaceError"
 old = "craft_ui::docking::workspaces::WorkspaceError"
 new = "craft_behavior::dock::WorkspaceError"
 status = "moved"
+note = "`UnknownId`, `NameTaken`, `EmptyName` and `BuiltinKeepsName` (from `WorkspaceSet::rename`). `CurrentCannotBeDeleted` is gone: `WorkspaceSet::delete(id, live)` deletes the current workspace and makes the first built-in current."
 
 [[type]]
 name = "Arrangement"
@@ -501,7 +502,7 @@ new = "NamedWorkspace::new(id, name, layout); then assign `chrome`, `keeps_short
 [[setter]]
 type = "WorkspaceSet"
 old = "WorkspaceSet { builtin, saved, current, locked, edited }"
-new = "WorkspaceSet::new(builtin); then assign `saved`, `locked` or `edited`"
+new = "WorkspaceSet::new(builtin), with `.edits(WorkspaceEdits)` for how long edits are kept; then assign `saved`, `locked`, `edited` or `overrides` (the layouts saved over built-ins)"
 
 [[setter]]
 type = "DocumentGroup"
@@ -1021,14 +1022,14 @@ name = "WorkspaceCommands"
 old = ""
 new = "craft_ui::docking::WorkspaceCommands"
 status = "replaced"
-note = "The Window > Workspace commands Reset, New, Delete and Lock (prefix `workspace`), app scope: the switcher's rows and the Window menu fire them, and the host runs each with `run_workspace`."
+note = "The Window > Workspace commands Reset, Save Changes, New, Delete, Edit and Lock (prefix `workspace`), app scope: the switcher's rows and the Window menu fire them, and the host runs each with `run_workspace`, answering the `WorkspaceAsk` (`Name`, `Which`, `Edit`) it returns."
 
 [[type]]
 name = "WorkspaceSwitcher"
 old = "craft_ui::docking::workspaces::WorkspaceSwitcher"
 new = "craft_ui::patterns::dock::WorkspaceSwitcher"
 status = "moved"
-note = "Built from `WorkspaceSwitcher::new(&set)`; `id_salt` and `labels` are gone (the words are `DockWords`)."
+note = "Built from `WorkspaceSwitcher::new(&set)`; `id_salt` and `labels` are gone (the words are `DockWords`). `kind(SwitcherKind)` picks the select (`Select`, the default) or a compact caption-role select with the current name upper-cased (`Caps`)."
 
 [[type]]
 name = "WorkspaceSwitcherResponse"

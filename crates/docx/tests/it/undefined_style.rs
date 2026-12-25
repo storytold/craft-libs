@@ -54,16 +54,26 @@ fn an_explicit_normal_style_is_the_default_even_without_w_default() {
 
 #[test]
 fn an_explicit_body_default_on_prevents_normal_inference() {
+    // `Body` is the default and the file's `Normal` is another style: Word formats a paragraph
+    // that names no style with `Body` (wordcraft#8064), so `Body` is read as our `Normal`, and the
+    // file's `Normal` takes a free id, not inferred the default.
     let doc = craft_docx::read(&package_with_body_default("Normal", false, true)).unwrap();
-    assert!(doc.styles.styles.iter().any(|style| style.id == "Body" && style.default));
-    assert!(!doc.styles.styles.iter().any(|style| style.id == "Normal" && style.default));
+    let check = |doc: &Document| {
+        let body = doc.styles.get("Normal").expect("Body, read as Normal");
+        assert_eq!(body.name, "Body");
+        let other = doc.styles.get("Normal0").expect("the file's Normal, under a free id");
+        assert_eq!(other.name, "Normal");
+        assert!(!other.default);
+        assert!(!doc.styles.styles.iter().any(|style| style.id != "Normal" && style.default), "no other default");
+    };
+    check(&doc);
     let saved = craft_docx::write(&doc).unwrap();
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved.clone())).unwrap();
     let mut file = archive.by_name("word/styles.xml").unwrap();
     let mut styles = String::new();
     file.read_to_string(&mut styles).unwrap();
-    assert!(styles.contains(r#"w:styleId="Normal" w:default="0""#) || styles.contains(r#"w:default="0" w:styleId="Normal""#));
-    assert!(styles.contains(r#"w:styleId="Body" w:default="1""#) || styles.contains(r#"w:default="1" w:styleId="Body""#));
+    assert!(styles.contains(r#"w:styleId="Normal" w:default="1""#) || styles.contains(r#"w:default="1" w:styleId="Normal""#), "{styles}");
+    check(&craft_docx::read(&saved).unwrap());
 }
 
 fn footer_para(d: &Document) -> &craft_wordmodel::Paragraph {

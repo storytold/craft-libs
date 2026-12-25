@@ -172,7 +172,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | `Metrics` | A style's padding, minimum size, wrap width, gap and least text width | craft-behavior | 6.2 |
 | `Mixed<T>` | A value that is the same across a multi-selection, or mixed | craft-behavior | 10.2 |
 | `MotionMode`, `MotionKind` | The motion level (`Full`, `Reduced`, `Off`) and an animation's kind (`Fade`, `Travel`, `Loop`, `Blink`), inputs of the motion table | craft-behavior | 13 |
-| `MotionPolicy` | The motion mode in effect with the motion tokens, carried in `Env.motion` | `craft_ui::runtime::env` | 13.1 |
+| `MotionPolicy` | The motion mode in effect with the motion tokens and the system's caret blink, carried in `Env.motion` | `craft_ui::runtime::env` | 13.1 |
 | `MoveMods`, `Granularity` | A move's modifiers (extend the selection, move the lead only) and its unit (`Unit`, `Word`, `Line`, `Paragraph`, `Document`) | craft-behavior | 9.2 |
 | `Mount` | Where a container lives | `craft_ui::contract` | 16.2 |
 | `Move` and `Size` commands | The `window` command set's keyboard path for moving and resizing the focused floating container (Alt+F7 and Alt+F8 on Windows and Linux, menu only on macOS) | `WindowCommand` variants | 16.3 |
@@ -180,7 +180,7 @@ One row per name in the author table (Overview) and per `pub` item a component a
 | `Name` | How a node is named | `craft_ui::runtime::access` | 12.1 |
 | `NavOutline`, `NavShape` | The key-free outline the navigation core steps through, and the navigation shape | craft-behavior | 9.5 |
 | `NodeGraph`, `Node`, `NodeKind` | The node-editor collection, its item component and the app trait for node kinds, each generic over the graph's edit type `E: 'static = ()` | `craft_ui::graph` | 20.6 |
-| `NodeEvent` | A node graph's event: `Wired`, `WireEnded`, or `Edit(E)` from a kind's inline controls | `craft_ui::graph` | 20.6 |
+| `NodeEvent` | A node graph's event: `Wired`, `WireEnded`, `Clicked` (a primary click on a node's body or port, with its modifiers), or `Edit(E)` from a kind's inline controls | `craft_ui::graph` | 20.6 |
 | `Numeric` | A node's numeric value, range, step and value text, set with `a.numeric(..)` | `craft_ui::runtime::access` | 12.1 |
 | One press per pass | The input hook's rule (H0) | `craft_ui::runtime::egui` (input) | 1.8, 8.3 |
 | `Opener` | The component that opens a free-standing popup | `craft_ui::contract` | 15.4 |

@@ -15,6 +15,51 @@ use proptest::prelude::*;
 use support::*;
 
 /// Frame `n` at 23.976 as an FCPXML time, offset by `base` frames.
+/// Audio files whose asset carries neither `hasVideo` nor `hasAudio`, including the Dolby
+/// extensions, import as audio-only media with their clip on an audio track.
+#[trial]
+fn audio_files_without_media_characteristics_import_as_audio() {
+    for ext in ["ac3", "eac3", "ec3", "AC3", "EC3", "wav"] {
+        let xml = format!(
+            r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+          <asset id="r2" name="Audio" src="file:///Media/test.{ext}" duration="1s"/>
+        </resources><library><event><project name="P"><sequence format="r1"><spine>
+          <asset-clip ref="r2" offset="0s" start="0s" duration="1s"/>
+        </spine></sequence></project></event></library></fcpxml>"#
+        );
+        let (imported, _) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        let media: Vec<_> = imported.project.items.values().filter_map(|item| item.as_media()).collect();
+        assert_eq!(media.len(), 1, "{ext}: imported media");
+        assert!(media[0].info.video.is_none() && media[0].info.has_audio(), "{ext}: audio-only fallback");
+        let sequence = imported.project.sequence(only_seq(&imported)).unwrap();
+        assert!(sequence.video_tracks.iter().all(|track| track.items.is_empty()), "{ext}: no fabricated video clip");
+        assert_eq!(sequence.audio_tracks.iter().map(|track| track.items.len()).sum::<usize>(), 1, "{ext}: audio clip on the timeline");
+    }
+}
+
+/// An explicit `hasAudio="0"` is not overridden by the audio extension guess, unlike an omitted flag.
+#[trial]
+fn explicit_has_audio_false_is_not_inferred_from_the_extension() {
+    let doc = |flag: &str| {
+        format!(
+            r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+          <asset id="r2" name="Audio" src="file:///Media/test.wav" duration="1s"{flag}/>
+        </resources><library><event><project name="P"><sequence format="r1"><spine>
+          <asset-clip ref="r2" offset="0s" start="0s" duration="1s"/>
+        </spine></sequence></project></event></library></fcpxml>"#
+        )
+    };
+    let audio_clips = |xml: String| {
+        let (imported, _) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        let sequence = imported.project.sequence(only_seq(&imported)).unwrap();
+        sequence.audio_tracks.iter().map(|track| track.items.len()).sum::<usize>()
+    };
+    assert_eq!(audio_clips(doc("")), 1, "an omitted audio flag is inferred from .wav");
+    assert_eq!(audio_clips(doc(r#" hasAudio="0""#)), 0, "an explicit false audio flag is kept");
+}
+
 fn ft(n: i64) -> String {
     format!("{}/24000s", n * 1001)
 }
@@ -354,6 +399,50 @@ fn project() -> (Project, ItemId) {
         ai.effect_mut("volume").unwrap().params.insert("level".into(), Param::new(ParamValue::Float(-3.5)));
     }
     (p, s)
+}
+
+#[trial]
+fn filter_values_survive_fcpxml() {
+    let (mut p, s) = project();
+    let seq = p.sequence_mut(s).unwrap();
+    let mut matte = instance("matte");
+    matte.params.insert("layer".into(), Param::new(ParamValue::Choice(1)));
+    matte.params.insert("tint".into(), Param::new(ParamValue::Color([0.2, 0.4, 0.7, 0.5])));
+    let mut video = matte.clone();
+    video.params.insert("private_flag".into(), Param::new(ParamValue::Bool(true)));
+    seq.video_tracks[0].items[0].effects.push(video);
+    seq.video_tracks[0].items[1].effects.push(instance("matte"));
+    let mut mix = instance("mix");
+    mix.params.insert("enabled".into(), Param::new(ParamValue::Bool(false)));
+    mix.params.insert("note".into(), Param::new(ParamValue::Text("L & R <\"dry\">\nwet".into())));
+    mix.params.insert("gain".into(), Param::new(ParamValue::Float(-2.5)));
+    seq.audio_tracks[0].items[0].effects.push(mix.clone());
+    seq.audio_tracks[2].items[0].effects.push(mix.clone());
+
+    let (imp, xml, _) = roundtrip(&p, s, Format::Fcpxml, &xopts());
+    let result = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert!(!xml.contains("private_flag"));
+    assert_eq!(result.video_tracks[0].items[0].effect("matte"), Some(&matte));
+    assert_eq!(result.video_tracks[0].items[1].effect("matte"), Some(&instance("matte")));
+    assert_eq!(result.audio_tracks[0].items[0].effect("mix"), Some(&mix));
+    assert_eq!(result.audio_tracks[2].items[0].effect("mix"), Some(&mix));
+}
+
+#[trial]
+fn invalid_filter_attributes_leave_catalog_defaults() {
+    let xml = r#"<fcpxml version="1.10"><resources>
+        <format id="f" frameDuration="1/24s" width="1920" height="1080"/>
+        <asset id="m" src="file:///Media/clip.mov" duration="2s" hasVideo="1" hasAudio="1"/>
+      </resources><project name="Clip"><sequence format="f"><spine>
+        <asset-clip ref="m" offset="0s" duration="2s">
+          <filter-video name="Test Matte"><param key="layer" value="-1"/><param key="tint" value="0 1 NaN 1"/></filter-video>
+          <filter-audio name="Test Mix"><param key="enabled" value="unknown"/><param key="gain" value="inf"/></filter-audio>
+        </asset-clip>
+      </spine></sequence></project></fcpxml>"#;
+    let (imp, _) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(seq.video_tracks[0].items[0].effect("matte"), Some(&instance("matte")));
+    assert_eq!(seq.audio_tracks[0].items[0].effect("mix"), Some(&instance("mix")));
 }
 
 #[trial]
@@ -1175,5 +1264,67 @@ fn deferred_audio_preserves_encounter_order_with_ordinary_audio() {
         let (imported, report) = import(text.as_bytes(), Format::Fcpxml, None).unwrap();
         let (_, seq) = deferred_audio_sequence(&imported.project, "M61");
         assert_outside_audio_control(seq, &report, &expected);
+    }
+}
+
+/// The video clip imported from a one-clip document whose clip carries `time_map`, the sequence
+/// it is in, and the import report.
+fn retimed_clip(time_map: &str) -> (craft_timeline::Imported, ItemId, Report) {
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+          <asset id="r2" name="Clip" src="file:///Media/clip.mov" start="0s" duration="10s" hasVideo="1" format="r1"/>
+        </resources><library><event><project name="P"><sequence format="r1"><spine>
+          <asset-clip ref="r2" name="Clip" offset="0s" start="0s" duration="5s"><timeMap>{time_map}</timeMap></asset-clip>
+        </spine></sequence></project></event></library></fcpxml>"#
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    let seq = only_seq(&imported);
+    (imported, seq, report)
+}
+
+/// A `timeMap` whose first and last points share a time gives no speed. It imports at normal
+/// speed with a warning, instead of an infinite speed that a saved project cannot hold, and it
+/// still exports and reads back.
+#[trial]
+fn a_time_map_with_no_time_between_its_ends_imports_at_normal_speed() {
+    for points in [
+        r#"<timept time="0s" value="0s"/><timept time="0s" value="2s"/>"#,
+        r#"<timept time="0s" value="2s"/><timept time="0s" value="0s"/>"#,
+        r#"<timept time="0s" value="0s"/><timept time="1s" value="1s"/><timept time="0s" value="2s"/>"#,
+    ] {
+        let (imported, seq, report) = retimed_clip(points);
+        let clip = &imported.project.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert!(clip.speed.is_finite() && clip.speed > 0.0, "{points}: speed {}", clip.speed);
+        assert!(clip.frame_hold.is_none(), "{points}: not a freeze");
+        assert!(report.mentions("timeMap"), "{points}: the dropped retime is reported: {report}");
+        let (reopened, text, _) = roundtrip(&imported.project, seq, Format::Fcpxml, &xopts());
+        let again = &reopened.project.sequence(only_seq(&reopened)).unwrap().video_tracks[0].items[0];
+        assert_eq!((again.speed, again.reverse), (clip.speed, clip.reverse), "{points}: export reads back\n{text}");
+    }
+}
+
+/// A `timeMap` one tick long is a legitimate, very fast retime: it keeps a finite forward speed
+/// and is not reported as unusable.
+#[trial]
+fn a_one_tick_time_map_keeps_a_finite_forward_speed() {
+    let points = format!(r#"<timept time="0s" value="0s"/><timept time="1/{TICKS_PER_SECOND}s" value="2s"/>"#);
+    let (imported, seq, report) = retimed_clip(&points);
+    let clip = &imported.project.sequence(seq).unwrap().video_tracks[0].items[0];
+    assert!(clip.speed.is_finite() && clip.speed > 1.0, "speed {}", clip.speed);
+    assert!(!clip.reverse && clip.frame_hold.is_none());
+    assert!(!report.mentions("timeMap"), "{report}");
+}
+
+/// A speed too slow to tell from zero is a freeze frame, as a `timeMap` whose values do not
+/// change is, not a clip that plays at speed 0.
+#[trial]
+fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
+    for value in [format!("1/{TICKS_PER_SECOND}s"), format!("-1/{TICKS_PER_SECOND}s")] {
+        let points = format!(r#"<timept time="0s" value="0s"/><timept time="4s" value="{value}"/>"#);
+        let (imported, seq, _) = retimed_clip(&points);
+        let clip = &imported.project.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert!(clip.frame_hold.is_some(), "{value}: a freeze, got speed {}", clip.speed);
+        assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
 }

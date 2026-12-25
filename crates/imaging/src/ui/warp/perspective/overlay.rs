@@ -421,7 +421,8 @@ impl Component for PerspectiveWarp<'_> {
                     .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(CursorIcon::Move)
-                    .focusable();
+                    .focusable()
+                    .deletes();
             }
         }
         if !planes.is_empty() {

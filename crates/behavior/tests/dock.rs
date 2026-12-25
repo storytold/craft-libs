@@ -1,7 +1,7 @@
 //! The dock model: validation, restore to the old place, permissions and the persisted shapes.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, SplitSize};
+use craft_behavior::dock::{Action, Arrangement, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, SplitSize};
 use craft_behavior::placement::Placement;
 use emath::{Pos2, Rect, Vec2};
 use serde_json::json;
@@ -107,6 +107,32 @@ fn a_flyout_width_is_validated_restored_and_saved_only_when_set() {
     assert_eq!(groups(&layout), [Some(400.0), None], "a restore gives the group its flyout width back");
 
     layout.apply(Action::resize_flyout_width(1, None)).unwrap();
+    assert_eq!(layout, original);
+}
+
+/// Flyout height is independent of docked height and survives a close and restore.
+#[test]
+fn flyout_height_is_separate_and_persisted() {
+    let mut iconic = Column::new(vec![g(&[1], 0)]);
+    iconic.iconic = true;
+    let mut layout = with_column(iconic);
+    layout.apply(Action::resize_group(1, Some(40.0))).unwrap();
+    let docked = layout.group(&layout.place(&1).unwrap()).unwrap().height;
+    let original = layout.clone();
+    for height in [-1.0, f32::NAN, f32::INFINITY, 2.0e6] {
+        assert_eq!(layout.apply(Action::resize_flyout_height(1, Some(height))), Err(DockError::InvalidGeometry), "{height}");
+        assert_eq!(layout, original);
+    }
+
+    layout.apply(Action::resize_flyout_height(1, Some(180.0))).unwrap();
+    assert_eq!(layout.group(&layout.place(&1).unwrap()).unwrap().height, docked);
+    let location = layout.location(&1).unwrap();
+    layout.apply(Action::close(1)).unwrap();
+    layout.restore(1, &location).unwrap();
+    let group = layout.group(&layout.place(&1).unwrap()).unwrap();
+    assert_eq!(group.flyout_height, Some(180.0));
+    assert_eq!(group.height, docked);
+    layout.apply(Action::resize_flyout_height(1, None)).unwrap();
     assert_eq!(layout, original);
 }
 
@@ -279,4 +305,13 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
     let back: Layout<u32> = serde_json::from_str(&written.to_string()).unwrap();
     assert_eq!(back, layout);
     assert_eq!(back.floating.iter().map(|w| w.id).collect::<Vec<_>>(), layout.floating.iter().map(|w| w.id).collect::<Vec<_>>());
+}
+
+/// Match Rotation is enabled as soon as one document is open (it then changes nothing), and greyed with none.
+#[test]
+fn match_rotation_is_enabled_from_one_document() {
+    assert!(!Arrangement::MatchRotation.enabled(0, 0, 0), "no document greys Match Rotation");
+    for documents in 1..=3 {
+        assert!(Arrangement::MatchRotation.enabled(documents, 1, 0), "{documents} tabbed documents enable Match Rotation");
+    }
 }

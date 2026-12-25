@@ -510,7 +510,8 @@ impl Component for PinWarp<'_> {
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .drag_cursor(CursorIcon::Move)
-                .focusable();
+                .focusable()
+                .deletes();
             if selected.contains(&i) {
                 part.selected().flags(Flags::SELECTED);
             }
