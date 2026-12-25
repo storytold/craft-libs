@@ -23,7 +23,9 @@ pub use production::{
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
-pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION, IMAGE_MEMBER_SINCE, NEWEST_FORMAT_VERSION, STRATEGY_SINCE, TURNED_IMAGE_SINCE};
+pub use craft_stencilcraft_format::{
+    FORMAT_NAME, FORMAT_VERSION, IMAGE_MEMBER_SINCE, LINE_STYLE_SINCE, NEWEST_FORMAT_VERSION, STRATEGY_SINCE, TURNED_IMAGE_SINCE,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
@@ -788,8 +790,8 @@ type Detector = fn(&Document) -> bool;
 /// rows it uses ([`Document::required_format_version`]).
 ///
 /// To add a feature: add its row, with a `*_SINCE` constant in `craft-stencilcraft-format`. A
-/// field added to `Document`, `Operation`, `OperationSettings` or `RasterImage` without a row
-/// does not compile: the detectors below take those structs apart field by field, with no `..`,
+/// field added to `Document`, `Operation`, `OperationSettings`, `RasterImage` or
+/// `ShapeProduction` without a row does not compile: the detectors below take those structs apart field by field, with no `..`,
 /// so the field has to be placed as base content or as a row. A forgotten field would otherwise
 /// be written under the base version, and a build that reads only that version would ignore it
 /// and save the shorter document over the user's file.
@@ -801,6 +803,7 @@ const FEATURES: &[(&str, u64, Detector)] = &[
         let image_ids: std::collections::BTreeSet<u64> = images.iter().map(|image| image.id).collect();
         operations.iter().any(|op| op.members.iter().any(|id| image_ids.contains(id)))
     }),
+    ("a line style", LINE_STYLE_SINCE, |doc| doc.shapes.iter().any(has_line_style)),
 ];
 
 /// The operations and images of a document, taking `Document` apart with no `..`.
@@ -858,6 +861,33 @@ fn operation_has_strategy(op: &Operation) -> bool {
         raster,
     } = settings;
     strategy.is_some() || fill.is_some() || raster.is_some()
+}
+
+/// Whether the shape, or a shape a Combine or Flatten keeps inside it, has a line style other
+/// than the default.
+fn has_line_style(shape: &Shape) -> bool {
+    let ShapeProduction {
+        line_color: _,
+        fill_color: _,
+        material: _,
+        attach: _,
+        mat: _,
+        send: _,
+        hidden_contours: _,
+        group,
+        stroke_width_mm: _,
+        line_join,
+        line_cap,
+        line_position,
+        line_dash_mm,
+        fill_pattern: _,
+        fill_gradient: _,
+    } = &shape.production;
+    *line_join != LineJoin::default()
+        || *line_cap != LineCap::default()
+        || *line_position != StrokeAlign::default()
+        || !line_dash_mm.is_empty()
+        || group.as_ref().is_some_and(|group| group.members.iter().any(has_line_style))
 }
 
 fn format_err(path: &str, e: craft_stencilcraft_format::Error) -> DocError {
