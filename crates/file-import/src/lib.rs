@@ -269,10 +269,12 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Psd | F::Ase | F::Pdn | F::Tiff | F::OpenExr | F::Affinity => true,
         _ => false,
     };
-    // An EMF or a placeable WMF has a long signature, unlike a plain WMF, so it keeps its reader.
+    // An EMF has a long signature, and so has a placeable WMF when the standard header follows its
+    // 22 bytes, so they keep their reader. The placeable key alone or a plain WMF header is short
+    // enough to be stitch data.
     let long_metafile_signature = || match craft_metafile::sniff(bytes) {
         Some(craft_metafile::Kind::Emf) => true,
-        Some(craft_metafile::Kind::Wmf) => bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]),
+        Some(craft_metafile::Kind::Wmf) => bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) && bytes.get(22..).is_some_and(craft_metafile::is_metafile),
         None => false,
     };
     if stitch.is_some() && detected.is_none_or(short_signature) && !long_metafile_signature() {
@@ -604,7 +606,9 @@ fn metafile_unit_mm(bytes: &[u8]) -> ((f64, f64), bool) {
     const MM_PER_INCH: f64 = 25.4;
     let square = |mm: f64| (mm, mm);
     match craft_metafile::unit_facts(bytes) {
-        Some(UnitFacts::WmfPlaceableFrame | UnitFacts::Emf { has_frame: true, device: Some(_) }) => (square(MM_PER_PT), true),
+        // A placeable header with no units per inch is played at the reader's default.
+        Some(UnitFacts::WmfPlaceableFrame) => (square(MM_PER_PT), bytes.get(14..16) != Some(&[0, 0][..])),
+        Some(UnitFacts::Emf { has_frame: true, device: Some(_) }) => (square(MM_PER_PT), true),
         // Logical units: the header's units per inch, else twips.
         Some(UnitFacts::WmfLogical { units_per_inch }) => (square(MM_PER_INCH / units_per_inch.map_or(1440.0, f64::from)), false),
         // No frame: device pixels of the size the header gives the device.
@@ -839,6 +843,8 @@ mod format_tests {
         assert_eq!(format_for("rose.exp", &[0xFF, 0xD8, 0xFF, 0x20, 10, 10]), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.exp", b"\0\xffKA\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.exp", &[0x76, 0x2f, 0x31, 0x01, 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        // So is the key of a placeable WMF without the header that follows it.
+        assert_eq!(format_for("rose.exp", &[0xD7, 0xCD, 0xC6, 0x9A]), Some(ImportFormat::Embroidery));
         // ...while a real JPEG (segments leading to a scan) and a real PostScript header keep their reader.
         assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xDA, 0, 2]), Some(ImportFormat::Raster));
         assert_eq!(format_for("figure.exp", b"%!PS-Adobe-3.0 EPSF-3.0\n"), Some(ImportFormat::Eps));
@@ -917,6 +923,11 @@ mod format_tests {
         let wmf = write::wmf(&ops, page).unwrap().bytes;
         // The same WMF without its 22-byte placeable header states no size.
         let plain = wmf[22..].to_vec();
+        // Nor does one whose placeable header has no units per inch.
+        let mut no_inch = wmf.clone();
+        no_inch[14..16].fill(0);
+        let Imported::Vector(scene) = import("drawing.wmf", &no_inch, Limits::default()).unwrap() else { panic!("a vector scene") };
+        assert!(scene.warnings.iter().any(|warning| warning.contains("physical size")), "{:?}", scene.warnings);
         for (bytes, sized) in [(emf, true), (wmf, true), (plain, false)] {
             assert_eq!(format_for("drawing.bin", &bytes), Some(ImportFormat::Metafile));
             // A stitch extension only takes the plain WMF, whose header is too short to tell.
