@@ -1,5 +1,5 @@
 //! What happens when a file cannot be written. The file system can be replaced inside this crate only.
-use super::disk::FileSystem;
+use super::disk::{FileSystem, Listed, read_again};
 use super::record::{Record, Stage};
 use super::*;
 use crate::{Account, AccountConfig, ArtCraftAccount, Clock};
@@ -26,6 +26,8 @@ struct Trouble {
     unable: AtomicBool,
     /// The folders that were flushed.
     flushed: Mutex<Vec<PathBuf>>,
+    /// For each record that was deleted, whether another window could have changed it at that moment.
+    deleted_alone: Mutex<Vec<bool>>,
     /// Runs once, while the next file is written.
     during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -54,6 +56,10 @@ impl AtomicFs for Disk {
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        if path.extension().is_some_and(|ending| ending == "json") {
+            let lock = File::create(path.with_file_name("change.lock"))?;
+            self.0.deleted_alone.lock().unwrap().push(lock.try_lock().is_err());
+        }
         RealFs.remove(path)
     }
 
@@ -270,6 +276,28 @@ fn a_press_that_is_taken_back_while_the_record_is_written_sends_nothing() {
         desk.started();
         assert_eq!(desk.paid(), 1);
     }
+}
+
+#[test]
+fn a_record_is_deleted_while_no_other_window_can_write_it_back() {
+    let desk = Desk::new(|_| {});
+    let (approval, cancel) = (desk.approval(), CancelToken::new());
+    let stop = cancel.clone();
+    *desk.trouble.during.lock().unwrap() = Some(Box::new(move || stop.cancel()));
+    assert_eq!(desk.generator.submit(approval, &cancel).unwrap_err(), NotSent::Cancelled);
+    assert_eq!(*desk.trouble.deleted_alone.lock().unwrap(), [true]);
+}
+
+#[test]
+fn a_file_that_the_system_does_not_give_at_first_is_read_again() {
+    let mut reads = 0;
+    let listed = read_again(|| {
+        reads += 1;
+        let not_read = (reads < 3).then(|| Error::new(ErrorKind::Storage, "in use"));
+        Ok(Listed { kept: Vec::new(), unreadable: 0, not_read })
+    });
+    assert!(listed.unwrap().not_read.is_none());
+    assert_eq!(reads, 3);
 }
 
 #[test]

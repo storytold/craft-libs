@@ -518,7 +518,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   tests and reads their version under a byte limit and a timeout. Its `fixtures` module (native targets
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
-  dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
+  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and

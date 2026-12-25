@@ -11,6 +11,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-testkit: a loopback port a test can close and open again
+
+- `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
+  or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
+  craft-control tests use it.
+
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
 - `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:
@@ -39,8 +45,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
   restart `Generator::unfinished` lists the pictures that are still being made or not saved.
 - No call repeats the paid request. When its answer is lost the job is `JobState::Unsure`, and
   `Generator::candidates` looks for the picture.
+- While the system does not give the file of a record, `Generator::submit` returns `NotSent::Record` and sends nothing,
+  and `Generator::adopt` returns an error of kind `Storage`. A damaged record holds up neither.
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
+
+### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
+
+- A portable folder (`ArtCraftSuite`), and a folder `ARTCRAFT_SUITE_DIR` names, has its own keychain entries, which the
+  apps of that folder share. Signing in to the same account in both places used to overwrite the other's token, and
+  signing out in one removed it for both. `Store::at` and `Store::open` follow the folder, so apps change nothing.
+- Nobody is signed out by the update. The first time such a folder uses an account an earlier build signed in, the token
+  is copied to the folder's own entry, on each computer the folder is used on. The earlier entry stays for the installed
+  apps, and nothing removes it when they do not use it. The copy is the same session on the server, so the first place
+  that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+- The folder's id is in the new file `keychain-entries.json` beside `accounts.json`. A portable folder that is moved
+  stays signed in. On one computer, a copy of the folder shares its entries.
+- Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
+  the tokens: a sign-in, a refresh or a sign-out in one leaves the token of the other as it was.
+- `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
+  the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
+- An account list or a session file that grows past its size limit while it is read is refused.
 
 ### craft-artcraft-ui: a panel with the person's own pictures
 
@@ -92,6 +117,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-ui-contract: a painted pointer keeps the white parts of its icon
+
+- `PaintedCursor::Tool` and `PaintedCursor::PointerTool` draw the plain white parts of an app's or an icon pack's icon in
+  the color of the pointer's halo. They drew them in the mark color, so a white page with black lines was a solid box and
+  a line with a white edge was as thick as its edge. In such an icon a pale color is a shade between the two, and a fill
+  registered with `AppIcons::with_fills` is left out of the pointer painted in the window, as it is of the cursor image.
+- An icon with no plain white, whose unclassed parts are all white, or with a pale `accent` part looks the same as before.
 
 ### craft-ui-contract: a window's focus is known on Wayland
 
@@ -883,6 +916,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
   from W and H (storytold/photocraft#28332).
 
+### craft-behavior: a centred reference point stays at the middle of a distorted box
+
+- A reference point at the centre of a transform box stays at the mean of the four corners when a drag distorts the box.
+  It used to go where the diagonals cross. `BoxState::point_at` gives the same centre, and `BoxState::origin_of_pivot`
+  reads a point there as the centre of the starting rect (storytold/photocraft#27205). A box that is only moved, scaled,
+  turned or skewed keeps the centre it had.
+- A distorted box scaled about its centre keeps the reference point there. It scales in the document, no longer through its
+  perspective, so an even scale keeps its shape (storytold/photocraft#28334). A flip about the centre only swaps the corners.
+
 ### craft-window: macOS displays have a work area
 
 - On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
@@ -956,6 +998,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
   Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
+### craft-pathops: one anchor where two paths cross
+
+- The boolean and Pathfinder operations, `regions` and `FaceMerger` leave one anchor where two outlines cross. They could
+  leave two, up to 0.0006 apart, so an app that rounds corners found an edge there with no room for a corner. The faces
+  around a crossing get the same anchor, so no gap opens between them.
 
 ### craft-pathops: a point inside a thin curved wall
 
@@ -1213,6 +1261,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-text, craft-ui-contract: length fields over PostScript points show traditional points
+
+- `DocUnit::stored_points(points_per_inch)` and `LengthUnits::stored_points(points_per_inch)` fix the size of the stored
+  points, so a document that keeps PostScript points shows and takes traditional points when the scope's `PointSize` is
+  `Traditional`: a stored 24 pt reads 24.09 pt, a typed 24 stores 23.91 pt, and pixels and millimetres read the same at
+  either size. Without it the stored points follow the scope's `PointSize`, as before (storytold/photocraft#26009).
 
 ### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
 

@@ -292,6 +292,23 @@ fn a_dead_address_leaves_no_record() {
 }
 
 #[test]
+fn a_connection_that_is_gone_for_the_request_itself_leaves_no_question() {
+    let studio = Studio::new();
+    let approval = studio.approval();
+    let close = studio.server.closer();
+    studio.answer(move |request| {
+        if request.path == CREDITS {
+            close();
+        }
+        None
+    });
+    let refused = studio.submit(approval).unwrap_err();
+    assert!(matches!(&refused, NotSent::Unreachable(error) if error.kind == ErrorKind::Network), "{refused:?}");
+    assert_eq!(studio.asked(CREDITS), 1, "the questions before it were answered");
+    assert!(studio.records.jobs().unwrap().jobs.is_empty());
+}
+
+#[test]
 fn an_approval_lasts_a_minute_by_both_clocks() {
     let studio = Studio::new();
     let approval = studio.approval();
@@ -454,6 +471,73 @@ fn one_window_at_a_time_can_send() {
     lock.unlock().unwrap();
     assert_eq!(studio.paid(), 0);
     studio.started();
+}
+
+#[test]
+fn a_press_while_another_one_is_being_checked_sends_nothing() {
+    let studio = Studio::new();
+    let second = studio.restarted();
+    let (mine, theirs) = (studio.approval(), Mutex::new(Some(studio.approval())));
+    let refused = Arc::new(Mutex::new(None));
+    let result = Arc::clone(&refused);
+    // The first press has no record yet, so only the lock tells the second one about it.
+    studio.answer(move |request| {
+        if request.path == COST {
+            let approval = theirs.lock().unwrap().take();
+            if let Some(approval) = approval {
+                let submitted = second.submit(approval, &CancelToken::new());
+                *result.lock().unwrap() = Some(submitted);
+            }
+        }
+        None
+    });
+    assert!(matches!(studio.submit(mine).unwrap(), Submitted::Started(_)));
+    assert_eq!(studio.paid(), 1);
+    assert_eq!(refused.lock().unwrap().take(), Some(Err(NotSent::Busy)));
+}
+
+#[test]
+fn a_request_on_its_way_cannot_be_given_up() {
+    let studio = Studio::new();
+    let records = studio.records.clone();
+    let refused = Arc::new(Mutex::new(None));
+    let result = Arc::clone(&refused);
+    studio.answer(move |request| {
+        if request.path == GENERATE {
+            let id = JobId::parse(request.body_json()["idempotency_token"].as_str().unwrap()).unwrap();
+            *result.lock().unwrap() = Some(records.allow_new_try(&id, Actor::Person).map_err(|error| error.kind));
+        }
+        None
+    });
+    studio.started();
+    assert_eq!(refused.lock().unwrap().take(), Some(Err(ErrorKind::InvalidRequest)));
+    assert_eq!(studio.press().unwrap_err(), NotSent::Busy);
+}
+
+#[test]
+fn a_record_that_the_system_does_not_give_holds_up_the_next_picture() {
+    for (stage, expected) in [("sending", "asks"), ("started", "waits"), ("refused", "goes on")] {
+        let studio = Studio::new();
+        let id = studio.write(json!({ "stage": stage, "job": "needle_job" }));
+        let file = studio.dir().join(format!("{ID}.json"));
+        let aside = studio.folder.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        // Reading a folder as a file is an error of the system on every platform.
+        std::fs::create_dir(&file).unwrap();
+        let refused = studio.press().unwrap_err();
+        assert!(matches!(&refused, NotSent::Record(error) if error.kind == ErrorKind::Storage && error.message.contains(ID)), "{stage}: {refused:?}");
+        assert_eq!(studio.paid(), 0, "{stage}");
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        let after = match studio.press() {
+            Ok(_) => "goes on",
+            Err(NotSent::Unanswered(theirs)) if theirs == id => "asks",
+            Err(NotSent::Busy) => "waits",
+            Err(other) => panic!("{stage}: {other:?}"),
+        };
+        assert_eq!(after, expected, "{stage}");
+    }
 }
 
 #[test]
