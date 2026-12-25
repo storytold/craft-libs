@@ -242,12 +242,13 @@ fn a_flyout_stays_closed_when_its_column_expands_and_collapses_again() {
     assert!(matches!(events.borrow().as_slice(), [DockEvent::FlyoutChanged { panel: None, .. }]), "one close: {:?}", events.borrow());
 }
 
-/// A host that binds the open flyout, [`PANEL`]'s at first, with a check that refuses the value `refused`, and that calls
-/// `end_popups` after the next pass when `ends` is set.
+/// A host that binds the open flyout, [`PANEL`]'s at first, with a check that refuses the value `refused`, shows no
+/// dock while `hidden`, and calls `end_popups` after the next pass when `ends` is set.
 #[derive(Clone, Default)]
 struct Checked {
     open: Rc<Cell<Option<usize>>>,
     refused: Rc<Cell<Option<Option<usize>>>>,
+    hidden: Rc<Cell<bool>>,
     ends: Rc<Cell<bool>>,
     events: Events,
 }
@@ -260,6 +261,9 @@ impl Checked {
         self.open.set(Some(PANEL));
         let (host, specs) = (self.clone(), Tracked::new(Named));
         let mut fixture = Fixture::new(move |ui| {
+            if host.hidden.get() {
+                return;
+            }
             let mut open = host.open.get();
             let flyout = Bind::bound(&mut open).check_with(host.refused.get(), |refused, open| {
                 if *refused == Some(*open) { Validity::Refuse(Message::new("The flyout stays as it is")) } else { Validity::Ok }
@@ -294,6 +298,12 @@ fn an_ended_flyout_stays_closed_while_the_hosts_check_refuses_the_clear() {
     fixture.idle(12);
     host.assert_unchanged();
     assert!(fixture.by_label("Inside").is_none(), "the flyout stays closed after the refused clear");
+    host.hidden.set(true);
+    fixture.idle(4).advance(5.0).idle(4);
+    host.hidden.set(false);
+    fixture.idle(4);
+    host.assert_unchanged();
+    assert!(fixture.by_label("Inside").is_none(), "the flyout stays closed after the dock was hidden");
     host.refused.set(None);
     fixture.idle(4);
     assert_eq!(host.open.get(), None, "the column clears the value once the check takes it");

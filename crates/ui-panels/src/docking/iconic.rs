@@ -14,7 +14,7 @@ use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::{Anchor, PlacementKind};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
-    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
+    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing, Validity,
     WordSetCx as _,
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
@@ -886,6 +886,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             self.laid = Some(plan);
             return;
         }
+        // The binding's check takes no empty value, or puts a panel in its place.
+        let keeps_open = matches!(self.open.reborrow().validity(&None), Validity::Refuse(_) | Validity::Fix(Some(_)));
         let handles: Vec<_> = (0..flat.len()).map(|at| popup.at(at)).collect();
         // A toggle of an icon (click, Enter, Alt+Down) changed a popup this pass: the user chose. Otherwise the
         // bound value is the truth and the popups follow it.
@@ -902,10 +904,10 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let bound_key = bound.as_ref().map(PanelKey::of);
         let kept = FlyoutRecords::read(&ctx, cx.core.id);
         let closing = kept.open.filter(|(at, _)| popup.at(*at).ended(cx) && !popup.at(*at).changed(cx));
-        // A read-only or disabled column refuses the clear, so its value names the ended panel in later passes too: the
-        // panel counts as ended until the column takes the clear, the value names another panel or none, or the user
-        // toggles its icon.
-        let refuses = cx.resolved.read_only || !cx.resolved.enabled;
+        // A read-only or disabled column refuses the clear, as the binding's check may, so its value names the ended panel
+        // in later passes too: the panel counts as ended until the column takes the clear, the value names another panel
+        // or none, or the user toggles its icon.
+        let refuses = cx.resolved.read_only || !cx.resolved.enabled || keeps_open;
         // The value may have named the panel anew while the column was hidden: a column that takes edits then opens the
         // flyout, and can clear the value if the host closes it again. The mark is stored as it is set and only read
         // after that, so a panic later in the column's run does not lose it.

@@ -3130,6 +3130,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
         let mut key = self.area_key(open);
+        if column.iconic {
+            // The column's record of an ended flyout goes once the value names another panel, also while the ended panel
+            // is in another column.
+            at.open.as_ref().map(PanelKey::of).key(&mut key);
+        }
         at.cell.size().key(&mut key);
         let in_window = at.bar == ColumnBar::Window;
         if open.is_some() {
@@ -3628,11 +3633,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // A rail opens no flyout, so it asks nothing of the host's check.
                 let flyout_check = scene.flyout_check.as_ref().filter(|_| column.iconic && mode == IconicMode::Flyouts);
                 let open = match flyout_check {
-                    // The area's own write takes a fix, once.
-                    Some(check) => open.check_with(check, |check, open| match check.validity(open) {
-                        Validity::Fix(_) => Validity::Ok,
-                        verdict => verdict,
-                    }),
+                    Some(check) => open.check_with(check, |check, open| check.validity(open)),
                     None => open,
                 };
                 let shown = IconicColumn::new(name.clone(), dock, column, open, &spec)
