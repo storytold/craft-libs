@@ -1070,7 +1070,7 @@ impl BoxState {
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h));
             // A distorted box scaled about a reference point other than its centre goes through its
-            // homography and keeps its perspective; about its centre it scales in the document along
+            // homography when its W and H scale unevenly; about its centre it scales in the document along
             // the mean directions of its sides. Either way its affine reading moves with the corners.
             // When only W and H were asked to change, that drift is not an angle or skew edit and
             // must not be undone.
@@ -1208,7 +1208,8 @@ impl BoxState {
         self.columns(rect).map_or(none, |m| Frame::from_columns(m, skew_v))
     }
 
-    /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
+    /// Scaled by `kx` and `ky` along the box's own axes about the reference point; two factors of one size
+    /// scale a distorted box evenly, so it keeps its shape. A negative
     /// factor mirrors that axis; both negative is a half turn. A distorted box about its centre scales
     /// along the mean directions of its sides, and a flip of it only swaps its corners.
     pub fn scaled_about_pivot(&self, kx: f64, ky: f64) -> Self {
@@ -1230,7 +1231,13 @@ impl BoxState {
         let Some(h) = Homography::unit_to_quad(self.quad) else { return *self };
         let Some(inv) = h.inverse() else { return *self };
         let p = inv.apply(self.pivot);
-        let at = |u: f64, v: f64| h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
+        // Both sides by one factor: the same shape at another size, which scaling through the perspective does not give.
+        let even = (kx.abs() - ky.abs()).abs() <= kx.abs() * 1e-9 && !self.is_parallelogram();
+        let (kx, ky, by) = if even { (1f64.copysign(kx), 1f64.copysign(ky), kx.abs()) } else { (kx, ky, 1.0) };
+        let at = |u: f64, v: f64| {
+            let corner = h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
+            if even { self.pivot + (corner - self.pivot) * by } else { corner }
+        };
         BoxState { quad: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], pivot: self.pivot }
     }
 
