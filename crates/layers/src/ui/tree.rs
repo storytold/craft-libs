@@ -796,10 +796,14 @@ pub struct LayerProperties {
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,
+    /// The locks that do not apply to this kind of layer, such as the pixel locks of a type layer: their buttons grey
+    /// out. `locks` still says which are on.
+    pub locks_not_applicable: LayerLocks,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled
+    /// and all applicable.
     pub fn new(blend_key: impl Into<String>) -> Self {
         Self {
             blend_key: blend_key.into(),
@@ -809,6 +813,7 @@ impl LayerProperties {
             locks: LayerLocks::default(),
             editable: true,
             locks_enabled: true,
+            locks_not_applicable: LayerLocks::default(),
         }
     }
 }
@@ -833,6 +838,8 @@ pub struct LayersFooterState {
     /// Gradient…; a pick comes back as
     /// [`LayersFooterAction::Adjustment`](super::panel::LayersFooterAction::Adjustment).
     pub adjustment_menu: Vec<Entry<String>>,
+    /// The layer style (`fx`) button is enabled; `false` greys it, and a press opens no menu.
+    pub style_enabled: bool,
     /// The layer style (`fx`) menu: Blending Options…, a separator, one item per style kind; a
     /// pick comes back as [`LayersFooterAction::Style`](super::panel::LayersFooterAction::Style).
     pub style_menu: Vec<Entry<String>>,
@@ -840,7 +847,7 @@ pub struct LayersFooterState {
 
 impl LayersFooterState {
     /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
-    /// greyed, Delete disabled, both menus empty.
+    /// greyed, Delete disabled, the layer style button enabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
             new_layer_enabled: true,
@@ -849,6 +856,7 @@ impl LayersFooterState {
             delete_label: delete_label.into(),
             delete_enabled: false,
             adjustment_menu: Vec::new(),
+            style_enabled: true,
             style_menu: Vec::new(),
         }
     }

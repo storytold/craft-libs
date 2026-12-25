@@ -885,6 +885,38 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
 }
 
+/// The rename field reports the name as typed, outer spaces and a name of only spaces included; an emptied field
+/// reports no rename.
+#[trial]
+fn a_rename_keeps_the_typed_spaces_and_an_emptied_field_renames_nothing() {
+    for (typed, reported) in [("  a b  ", Some("  a b  ")), ("   ", Some("   ")), ("", None)] {
+        let mut tree = FakeLayers::default();
+        let title = tree.add(None, LayerInfo::new("Title", LayerKind::Text), false);
+        let (mut fixture, host) = host_rig(tree);
+        host.borrow_mut().rename = Some(LayerRowKey::Layer(title));
+        fixture.settle();
+        // The field opens with the whole name selected.
+        if typed.is_empty() {
+            fixture.key(egui::Key::Backspace, Modifiers::NONE);
+        } else {
+            fixture.type_text(typed);
+        }
+        fixture.settle();
+        host.borrow_mut().events.clear();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let events = std::mem::take(&mut host.borrow_mut().events);
+        let renamed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::Rename { row, text, .. } => Some((row.clone(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = reported.map(|text| (LayerRowKey::Layer(title), text)).into_iter().collect();
+        assert_eq!(renamed, expected, "typed {typed:?}: {events:?}");
+    }
+}
+
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
 /// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
 #[trial]

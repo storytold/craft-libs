@@ -359,15 +359,18 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     assert_eq!(partly(&one, Fails::Size), one_face(true), "its size is not known");
     assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false), "a file cut short stays so");
 
-    write(&root.join("home/.local/share/fonts/Both.ttc"), &both);
+    let file = root.join("home/.local/share/fonts/Both.ttc");
+    write(&file, &both);
     let catalog = launch(plain(&root), &root);
+    let mut state = lock(&catalog.scan);
+    // As the scan spells it: the list goes by the text of a path, and Windows has two separators.
+    let scanned = state.files.get_key_value(&file).unwrap().0.clone();
     let saved = |state: &mut ScanState| {
         state.list.unsaved = true;
         state.list.digest = None;
         let (_, list) = state.list_to_save().unwrap();
-        SavedList::parse(&list).unwrap().take(&root.join("home/.local/share/fonts/Both.ttc")).is_some()
+        SavedList::parse(&list).unwrap().take(&scanned).is_some()
     };
-    let mut state = lock(&catalog.scan);
     assert!(saved(&mut state));
     state.files.values_mut().for_each(|cached| cached.faces[0].partly_read = true);
     assert!(!saved(&mut state));

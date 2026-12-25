@@ -5,8 +5,8 @@ use super::config::DockConfig;
 use super::event::HidePanels;
 use super::targets::{DockSizes, DockSpot, DockTargets};
 use super::tree;
-use craft_behavior::DockSide;
-use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at};
+use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at, tree_panels};
+use craft_behavior::{Axis, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -262,4 +262,76 @@ pub fn register_edge_bands<P: Clone + PartialEq + Debug + Send + Sync + 'static>
     for band in bands {
         DockTargets::<P>::register_band(ctx, dock, DockSpot::Edge(band.side), band.band, band.line, strip_reach);
     }
+}
+
+/// The split of rows whose divider runs along the bottom of a frame.
+pub(super) struct RowSplit {
+    /// The split's tree path.
+    pub path: Vec<bool>,
+    /// The split's size.
+    pub size: SplitSize,
+}
+
+/// The split of rows whose divider runs along the bottom of the frame that holds `panel`; `None` when no row lies
+/// under the frame, and for a panel outside the docked tree's frames.
+pub(super) fn split_below<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> Option<RowSplit> {
+    let root = layout.root.as_ref()?;
+    let PanelPlace::Node(frame) = layout.place(panel)? else { return None };
+    (0..frame.len()).rev().filter(|depth| frame.get(*depth) == Some(&false)).find_map(|depth| {
+        let path = frame.get(..depth)?;
+        match node_at(root, path)? {
+            Node::Split { axis: Axis::Y, size, .. } => Some(RowSplit { path: path.to_vec(), size: *size }),
+            _ => None,
+        }
+    })
+}
+
+/// The boundary between the canvas and the row of panels under it, where a drop adds a row between them.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RowBand<P> {
+    /// The canvas panel above the boundary.
+    pub canvas: P,
+    /// A panel of the row below it.
+    pub below: P,
+    /// The strip along the canvas's bottom edge, down to the row, that takes the drop.
+    pub band: Rect,
+}
+
+/// The bands of the boundaries between the canvases and the rows under them, for the leaves of a layout as drawn (each
+/// its tree path and rect), with `canvas` marking the canvas panels and `accepts` those that take frames beside them.
+/// A band ends where the row starts, so the row's tab strip takes tabs over its whole height. No band lies between two
+/// canvases, and none where `config.drop_edges` allows no rows at the bottom.
+pub fn row_bands<P: Clone + Eq + Hash>(
+    layout: &Layout<P>,
+    leaves: &[(Vec<bool>, Rect)],
+    canvas: &dyn Fn(&P) -> bool,
+    accepts: &dyn Fn(&P) -> bool,
+    config: &DockConfig,
+    sizes: &DockSizes,
+) -> Vec<RowBand<P>> {
+    let Some(root) = layout.root.as_ref().filter(|_| config.drop_edges.contains(DockSide::Bottom)) else { return Vec::new() };
+    let band_under = |shown: &P| {
+        let PanelPlace::Node(frame) = layout.place(shown)? else { return None };
+        let mut row = split_below(layout, shown)?.path;
+        row.push(true);
+        let under = tree_panels(node_at(root, &row)?);
+        let below = (*under.first()?).clone();
+        if under.into_iter().any(canvas) {
+            return None;
+        }
+        let above = leaves.iter().find(|(path, _)| *path == frame)?.1;
+        let top = leaves.iter().filter(|(path, _)| path.starts_with(&row)).map(|(_, rect)| rect.top()).reduce(f32::min)?;
+        let depth = (sizes.seam_band * 0.5).min(above.height() / 4.0);
+        // A rect contains its bottom line, so the band stops short of the line the strip starts on.
+        let bottom = top.max(above.bottom()).next_down();
+        let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
+        Some(RowBand { canvas: shown.clone(), below, band })
+    };
+    tree_panels(root).into_iter().filter(|panel| canvas(panel) && accepts(panel)).filter_map(band_under).collect()
+}
+
+/// Registers the band as the dock's spot for a new row under the canvas, for the next pass's drops.
+pub fn register_row_band<P: Clone + PartialEq + Debug + Send + Sync + 'static>(ctx: &Context, dock: Id, row: &RowBand<P>) {
+    DockTargets::<P>::register(ctx, dock, DockSpot::row(row.canvas.clone(), row.below.clone()), row.band);
 }

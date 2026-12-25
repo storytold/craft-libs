@@ -4,7 +4,7 @@ use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
@@ -776,6 +776,67 @@ fn a_card_notices_actions_are_links_unless_it_asks_for_buttons() {
     assert!(links > 0 && buttons == 0, "by default the action is a link: {links} links, {buttons} buttons");
     let (links, buttons) = card_action_faces(true);
     assert!(links == 0 && buttons > 0, "with button actions the action is a button: {links} links, {buttons} buttons");
+}
+
+/// An inline notice with button actions sets them at its end on the middle line of its title and message together, and
+/// a plain title takes the message's ink in place of the tone's.
+#[trial]
+fn an_inline_notice_centers_its_buttons_beside_a_plain_title() {
+    let shown = |plain: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let notice = Notice::new(Tone::Warn, "Samples load when you reconnect.").title("You're offline").action(NoticeAction::new("Try Again"));
+            let _ = if plain { notice.plain_title() } else { notice }.button_actions().show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 200.0)).settle();
+        let ink = text_color(&fixture.frame_shapes(), "You're offline").expect("the title is painted");
+        let run = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("the text is painted").rect;
+        let text = run("You're offline").union(run("Samples load when you reconnect."));
+        let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+        (ink, text, button)
+    };
+    let (toned, ..) = shown(false);
+    let (plain, text, button) = shown(true);
+    assert_ne!(plain, toned, "the plain title leaves the tone to the icon");
+    assert!(button.left() >= text.right(), "the button is beside the text: {button:?}, {text:?}");
+    assert!((button.center().y - text.center().y).abs() <= 1.0, "on its middle line: {button:?}, {text:?}");
+}
+
+/// Beside its buttons an inline notice's text keeps at least half the notice's width; in a narrower notice the buttons
+/// go under the text.
+#[trial]
+fn an_inline_notices_buttons_go_under_a_text_short_of_room() {
+    let beside = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            let notice =
+                Notice::new(Tone::Warn, "Samples load when you reconnect.").title("You're offline").action(NoticeAction::new("Connect Again"));
+            let _ = notice.button_actions().show(ui);
+        });
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        let title = fixture.texts().iter().find(|run| run.text == "You're offline").expect("the title is painted").rect;
+        let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+        assert!(button.left() >= title.right() || button.top() >= title.bottom(), "at {width}: {button:?}, {title:?}");
+        (button.left() >= title.right(), button.width())
+    };
+    let (wide, button) = beside(600.0);
+    assert!(wide, "beside the text where there is room");
+    // Room for the button and as much text, but not for half the width.
+    let (narrow, _) = beside(button * 2.4);
+    assert!(!narrow, "under the text where there is not");
+
+    // Sized by its content, the notice is as wide as its text and its button on one line.
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            let _ = Notice::new(Tone::Warn, "A font is missing").action(NoticeAction::new("Connect Again")).button_actions().show(ui);
+            let _ = Notice::new(Tone::Warn, "A font is missing").id_salt("plain").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let texts = fixture.texts();
+    let mut same = texts.iter().filter(|run| run.text == "A font is missing").map(|run| run.rect);
+    let (text, line) = (same.next().expect("the notice's text is painted"), same.next().expect("the plain notice's text is painted"));
+    let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+    assert!(button.left() >= text.right(), "{button:?} beside {text:?}");
+    assert!((text.height() - line.height()).abs() < 1.0, "on one line: {text:?}, {line:?}");
 }
 
 /// A dismiss button makes a one-line card no higher, and stands inside it. The one-line message keeps its place.
