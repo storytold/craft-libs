@@ -1743,6 +1743,14 @@ even when the embedding binary disables defaults.
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
 
+### craft-draw: several paths can be selected in the Paths panel
+
+- `PathsPanel::multi_select` lets the user select several rows with Cmd/Ctrl-click and Shift-click; off by default. The
+  panel then reports `PathsEvent::SelectSeveral` for more than one row, with the row a Cmd/Ctrl-click or Space
+  added, and the footer's Delete gets every selected or dragged row.
+- New `CollectionProps::escape_clears` and the same setting on the collections, on by default as before. Off, Escape on
+  a focused multi-select collection leaves the selection alone and reaches the app; the Paths panel turns it off.
+
 ### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
 
 - The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a

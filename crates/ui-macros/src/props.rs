@@ -205,6 +205,7 @@ const COLLECTION: &[Forwarded] = &[
     ("activate", "$ui::contract::ActivateOn", "Which gesture activates a row."),
     ("striped", "bool", "Odd rows are tinted: the item reads `ItemCx::row.striped`."),
     ("allow_empty", "bool", "A press on the empty space below the rows empties the selection."),
+    ("escape_clears", "bool", "Escape on the focused multi-select collection empties the selection; off, it stays with the commands around it."),
     ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
