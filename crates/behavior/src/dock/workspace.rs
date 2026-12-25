@@ -580,9 +580,9 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 self.hidden.retain(|(p, _)| p != &panel);
             }
         }
-        // Panels put back beside a minimized row open it.
-        self.layout.open_former_rows(&|p| permissions(p).is_protected());
         self.repair_columns(&permissions);
+        // Panels put back or moved by the repair beside a minimized row open it.
+        self.layout.open_former_rows(&|p| permissions(p).is_protected());
         let mut excess = self.hidden.len().saturating_sub(MAX_PANELS);
         self.hidden.retain(|(p, _)| {
             let drop = excess > 0 && !registered(p);

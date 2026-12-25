@@ -1163,3 +1163,16 @@ fn a_panel_reopened_beside_a_minimized_row_opens_it() {
     assert!(workspace.layout().contains(&3));
     assert!(!workspace.layout().minimized(&1), "the row has a panel beside it again");
 }
+
+/// A panel that shares no column, saved as a tab of a minimized row, goes beside the row when reconcile gives it a
+/// frame of its own: the row opens, as after a drop there.
+#[test]
+fn a_row_that_reconcile_puts_a_panel_beside_opens() {
+    let (mut layout, rights) = rows_under_canvas();
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    let alone = |panel: &u32| if *panel == 3 { Permissions::ALL.shares_column(false) } else { rights(panel) };
+    let mut saved = Workspace::new(layout.clone());
+    saved.reconcile(|_| true, alone, &Workspace::new(layout));
+    assert_ne!(saved.layout().place(&3), saved.layout().place(&1), "the panel has a frame of its own");
+    assert!(!saved.layout().minimized(&1), "beside it the group is no row under the canvas");
+}

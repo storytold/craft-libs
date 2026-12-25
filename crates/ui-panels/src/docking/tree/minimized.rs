@@ -89,21 +89,31 @@ impl<P: Clone> Shown<P> {
         let mut frames = Frames::default();
         sizer.collect(&dragged, rect, &mut Vec::new(), &mut frames);
         let canvases: Vec<_> = frames.groups.iter().filter(|group| sizer.holds_canvas(group.node)).collect();
-        // A row takes its room from the canvases of its own branch: the split nearest it that has a canvas in its first
-        // child and the row in its second one (`at` is its depth). Rows of that split share what those canvases can give.
-        let supplies = |path: &[bool], row: &[bool], at: usize| path.len() > at && path[..at] == row[..at] && !path[at];
-        let region = |row: &[bool]| (0..row.len()).rev().find(|&at| row[at] && canvases.iter().any(|group| supplies(&group.path, row, at)));
-        let regions: HashMap<Vec<bool>, usize> = self.open.keys().filter_map(|row| Some((row.clone(), region(row)?))).collect();
-        let mut budgets: HashMap<Vec<bool>, (f32, f32)> = HashMap::new();
+        // A row takes its room from the canvases of its own branch: those in the first child of the split nearest it that
+        // has a canvas there and the row in its second one (`at` is its depth).
+        let suppliers = self.open.keys().map(|row| {
+            let of = |at: usize| -> Vec<&[bool]> {
+                let paths = canvases.iter().map(|group| group.path.as_slice());
+                paths.filter(|path| path.len() > at && path[..at] == row[..at] && !path[at]).collect()
+            };
+            let nearest = (0..row.len()).rev().filter(|&at| row[at]).map(of).find(|paths| !paths.is_empty());
+            (row.as_slice(), nearest.unwrap_or_default())
+        });
+        let suppliers: HashMap<&[bool], Vec<&[bool]>> = suppliers.collect();
+        // The room each canvas can give, and what all the rows it supplies would take of it.
+        let mut budgets: HashMap<&[bool], (f32, f32)> =
+            canvases.iter().map(|group| (group.path.as_slice(), ((group.rect.height() - group.limits.min.y).max(0.0), 0.0))).collect();
         for (row, height) in &self.open {
-            let Some(&at) = regions.get(row) else { continue };
-            let canvases = canvases.iter().filter(|group| supplies(&group.path, row, at));
-            let room = canvases.map(|group| (group.rect.height() - group.limits.min.y).max(0.0)).fold(f32::INFINITY, f32::min);
-            budgets.entry(row[..at].to_vec()).or_insert((room, 0.0)).1 += (height - sizes.strip).max(0.0);
+            for canvas in suppliers.get(row.as_slice()).into_iter().flatten() {
+                if let Some((_, growth)) = budgets.get_mut(canvas) {
+                    *growth += (height - sizes.strip).max(0.0);
+                }
+            }
         }
+        // A row opens by the canvas that has the least to give it.
         let share = |row: &[bool]| {
-            let (room, growth) = regions.get(row).and_then(|&at| budgets.get(&row[..at])).copied().unwrap_or_default();
-            if growth > room { room / growth } else { 1.0 }
+            let budgets = suppliers.get(row).into_iter().flatten().filter_map(|canvas| budgets.get(canvas));
+            budgets.map(|&(room, growth)| if growth > room { room / growth } else { 1.0 }).fold(1.0, f32::min)
         };
         let open = |path: &[bool], height: f32| self.open.get(path).map_or(height, |open| sizes.strip + (open - sizes.strip).max(0.0) * share(path));
         let mut reopened = sizer.settled((&dragged, rect), &open).sizes;

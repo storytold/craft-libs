@@ -10,7 +10,7 @@ use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -607,4 +607,53 @@ fn a_double_click_on_a_tab_under_the_canvas_minimizes_the_upper_row() {
     double_click_tab(&mut fixture, "Panel 0");
     assert!(!workspace.borrow().layout().minimized(&0));
     assert!((tops(&fixture)[0] - open[0]).abs() < 1.0, "the row opens where it was");
+}
+
+/// A maximized frame draws a minimized row open, and Minimize acts on the row as the workspace has it: a double click on
+/// the frame's tab and the command each open the row, and a second one minimizes it again. The frame stays drawn open
+/// throughout.
+#[trial]
+fn minimize_in_a_maximized_frame_inverts_the_state_the_workspace_has() {
+    use craft_behavior::dock::Action;
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+
+    /// Notes that Panel 0's body is drawn.
+    struct Drawn(Rc<Cell<bool>>);
+    impl DockPanels<usize> for Drawn {
+        fn body(&mut self, panel: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {
+            self.0.set(self.0.get() || *panel == 0);
+        }
+    }
+
+    for command in [false, true] {
+        let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
+        let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![CANVAS], 0), rows);
+        let mut start = Workspace::new(Layout::new(Some(root), Vec::new()));
+        let rights = |panel: &usize| if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL };
+        start.apply(Action::set_minimized(0, true), false, rights).expect("the upper row minimizes");
+        let workspace = Rc::new(RefCell::new(Arc::new(start)));
+        let drawn = Rc::new(Cell::new(false));
+        let (held, mut panels) = (Rc::clone(&workspace), Drawn(Rc::clone(&drawn)));
+        let specs = Tracked::new(CanvasSpecs);
+        let config = DockConfig::default().tab_double_click_minimizes(true);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.borrow().clone();
+            let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config.clone()).maximized(0).show(ui);
+            *held.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        for minimized in [false, true] {
+            if command {
+                assert!(fire(fixture.ctx(), DockCommands::ToggleMinimized, FireSource::Key), "Minimize is enabled");
+                fixture.idle(3);
+            } else {
+                double_click_tab(&mut fixture, "Panel 0");
+            }
+            assert_eq!(workspace.borrow().layout().minimized(&0), minimized, "by the command: {command}");
+            drawn.set(false);
+            fixture.idle(1);
+            assert!(drawn.get(), "the maximized frame draws its body, minimized: {minimized}");
+        }
+    }
 }

@@ -186,3 +186,52 @@ fn minimized_rows_under_separate_canvases_reopen_by_their_own_rooms() {
     let back = heights(&set_minimized(root, &[B, 11], &canvases, false));
     assert!(near(back[1], 200.0) && near(back[4], 200.0), "both rows open at the height they had: {back:?}");
 }
+
+/// A canvas `A` with a minimized row `B` under it stands beside the canvas 10, over a minimized row `C` across both. A
+/// drag that leaves `A` too little for both rows shares what it has between them, and `C` opens by the canvas that can
+/// give it the least, so neither canvas falls under its least height.
+#[trial]
+fn minimized_rows_that_one_canvas_supplies_share_its_room() {
+    const LEAST: f32 = 100.0;
+    const OPEN: f32 = 150.0;
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, 612.0));
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let canvases = [A, 10];
+    let canvas = |panel: &usize| canvases.contains(panel);
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+    // The least height of the canvas 10: with room to spare, and with less room than `A` can give `C`.
+    for beside in [LEAST, 244.0] {
+        let limits = |panel: &usize| {
+            let least = match *panel {
+                A => LEAST,
+                10 => beside,
+                _ => 0.0,
+            };
+            SizeLimits::at_least(Vec2::new(LEAST_WIDTH, least))
+        };
+        let rules = FrameRules::new(&limits).stripless(&canvas);
+        let heights =
+            |root: &Node<usize>| tree::frames(root, rect, &sizes, &rules, false).groups.iter().map(|group| group.rect.height()).collect::<Vec<_>>();
+        let left = Node::split(Axis::Y, SplitSize::FixedSecond(OPEN), leaf(A), leaf(B));
+        let upper = Node::split(Axis::X, SplitSize::Ratio(0.5), left, leaf(10));
+        let rows = Node::split(Axis::Y, SplitSize::FixedFirst(OPEN), leaf(C), leaf(D));
+        let root = Node::split(Axis::Y, SplitSize::FixedFirst(354.0), upper, rows);
+        let mut root = set_minimized(root, &[B, C], &canvases, true);
+        let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &[true], -200.0);
+        tree::apply_sizes(&mut root, &edits);
+        let shown = heights(&root);
+        let back = heights(&set_minimized(root, &[B, C], &canvases, false));
+        let [a, b, other, c, d] = back[..] else { panic!("five groups: {back:?}") };
+        assert!(near(d, shown[4]), "the dragged row keeps its height: {shown:?} to {back:?}");
+        assert!(a > LEAST - 0.1 && other > beside - 0.1, "both canvases keep their least height: {back:?}");
+        // `A` has the same for both rows, so `B` opens by its share whatever the canvas beside it can give.
+        let share = (shown[0] - LEAST) / (2.0 * (OPEN - HEADER));
+        assert!(near(b, HEADER + share * (OPEN - HEADER)), "the row under one canvas opens by that canvas's share: {back:?}");
+        if beside > LEAST {
+            assert!(c < b && near(other, beside), "the row across both opens by the canvas with the least room: {back:?}");
+        } else {
+            assert!(near(c, b) && near(a, LEAST), "the rows share the canvas's room: {back:?}");
+        }
+    }
+}

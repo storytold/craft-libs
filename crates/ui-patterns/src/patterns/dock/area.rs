@@ -2199,7 +2199,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let permissions = |panel: &P| scene.permissions(panel);
         // The area's permissions are narrowed for a locked workspace already.
-        let mut commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated);
+        let mut commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated).unpruned(scene.unpruned);
         if let Some(size) = source {
             commands = commands.source(size);
         }
@@ -2773,7 +2773,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.actions.push(
                 match look.section {
                     Some(open) => Action::set_stack_open(shown.clone(), !open),
-                    None => Action::set_minimized(shown.clone(), !look.minimized),
+                    // A maximized frame draws a minimized group open (`look`): the workspace has its state.
+                    None => Action::set_minimized(shown.clone(), !scene.unpruned.minimized(shown)),
                 }
                 .into(),
             );

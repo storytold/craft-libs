@@ -105,7 +105,8 @@ impl<'a, P> DockScene<'a, P> {
 
     /// The workspace's layout before a host hid panels from `layout`, which the actions apply to. Minimize reads its
     /// row under the canvas there: hiding a neighbour can leave a group alone in its row on screen that still has the
-    /// neighbour beside it in the workspace, and the action is refused for it. Without it Minimize reads `layout`.
+    /// neighbour beside it in the workspace, and the action is refused for it. It reads there as well whether the group
+    /// is minimized, as a maximized frame shows a minimized group open. Without it Minimize reads `layout`.
     #[must_use]
     pub fn unpruned(mut self, layout: &'a Layout<P>) -> Self {
         self.unpruned = Some(layout);
@@ -212,7 +213,7 @@ pub fn actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, command: DockComm
         DockCommands::StepGroupDown => one(Action::step_group(panel.clone(), false)),
         DockCommands::ToggleMinimized => {
             shown()?;
-            one(Action::set_minimized(panel.clone(), !layout.minimized(panel)))
+            one(Action::set_minimized(panel.clone(), !scene.unpruned.unwrap_or(layout).minimized(panel)))
         }
         DockCommands::CollapseToIcons => {
             let place = layout.place(panel).ok_or(DockError::MissingPanel)?;
