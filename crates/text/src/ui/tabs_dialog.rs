@@ -870,7 +870,7 @@ impl FieldPass {
     fn of<T>(ctx: &egui::Context, field: NumberField, id: egui::Id, edit: &craft_ui::contract::EditResponse<T>) -> Self {
         let typed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. } | EditEvent::Set { .. }));
         let rect = edit.response.rect;
-        let pressed = ctx.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| rect.contains(at)));
+        let pressed = craft_ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| rect.contains(press.origin));
         FieldPass { field, id, ended: edit.submitted || edit.escaped, typed, pressed }
     }
 }
