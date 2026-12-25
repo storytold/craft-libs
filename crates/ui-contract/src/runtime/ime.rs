@@ -287,6 +287,19 @@ impl Engine {
         }
     }
 
+    /// Whether the IME events in `events` that waited from an earlier frame (`defer_after`) guard the keys that arrive in
+    /// this one: they commit text or leave a composition running. Without the wait, `deliver` would have set `guard` or
+    /// `composing` for them in the frame they arrived in. An interrupted composition's events are dropped and guard none.
+    fn held_guards(&self, events: &[Arrived]) -> bool {
+        let (mut marked, mut cleared) = (self.composing, self.cleared);
+        let mut committed = false;
+        for raw in events.iter().filter(|arrived| arrived.past_ime).filter_map(|arrived| os::read(&arrived.event)) {
+            committed |= matches!(&raw, os::Raw::Commit(text) if marked || !text.is_empty());
+            follow_marked(&mut marked, &mut cleared, &raw);
+        }
+        !self.stale && (committed || marked)
+    }
+
     /// Adds `raw` to the events queued from `start` on, behind those that arrived before the event at `place`.
     fn queue_at(&mut self, start: usize, place: usize, raw: os::Raw) {
         let start = start.min(self.queue.len());
@@ -432,7 +445,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             }
             _ => None,
         };
-        let guarded = engine.composing || engine.guard > 0;
+        let guarded = engine.composing || engine.guard > 0 || (take && engine.held_guards(events));
         let ends_composition = |event: &Event| {
             matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
         };
@@ -500,8 +513,9 @@ pub(crate) fn defer_after(
         }
     });
     let mut inserted = 0;
-    for (arrived, place) in taken {
+    for (mut arrived, place) in taken {
         if place > last_ime_place {
+            arrived.past_ime = true;
             later.insert((place - first_held + inserted).min(later.len()), arrived);
             inserted += 1;
         }

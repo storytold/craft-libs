@@ -30,9 +30,10 @@ pub(crate) struct Arrived {
     /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
     injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
-    /// The IME step of an earlier frame left the event in place: a key held after it stays, whatever has composed or
-    /// been committed since (`ime::take_events`).
-    pub(super) past_ime: bool,
+    /// The IME step of an earlier frame saw the event, and the key stage held it. A key stays, whatever has composed or
+    /// been committed since (`ime::take_events`). An IME event guards the keys that arrive after its own frame
+    /// (`Engine::held_guards`).
+    pub(crate) past_ime: bool,
 }
 
 impl Arrived {

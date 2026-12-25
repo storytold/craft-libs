@@ -1474,3 +1474,27 @@ fn a_key_after_an_undo_in_the_frame_of_a_commit_reaches_the_editor() {
     let inputs = rig.take();
     assert_eq!(inputs, [EditorInput::ImeCommit, EditorInput::Text("k".into())], "the Enter that confirmed the commit is no newline");
 }
+
+/// An Undo behind typing waits a frame, and a composition or a commit after it waits with it. The Enter that confirms the
+/// composition and arrives in that next frame is still no newline.
+#[trial]
+fn the_enter_that_confirms_a_composition_held_behind_an_undo_is_no_newline() {
+    let newline = |input: &EditorInput| matches!(input, EditorInput::Newline { .. });
+    for (held, composed) in [("commit", commit("k")), ("composition", preedit("k"))] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.frame(vec![Event::Text("b".into()), undo(), composed]);
+        rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        rig.frame(Vec::new());
+        let inputs = rig.take();
+        assert!(!inputs.iter().any(newline), "the Enter a frame after the held {held} is no newline: {inputs:?}");
+        assert!(inputs.contains(&EditorInput::Edit(EditCommand::Undo)), "the Undo before the {held} ran: {inputs:?}");
+    }
+
+    // A composition the input method canceled while it waited needs no confirming key.
+    let mut rig = undo_rig(Some(History::default()));
+    rig.frame(vec![Event::Text("b".into()), undo(), preedit("k"), preedit("")]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    assert!(inputs.iter().any(newline), "the Enter after a canceled composition is a newline: {inputs:?}");
+}
