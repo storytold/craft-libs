@@ -609,6 +609,8 @@ struct Vantage {
     edits: Option<EditSet>,
     /// Those of `edits` that do nothing now, read with them.
     inactive: Option<EditSet>,
+    /// The command comes from the focused text part's own edit menu, which answers for that part alone.
+    own_menu: bool,
 }
 
 impl Vantage {
@@ -952,8 +954,8 @@ impl Board {
         // An Undo or Redo the focused part has no step for goes where `fall_through` sends it (the declaring instance
         // or the app command), so that target answers for it and its state enables the command: a toolbar Undo stays
         // enabled while the app can undo though the field cannot. Cut, Copy and Delete with nothing selected stay the
-        // part's and disabled.
-        let falls_through = inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo);
+        // part's and disabled, and so do Undo and Redo in the part's own edit menu.
+        let falls_through = inactive && !from.own_menu && matches!(edit, EditCommand::Undo | EditCommand::Redo);
         if !falls_through && edits.contains(edit) {
             return Some(Declaration::Focused { inactive });
         }
@@ -1861,7 +1863,8 @@ fn out_of_menu(ctx: &Context, menu: Id) -> Option<Vantage> {
     let out = focus::out_of_menus(ctx, Some(menu))?;
     let rec = focus::stop_rec(ctx, out.to)?;
     let scopes = focus::scope_chain(ctx, &rec);
-    Some(vantage_under(ctx, out.root, Some((rec, scopes))))
+    let own_menu = out.root == crate::contract::PopupHandle::new(out.to.0, crate::contract::EDIT_MENU).id();
+    Some(Vantage { own_menu, ..vantage_under(ctx, out.root, Some((rec, scopes))) })
 }
 
 /// The vantage of the window under the layer `layer` once it closes, with focus on `stop` (and its scope chain): the
@@ -1891,6 +1894,7 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
             focused: vec![(viewport, chain)],
             edits: Some(edits),
             inactive: Some(inactive),
+            own_menu: false,
         }
     })
 }

@@ -188,6 +188,11 @@ pub trait ClipboardBackend: Send {
     fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError>;
     /// Does the clipboard hold one of `mimes`? Cheap enough to ask a few times a second.
     fn has(&mut self, mimes: &[&str]) -> bool;
+    /// Is it certain that the clipboard holds none of `mimes`? False also when the clipboard can't be looked at now, so
+    /// a menu that greys its Paste by this leaves it enabled then. As cheap as [`has`](Self::has).
+    fn lacks(&mut self, mimes: &[&str]) -> bool {
+        !self.has(mimes)
+    }
     /// As [`has`](Self::has), called only on the probe's worker thread.
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
         self.has(mimes)
@@ -283,6 +288,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     }
     fn has(&mut self, mimes: &[&str]) -> bool {
         (**self).has(mimes)
+    }
+    fn lacks(&mut self, mimes: &[&str]) -> bool {
+        (**self).lacks(mimes)
     }
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {
         (**self).has_in_background(mimes)
@@ -864,6 +872,12 @@ impl ClipboardBackend for SystemClipboard {
     fn has(&mut self, mimes: &[&str]) -> bool {
         let mut offered = None;
         mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered))
+    }
+
+    // Windows and macOS always answer. An X11 or Wayland clipboard that can't be reached, or whose owner doesn't answer,
+    // lists nothing either, so there only a list of other formats says that `mimes` are missing.
+    fn lacks(&mut self, mimes: &[&str]) -> bool {
+        !self.has(mimes) && (cfg!(any(windows, target_os = "macos")) || !self.formats().is_empty())
     }
 
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {

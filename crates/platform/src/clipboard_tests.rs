@@ -435,6 +435,22 @@ fn only_a_clipboard_outside_paste_events_is_readable_any_time() {
     assert!(!Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0))).readable_any_time());
 }
 
+// A menu disables its Paste only when the clipboard is known to hold nothing it takes: the web's can't be looked at
+// outside a paste event, so there it is never certain, boxed or not.
+#[test]
+fn only_a_clipboard_that_can_be_looked_at_is_certain_to_lack_a_format() {
+    let mut memory = Clipboard::new(MemoryClipboard::default());
+    assert!(memory.lacks(&[TEXT]), "nothing held");
+    assert_eq!(memory.write_text("words"), Ok(Written::Written));
+    assert!(!memory.lacks(&[TEXT]) && !memory.lacks(&[PNG, TEXT]), "one of the asked formats is held");
+    assert!(memory.lacks(&[PNG]), "only another format is held");
+
+    let mut event = EventClipboard::new(|| 0, |_: &[Flavor]| Ok(0));
+    assert!(!event.has(&[TEXT]) && !event.lacks(&[TEXT]), "neither is certain between paste events");
+    let boxed: Box<dyn ClipboardBackend> = Box::new(event);
+    assert!(!Clipboard::new(boxed).lacks(&[TEXT]), "the box answers as its backend");
+}
+
 // A host picks its backend at run time and hands it over boxed; the box answers what the backend
 // overrides, not the trait's defaults.
 #[test]

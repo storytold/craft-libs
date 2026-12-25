@@ -816,7 +816,9 @@ fn idle_keys(
     let keys = crate::primitives::text_adapter::keys_of(base, &decl.options, draft.is_some());
     let keys = if member && draft.is_none() && keys.keep == focus::KeepKeys::InlineArrows { keys.with_keep(focus::KeepKeys::None) } else { keys };
     let widget = crate::primitives::text_adapter::text_id(id, decl.key);
-    crate::primitives::text_adapter::with_idle(ctx, widget, held, draft.as_deref().unwrap_or(&decl.shown), keys)
+    let keys = crate::primitives::text_adapter::with_idle(ctx, widget, held, draft.as_deref().unwrap_or(&decl.shown), keys);
+    let no_paste = crate::contract::text::nothing_to_paste(memory, id) && keys.edits.contains(craft_behavior::EditCommand::Paste);
+    if no_paste { keys.with_inactive(keys.inactive.with(craft_behavior::EditCommand::Paste)) } else { keys }
 }
 
 /// What the stops of a component read: the owner, its place in a member group and the text it holds.

@@ -101,6 +101,11 @@ pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(
     memory.shown::<TextMemory>(state_id(id)).text.held_selection
 }
 
+/// Whether the edit menu of the component `id` is open and there was no text to paste when it opened.
+pub(crate) fn nothing_to_paste(memory: &mut MemoryStage, id: egui::Id) -> bool {
+    memory.shown::<TextMemory>(state_id(id)).text.nothing_to_paste == Some(true)
+}
+
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
     memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
@@ -908,6 +913,11 @@ fn prepare(
         _ => ink,
     };
     let held = core.popup(EDIT_MENU).is_open_in(core);
+    state.nothing_to_paste = held.then(|| {
+        state
+            .nothing_to_paste
+            .unwrap_or_else(|| crate::runtime::egui::clipboard::with(&ctx, |clipboard| clipboard.lacks(&[craft_platform::clipboard::TEXT])))
+    });
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
     let current = decl.options.resting.as_deref().filter(|_| !focused && !held && state.draft.is_none()).unwrap_or(&decl.shown);
     // A menu bar or a menu the keyboard goes back to the part from has the focus: their Cut and Copy act on the

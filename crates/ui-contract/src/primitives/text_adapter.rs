@@ -198,6 +198,9 @@ pub(crate) struct TextState {
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
     /// menu closes.
     pub held_selection: Option<(usize, usize)>,
+    /// While the part's edit menu is open: whether the clipboard had no text to paste when it opened, so the menu shows
+    /// Paste disabled. Asked once for each opening.
+    pub nothing_to_paste: Option<bool>,
     /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
     /// before it applies any edit, so an edit in that pass is a step Undo takes back.
     pub seed_history: bool,
@@ -254,7 +257,8 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
 /// and Delete, with all the text selected already Select All, and Undo and Redo while the widget has no step for them,
 /// so their keys and menu picks still reach the part and the edit menu shows them disabled. Cut, Copy, Delete and
 /// Select All then do nothing and never reach the app; an Undo or Redo with no step goes on to the app command
-/// (`commands::fall_through`), which the board resolves it to. The board reads the keys the stop registered, which
+/// (`commands::fall_through`), which the board resolves it to, but for one picked from the part's own edit menu, which
+/// shows it disabled whatever the app can undo. The board reads the keys the stop registered, which
 /// reads them after the part applied the pass's edits, so a Select All of the pass makes Copy active. The selection is
 /// the one the part acts on: `held`, the one it kept while its edit menu or a menu bar has the focus (egui collapses
 /// the selection of a widget without focus), else its widget's.

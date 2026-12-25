@@ -127,6 +127,12 @@ impl ClipboardBackend for EventClipboard {
         self.offered(mimes).is_some()
     }
 
+    /// The browser shows what it holds only in a paste event.
+    fn lacks(&mut self, mimes: &[&str]) -> bool {
+        let _ = mimes;
+        false
+    }
+
     /// Takes the oldest queued late paste as this pass's offer, one per call.
     fn take_arrived(&mut self) -> bool {
         let next = self.late.inner.queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front();

@@ -80,6 +80,12 @@ impl ClipboardBackend for EguiClipboard {
         let _ = mimes;
         false
     }
+
+    /// Nor can it say that a flavour is missing.
+    fn lacks(&mut self, mimes: &[&str]) -> bool {
+        let _ = mimes;
+        false
+    }
 }
 
 /// The clipboard of a context and whether a late paste arrived this frame. The clipboard is an install-time handle,

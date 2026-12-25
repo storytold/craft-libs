@@ -319,6 +319,12 @@ impl Clipboard {
         self.backend.has(mimes)
     }
 
+    /// Is it certain that the clipboard holds none of `mimes`? False also when it can't be looked at
+    /// ([`ClipboardBackend::lacks`]).
+    pub fn lacks(&mut self, mimes: &[&str]) -> bool {
+        self.backend.lacks(mimes)
+    }
+
     /// The MIME names of the formats on offer.
     pub fn formats(&mut self) -> Vec<String> {
         self.backend.formats()

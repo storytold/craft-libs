@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-platform: the right-click menu of a text field disables what the field can't do
+
+- Undo and Redo are disabled in the edit menu while the field has no step for them, as the native fields do. They were
+  enabled whenever the app's own Undo was, also in a field nobody had typed in. A shortcut, a toolbar or the menu bar
+  still runs the app's Undo when the field has no step.
+- Paste is disabled while the clipboard holds no text. The clipboard is asked once, when the menu opens. Paste stays
+  enabled where that can't be known: in a browser, in an app that installs no clipboard (`InstallSpec::clipboard`), and
+  on Linux when the clipboard names no format at all.
+- New: `Clipboard::lacks` and `ClipboardBackend::lacks`, whether the clipboard certainly holds none of some formats. A
+  backend whose `has` answers `false` when it can't look overrides `lacks` to return `false` then.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
