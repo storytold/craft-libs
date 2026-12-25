@@ -1006,9 +1006,9 @@ fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
     assert_eq!(painted(&fixture, "Select"), 1);
 }
 
-/// The docked face over five entries, with the "see all results" row at `place`.
 type Shared<T> = Rc<RefCell<T>>;
 
+/// The docked face over five entries, with the "see all results" row at `place`.
 fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<CommandRef>>) {
     let state = Rc::new(RefCell::new(PaletteState::default()));
     let picked = Rc::new(RefCell::new(None));
