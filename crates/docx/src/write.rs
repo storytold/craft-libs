@@ -18,7 +18,7 @@ pub(crate) use story::written_toc_span;
 mod watermark;
 mod wordart;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use craft_wordmodel::ParaProps;
 use craft_wordmodel::numbering::{Level, LevelSuffix};
@@ -120,28 +120,288 @@ pub(crate) struct AnnotationIds {
     perms: BTreeMap<u32, u32>,
 }
 
+fn each_story_para(doc: &Document, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
+    let separators = [&doc.footnote_separators, &doc.endnote_separators]
+        .into_iter()
+        .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
+        .flatten();
+    let stories =
+        std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
+    for b in stories.flat_map(|blocks| blocks.iter()) {
+        craft_wordmodel::walk::each_para(b, 0, f);
+    }
+}
+
+struct StoryWalk<'a, F> {
+    doc: &'a Document,
+    txbx_links: &'a HashMap<u32, (u32, u32)>,
+    seen_hf: HashSet<(u32, bool)>,
+    seen_notes: HashSet<(bool, u32)>,
+    seen_boxes: HashSet<u32>,
+    boxes: craft_wordmodel::BoxBudget,
+    footnotes: Vec<u32>,
+    endnotes: Vec<u32>,
+    f: F,
+}
+
+impl<'a, F: FnMut(&craft_wordmodel::Paragraph)> StoryWalk<'a, F> {
+    fn enqueue_section(&mut self, s: &craft_wordmodel::SectionProps, hf: &mut Vec<&'a Blocks>) {
+        for (set, footer) in [(&s.headers, false), (&s.footers, true)] {
+            for id in [set.default, set.first, set.even].into_iter().flatten() {
+                if let Some(part) = self.doc.parts.get(&id)
+                    && matches!(part.kind, PartKind::Header | PartKind::Footer)
+                    && self.seen_hf.insert((id, footer))
+                {
+                    hf.push(&part.blocks);
+                }
+            }
+        }
+    }
+
+    fn walk_blocks(&mut self, blocks: &'a Blocks, depth: usize, record: bool) {
+        if depth > story::MAX_DEPTH {
+            return;
+        }
+        for b in blocks {
+            match &**b {
+                craft_wordmodel::Block::Para(p) => self.walk_para(p, depth, record),
+                craft_wordmodel::Block::Table(t) => {
+                    for r in t.rows.iter().filter(|r| !r.cells.is_empty()) {
+                        for c in &r.cells {
+                            self.walk_blocks(&c.blocks, depth + 1, record);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk_para(&mut self, p: &craft_wordmodel::Paragraph, depth: usize, record: bool) {
+        if record {
+            (self.f)(p);
+        }
+        for o in &p.objects {
+            match o {
+                InlineObject::NoteRef { kind, id, .. } => {
+                    let foot = *kind == craft_wordmodel::para::NoteKind::Footnote;
+                    if self.seen_notes.insert((foot, *id)) {
+                        if foot {
+                            self.footnotes.push(*id);
+                        } else {
+                            self.endnotes.push(*id);
+                        }
+                    }
+                }
+                InlineObject::Shape { story: Some(id), .. } => self.walk_shape_story(*id, depth, record),
+                InlineObject::Group { children, .. } => {
+                    let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+                    self.walk_group_members(children, depth, &mut remaining, record);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_shape_story(&mut self, id: u32, depth: usize, record: bool) {
+        if let Some(part) = self.doc.parts.get(&id).filter(|p| p.kind == PartKind::TextBox)
+            && !self.txbx_links.get(&id).is_some_and(|(_, seq)| *seq > 0)
+            && self.boxes.enter(id)
+        {
+            if self.seen_boxes.insert(id) {
+                self.walk_blocks(&part.blocks, depth + 1, record);
+            }
+            self.boxes.leave();
+        }
+    }
+
+    fn walk_group_members(&mut self, children: &[craft_wordmodel::para::GroupChild], depth: usize, remaining: &mut usize, record: bool) {
+        if depth > story::MAX_DEPTH {
+            return;
+        }
+        for c in children {
+            if *remaining == 0 {
+                break;
+            }
+            *remaining -= 1;
+            match &c.obj {
+                InlineObject::Shape { story: Some(id), .. } => self.walk_shape_story(*id, depth, record),
+                InlineObject::Group { children, .. } if depth < story::MAX_DEPTH => {
+                    self.walk_group_members(children, depth + 1, remaining, record);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn drain_notes(&mut self, foot: bool) {
+        let mut k = 0;
+        while let Some(id) = (if foot { &self.footnotes } else { &self.endnotes }).get(k).copied() {
+            k += 1;
+            if let Some(part) = self.doc.parts.get(&id) {
+                self.walk_blocks(&part.blocks, 0, true);
+            }
+        }
+    }
+}
+
+/// Visits every paragraph in the main-document stories that `write_parts` actually emits in
+/// emission order (excluding retained glossary packages and unreferenced or budget-skipped headers,
+/// footers, notes, or text boxes). Regenerated glossary entries are followed for note references
+/// without recording comment markers into main-document reply anchors.
+fn each_written_story_para(
+    doc: &Document,
+    txbx_links: &HashMap<u32, (u32, u32)>,
+    regenerate_glossary: bool,
+    f: impl FnMut(&craft_wordmodel::Paragraph),
+) {
+    let mut walk = StoryWalk {
+        doc,
+        txbx_links,
+        seen_hf: HashSet::new(),
+        seen_notes: HashSet::new(),
+        seen_boxes: HashSet::new(),
+        boxes: craft_wordmodel::BoxBudget::default(),
+        footnotes: Vec::new(),
+        endnotes: Vec::new(),
+        f,
+    };
+
+    let mut hf = Vec::new();
+    for b in &doc.body {
+        if let craft_wordmodel::Block::Para(p) = &**b
+            && let Some(s) = p.section.as_deref()
+        {
+            walk.enqueue_section(s, &mut hf);
+        }
+    }
+    walk.enqueue_section(&doc.last_section, &mut hf);
+
+    walk.walk_blocks(&doc.body, 0, true);
+    for blocks in hf {
+        walk.walk_blocks(blocks, 0, true);
+    }
+    if regenerate_glossary {
+        for e in &doc.glossary {
+            walk.walk_blocks(&e.blocks, 0, false);
+        }
+    }
+
+    for foot in [true, false] {
+        let seps = if foot { &doc.footnote_separators } else { &doc.endnote_separators };
+        let has_notes = if foot { !walk.footnotes.is_empty() } else { !walk.endnotes.is_empty() };
+        if !has_notes && seps.is_empty() {
+            continue;
+        }
+        for b in [&seps.separator, &seps.continuation_separator, &seps.continuation_notice].into_iter().flatten() {
+            walk.walk_blocks(b, 0, true);
+        }
+        walk.drain_notes(foot);
+    }
+
+    for c in doc.comments.values() {
+        if let Some(part) = doc.parts.get(&c.part) {
+            walk.walk_blocks(&part.blocks, 0, true);
+        }
+    }
+}
+
+/// Unanchored comment replies in regenerated main-document stories, grouped by the anchored
+/// ancestor whose range they share. Retained passthrough glossary packages keep their own verbatim
+/// markup and separate comment identifiers.
+#[derive(Default)]
+pub(crate) struct CommentReplyAnchors {
+    pub(crate) starts: HashMap<u32, Vec<u32>>,
+    pub(crate) ends: HashMap<u32, Vec<u32>>,
+}
+
+impl CommentReplyAnchors {
+    pub(crate) fn new(doc: &Document, txbx_links: &HashMap<u32, (u32, u32)>, regenerate_glossary: bool) -> Self {
+        if !doc.comments.values().any(|c| c.parent.is_some()) {
+            return Self::default();
+        }
+        let mut has_start = HashSet::new();
+        let mut has_end = HashSet::new();
+        each_written_story_para(doc, txbx_links, regenerate_glossary, |p| {
+            for o in &p.objects {
+                match o {
+                    InlineObject::CommentStart { id } => {
+                        has_start.insert(*id);
+                    }
+                    InlineObject::CommentEnd { id } => {
+                        has_end.insert(*id);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut out = Self::default();
+        let mut resolved = HashMap::with_capacity(doc.comments.len());
+        let mut path = Vec::new();
+        for (&cid, c) in &doc.comments {
+            if c.parent.is_none() || has_start.contains(&cid) || has_end.contains(&cid) {
+                continue;
+            }
+            let anc = anchored_ancestor(doc, c.parent, &has_start, &has_end, &mut resolved, &mut path);
+            resolved.insert(cid, anc);
+            if let Some(anc) = anc {
+                if has_start.contains(&anc) {
+                    out.starts.entry(anc).or_default().push(cid);
+                }
+                if has_end.contains(&anc) {
+                    out.ends.entry(anc).or_default().push(cid);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn anchored_ancestor(
+    doc: &Document,
+    mut parent: Option<u32>,
+    has_start: &HashSet<u32>,
+    has_end: &HashSet<u32>,
+    resolved: &mut HashMap<u32, Option<u32>>,
+    path: &mut Vec<u32>,
+) -> Option<u32> {
+    path.clear();
+    let anc = loop {
+        let Some(pid) = parent else {
+            break None;
+        };
+        if has_start.contains(&pid) || has_end.contains(&pid) {
+            break Some(pid);
+        }
+        if let Some(&cached) = resolved.get(&pid) {
+            break cached;
+        }
+        // Mark visited before stepping so cycles terminate in O(1) and aggregate work stays O(N).
+        resolved.insert(pid, None);
+        path.push(pid);
+        parent = doc.comments.get(&pid).and_then(|c| c.parent);
+    };
+    if let Some(anc) = anc {
+        for &pid in path.iter() {
+            resolved.insert(pid, Some(anc));
+        }
+    }
+    anc
+}
+
 impl AnnotationIds {
     pub(crate) fn new(doc: &Document) -> Self {
         let comments: BTreeSet<u32> = doc.comments.keys().copied().collect();
         let mut kept = comments.clone();
         // Every story the writer writes: the body, the parts (headers, notes, comments, text
         // boxes), the note separators and the building blocks.
-        let separators = [&doc.footnote_separators, &doc.endnote_separators]
-            .into_iter()
-            .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
-            .flatten();
-        let stories =
-            std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
         let mut perms = BTreeSet::new();
-        for b in stories.flat_map(|blocks| blocks.iter()) {
-            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
-                for o in &p.objects {
-                    if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
-                        perms.insert(*id);
-                    }
+        each_story_para(doc, &mut |p| {
+            for o in &p.objects {
+                if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
+                    perms.insert(*id);
                 }
-            });
-        }
+            }
+        });
         kept.extend(perms.iter().copied());
         // Fresh ids start at 1, where revisions were numbered before #3307.
         let mut ids = Self { kept, next: 1, perms: BTreeMap::new() };
@@ -202,6 +462,8 @@ pub(crate) struct Writer<'d> {
     bookmarks: HashMap<String, u32>,
     /// The `w:id`s revisions, move ranges and bookmarks are given (see [`AnnotationIds`]).
     ids: AnnotationIds,
+    /// Unanchored comment replies emitted alongside their anchored ancestor's range.
+    comment_replies: CommentReplyAnchors,
     /// Move ranges open in the output: (revision, range `w:id`, destination?).
     open_moves: Vec<(u32, String, bool)>,
     docpr: u32,
