@@ -228,7 +228,8 @@ pub struct ValueLineInfo<'a> {
     /// in the line ink. None by default.
     pub heard: Option<&'a [(Tick, f32)]>,
     /// The selected keys, each by its place in time order among `keys`, as the line's selection events name them;
-    /// they take the selection look. None by default.
+    /// they take the selection look where the keys show, and stay selected where the zoom hides them
+    /// ([`key_cover`](Self::key_cover)). None by default.
     pub selected: &'a [usize],
     /// The bends of the segments between points, each with its handle; none by default.
     pub bends: &'a [ValueBend],

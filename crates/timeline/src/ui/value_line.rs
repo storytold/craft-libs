@@ -417,7 +417,8 @@ fn tiny_volume_paths_keep_endpoints_and_turns() {
 ///   key where none is, a line drag moves the level, and a primary click that adds nothing passes to what lies under
 ///   the line ([`ValueLineEvents::passed`]).
 /// - Under `Draw` and `Line`, a drag off the keys and bends is a stroke and a click with no drag a one-point stroke;
-///   under `Select`, a click off the keys clears the selection (not with Shift) and a drag sweeps a box. Their
+///   under `Select`, a click off the keys clears the selection (not with Shift) and a drag sweeps a box, which picks
+///   no key the zoom hides ([`ValueLineInfo::key_cover`]). Their
 ///   surface takes the line's place: a clip's line spans its points' time, a track's or the strip's its whole band.
 /// - In every tool a key drag moves the key in time and value, a bend drag moves its bend, a secondary click on a key
 ///   or a bend reports its menu, Delete removes the focused key and Escape cancels a drag. Every time the line
@@ -864,7 +865,7 @@ impl<'a> ValueLine<'a> {
         if let Some(press) = cx.part_if_declared(self.surface_part()).map(|result| result.press) {
             note_opened(press, &mut events);
             match self.tool {
-                ValueTool::Select => self.sweep(cx, axis, &keys, press, &mut events),
+                ValueTool::Select => self.sweep(cx, axis, look, &keys, press, &mut events),
                 ValueTool::Draw | ValueTool::Line => {
                     if let Some(edit) = self.stroke(cx, axis, press, label()) {
                         events.edit = Some(edit);
@@ -951,10 +952,18 @@ impl<'a> ValueLine<'a> {
     }
 
     /// A press on the surface under `Select`: a drag sweeps a box from its press origin, and its release reports the
-    /// keys whose centres lie in the box as one change (Shift at the start adds them to the selection); a click with no
-    /// drag clears the selection, and Shift keeps it. Escape ends the box with no change. The box is the drag's grab
-    /// in the press slot, so it ends with the press. A second pass in a frame gets no new release.
-    fn sweep<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, keys: &[ValueKey], press: PressState, events: &mut ValueLineEvents) {
+    /// shown keys whose centres lie in the box as one change (Shift at the start adds them to the selection); a click
+    /// with no drag clears the selection, and Shift keeps it. Escape ends the box with no change. The box is the drag's
+    /// grab in the press slot, so it ends with the press. A second pass in a frame gets no new release.
+    fn sweep<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        axis: &TimeAxis,
+        look: &ValueLineLook,
+        keys: &[ValueKey],
+        press: PressState,
+        events: &mut ValueLineEvents,
+    ) {
         let mine = |drag: &mut LineDrag| drag.owner == self.owner && matches!(drag.grab, Grab::Sweep { .. });
         if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
             return;
@@ -979,7 +988,9 @@ impl<'a> ValueLine<'a> {
             PressPhase::Release { pos, click: false, .. } => {
                 let Some(LineDrag { grab: Grab::Sweep { add, origin, .. }, .. }) = cx.press_slot::<LineDrag>().take_if(mine) else { return };
                 let area = Rect::from_two_pos(origin, pos);
-                let mut picked: Vec<usize> = keys
+                // Keys the zoom hides are not under the box.
+                let pickable = if self.keys_fit(axis, look) { keys } else { &[] };
+                let mut picked: Vec<usize> = pickable
                     .iter()
                     .enumerate()
                     .take(KEYS_PER_LINE as usize)
