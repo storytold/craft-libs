@@ -39,6 +39,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-ui-contract: Undo in the same frame as the typing before it takes that typing back
+
+- When typing, a paste or an input method's text and an Undo arrived in one frame, a text field or an editor that had
+  nothing to undo before that frame sent the Undo to the app, which took back a step of the document. The Undo now
+  waits for the next frame, with the input after it, so the field or editor takes back its own edit. Redo does the same
+  after an Undo. An editor that keeps no history still passes both on to the app, in the order they were pressed.
+- Two Undo or two Redo presses in one frame take two steps; only the first one counted before. When the first press takes
+  the last step of an editor's own history, the second one goes on to the app.
+
 ### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
 
 - With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
