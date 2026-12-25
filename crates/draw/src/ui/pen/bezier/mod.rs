@@ -296,7 +296,7 @@ enum Target {
     /// ⌥ with Delete Anchor on an anchor: a click picks the anchor's whole subpath, a drag does nothing.
     /// Reported on the click's release, so a drag selects nothing.
     Pick { path: u64, knot: KnotRef },
-    /// The second click of a double-click on an anchor: a toggle on release, never a drag.
+    /// The second click of a double-click on an anchor, without ⌥ alone: a toggle on release, never a drag.
     Toggle { path: u64, knot: KnotRef },
     /// A press on the empty canvas under Direct Selection: a marquee.
     Marquee,
@@ -1507,7 +1507,9 @@ impl<'a> BezierOverlay<'a> {
         match held.target {
             // The flag means nothing for the click: `None` is a corner either way, today's click.
             Target::Convert { path, knot, .. } => self.set_always(cx, &held.start, PathEdit::Convert { path, knot, out: None, alone: false }),
-            Target::Toggle { path, knot } | Target::CurvatureMove { path, knot, corner: true, .. } => {
+            Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),
+            // A press past the slop is no click, also when its release came before its drag could start.
+            Target::CurvatureMove { path, knot, corner: true, .. } if click => {
                 self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot });
             }
             Target::CurvatureInsert { path, segment, t, .. } => {
