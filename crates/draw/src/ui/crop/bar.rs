@@ -2,7 +2,7 @@
 
 use super::bar_words::CropBarWords;
 use super::menus::{CropOptionsMenu, CropOverlayMenu};
-use super::options::{CropFill, CropRatio, CropSettings, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP};
+use super::options::{CropFill, CropRatio, CropSettings, CropSizeFields, CropUserPreset, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP};
 use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
@@ -31,6 +31,10 @@ pub struct CropRatioChange {
     /// True while a ratio field is scrubbed, so the frame refits from the frame the edit began with. A typed edit
     /// reports once, when the typing run ends, so typing never refits live.
     pub editing: bool,
+    /// Escape cancelled a scrub of a ratio field that began over the Selection entry: the stored ratio, ratio fields
+    /// and size are back in the settings. The app calls `CropTool::cancel_refit` instead of `CropTool::refit`, so the
+    /// list shows Selection again and the frame is not fitted to the restored ratio.
+    pub cancelled: bool,
 }
 
 /// What the bar reported this pass. Edits of the options go straight into the settings the bar was given
@@ -42,7 +46,8 @@ pub struct CropRatioChange {
 pub struct CropBarOutput {
     /// The strip's response.
     pub response: Response,
-    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`].
+    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], or, when
+    /// [`CropRatioChange::cancelled`], `CropTool::cancel_refit`.
     pub ratio: Option<CropRatioChange>,
     /// The Straighten button was pressed: the app calls `CropTool::toggle_straighten`.
     pub straighten: bool,
@@ -91,7 +96,8 @@ impl Outcome for CropBarOutput {
 ///   label is given; Reset.
 /// - W and H keep their lengths with the unit they were entered in ([`CropLength`](super::CropLength)); a cleared
 ///   field is unset.
-/// - A scrub or a step of a ratio field refits live; Escape puts the ratio back.
+/// - A scrub or a step of a ratio field refits live; Escape puts the ratio back, also over the Selection entry, where
+///   the stored ratio, fields and size come back, not the emptied ones the fields show.
 /// - Delete Crop Preset… is disabled when no user preset is given; New Crop Preset… when [`CropSettings::preset_name`]
 ///   is `None`; Original Ratio and Front Image without a document.
 /// - Fill's first entry reads Transparent while Delete Cropped Pixels is off and Background while it is on, except
@@ -124,7 +130,9 @@ pub struct CropBar<'a> {
     /// Offers Selection as the preset list's first entry.
     #[prop]
     selection_entry: bool,
-    /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`).
+    /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`). The ratio or size fields are then empty;
+    /// the stored ratio or size stays in the settings until one is chosen, typed or cleared (the swap button between
+    /// the empty fields changes nothing).
     #[prop]
     selection_chosen: bool,
     /// The document always deletes cropped pixels: Delete Cropped Pixels shows greyed and checked.
@@ -177,6 +185,13 @@ impl<'a> CropBar<'a> {
         let units = env.units();
         let has_document = document.size.width > 0.0 && document.size.height > 0.0;
         let before = settings.clone();
+        if selection_chosen {
+            settings.clear();
+        }
+        // The fields as the bar shows them while Selection is chosen: what a pass that only moved the empty fields leaves.
+        let emptied = settings.clone();
+        let mut picked = false;
+        let mut clear_pressed = false;
         let mut report = Report::default();
         let (mut help_pressed, mut reset_pressed) = (false, false);
         let mut out_of_range = None;
@@ -189,13 +204,14 @@ impl<'a> CropBar<'a> {
                 .selection_chosen(selection_chosen)
                 .show(ui);
             report.ratio = list.ratio;
+            picked = list.ratio.is_some();
             report.new_preset = list.new_preset;
             report.delete_preset = list.delete_preset;
             report.selection = list.selection;
             if settings.ratio == CropRatio::Size {
                 let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
                 if cells.changed {
-                    report.ratio = Some(CropRatioChange { editing: false });
+                    report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
                 }
                 // The body can run more than once in a pass: a later run does not drop an alert an earlier one raised.
                 if cells.out_of_range.is_some() {
@@ -205,7 +221,7 @@ impl<'a> CropBar<'a> {
                     invalid_entry = cells.invalid_entry;
                 }
             } else {
-                ratio_fields(ui, cx, settings, &words, document, has_document, &units, &mut report);
+                ratio_fields(ui, cx, settings, &before, selection_chosen, &words, document, has_document, &units, &mut report);
                 // As above: a later run of the body does not drop an alert an earlier one raised.
                 if report.out_of_range.is_some() {
                     out_of_range = report.out_of_range.take();
@@ -217,7 +233,8 @@ impl<'a> CropBar<'a> {
             Divider::vertical().show(ui);
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
                 settings.clear();
-                report.ratio = Some(CropRatioChange { editing: false });
+                clear_pressed = true;
+                report.ratio = Some(CropRatioChange { editing: false, cancelled: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
                 .enabled(!document.upright)
@@ -249,6 +266,15 @@ impl<'a> CropBar<'a> {
             }
             reset_pressed = clicked(&IconButton::new(IconId::new("undo_2")).label(words.reset_tip.clone()).enabled(can_reset).show(ui));
         });
+        // The stored ratio, ratio fields and size stay until one is picked, typed or cleared. A swap of the two empty
+        // fields changes none of them, though it reports a change.
+        let untouched = settings.ratio == emptied.ratio && settings.ratio_fields == emptied.ratio_fields && settings.size == emptied.size;
+        if selection_chosen && !picked && !clear_pressed && !report.selection && untouched {
+            settings.ratio = before.ratio;
+            settings.ratio_fields = before.ratio_fields;
+            settings.size = before.size.clone();
+            report.ratio = None;
+        }
         let changed = *settings != before;
         CropBarOutput {
             response: shown.output,
@@ -280,9 +306,10 @@ struct Report {
     invalid_entry: Option<craft_ui::text::RangeAlert>,
 }
 
-/// The ratio and its fields when a scrub of a ratio field began, for Escape.
+/// The ratio, its fields and the size when a scrub of a ratio field began, for Escape, and whether it began over the
+/// Selection entry (the settings the bar was given then were the stored ones, which the bar had emptied).
 #[derive(Clone, Default)]
-struct RatioStart(Option<(CropRatio, [f64; 2])>);
+struct RatioStart(Option<(CropRatio, [f64; 2], CropSizeFields, bool)>);
 
 /// The two ratio fields with the swap button between them.
 #[expect(clippy::too_many_arguments, reason = "the bar's inputs")]
@@ -290,6 +317,8 @@ fn ratio_fields(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
     settings: &mut CropSettings,
+    stored: &CropSettings,
+    selection_chosen: bool,
     words: &CropBarWords,
     document: &CropDocument,
     has_document: bool,
@@ -299,11 +328,13 @@ fn ratio_fields(
     let shown = settings.shown_ratio_fields(document);
     let mut changed = false;
     let mut editing = false;
+    let mut cancelled = false;
     let (mut alert, mut invalid) = (None, None);
-    ratio_field(ui, cx, 0, &words.width, shown, settings, units, &mut changed, &mut editing, (&mut alert, &mut invalid));
+    let start = (stored, selection_chosen);
+    ratio_field(ui, cx, 0, &words.width, shown, settings, start, units, (&mut changed, &mut editing, &mut cancelled), (&mut alert, &mut invalid));
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
-    ratio_field(ui, cx, 1, &words.height, shown, settings, units, &mut changed, &mut editing, (&mut alert, &mut invalid));
+    ratio_field(ui, cx, 1, &words.height, shown, settings, start, units, (&mut changed, &mut editing, &mut cancelled), (&mut alert, &mut invalid));
     if clicked(&swap) {
         if original {
             settings.swap(document);
@@ -313,7 +344,7 @@ fn ratio_fields(
         changed = true;
     }
     if changed {
-        report.ratio = Some(CropRatioChange { editing });
+        report.ratio = Some(CropRatioChange { editing, cancelled });
     }
     if alert.is_some() {
         report.out_of_range = alert;
@@ -334,12 +365,14 @@ fn ratio_field(
     caption: &Label,
     shown: [f64; 2],
     settings: &mut CropSettings,
+    start: (&CropSettings, bool),
     units: &Units,
-    changed: &mut bool,
-    editing: &mut bool,
+    edit: (&mut bool, &mut bool, &mut bool),
     alerts: (&mut Option<craft_ui::text::RangeAlert>, &mut Option<craft_ui::text::RangeAlert>),
 ) {
     let (out_of_range, invalid_entry) = alerts;
+    let (changed, editing, cancelled) = edit;
+    let (stored, selection_chosen) = start;
     let current = shown.get(side).copied().unwrap_or(0.0);
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
     let mut events = EditEvents::new();
@@ -376,7 +409,9 @@ fn ratio_field(
     for event in events {
         match event {
             EditEvent::Begin { .. } => {
-                cx.memory::<RatioStart>().0 = Some((settings.ratio, settings.ratio_fields));
+                // Over the Selection entry the bar has emptied the settings: Escape brings back the stored ones.
+                let origin = if selection_chosen { stored } else { &*settings };
+                cx.memory::<RatioStart>().0 = Some((origin.ratio, origin.ratio_fields, origin.size.clone(), selection_chosen));
                 *editing = true;
             }
             EditEvent::Update { value, .. } => {
@@ -388,10 +423,12 @@ fn ratio_field(
                 *changed |= apply(settings, value);
             }
             EditEvent::Cancel { .. } => {
-                if let Some((ratio, fields)) = cx.memory::<RatioStart>().0.take() {
+                if let Some((ratio, fields, size, from_selection)) = cx.memory::<RatioStart>().0.take() {
                     settings.ratio = ratio;
                     settings.ratio_fields = fields;
+                    settings.size = size;
                     *changed = true;
+                    *cancelled |= from_selection;
                 }
             }
             _ => {}

@@ -222,6 +222,11 @@ pub struct CropSession {
     ratio_base: Option<CropBox>,
     /// The default frame is the selection's bounds.
     from_selection: bool,
+    /// The default frame was made from the selection's bounds, also once it is edited: what Escape goes back to.
+    selection_base: bool,
+    /// The selection whose untouched frame Escape gave up, with its document: the default frame is the canvas while it is
+    /// the document's selection.
+    released: Option<(CropDocKey, Rect)>,
     /// The document and size whose default frame was dismissed (Discard, an accepted crop).
     dismissed: Option<(CropDocKey, Size)>,
     /// The frame the last Reset made, to tell a frame that is back at its default from one that
@@ -232,16 +237,25 @@ pub struct CropSession {
     drag: Option<(GestureId, CropBox)>,
 }
 
+/// Whether `rect` has an area; a NaN side has none.
+fn has_area(rect: &Rect) -> bool {
+    rect.width() > 0.0 && rect.height() > 0.0
+}
+
+/// The part of `document`'s selection a crop can frame: its bounds clipped to the canvas, `None` when nothing is left.
+fn selection_box(document: &CropDocument) -> Option<Rect> {
+    document.selection.map(|s| s.intersect(document.canvas())).filter(has_area)
+}
+
 /// The default frame of `document`: the selection's bounds clipped to the canvas, else the
 /// canvas, fitted to `ratio` about its centre. The flag is true when the selection's bounds were
 /// used. `None` for a canvas without area.
 pub(super) fn default_box(document: &CropDocument, ratio: Option<f64>) -> Option<(CropBox, bool)> {
     let canvas = document.canvas();
-    let usable = |r: &Rect| r.width() > 0.0 && r.height() > 0.0;
-    if !usable(&canvas) {
+    if !has_area(&canvas) {
         return None;
     }
-    let selection = document.selection.map(|s| s.intersect(canvas)).filter(usable);
+    let selection = selection_box(document);
     let rect = selection.unwrap_or(canvas);
     let rect = ratio.and_then(|k| fitted_ratio(rect, k)).unwrap_or(rect);
     Some((CropBox::upright(rect), selection.is_some()))
@@ -364,8 +378,41 @@ impl CropSession {
     }
 
     /// The document the frame was made for.
-    pub(super) fn frame_document(&self) -> Option<CropDocKey> {
+    pub fn frame_document(&self) -> Option<CropDocKey> {
         self.frame_for.map(|(held, _)| held)
+    }
+
+    /// `document` as the default frame sees it: without a selection whose frame was [released](Self::release_selection).
+    pub(super) fn framed(&self, document: &CropDocument) -> CropDocument {
+        let released = self.released.is_some_and(|(key, held)| key == document.key && selection_box(document) == Some(held));
+        if released { document.selection(None) } else { *document }
+    }
+
+    /// Whether the default frame of `document` is its selection's bounds.
+    pub(super) fn frames_selection(&self, document: &CropDocument) -> bool {
+        selection_box(&self.framed(document)).is_some()
+    }
+
+    /// The frame was made from the selection's bounds, edited since or not.
+    pub(super) fn selection_base(&self) -> bool {
+        self.selection_base
+    }
+
+    /// Escape on the selection's untouched frame: the session is cleared, and the next
+    /// [`ensure_frame`](Self::ensure_frame) frames the canvas, not that selection, until the tool or the document is
+    /// left.
+    pub(super) fn release_selection(&mut self) {
+        let released = self.frame_document().zip(self.frame.map(|frame| frame.rect));
+        self.clear();
+        self.released = released;
+    }
+
+    /// Drops an untouched default frame, so the next [`ensure_frame`](Self::ensure_frame) makes it anew.
+    pub(super) fn drop_default(&mut self) {
+        if self.default_frame {
+            self.frame = None;
+            self.default_frame = false;
+        }
     }
 
     /// Makes the default frame when there is none and no gesture runs (`dragging` false): the
@@ -374,9 +421,8 @@ impl CropSession {
     /// starts a new box history, upright. Returns true when it made one.
     pub fn ensure_frame(&mut self, document: &CropDocument, dragging: bool, ratio: Option<f64>) -> bool {
         let made_for = Some((document.key, document.size));
-        if self.default_frame && self.frame_for != made_for && !dragging {
-            self.frame = None;
-            self.default_frame = false;
+        if self.frame_for != made_for && !dragging {
+            self.drop_default();
         }
         if self.frame.is_some() || dragging {
             return false;
@@ -384,9 +430,10 @@ impl CropSession {
         if self.dismissed.is_some_and(|held| Some(held) != made_for) {
             self.dismissed = None;
         }
-        let Some((frame, from_selection)) = default_box(document, ratio) else { return false };
+        let Some((frame, from_selection)) = default_box(&self.framed(document), ratio) else { return false };
         self.frame = Some(frame);
         self.from_selection = from_selection;
+        self.selection_base = from_selection;
         self.default_frame = true;
         self.frame_for = made_for;
         self.editing = false;
@@ -502,9 +549,10 @@ impl CropSession {
     /// hidden until [`show_frame`](Self::show_frame). The next [`ensure_frame`](Self::ensure_frame) still makes
     /// the frame, so the hidden overlay has one to show.
     pub fn dismiss(&mut self) {
-        let made_for = self.frame_for;
+        let (made_for, released) = (self.frame_for, self.released);
         self.clear();
         self.dismissed = made_for;
+        self.released = released;
     }
 
     /// An accepted crop: like [`dismiss`](Self::dismiss), for the document at the size the crop
