@@ -197,6 +197,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-ui-canvas: a widest outline for the brush cursor
+
+- `BrushCursorOptions::max_outline` sets the widest tip, in screen points, that shows its outline; a wider one shows the
+  precise crosshair. Normal Brush Tip reads the tip's diameter, Full Size Brush Tip the width of the outline it draws.
+  Without it, the default, nothing changes.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
@@ -851,6 +857,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
 
+### craft-layers: a footer flag that greys the layer style button
+
+- `LayersFooterState::style_enabled`, `true` in `LayersFooterState::new`, greys the footer's layer style (`fx`) button
+  when `false`: the button reports disabled and opens no menu. An app that does not set it is unchanged.
+
 ### craft-layers: the Name filter keeps the spaces around its text
 
 - `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
@@ -1059,6 +1070,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-ui-canvas: the canvas rulers can report a double press on a strip
+
+- `Rulers::double_press_guide(false)` turns off the guide a double press on a ruler strip places.
+  `RulersOutput::double_pressed` then names the strip, so an app can open its ruler settings from it. The default is
+  unchanged: a double press places a guide and the field stays `None`.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
@@ -1171,6 +1188,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In `FontPicker`'s `Toolbar` layout, hiding the class column with its toolbar toggle widens the list's name column by
   the room the class column took, so the list fills the menu instead of leaving an empty area beside it. The menu keeps
   its edges, and showing the classes again puts the list back (storytold/photocraft#10086).
+
+### craft-font-manager: Enter in a style search applies the row the arrow keys reached
+
+- In a picker with `FontPicker::search_styles`, the first Down after typing selects the first result, and the next one
+  the second. The first result is highlighted while typing, so the first Down used to go to the second.
+- After an arrow key, Enter picks exactly the highlighted face, also when the typed text is a family's whole
+  name. It used to pick the family without the style. Enter with no arrow key still commits the typed name.
 
 ### craft-font-manager: the font list can show the interface language's fonts first
 
@@ -1479,6 +1503,14 @@ even when the embedding binary disables defaults.
   (storytold/photocraft#12810). `takes_smart_filters(to)` stays, and the default of `accepts_filter_drop` asks it.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
+
+### craft-layers, craft-ui-contract: an Alt-drag of the only layer copies it
+
+- An Alt-drag of the only layer of a Layers panel, or of every layer it lists, now reports a copy: `Before` the layer on
+  the top half of its row, else `After` it, and always `Before` a Background. The panel names a place by a layer the drag
+  leaves in the list, and there was none, so it refused the drop (storytold/photocraft#27084).
+- In a tree whose reorder rule copies, a copy of every top-level row released over its own rows lands beside the row
+  under the pointer. A drop there used to be inside the dragged row and was refused. Moves are still refused there.
 
 ### craft-layers: the app rules on where a layer move lands
 
@@ -1896,6 +1928,11 @@ even when the embedding binary disables defaults.
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
 
+### craft-layers: a rename in the Layers panel keeps the spaces typed around the name
+
+- `LayersEvent::Rename` carries the name as typed. Spaces at the start and end used to be removed, and a name of only
+  spaces was dropped. An empty field still reports no rename. An app that wants trimmed names trims the event's text.
+
 ### canvas: modifier-qualified tool regions
 
 - `ToolRegion::primary_modifiers` and `PartBuilder::primary_modifiers` opt a predeclared area into primary presses
@@ -2213,6 +2250,18 @@ Breaking (migrate as shown):
   and leaves the flow where it was when shown with `show_at_taking_room`. A labelled inert leaf shows no label.
 - Collection items, members included, ignore `inert`. A read-only numeric collection member keeps its read-only state
   on its accessibility sub-node.
+
+### craft-ui-contract: Tab hides the panels while no document is open
+
+- `runtime::focus::host_empty_canvas(ctx)`, called in each pass that shows the document area with no document in it, lets
+  Tab toggle the window's panels as over a document canvas (`RootEnv::tab_toggles_chrome`). Shift+Tab, and Tab from a
+  text field or a control the keyboard focused, still move the focus. In a window with no focus stop at all, the bare
+  Tab toggles the panels and Shift+Tab stays in egui's input.
+- Escape or F10 on a menu bar that took the keyboard with nothing focused lets go of it over an empty document area, so
+  the next Tab brings the panels back. A bar the focus reached by Tab or a click keeps it, as it does over a canvas.
+- The Tab gate now reads each press of a frame in turn: within one frame, a Tab after a Tab that moved the focus moves
+  the focus on instead of toggling the panels. This reaches any window whose Shift+Tab chrome command is disabled or
+  rebound, not only one that declares an empty area.
 
 ### craft-ui-widgets: audio level meter
 
