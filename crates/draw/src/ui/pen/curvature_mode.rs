@@ -73,9 +73,11 @@ impl PenTool {
             return ToolAction::Done;
         }
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
+        // A press that only takes an anchor changes nothing until it drags: solving here would undo an arrow key's move.
+        let takes = under.is_some() && pointer.clicks != 2 && !alt_corner;
         let index = match under {
             Some(i) => {
-                if pointer.clicks == 2 || alt_corner {
+                if !takes {
                     toggle_corner(&mut draft.knots[i]);
                 }
                 i
@@ -88,7 +90,9 @@ impl PenTool {
                 }
             },
         };
-        draft.reflow_kept(self.kept);
+        if !takes {
+            draft.reflow_kept(self.kept);
+        }
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
         self.picked = Some(index);

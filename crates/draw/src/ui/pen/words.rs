@@ -13,7 +13,7 @@ craft_ui::words! {
         description: "pen.description" = "Open path. Enter or Escape ends it; Direct Selection moves its anchors with the arrow keys.";
         /// The draft has a newly drawn anchor that the arrow keys can move.
         nudge_description: "pen.nudgeDescription" = "Open path. Arrow keys move the newest anchor. Enter or Escape ends the path.";
-        /// The Curvature Pen's draft: the arrow keys move the anchor pressed last.
-        nudge_picked_description: "pen.nudgePickedDescription" = "Open path. Arrow keys move the selected anchor. Enter or Escape ends the path.";
+        /// The Curvature Pen's draft has an anchor that the arrow keys can move.
+        nudge_picked_description: "pen.nudgePickedDescription" = "Open path. Arrow keys move the anchor pressed last. Enter or Escape ends the path.";
     }
 }
