@@ -134,3 +134,56 @@ checked out, diffed, logged or read.
   ColorChecker Classic L*a*b* values (D50), credited there to X-Rite's release. Reference
   data only, the chart's measured colours; no camera or decoder content. Used for the EOS D60
   colour matrices.
+
+## Focal length and aperture (2026-12-18)
+
+Work for storytold/lightcraft#6059, by an agent session in a craft-libs checkout. The same rules
+were in force: no raw-decoder or metadata-tool source (the list above, plus exiv2) was opened,
+fetched, searched inside or requested, and no file outside the crate's CC0 corpus was parsed.
+
+- 09:5x — **Read** (gh, read-only) storytold/lightcraft#6059 and its comments; craft-contrib
+  `standards/clean-room.md` (09:5x) and `standards/pull-requests.md` (10:00). Taken: the task (a
+  CRW's focal length and f-number) and the rules.
+- 09:5x — **Local** storytold code, for where the values must go: this repository's
+  `crates/raw/src/crw.rs` and `lib.rs`, and LightCraft v0.23.0's `crates/raw/src/convert.rs`,
+  `crates/engine/src/files/probe.rs` and `crates/meta/src/lib.rs` (a CRW's catalog metadata is
+  built from craft-raw's `Camera`). GitHub code search (read-only) for `craft_raw::Camera`,
+  `unique_model:` and `craft_crw` in storytold repositories: who constructs `Camera` and `Header`.
+  No decoder content.
+- 09:55 — **Fetch** (curl) `https://exiftool.org/TagNames/CanonRaw.html` (prose tag tables).
+  Taken: 0x1029 CanonFocalLength → the Canon FocalLength table; 0x1818 ExposureInfo (three floats:
+  ExposureCompensation, ShutterSpeedValue, ApertureValue); 0x102d CanonCameraSettings; 0x1814
+  MeasuredEV (float). **No decoder algorithm details shown.**
+- 09:55 — **Fetch** (curl) `https://exiftool.org/canon_raw.html` (prose format page). Taken: values
+  shorter than 8 bytes may be stored in the entry's Size and Offset fields, storage bits 0x4000;
+  0x1029 FocalLength in 0x300b, size 8, "four 16 bit integers: 0) unknown, 1) focal length in mm,
+  2-3) sensor width and height in units of 1/1000 inch"; 0x1818 ExposureInfo in 0x3002, "three
+  32-bit floats: Exposure compensation, Tv, Av". **No decoder algorithm details shown.**
+- 09:55 — **Fetch** (curl) `https://exiftool.org/TagNames/Canon.html` (prose tag tables). Taken:
+  FocalLength table (0 FocalType 1 = Fixed / 2 = Zoom, 1 FocalLength, 2–3 FocalPlaneX/YSize "only
+  valid for some models"); CameraSettings indices 22 LensType, 23 MaxFocalLength, 24
+  MinFocalLength, 25 FocalUnits, 26 MaxAperture, 27 MinAperture; ShotInfo indices 2 BaseISO, 4
+  TargetAperture, 6 ExposureCompensation, 21 FNumber, 22 ExposureTime (all int16s; no value
+  conversion is given on the page). **No decoder algorithm details shown.**
+- 09:56 — **Download** the eleven CC0 corpus files with `scripts/fetch-crw-samples.py` (raw.pixls.us
+  URLs pinned in `tests/samples.json`), each verified by its pinned SHA-256, into a directory
+  outside the checkout.
+- 09:56 — **Download** (curl) the CIFF specification again from
+  `https://web.archive.org/web/20081230095207/http://xyrion.org/ciff/CIFFspecV1R04.pdf`: SHA-256
+  `416d4e49ea3f6ad2ba5ccc76b48ca100605f4a6127816c145e6dd5d6c3b51cf4`, the file logged above. Text
+  extracted locally with a stdlib script (LZW per the PDF reference). Taken: §4.3.1.1 (page 5)
+  `kInRecordEntry`: the data is stored in the record entry's offset and length fields, a size of
+  8 or less, unused bytes 0; §5.4.10.5 (page 23) ShootingRecord.Exposure: `DC_FLOAT32
+  exposureCompensation, tv, av`; §8.2 `kTC_SR_Exposure = kDT_DWORD | 0x0018`. Not committed
+  (Canon's copyright).
+- 09:5x — **Local analysis**: a stdlib script (container rules from the sources above) listed
+  every record of the eleven corpus files and printed FocalLength, CameraSettings words 22–27,
+  ShotInfo words 1–6 and 21–22, MeasuredEV and ExposureInfo. Findings in `04-color.md` §5 and
+  `03-verification.md`; the script stays local.
+- 09:5x — **Search** (WebSearch) `Canon PowerShot G1 specifications lens 7.0-21.0 mm focal length`.
+  Results: Canon Camera Museum (`https://global.canon/en/c-museum/product/dcc463.html`), Canon USA
+  support, dpreview, camera-wiki. Taken: the G1's lens is 7–21 mm, f/2.0–2.5 (Canon's own pages).
+  **No decoder content.**
+- 09:5x — **Search** (WebSearch) `Canon Camera Museum PowerShot G6 lens 7.2-28.8 mm F2.0-3.0`.
+  Results: Canon Camera Museum (`https://global.canon/en/c-museum/product/dcc499.html`) and
+  reviews. Taken: the G6's lens is 7.2–28.8 mm, f/2.0–3.0. **No decoder content.**

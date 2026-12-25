@@ -312,7 +312,7 @@ impl Orientation {
 /// What the raw container says about the camera and the shot, as far as a decoder needs it or as far as no
 /// Exif reader could find it (a CRW has no Exif block). It is not the file's metadata: Exif, XMP and IPTC are
 /// read from the same bytes by a metadata reader.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     /// TIFF `Make` (or the container's own record), trimmed.
     pub make: Option<String>,
@@ -323,6 +323,14 @@ pub struct Camera {
     /// Capture time as Unix seconds on the camera's local clock, for containers that state it outside Exif
     /// (CRW's TimeStamp record). `None` for TIFF-based raws: their Exif block has it.
     pub capture_unix: Option<i64>,
+    /// Focal length in millimetres, for containers that state it outside Exif (CRW's FocalLength record).
+    /// `None` for TIFF-based raws (their Exif block has it) and when the lens reported none.
+    #[serde(default)]
+    pub focal_length: Option<f64>,
+    /// Aperture as an f-number, for containers that state it outside Exif (CRW's ShotInfo record). `None` for
+    /// TIFF-based raws (their Exif block has it) and when the camera recorded none.
+    #[serde(default)]
+    pub f_number: Option<f64>,
 }
 
 impl Camera {
@@ -334,6 +342,8 @@ impl Camera {
             model: text(craft_tiff::tags::MODEL),
             unique_model: text(craft_tiff::tags::UNIQUE_CAMERA_MODEL),
             capture_unix: None,
+            focal_length: None,
+            f_number: None,
         }
     }
 }

@@ -42,7 +42,8 @@ The format layer ends where arithmetic on the picture begins.
 
 `RawImage` carries no Exif/XMP/IPTC model. `Camera` holds the make, the model and DNG's
 `UniqueCameraModel` (decoders and colour lookups need them) and, for a container without an Exif
-block (CRW), the capture time. A metadata reader reads the rest from the same bytes (#783).
+block (CRW), the capture time, the focal length and the f-number. A metadata reader reads the rest
+from the same bytes (#783).
 
 ## Formats
 

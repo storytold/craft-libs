@@ -3,8 +3,9 @@
 //!
 //! The decoder, its frozen code tables and its clean-room record live there (`crates/crw/clean-room/`). This
 //! module maps its output onto [`RawImage`]: CFA phase, black and white levels, active area, orientation,
-//! as-shot white balance and the make, model and capture-time records (a CRW carries no Exif block, so this
-//! is where a caller learns the camera). There is one CRW decoder; this is not a second one.
+//! as-shot white balance and the make, model, capture-time, focal-length and f-number records (a CRW carries no
+//! Exif block, so this is where a caller learns the camera and the shot). There is one CRW decoder; this is not
+//! a second one.
 //!
 //! Known gaps (documented in the freeze): the PowerShot G5's entropy coding diverges from the model and is
 //! refused; PowerShot bodies without CC0 samples (G2/G3/Pro1/S-series) decode through the same model
@@ -42,7 +43,14 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, caller: &Limits) -> Result<RawIma
     };
     let active = Rect::new(h.active_area.x, h.active_area.y, h.active_area.width, h.active_area.height);
     let orientation = Orientation::from_exif(h.exif_orientation as _);
-    let camera = Camera { make: h.make, model: h.model, unique_model: None, capture_unix: h.capture_unix.filter(|&t| plausible_capture_time(t)) };
+    let camera = Camera {
+        make: h.make,
+        model: h.model,
+        unique_model: None,
+        capture_unix: h.capture_unix.filter(|&t| plausible_capture_time(t)),
+        focal_length: h.focal_length,
+        f_number: h.f_number,
+    };
     let img = RawImage {
         format: RawFormat::Crw,
         width: h.width,
@@ -98,22 +106,29 @@ mod tests {
     fn synthetic_crw_with_payload(model: &str, w: usize, h: usize, payload: Vec<u8>) -> Vec<u8> {
         let le16 = |v: u16| v.to_le_bytes();
         let le32 = |v: u32| v.to_le_bytes();
+        // a record of storage class 0x4000 keeps its value in its entry's length and offset fields
         let heap = |records: &[(u16, Vec<u8>)]| -> Vec<u8> {
             let mut b = Vec::new();
             let mut entries = Vec::new();
             for (tc, v) in records {
-                entries.push((*tc, v.len() as u32, b.len() as u32));
-                b.extend_from_slice(v);
-                if b.len() % 2 == 1 {
-                    b.push(0);
+                let mut fields = [0u8; 8];
+                if tc & 0xc000 == 0x4000 {
+                    fields[..v.len()].copy_from_slice(v);
+                } else {
+                    fields[..4].copy_from_slice(&le32(v.len() as u32));
+                    fields[4..].copy_from_slice(&le32(b.len() as u32));
+                    b.extend_from_slice(v);
+                    if b.len() % 2 == 1 {
+                        b.push(0);
+                    }
                 }
+                entries.push((*tc, fields));
             }
             let tbl = b.len() as u32;
             b.extend_from_slice(&le16(entries.len() as u16));
-            for (tc, l, off) in entries {
+            for (tc, fields) in entries {
                 b.extend_from_slice(&le16(tc));
-                b.extend_from_slice(&le32(l));
-                b.extend_from_slice(&le32(off));
+                b.extend_from_slice(&fields);
             }
             b.extend_from_slice(&le32(tbl));
             b
@@ -125,6 +140,14 @@ mod tests {
         color_balance.extend([2000u16, 800, 800, 960]);
         color_balance.extend((0..7).flat_map(|_| [1500u16, 900, 900, 1500]));
         let color_balance: Vec<u8> = color_balance.iter().flat_map(|&v| le16(v)).collect();
+        // FocalLength 70 (in its entry, as on real files), FocalUnits 1, FNumber 128 (four stops: f/4)
+        let focal: Vec<u8> = [0u16, 70, 914, 610].iter().flat_map(|&v| le16(v)).collect();
+        let mut settings = [0u16; 46];
+        settings[25] = 1;
+        let settings: Vec<u8> = settings.iter().flat_map(|&v| le16(v)).collect();
+        let mut shot = [0u16; 27];
+        shot[21] = 128;
+        let shot: Vec<u8> = shot.iter().flat_map(|&v| le16(v)).collect();
         let mut make_model = b"Canon\0".to_vec();
         make_model.extend_from_slice(model.as_bytes());
         make_model.push(0);
@@ -135,6 +158,9 @@ mod tests {
             (0x1810, image_info),
             (0x180e, [1083410638u32, 0, 0].iter().flat_map(|&v| le32(v)).collect()),
             (0x10a9, color_balance),
+            (0x5029, focal),
+            (0x102d, settings),
+            (0x102a, shot),
         ]);
         let root = heap(&[(0x2005, payload), (0x300a, props)]);
         let mut f = b"II".to_vec();
@@ -159,6 +185,9 @@ mod tests {
         assert_eq!(img.camera.make.as_deref(), Some("Canon"));
         assert_eq!(img.camera.model.as_deref(), Some("Canon EOS D60"));
         assert_eq!(img.camera.capture_unix, Some(1083410638));
+        // a CRW has no Exif: the focal length and f-number reach the caller only through the camera record
+        let (focal, f_number) = (img.camera.focal_length.expect("focal length"), img.camera.f_number.expect("f-number"));
+        assert!((focal - 70.0).abs() < 1e-9 && (f_number - 4.0).abs() < 1e-9, "{focal} mm f/{f_number}");
         let wb = img.wb_multipliers.expect("ColorBalance slot 0");
         assert!((wb[0] - 2.5).abs() < 1e-3 && wb[1] == 1.0 && (wb[2] - 1.2).abs() < 1e-3, "{wb:?}");
         assert_eq!(img.white, vec![1023.0]);

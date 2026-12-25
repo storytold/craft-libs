@@ -39,6 +39,8 @@ struct Decoded {
     exif_orientation: u8,
     capture_unix: i64,
     wb: Option<[f32; 3]>,
+    focal_length: Option<f64>,
+    f_number: Option<f64>,
     black: [f32; 4],
     white: f32,
     samples_sha256: String,
@@ -98,6 +100,13 @@ fn sample_files_decode_to_the_verified_samples() {
                         assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-4), "{}: wb {got:?} vs {want:?}", s.name)
                     }
                     (got, want) => panic!("{}: wb {got:?} vs {want:?}", s.name),
+                }
+                for (what, got, want) in [("focal length", h.focal_length, d.focal_length), ("f-number", h.f_number, d.f_number)] {
+                    match (got, want) {
+                        (None, None) => {}
+                        (Some(got), Some(want)) => assert!((got - want).abs() < 1e-3, "{}: {what} {got} vs {want}", s.name),
+                        (got, want) => panic!("{}: {what} {got:?} vs {want:?}", s.name),
+                    }
                 }
                 assert!(
                     img.black.values.iter().zip(&d.black).all(|(a, b)| (a - b).abs() < 0.01),

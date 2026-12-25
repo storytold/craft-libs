@@ -50,7 +50,8 @@ if craft_crw::probe(&bytes) {
 
 - `probe(bytes) -> bool`: the CIFF signature (`II`/`MM`, `HEAPCCDR` at offset 6).
 - `header(bytes, &Limits) -> Result<Header, Error>`: geometry, bit depth, CFA phase, selector,
-  make and model, capture time, orientation and white balance, without decoding the samples
+  make and model, capture time, orientation, white balance, focal length and f-number, without
+  decoding the samples
   (fast: it walks the heap and reads a few records).
 - `decode(bytes, &Limits) -> Result<Image, Error>`: the header plus the samples and the measured
   black and white levels.
@@ -79,6 +80,13 @@ if craft_crw::probe(&bytes) {
   offset. Convert with chrono (`DateTime::from_timestamp`), never by hand.
 - `header.make` / `header.model`: the MakeModel record, e.g. `Canon` / `Canon EOS D60`. CRW
   files carry no Exif block, so this is where the camera name comes from.
+- `header.focal_length`: millimetres, the FocalLength record (stored in its record entry) over the
+  CameraSettings focal units (1 on the EOS bodies, 32 on the PowerShots). `None` when the lens
+  reports none, as a lens without electronic contacts doesn't.
+- `header.f_number`: the ShotInfo FNumber value (1/32 APEX steps), as recorded, not rounded to a
+  nominal third stop (e.g. f/5.9 where the target aperture was f/5.6). `None` when the camera recorded
+  none.
+  Both records and their checks are in [`clean-room/04-color.md`](clean-room/04-color.md) §5.
 - `stream_end_fill`: how many samples were filled after the entropy stream ended (below).
 
 ### Errors and limits
@@ -147,7 +155,8 @@ a change to the frozen format and must follow the reopening rule of `clean-room/
 ## Boundaries
 
 - In scope: the CIFF container records a raw developer needs, the entropy coding, sensor levels,
-  as-shot white balance, orientation and the records a catalog needs (make, model, time).
+  as-shot white balance, orientation and the records a catalog needs (make, model, time, focal
+  length, f-number).
 - Out of scope: colour (no CRW body carries matrices; apps own their profiles), demosaicing, the
   embedded JPEG preview (apps find it with their JPEG scanner; the record is `JpgFromRaw`, 0x2007),
   and the full CIFF metadata set (ExifTool's prose documents far more records than the decoder
