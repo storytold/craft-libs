@@ -55,6 +55,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The open edit menu keeps the rename field of a list, table or tile grid and what was typed in it. The rename used to end
   as the menu opened, and the typed name was lost.
 
+### craft-ui-widgets: a text control in a memoized view opens its edit menu
+
+- A right-click in the text of a field inside a `MemoView` shows the edit menu. The view used to replay instead of
+  running, so no menu came up.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
