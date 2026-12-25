@@ -190,12 +190,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   behind a shorter run of zeros are still found.
 - A recording cut off before its `RIFF`, `movi` and `rec ` sizes were written (they are still 0) opens with the
   frames written before the cut. It used to fail with "no hdrl header list" or open without frames. One cut off in a
-  later `RIFF AVIX` also keeps the frames of that RIFF; if the cut is inside the index chunks that end its `movi`, a
-  stream whose index is missing ends at the RIFF before.
+  later `RIFF AVIX` also keeps the frames of that RIFF, also when the cut is inside the index chunks that end its
+  `movi`. A stream whose OpenDML index stops early, or cannot be read from some RIFF on, has its frames from there on.
 - Frames that a scan adds behind an index no longer pass for known key frames: `keyframes_known` is false for a stream
   that gains any, with `idx1` as with OpenDML.
-- A chunk header whose read would block (a file still being fetched) fails the open with that error, so it can be
-  tried again. It is not taken for a damaged place. Reads of the index itself are as before.
+- A read of the start of the file, a chunk header or an index that would block (a file still being fetched) fails the
+  open with that error, so it can be tried again. It is not taken for a damaged place or a missing index.
 - Chunk headers close together are read a block at a time.
 
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
