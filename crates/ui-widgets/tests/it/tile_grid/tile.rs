@@ -368,6 +368,26 @@ fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     shapes
 }
 
+/// A file name too long for a narrow tile is cut before its extension, which stays whole after the ellipsis.
+#[trial]
+fn a_long_file_name_under_a_narrow_tile_keeps_its_extension() {
+    let name = "a-very-long-example-photo-name-from-the-summer.jpeg";
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        in_region(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(72.0, 200.0)), |ui| {
+            Tile::new(name).show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 300.0)).settle();
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| if let Shape::Text(text) = shape { Some(text.galley.job.text.clone()) } else { None })
+        .collect();
+    let cut = texts.iter().find(|text| text.contains('\u{2026}')).unwrap_or_else(|| panic!("the name is cut: {texts:?}"));
+    let (head, tail) = cut.split_once('\u{2026}').expect("the ellipsis");
+    assert!(name.starts_with(head) && !head.is_empty() && tail.ends_with(".jpeg") && name.ends_with(tail), "{cut}");
+}
+
 /// A card marked as a whole (`CardMark::Card`) shows its choice as an outline round the whole card, where a card's
 /// default mark rings its picture: selecting it adds no ring inside the card, and one round all of it.
 #[trial]

@@ -54,6 +54,8 @@ pub enum Elide {
     End,
     /// One line, cut in the middle, the end keeping a quarter of what stays: a file name.
     Middle,
+    /// One line, cut in the middle as `Middle` cuts, a file name's extension staying whole after the ellipsis.
+    Name,
     /// One line, cut at the start so the end stays.
     Start,
     /// One line, a path that drops leading folders first so the name at its end stays.
@@ -67,6 +69,7 @@ impl Elide {
             Elide::Off => Wrap::Wrap,
             Elide::End => Wrap::Elide,
             Elide::Middle => Wrap::ElideMiddle,
+            Elide::Name => Wrap::ElideName,
             Elide::Start => Wrap::ElideStart,
             Elide::Path => Wrap::ElidePath,
         }

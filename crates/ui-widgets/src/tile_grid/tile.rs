@@ -1725,7 +1725,8 @@ impl Tile<'_> {
                 (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
                 // The detail keeps the line's end, so the name is cut at its own end.
                 (false, CaptionPlace::BelowInline) => run.elide(),
-                (false, _) => run.wrap(Wrap::ElideMiddle),
+                // A file's name keeps its extension whole, which says what the file is.
+                (false, _) => run.wrap(Wrap::ElideName),
             };
             Some((placed.name, run))
         } else {
