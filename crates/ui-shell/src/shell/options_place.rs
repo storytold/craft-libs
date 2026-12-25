@@ -127,13 +127,11 @@ pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 /// Where a drag of the options bar can take it: an edge band docks the bar there, a short room docks it at the nearer
 /// half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
+    /// The body as it is once the bar floats: the band a bar docked at the top is dragged out of belongs to it.
     pub(super) body: Rect,
     /// The docked bar's height, which is also the height of an edge band.
     pub(super) bar: f32,
     pub(super) held: OptionsBarPlace,
-    /// The height the body gains at its top once the bar floats: zero for a bar that floats already, is docked at the
-    /// bottom, or covers the body in a reveal.
-    pub(super) freed: f32,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
     /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge
@@ -145,7 +143,7 @@ impl PlaceTarget {
     /// Where the bar shows and lands with the pointer of `drag` at `at`; `None` where a release leaves the bar where it
     /// was.
     pub(super) fn landing(&self, drag: &OptionsBarDrag, at: Pos2) -> Option<Landing> {
-        let PlaceTarget { body, bar, held, freed, bottom_dock, floating } = self;
+        let PlaceTarget { body, bar, held, bottom_dock, floating } = self;
         if !at.x.is_finite() || !at.y.is_finite() || !floating.map_or(*body, |(_, window)| window).contains(at) {
             return None;
         }
@@ -170,9 +168,8 @@ impl PlaceTarget {
                 return Some(docked(true));
             }
         }
-        // The corner is kept relative to the body as it is once the bar floats.
-        let corner = shown.min - pos2(body.left(), body.top() - freed);
-        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, Some(corner.into())), bar: shown, dock: None })
+        let corner = Some((shown.min - body.min).into());
+        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, corner), bar: shown, dock: None })
     }
 
     /// The rect of the dragged bar with the pointer at `at`: the point it was grabbed at stays under the pointer.

@@ -240,7 +240,8 @@ fn fixed_float_bar_follows_the_pointer_and_lands_where_it_shows() {
         assert!(held.grip.contains(middle), "{direction:?}: the grip is under the pointer, at {:?} for {middle:?}", held.grip);
         assert!(held.content.intersect(held.clip).is_positive(), "the controls move with the bar");
         assert_eq!(held.body, docked.body, "the band the bar left stays until the release");
-        let over_dock = pos2(middle.x, docked.body.top() + 2.0);
+        let band = docked.options.expect("the bar shows in the top slot");
+        let over_dock = pos2(middle.x, band.center().y);
         window.pass(vec![moved(over_dock)]);
         let docking = window.pass(Vec::new());
         assert!((docking.grip.min - held.grip.min - (over_dock - middle)).length() < 0.5, "the bar follows over the dock place too");
@@ -249,6 +250,11 @@ fn fixed_float_bar_follows_the_pointer_and_lands_where_it_shows() {
         assert_eq!(window.settle().grip, docked.grip, "Escape puts the bar back");
         window.drop_at(middle);
         assert_eq!(window.place, rest);
+
+        window.hold(middle);
+        window.pass(vec![moved(over_dock)]);
+        window.drop_at(over_dock);
+        assert_eq!(window.place, rest, "the band the bar was dragged out of docks it again");
 
         let held = window.hold(middle);
         let floating = window.drop_at(middle);

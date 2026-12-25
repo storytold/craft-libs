@@ -1189,9 +1189,11 @@ impl<'a, S> AppShell<'a, S> {
             // Where a drag of this shell's options bar holds it in this pass: the bar shows there in place of where it was.
             let target = bar_extent.filter(|_| !bare && !paged).map(|bar| {
                 let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
-                let freed = regions.body.top() - layout(cx.rect, &others, rtl).body.top();
+                // The top the body has without the bar's band.
+                let top = regions.body.top().min(layout(cx.rect, &others, rtl).body.top());
+                let body = Rect::from_min_max(pos2(regions.body.left(), top), regions.body.max);
                 let floating = floating_options.map(|geometry| (geometry, region));
-                PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, floating }
+                PlaceTarget { body, bar, held, bottom_dock, floating }
             });
             let to_screen = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
             let moving = target.zip(drag::dragging::<OptionsBarDrag>(&ctx)).and_then(|(target, (drag, at))| {
