@@ -1145,18 +1145,18 @@ fn presets_show_their_resolution_in_the_hosts_unit() {
             .show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
-    pick(&mut fixture, "Art & Illustration", "Postcard");
+    pick(&mut fixture, "Photo", "Portrait, 4 x 6");
     fixture.idle(10);
     assert!(shows(&fixture, "4 × 6 in @ 250 ppcm"), "a print card is in the print unit");
-    assert!(shows(&fixture, "1280 × 720 px @ 96 ppi"), "a screen card keeps the screen unit");
     {
         let options = options.borrow();
         assert_eq!((options.pixels_per_inch, options.resolution_unit), (635.0, UnitKind::PixelsPerCentimetre));
         assert_eq!((options.size.width, options.size.height), (2540, 3810), "4 x 6 in at 635 ppi");
     }
     assert!(shows(&fixture, "250"), "the Resolution field shows the card's number");
-    pick(&mut fixture, "Art & Illustration", "720p");
+    pick(&mut fixture, "Film & Video", "HDTV 720p");
     fixture.idle(10);
+    assert!(shows(&fixture, "1280 × 720 px @ 96 ppi"), "a screen card keeps the screen unit");
     let options = options.borrow();
     assert_eq!((options.pixels_per_inch, options.resolution_unit), (96.0, UnitKind::PixelsPerInch), "the field follows a screen card back");
 }
