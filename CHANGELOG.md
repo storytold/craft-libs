@@ -385,6 +385,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-layers, craft-ui-contract: a rename can ignore the Down arrow
+
+- With `LayersPanel::rename_ignores_down(true)`, the plain Down arrow does nothing in the name field: it stays open on its
+  layer with the typed text. `rename_ignores_down` does so for the rename editor of any collection. Without the call
+  nothing changes: Down commits the name and moves to the next row.
+
 ### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
 
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the

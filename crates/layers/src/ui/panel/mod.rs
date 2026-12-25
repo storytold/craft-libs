@@ -290,6 +290,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_ignores_down: bool,
     rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
@@ -396,6 +397,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_ignores_down: false,
             rename_plain_enter: false,
             label_colors: None,
             reveal: None,
@@ -635,6 +637,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The plain Down arrow does nothing in the name field, which stays open with the typed text. Off, the default, it
+    /// commits the name and selects the next row.
+    pub fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
     /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
     /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
     pub fn rename_plain_enter(mut self, on: bool) -> Self {
@@ -738,6 +747,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors,
             reveal,
@@ -781,6 +791,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
