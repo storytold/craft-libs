@@ -83,10 +83,22 @@ fn joined(polys: Vec<Vec<[i16; 2]>>) -> Vec<Vec<[i16; 2]>> {
     out
 }
 
-/// Whether one POLYPOLYGON record holds polygons of `lens` points: it counts them in 16 bits, and the
-/// reader leaves out a record of more than [`MAX_PATH_OPS`] points.
-pub(super) fn fits_one_record(lens: impl ExactSizeIterator<Item = usize>) -> bool {
-    lens.len() <= usize::from(u16::MAX) && lens.sum::<usize>() <= MAX_PATH_OPS
+/// The points of a figure, thinned to [`MAX_POINTS`]: its outline changes when it has more.
+fn thinned(mut v: Vec<[i16; 2]>) -> Vec<[i16; 2]> {
+    if v.len() > MAX_POINTS {
+        let step = v.len().div_ceil(MAX_POINTS - 1);
+        let last = v.last().copied();
+        v = v.into_iter().step_by(step).collect();
+        v.extend(last);
+    }
+    v
+}
+
+/// Whether one POLYPOLYGON record holds polygons of `lens` points: it counts them, and the points of
+/// each, in 16 unsigned bits, and the reader leaves out a record of more than [`MAX_PATH_OPS`] points.
+pub(super) fn fits_one_record(mut lens: impl ExactSizeIterator<Item = usize>) -> bool {
+    let most = usize::from(u16::MAX);
+    lens.len() <= most && lens.try_fold(0, |sum, n| (n <= most).then_some(sum + n)).is_some_and(|sum| sum <= MAX_PATH_OPS)
 }
 
 /// What a pen object is made of.
@@ -161,7 +173,10 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
     let mut lost = Wmf::default();
     for op in ops {
         match op {
-            Op::Fill { path, even_odd, rgb } => wr.fill(&wr.polygons(path), *even_odd, *rgb),
+            Op::Fill { path, even_odd, rgb } => {
+                let polys: Vec<_> = wr.polygons(path).into_iter().map(thinned).collect();
+                wr.fill(&polys, *even_odd, *rgb);
+            }
             Op::Invert { path, even_odd } => lost.oversized_inversions |= !wr.invert(path, *even_odd),
             Op::Stroke { path, pen } => wr.stroke(path, pen),
             Op::Image { image, xf, opacity } => {
@@ -259,7 +274,7 @@ impl Writer {
         [c(q.x), c(q.y)]
     }
 
-    /// The device points of `pts`, repeats dropped, thinned to what one record holds.
+    /// The device points of `pts`, repeats dropped.
     fn points(&self, pts: &[Point]) -> Vec<[i16; 2]> {
         let mut v: Vec<[i16; 2]> = vec![];
         for p in pts {
@@ -267,12 +282,6 @@ impl Writer {
             if v.last() != Some(&d) {
                 v.push(d);
             }
-        }
-        if v.len() > MAX_POINTS {
-            let step = v.len().div_ceil(MAX_POINTS - 1);
-            let last = v.last().copied();
-            v = v.into_iter().step_by(step).collect();
-            v.extend(last);
         }
         v
     }
@@ -346,13 +355,14 @@ impl Writer {
         self.select_pen(slot);
     }
 
-    /// The polygons of `bp`, curves flattened.
+    /// The polygons of `bp`, curves flattened, each with all its points.
     fn polygons(&self, bp: &BezPath) -> Vec<Vec<[i16; 2]>> {
         super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect()
     }
 
     /// Invert what is below `bp`, in one record: a second one would invert back what it shares with
-    /// the first. False, with nothing written, when one record cannot hold the path.
+    /// the first. False, with nothing written, when one record cannot hold the path with every point
+    /// of its figures: thinned, they would invert another area.
     fn invert(&mut self, bp: &BezPath, even_odd: bool) -> bool {
         let polys = joined(self.polygons(bp));
         if polys.is_empty() {
@@ -394,8 +404,11 @@ impl Writer {
 
     fn stroke(&mut self, bp: &BezPath, pen: &Pen) {
         let path = super::dashed(bp, pen.dash.as_ref());
-        let lines: Vec<(Vec<[i16; 2]>, bool)> =
-            super::flatten(&path, FLATNESS / self.k).iter().map(|(p, closed)| (self.points(p), *closed)).filter(|(p, _)| p.len() > 1).collect();
+        let lines: Vec<(Vec<[i16; 2]>, bool)> = super::flatten(&path, FLATNESS / self.k)
+            .iter()
+            .map(|(p, closed)| (thinned(self.points(p)), *closed))
+            .filter(|(p, _)| p.len() > 1)
+            .collect();
         if lines.is_empty() {
             return;
         }

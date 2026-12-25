@@ -423,8 +423,9 @@ fn a_wmf_inverts_a_path_of_many_figures_once() {
 
 #[test]
 fn a_wmf_reports_an_inversion_past_one_record() {
-    // The most polygons and the most points of one record, and one more of each.
-    for (polygons, points, fits) in [(65_535, 3, true), (65_536, 3, false), (100, 20_000, true), (101, 20_000, false)] {
+    // The most polygons, the most points and the most points a polygon of one record, and one more of each.
+    let cases = [(65_535, 3, true), (65_536, 3, false), (100, 20_000, true), (101, 20_000, false), (1, 65_535, true), (1, 65_536, false)];
+    for (polygons, points, fits) in cases {
         assert_eq!(super::wmf::fits_one_record(std::iter::repeat_n(points, polygons)), fits, "{polygons} polygons of {points} points");
     }
     // 65,536 figures, one more than a record counts, and a fill after them.
@@ -450,6 +451,35 @@ fn a_wmf_reports_an_inversion_past_one_record() {
     let p = parse(&w.bytes).unwrap();
     let [Item::Path { fill: Some([255, 0, 0, 255]), .. }] = p.items.as_slice() else { panic!("only the fill") };
     assert!(wmf_records(&w.bytes).iter().all(|r| r.0 != 0x0104), "no mix mode without its shape");
+}
+
+#[test]
+fn a_wmf_reports_an_inverted_figure_of_too_many_points() {
+    // A zigzag, alone and after a figure that fits. A polygon of the record holds 65,535 points.
+    for (points, fits) in [(40_000_u32, true), (65_535, true), (65_536, false)] {
+        let mut zigzag = line((10.0, 10.0), (11.0, 11.0));
+        for n in 2..points {
+            zigzag.line_to((10.0 + f64::from(n % 80), 10.0 + f64::from(n % 2)));
+        }
+        zigzag.close_path();
+        for mut path in [BezPath::new(), rect(10.0, 40.0, 50.0, 50.0)] {
+            path.extend(&zigzag);
+            let figures = path.elements().iter().filter(|el| matches!(el, kurbo::PathEl::ClosePath)).count();
+            let w = wmf(&[Op::Invert { path: path.clone(), even_odd: false }], page(100.0, 100.0)).unwrap();
+            assert_eq!(w.oversized_inversions, !fits, "{points} points, {figures} figures");
+            let recs = wmf_records(&w.bytes);
+            let painted: Vec<u16> = recs.iter().map(|r| r.0).filter(|k| matches!(k, 0x0104 | 0x0538)).collect();
+            assert_eq!(painted, if fits { vec![0x0104, 0x0538, 0x0104] } else { vec![] }, "{points} points, {figures} figures");
+            // The zigzag is written last, with every point: its count ends the record's list of counts.
+            if let Some((_, r)) = recs.iter().find(|r| r.0 == 0x0538) {
+                assert_eq!(u32::from(u16_at(r, 6 + 2 * figures)), points, "{figures} figures");
+            }
+            // A fill of the same path is still written, with its points thinned.
+            let w = wmf(&[fill(path, RED)], page(100.0, 100.0)).unwrap();
+            assert_eq!(wmf_records(&w.bytes).iter().filter(|r| r.0 == 0x0538).count(), 1);
+            assert_eq!(parse(&w.bytes).unwrap().items.len(), 1);
+        }
+    }
 }
 
 #[test]

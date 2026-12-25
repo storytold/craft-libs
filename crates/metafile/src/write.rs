@@ -146,8 +146,9 @@ pub struct Wmf {
     pub clips_ignored: bool,
     /// Images with a side over 32,767 pixels were left out.
     pub oversized_images: bool,
-    /// Inverted paths were left out: one record holds 65,535 polygons and 2,000,000 points, and a
-    /// second record would invert back what it shares with the first.
+    /// Inverted paths were left out: one record holds 65,535 polygons of at most 65,535 points each
+    /// and 2,000,000 points in all, and a second record would invert back what it shares with the
+    /// first.
     pub oversized_inversions: bool,
 }
 

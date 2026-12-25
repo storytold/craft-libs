@@ -145,9 +145,9 @@ in both formats, so a reader that plays no mix modes paints it white.
 - WMF flattens curves, writes 16-bit coordinates behind a placeable header (at most 1440 units an
   inch, fewer for large pictures), and returns what it could not hold in `write::Wmf`
   (`translucent_images`, `turned_images`, `clips_ignored`, `oversized_images`,
-  `oversized_inversions`). An inverted path is written as one record of at most 65,535 polygons and
-  2,000,000 points. Figures past that count are joined to others, and a path that still does not
-  fit is left out.
+  `oversized_inversions`). An inverted path is written as one record of at most 65,535 polygons,
+  65,535 points a polygon and 2,000,000 points in all. Figures past the count of polygons are joined
+  to others, and a path that still does not fit is left out.
 
 `write::PictWriter` writes a QuickDraw version 2 picture (PICT) record by record, in device units
 of 1 to 16 a point. `PictWriter::new(width, height, units)` starts a picture of `width` × `height`
