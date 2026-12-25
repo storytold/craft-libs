@@ -31,6 +31,7 @@ Grouped by gallery level, then shape, then name.
 | `Pasteboard` | Leaf | `craft_ui_canvas::canvas::pasteboard` | The pasteboard and page frames under a document |
 | `Picture` | Leaf | `craft_ui_widgets::display::picture` | A picture of an image the caller makes (`new`), of what a content painter paints (`painter`) or of an SVG asset (`svg`); all sit in a rect of the same token sizes |
 | `PixelGrid` | Leaf | `craft_ui_canvas::canvas_controls::pixel_grid` | The pixel grid over a raster document |
+| `PlaceholderBlock` | Leaf | `craft_ui_widgets::display::placeholder_block` | A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing moves when it arrives |
 | `RasterDisplay` | Leaf | `craft_ui_canvas::canvas::raster` | The document display of one canvas: the document drawn through the view of the [`Canvas`](super::Canvas) it is shown in, at the canvas rect |
 | `RotateView` | Leaf | `craft_ui_canvas::canvas::rotate` | The compass of a turned view: a dial whose needle points where the document's up lies on screen |
 | `Rulers` | Leaf | `craft_ui_canvas::canvas::rulers` | The rulers of a canvas: ticks and labels counted from a zero point, level whatever the view's rotation, a pointer marker, the guide drag-out and the zero point's corner |
@@ -52,6 +53,7 @@ Grouped by gallery level, then shape, then name.
 | `Stack` | Body | `craft_ui_widgets::layout_components` | Children one under another |
 | `StatusHost` | Body | `craft_ui_widgets::display::status_card` | The always-open layer a [`StatusCard`] shown over a body sits in ([`StatusCard::show_over`]): it mounts the card on its status overlay, unpadded, takes no input and adds nothing to the access tree |
 | `TargetMark` | Body | `craft_ui_widgets::display::target_mark` | A ring around `target` that pulses in the accent colour, still where motion is off |
+| `TargetNote` | Body | `craft_ui_widgets::display::target_note` | A box with a short text beside `target`, with a [`TargetMark`] around the target |
 
 ### Controls
 
@@ -179,7 +181,7 @@ Grouped by gallery level, then shape, then name.
 | `BarHome` | Pattern | `craft_ui_widgets::bars::lead` | The Home button at the start of an options bar: a toggle with the home icon at the standard control size, as tall as a bar's tool icons, then a rule |
 | `BarTool` | Pattern | `craft_ui_widgets::bars::lead` | The active tool's icon at the start of an options bar, after Home: the icon, the dropdown arrow that tells it has a menu, then a rule |
 | `CanvasSize` | Pattern | `craft_ui_patterns::patterns::form_dialogs::sizing::canvas` | Canvas Size: the current size, the new width and height with a unit each (no chain: the sides are independent), the Relative box, the 3 by 3 anchor and the colour that fills a larger canvas |
-| `CommandPalette` | Pattern | `craft_ui_patterns::patterns::panels::palette` | A search over the app's commands: a search field over the matching commands, in a centred modal box or in place |
+| `CommandPalette` | Pattern | `craft_ui_patterns::patterns::panels::palette` | A search over the app's commands: a search field over the matching commands, in a centred modal box, in place or docked in a panel |
 | `ConstraintFields` | Pattern | `craft_ui_widgets::bars::constraint_fields` | The Style, Width, swap and Height cells of an options `Bar` that read and write a marquee's [`Constraint`] (Photoshop's Rectangular Marquee bar, the Slice tool's) |
 | `DeleteWorkspaceDialog` | Pattern | `craft_ui_patterns::patterns::dock::workspace_dialogs` | Window › Workspace › Delete Workspace…: one of the saved workspaces |
 | `DockArea` | Pattern | `craft_ui_patterns::patterns::dock::area` | The docking pattern over a workspace |
@@ -259,7 +261,7 @@ Grouped by gallery level, then shape, then name.
 
 | Type | Shape | Module | Purpose |
 |---|---|---|---|
-| `BarGrip` | Leaf | `craft_ui_shell::shell::options_place` | The grip of an options bar: a drag on it starts a drag session that moves the bar and docks or floats it on the release |
+| `BarGrip` | Leaf | `craft_ui_shell::shell::options_place` | The grip of an options bar: a drag on it starts a drag session in which the bar follows the pointer, and docks or floats on the release |
 | `CaptionButton` | Leaf | `craft_ui_shell::shell::caption_button` | One caption button of a title bar |
 | `DocumentWindow` | Body | `craft_ui_shell::shell::document_window` | A document's window: the container of one entry of the app's window list, in its own OS window |
 | `ShellRegion` | Body | `craft_ui_shell::shell::app_shell` | A region of the window skeleton: the root window's content, the scope that carries the shell to its slots, or one pane (a bar, a rail or the body) |

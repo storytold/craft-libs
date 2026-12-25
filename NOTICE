@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+QR Code symbols
+
+`craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
+https://www.nayuki.io/page/qr-code-generator-library). Applications distributing this crate retain the
+copyright and permission notice.
+
 UFO filename comparison
 
 `craft-font-source` uses unmodified `caseless` 0.2.2 (Copyright (c) 2017 Simon Sapin,
@@ -385,6 +391,15 @@ stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream lic
 patches to its TrueType interpreter in src/outline/glyf/hint. See
 vendor/craft-skrifa/README.craft.md and vendor/craft-skrifa/SOURCE.json for provenance and the local
 patches.
+
+simplecss
+
+simplecss 0.2.2 (https://crates.io/crates/simplecss/0.2.2, https://github.com/linebender/simplecss),
+MIT OR Apache-2.0, is stored in vendor/simplecss with its upstream license files and local patches,
+to src/lib.rs, src/selector.rs and src/stream.rs. Its source files carry "Copyright <year> the
+SimpleCSS Authors" lines (2016 and 2019), and its LICENSE-MIT reads "Copyright (c) 2018 Reizner
+Evgeniy". See vendor/simplecss/README.craft.md and vendor/simplecss/SOURCE.json for provenance and
+the local patches.
 
 Platform lifecycle source provenance
 

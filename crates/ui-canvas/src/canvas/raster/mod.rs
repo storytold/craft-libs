@@ -761,12 +761,18 @@ impl Component for RasterDisplay<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(shown) = &self.shown else { return };
+        let space = canvas_space(&cx.env);
+        let Some(shown) = &self.shown else {
+            // With nothing to show it has no outline either, as a picture painted without one.
+            if let Some(canvas) = space.and_then(|space| space.canvas()) {
+                super::drawn_surround::keep_outline(&cx.response.ctx, canvas, None, false);
+            }
+            return;
+        };
         let painter = ui.content_painter(cx);
         // A display that paints under the controls marks where its shapes start; they move into the canvas's picture
         // slot at the end, in show order with every other picture. Outside a canvas, or in a space with no slot, it
         // paints in place.
-        let space = canvas_space(&cx.env);
         let first = (self.under_controls && space.and_then(|space| space.picture_slot()).is_some()).then(|| PaintSlot::reserve(&painter.painter));
         // The picture's area on screen: the document, or the mapped area. A mapped area with nothing of the unit
         // square in it has no checkerboard and no edge.
@@ -877,10 +883,14 @@ impl Component for RasterDisplay<'_> {
                 }
             }
         }
+        let mark = self.outlined.then(|| PaintSlot::reserve(&painter.painter));
         if self.outlined
             && let Some(corners) = corners
         {
             painter.with_draw(|draw| edge(draw, corners, self.outline_color));
+        }
+        if let Some(canvas) = space.and_then(|space| space.canvas()) {
+            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark, first.is_some());
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();
