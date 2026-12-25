@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
+
+- `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:
+  a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
+  that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
+- Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
 ### craft-print: a recording target for print tests without a printer
 
 - New `record::Recorder`, a `spool::SpoolBackend` that keeps each submitted job instead of sending it:
@@ -39,6 +46,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-artcraft-ui: a panel with the person's own pictures
+
+- `LibraryPanel` lists the pictures and folders of the signed-in ArtCraft account as tiles, with Load More and a menu of
+  folders. Place, Enter or a double click on a tile asks the app to place the picture in the document.
+- It has a state for signed out, a sign-in that ended, loading, an empty list, a failed or refused reading and no
+  connection, says how many pictures could not be read and how the placing of a picture goes. A screen reader is told
+  each change once.
+- The app reads the lists, loads the small pictures that `LibraryState::take_wanted` lists, and does what each
+  `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
+  its state when the account changes.
+- Its words are in the new set `LibraryWords`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
@@ -60,6 +79,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   again did not reach the window.
 - Full screen chosen again right after it was left stays on when the window reports the shell's own exit late, if the
   window is back in full screen within a second. The report counted as an exit by the window system.
+- When that report comes more than a second late, the screen mode becomes Standard and the window is sent out of full
+  screen with it. The window could return to full screen and stay there with the Standard layout.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
@@ -364,6 +385,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
+
+- With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
+  short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
+  panel menu button still opens. Groups beside or above the canvas are unchanged.
+- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+  and the action was refused.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -625,6 +654,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
 
+### craft-ui-panels: a right click on a tool slot selects its tool
+
+- A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
+  the flyout, as on the Extra Tools slot. A slot whose shown tool is disabled only opens it (photocraft#28433).
+
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
 - `DockConfig::flyout_float_button` (builder `flyout_float_button(on)`) shows the Float button in the header of an iconic
@@ -853,6 +887,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
   from W and H (storytold/photocraft#28332).
 
+### craft-behavior: a centred reference point stays at the middle of a distorted box
+
+- A reference point at the centre of a transform box stays at the mean of the four corners when a drag distorts the box.
+  It used to go where the diagonals cross. `BoxState::point_at` gives the same centre, and `BoxState::origin_of_pivot`
+  reads a point there as the centre of the starting rect (storytold/photocraft#27205). A box that is only moved, scaled,
+  turned or skewed keeps the centre it had.
+- A distorted box scaled about its centre keeps the reference point there. It scales in the document, no longer through its
+  perspective, so an even scale keeps its shape (storytold/photocraft#28334). A flip about the centre only swaps the corners.
+
 ### craft-window: macOS displays have a work area
 
 - On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
@@ -886,6 +929,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
+
+### craft-metafile: the writers can invert what is below a shape
+
+- `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`
+  mix mode. A reader that plays no mix modes paints the path white. `write::Wmf::oversized_inversions` says that a WMF
+  left out an inverted path that one record cannot hold.
+- `write::PictWriter::invert_poly` writes a QuickDraw `InvertPoly`.
+- An app that matches every `write::Op` variant gets a new one to handle.
 
 ### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
 
@@ -982,6 +1033,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose
   handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
 - `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
+
+### craft-layers: one lock on a row with the lock column, and a blank cell for a hidden layer's eye
+
+- With `LayersPanel::lock_column(true)` a locked row shows its lock in the column alone. It showed a second one at its
+  end, which moved the host's trailing cells out of line with the unlocked rows. A spine has no lock cell and keeps the
+  lock at its end.
+- The column's lock is filled for Lock All and outlined for any other lock, as the lock at the row's end is, and its
+  name and tooltip give `LayerInfo::lock_hint` after "Lock {row}" (the new word `layersPanel.lockCellHint`).
+- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus, for the
+  layers whose rows the list shows. The lock at the row's end was a focus stop and the column's cells are not, so an app
+  with the column needs this key, or a command of its own, to unlock a layer from the keyboard.
+- `visibility_key` reports nothing for a spine, which has no eye cell. A key of either column reports the layers it
+  flipped as one `LayersEvent::Toggle`. It reported one for each.
+- The key of a toggle column (`ToggleColumn::key`) flips the selected rows when the lead's own cell is closed. It did
+  nothing. Its `ToggleEdit::mods` are none, so a key with Alt or Cmd is not taken for a click with them held.
+- `LayersPanel::hidden_eye_box(false)` leaves a hidden layer's eye cell blank in place of the empty box. The cell keeps
+  its name and state, and still takes clicks and sweeps. The default draws the box.
 
 ### craft-layers: a panel without the effects badge and disclosure
 
@@ -2631,6 +2699,12 @@ Breaking (migrate as shown):
 - `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
   that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
   handles, and the slice and artboard drags use them. Targets without the limit pull as before.
+
+### craft-draw: a transform box can read out its drags in whole pixels
+
+- `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
+  shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
+  The default, `Labelled`, reads as before.
 
 ## v0.1.0 — 2026-10-12
 

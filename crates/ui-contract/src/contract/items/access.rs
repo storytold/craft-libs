@@ -246,7 +246,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.row_menu(cx, layout, place, at, Some(column), None);
                 }
                 Some((at, column, toggle)) => {
-                    self.flip_toggle(cx, at, column, toggle);
+                    let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+                    self.flip_toggle(cx, at, column, toggle, mods);
                 }
                 None => {}
             }
