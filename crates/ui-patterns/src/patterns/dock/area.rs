@@ -16,8 +16,8 @@ use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
     DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
     FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
-    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions, dock_states, fit_widths,
-    frame, move_actions, stacked_height,
+    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions, column_scrolls, dock_states,
+    fit_widths, frame, move_actions, stacked_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -1150,6 +1150,16 @@ struct ColumnAt<P> {
     card: Option<CardInset>,
     /// The column is a tool rail alone in a compact floating window whose band holds the grip mark ([`Pass::bare_rail`]).
     bare: bool,
+}
+
+/// A scrolling column while the pointer drags the divider between two of its groups, kept in the session memory under
+/// the column's id.
+#[derive(Clone)]
+struct Divided<P> {
+    /// The column's height, which the drag does not make shorter.
+    height: f32,
+    /// The shown heights of the groups that were never resized (`DockColumnOutput::dividing`).
+    unsized_groups: Vec<(P, f32)>,
 }
 
 /// What a column reported.
@@ -3702,12 +3712,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 })
             };
             let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
-            let height = if bare {
+            let least = if bare {
                 cell.height()
             } else {
                 stacked_height(column, &spec, &scene.sizes) + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card)
             };
-            let output = if height <= cell.height() {
+            // A drag of the divider above the last group makes a scrolling column shorter, which at the end of its
+            // scroll would move the divider away from the pointer: the column gets no shorter until the release. When its
+            // groups then fit, it keeps its height in the pass of the release too, which saves the heights of `Divided`.
+            let ctx = ui.ctx().clone();
+            let slot = crate::runtime::memory::sub(column_id, "divided");
+            let divided = crate::runtime::memory::with_session::<Option<Divided<P>>, _>(&ctx, slot, |divided| divided.clone());
+            let fits = !column_scrolls(least, cell.height());
+            let holds = divided.as_ref().filter(|divided| {
+                let pressed = !crate::runtime::pointer::press_state(&ctx).buttons.is_empty();
+                pressed || (fits && !divided.unsized_groups.is_empty())
+            });
+            let height = holds.map_or(least, |divided| divided.height.max(least));
+            let scrolls = column_scrolls(height, cell.height());
+            let mut output = if !scrolls {
                 show(ui, cell, false, self)
             } else {
                 // Groups whose least heights are taller than the column scroll, so each group keeps its minimum and
@@ -3726,6 +3749,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let Some(output) = shown.inner else { return };
                 output
             };
+            if crate::runtime::measure::effect(&ctx, "dock::divided_height") {
+                let next = output.dividing.take().filter(|_| scrolls).map(|unsized_groups| Divided { height, unsized_groups });
+                // The drag ended and the groups fit. Without a scroll they share the free room with the groups that were
+                // never resized: saved, the heights of those and the divider stay where the drag showed them.
+                if let Some(divided) = divided.filter(|_| next.is_none() && fits) {
+                    output.resized.extend(divided.unsized_groups);
+                }
+                crate::runtime::memory::with_session::<Option<Divided<P>>, _>(&ctx, slot, |divided| *divided = next);
+            }
             if crate::runtime::measure::effect(ui.ctx(), "dock::divider_report") {
                 let dividers = output.dividers.into_iter().map(|(divider, rect, node)| DockSource::new(SourceKind::Divider(divider), rect, node));
                 self.report.sources.extend(dividers);

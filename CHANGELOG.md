@@ -362,6 +362,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-panels, craft-ui-patterns: a dock column no longer scrolls for its last group's saved height
+
+- A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
+  taller window) no longer makes the column scroll over blank room. `stacked_height` counts that group's minimum. The
+  column still scrolls when the groups' least heights do not fit.
+- `DockColumnOutput::dividing` says that the pointer drags a divider between two groups. `DockArea` makes a scrolling
+  column no shorter until such a drag ends, so the divider stays under the pointer.
+- In a scrolling column, the divider above the last open group goes down past that group's minimum and makes the column
+  longer.
+- `column_scrolls` says whether a column's groups scroll. A rounding error in their heights no longer starts a scroll.
+
 ### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
 
 - In body-only mode Shift+Tab shows the start dock and the panels beside the canvas too, not the end dock alone

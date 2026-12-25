@@ -219,11 +219,39 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
 }
 
 /// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
-/// group's minimum or the height the user gave it, whichever is taller. A scrolling body needs at least this height
-/// to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// group's minimum or the height the user gave it, whichever is taller. The last open group counts only its minimum,
+/// since it fills the column whatever height it was given. A scrolling body needs at least this height to hold those
+/// floors. A scrolling [`DockColumn`](super::DockColumn) uses
 /// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
 pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
-    group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
+    floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
+}
+
+/// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
+/// the two equal, so a rounding error between them does not start a scroll.
+pub fn column_scrolls(least: f32, room: f32) -> bool {
+    /// Points: above the rounding of sums of heights, below what shows on a screen.
+    const ROUNDING: f32 = 0.1;
+    least > room + ROUNDING
+}
+
+/// The [`GroupSize::floor`] of each group, except that the last open group counts only its minimum: it fills the
+/// column, and [`group_heights`] does not read its saved height.
+fn floors(groups: &[GroupSize], strip: f32) -> Vec<f32> {
+    let filling = groups.iter().rposition(|group| !group.minimized);
+    groups.iter().enumerate().map(|(at, group)| if Some(at) == filling { group.min } else { group.floor(strip) }).collect()
+}
+
+/// The heights of stacked groups in a scrolling column body `room` high: their [`floors`], with the room those leave
+/// given to the last open group. The other groups take none of it, so while the body keeps its height during a divider
+/// drag, only the groups the divider moves change.
+pub(super) fn scrolled_heights(groups: &[GroupSize], strip: f32, room: f32) -> Vec<f32> {
+    let mut heights = floors(groups, strip);
+    let spare = (room - heights.iter().sum::<f32>()).max(0.0);
+    if let Some(filling) = groups.iter().rposition(|group| !group.minimized).and_then(|at| heights.get_mut(at)) {
+        *filling += spare;
+    }
+    heights
 }
 
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's
