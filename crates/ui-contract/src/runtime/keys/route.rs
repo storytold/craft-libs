@@ -281,11 +281,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             horizontal: false,
             source,
             reported: None,
+            from_hold: false,
         });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for command in queued {
-        push(&mut routed, focused, Intent::Edit(command), false);
+    for (command, from_hold) in queued {
+        push_edit(&mut routed, focused, command, from_hold);
     }
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
@@ -311,7 +312,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             continue;
         }
         let source = Some(Source { place: escape.place, shift: false, mods: escape.mods, keypad_enter: false });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None });
+        let cancel = Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+        routed.entry(focused).or_default().items.push(cancel);
         cancel_mods = Some(escape.mods);
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
@@ -354,7 +356,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && let Some((id, intent)) = claimed_hover_delete(chord, hover)
                 {
                     let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
-                    routed.entry(Some(id)).or_default().items.push(Item { intent, discarded: false, horizontal: false, source, reported: None });
+                    let delete = Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false };
+                    routed.entry(Some(id)).or_default().items.push(delete);
                     continue;
                 }
                 claimed.extend(
@@ -474,7 +477,13 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None });
+    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None, from_hold: false });
+}
+
+/// Routes the edit `command` a command fired to `target`, with whether a hold binding fired it (`from_hold`).
+fn push_edit(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, command: EditCommand, from_hold: bool) {
+    let edit = Item { intent: Intent::Edit(command), discarded: false, horizontal: false, source: None, reported: None, from_hold };
+    routed.entry(target).or_default().items.push(edit);
 }
 
 /// Routes the releases of `releases` that arrived before the event at `until` (all of them when `None`) to the focused
@@ -485,7 +494,8 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
         let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE, keypad_enter: false });
-        items.push(Item { intent: Intent::release(release.key, release.pointer), discarded: false, horizontal: false, source, reported: None });
+        let intent = Intent::release(release.key, release.pointer);
+        items.push(Item { intent, discarded: false, horizontal: false, source, reported: None, from_hold: false });
     }
     count
 }
@@ -784,7 +794,7 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
     let typed = text_of(chord).is_some_and(|text| !text_route(&rec, driven, text).is_empty());
     let owner = owner_at(ctx, Some(&rec), &focus::scope_chain(ctx, &rec), None);
     let bare_tab = chord.key == Key::Tab && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt;
-    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx) && super::input::is_chrome_chord(ctx, &chord));
+    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx, chord.mods.shift) && super::input::is_chrome_chord(ctx, &chord));
     holds_press(owner, Some(&rec), &press, taken, typed) || traverses
 }
 
@@ -1046,8 +1056,9 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// pass (a pick in the window's own menus or bars, which run in the UI).
 /// `false` when it does not list the command, or is the app's own widget (`Stop::host`), whose edits are the app's. A paste asks the platform for the clipboard text, which arrives as
 /// the paste event that becomes the intent. Focus is read as it is now: a menu pick returns focus in its pass
-/// before its command fires, and the command goes where focus returned.
-pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
+/// before its command fires, and the command goes where focus returned. `from_hold` says whether a hold binding fired it,
+/// which an Undo or Redo the component has no step for carries on (`commands::fall_through`).
+pub(crate) fn queue_edit(ctx: &Context, command: EditCommand, from_hold: bool) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
         return false;
@@ -1056,9 +1067,9 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
         if !stage.intents_read {
-            push(&mut stage.routed, Some(id), Intent::Edit(command), false);
+            push_edit(&mut stage.routed, Some(id), command, from_hold);
         } else {
-            stage.queued_edits.push(command);
+            stage.queued_edits.push((command, from_hold));
         }
         stage.intents_read
     }) {

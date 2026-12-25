@@ -11,9 +11,9 @@ use craft_color_ui::ui::{
     hue_direction, patch_at, triangle_corners, triangle_point, triangle_sv,
 };
 use craft_keymap::Mods;
-use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
+use craft_theme::{ColorModel, Contrast, HsbModel, Mode, ModelValues, Rgba, Srgba};
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolInput, ToolPath, ToolPointer, tool_pass};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::AccessActionKind;
@@ -200,6 +200,37 @@ impl WheelRig {
     fn hue(&self) -> f32 {
         self.values.get().values[0]
     }
+}
+
+/// The broken outline of a disabled wheel at high contrast goes around the wheel, not around the band the wheel is
+/// centered in.
+#[trial]
+fn a_disabled_wheel_is_outlined_as_a_circle() {
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = Bind::given(ModelValues::new("hsb", &[200.0, 50.0, 50.0]));
+        seen.set(ColorWheel::new("Color wheel", values).enabled(false).show(ui).edit.response.rect);
+    });
+    fixture.theme(Mode::Dark, Contrast::High).room(vec2(420.0, 420.0)).settle();
+    let ink = craft_ui::runtime::env::Env::of_root(fixture.ctx()).tokens.color.text.disabled;
+    let band = shown.get();
+    let outline: Vec<Pos2> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) if Rgba::from(color) == ink => Some(path.points),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(outline.len() > 8, "a broken outline");
+    let radius = band.size().min_elem() / 2.0;
+    let on_circle = |at: &Pos2| (at.distance(band.center()) - radius).abs() < 1.5;
+    assert!(outline.iter().all(on_circle), "every dash lies on the circle of {radius} in {band:?}: {outline:?}");
 }
 
 /// The names focus takes from the hue ring of a wheel shown in an arena (a split area's body) between two buttons,

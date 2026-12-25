@@ -13,7 +13,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Axis, ColumnWidth, Flow, GridCursor, GridMeasure};
-use egui::{Id, IdMap, IdSet, Rect, Ui, Vec2};
+use egui::{Id, IdMap, Rect, Ui, Vec2};
 use std::borrow::Cow;
 
 /// How a body lays out its children, in reading order: mirrored under a right-to-left direction.
@@ -1052,10 +1052,11 @@ impl Stored for NestedUnits {}
 /// The nested units an outer row's rank step dropped in this pass, by their record key (`shrink_key(row, leaf)`): the
 /// nested row's own shrink step, in the outer row's later sweeps of the same measuring run, keeps them dropped instead
 /// of writing its own widths over the outer row's drop, and so does every later run of the nested row's body in the
-/// pass (a body measures again in the real run). The outer row's latest rank step rewrites the entries of its nested
-/// units; empty at the start of every pass.
+/// pass (a body measures again in the real run). Each entry names the row whose step dropped the unit: that row takes
+/// its own entries out before it counts its units anew, in what may be another room, and its latest rank step rewrites
+/// those of its nested units. Empty at the start of every pass.
 #[derive(Default)]
-struct RankDropped(IdSet);
+struct RankDropped(IdMap<Id>);
 
 impl Stored for RankDropped {}
 
@@ -1072,6 +1073,36 @@ fn with_rank_dropped<R>(ctx: &egui::Context, f: impl FnOnce(&mut RankDropped) ->
 /// Whether `unit` or a unit nested in it, at any depth, carries a rank.
 fn ranked_within(unit: &Reported) -> bool {
     unit.rank.is_some() || unit.nested.iter().any(|nested| ranked_within(&nested.unit))
+}
+
+/// The unit `leaf` of the row `row` as that row's step left it: without the units nested in it that left, at any depth,
+/// and narrower by their widths and gaps; `None` when the unit itself left.
+fn kept_unit(ctx: &egui::Context, row: Id, leaf: &Reported) -> Option<Reported> {
+    if shrink_cap(ctx, row, leaf.leaf).is_some_and(|cap| cap.dropped) {
+        return None;
+    }
+    let mut unit = leaf.clone();
+    let mut freed = (0.0, 0.0);
+    unit.nested = Vec::with_capacity(leaf.nested.len());
+    for nested in &leaf.nested {
+        let widths = nested.unit.widths;
+        match kept_unit(ctx, nested.row, &nested.unit) {
+            Some(kept) => {
+                freed.0 += widths.ideal - kept.widths.ideal;
+                freed.1 += widths.least - kept.widths.least;
+                unit.nested.push(NestedUnit { row: nested.row, gap: nested.gap, unit: kept });
+            }
+            None => {
+                freed.0 += widths.ideal + nested.gap;
+                freed.1 += widths.least + nested.gap;
+            }
+        }
+    }
+    let ideal = (leaf.widths.ideal - freed.0).max(0.0);
+    let least = (leaf.widths.least - freed.1).clamp(0.0, ideal);
+    unit.widths = ShrinkUnit { ideal, least };
+    unit.whole = (leaf.whole - freed.0).clamp(least, ideal);
+    Some(unit)
 }
 
 /// Adds the record keys (`shrink_key` of their rows) of the units `nested` in a unit, at any depth.
@@ -1756,6 +1787,8 @@ fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSwee
         if labelled.is_some() {
             pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
         }
+        // This row decides again which nested units leave: its drops of an earlier measuring run, in another room, end.
+        with_rank_dropped(&ctx, |dropped| dropped.0.retain(|_, by| *by != id));
         let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut *body));
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
@@ -1798,10 +1831,14 @@ fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSwee
     // outer row then drops them by rank among its own. A row with no ranked unit inside hands nothing, so the outer row
     // ranks as it would without it.
     // A row that runs more than once in the sweep (its container's measuring run, then its placing) hands its latest units.
+    // In a room of its own (a bar sized from its content, `counts_in_no_room`) the row may have dropped a unit in the
+    // step above: the width its container reports is without that unit, so it hands only the units it kept. The outer
+    // step would take a dropped one's width out again and keep the group as a sliver.
     if let Some(outer) = nested_in
         && leaves.iter().any(ranked_within)
     {
-        let handed = leaves.iter().map(|leaf| NestedUnit { row: id, gap, unit: leaf.clone() });
+        let handed: Vec<NestedUnit> =
+            leaves.iter().filter_map(|leaf| kept_unit(&ctx, id, leaf)).map(|unit| NestedUnit { row: id, gap, unit }).collect();
         with_nested(&ctx, |nested| {
             let units = nested.0.entry(outer).or_default();
             units.retain(|unit| unit.row != id);
@@ -1857,7 +1894,8 @@ fn settle_shrink(
     let ranks: Vec<Option<u8>> = continuous.iter().map(|leaf| leaf.rank).collect();
     let nested: Vec<&[NestedUnit]> = continuous.iter().map(|leaf| leaf.nested.as_slice()).collect();
     // The units an outer row dropped by rank stay dropped here (`RankDropped`), in every run of this row in the pass.
-    let gone: Vec<bool> = with_rank_dropped(ctx, |dropped| continuous.iter().map(|leaf| dropped.0.contains(&shrink_key(id, leaf.leaf))).collect());
+    let gone: Vec<bool> =
+        with_rank_dropped(ctx, |dropped| continuous.iter().map(|leaf| dropped.0.contains_key(&shrink_key(id, leaf.leaf))).collect());
     let level_widths: Vec<Vec<f32>> = levelled.iter().map(|leaf| leaf.levels.clone()).collect();
     let levels = if room.is_finite() {
         plan_levels(&level_widths, room - fixed - units.iter().map(|unit| unit.least).sum::<f32>())
@@ -1891,7 +1929,7 @@ fn settle_shrink(
             for key in &nested_all {
                 dropped.0.remove(key);
             }
-            dropped.0.extend(nested_dropped.iter().copied());
+            dropped.0.extend(nested_dropped.iter().map(|key| (*key, id)));
         });
     }
     if !nested_dropped.is_empty() {
@@ -3111,10 +3149,12 @@ fn run_grid<R>(
         });
         (least, true)
     });
-    // A fixed column is as wide as the app made it, whatever its cells take.
+    // A fixed column is as wide as the app made it, whatever its cells take, and a column that gives way goes down to
+    // the app's least for it.
     let least: Vec<f32> = (columns.iter().enumerate())
         .map(|(i, kind)| match kind {
             ColumnWidth::Fixed(width) => *width,
+            kind if kind.gives_way() => kind.least(),
             _ => least.get(i).copied().unwrap_or(0.0),
         })
         .collect();

@@ -522,15 +522,18 @@ impl AccessTree {
     /// (`Collection::body_is_document`): it or an ancestor declares left-to-right text direction on a node that is not a text run,
     /// which only that declaration does.
     pub fn in_ltr_axis(&self, key: NodeKey) -> bool {
-        let mut at = Some(key);
-        while let Some(node) = at {
+        // Every node above counts, generic containers included: a component that reports `Role::PASS_THROUGH` still
+        // declares the direction of the parts under it.
+        let nodes = &self.update().nodes;
+        let mut at = Some(NodeId(key.0));
+        while let Some(id) = at {
             if self
-                .data_of(node)
+                .lookup(id)
                 .is_some_and(|data| data.role() != accesskit::Role::TextRun && data.text_direction() == Some(accesskit::TextDirection::LeftToRight))
             {
                 return true;
             }
-            at = self.parent_of_key(node);
+            at = nodes.iter().find(|(_, node)| node.children().contains(&id)).map(|(parent, _)| *parent);
         }
         false
     }

@@ -104,7 +104,8 @@ pub struct ToggleEdit<K> {
     pub column: ColumnKey,
     /// The new value.
     pub on: bool,
-    /// The modifiers held at the press that flipped it (the first press of a sweep).
+    /// The modifiers held at the press that flipped it (the first press of a sweep). None when a key of the collection
+    /// flipped it.
     pub mods: craft_keymap::Mods,
 }
 
@@ -230,9 +231,9 @@ pub enum CollectionEvent<K, E> {
     Selection {
         /// What changed.
         change: SelectionChange<K>,
-        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key.
+        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key or an access action.
         by: LeadSource,
-        /// The modifiers of the pick; `Mods::NONE` for a key.
+        /// The modifiers of the pick; `Mods::NONE` for a key or an access action.
         mods: craft_keymap::Mods,
     },
     /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
@@ -241,7 +242,10 @@ pub enum CollectionEvent<K, E> {
     Picked {
         /// The item.
         key: K,
-        /// The modifiers of the click.
+        /// What made the pick: `Pointer` for a click, `Keys` for Space or an access action.
+        by: LeadSource,
+        /// The modifiers held when the click ended, which can hold Shift or Cmd/Ctrl pressed after the button went down;
+        /// `Mods::NONE` for Space or an access action.
         mods: craft_keymap::Mods,
     },
     /// The lead moved, by keys or by the pointer.
