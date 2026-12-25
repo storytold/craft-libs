@@ -81,6 +81,9 @@ pub struct BrushSettingsPanel<'a, K: Value + Eq + Hash + std::fmt::Debug> {
     /// Enables Update (the brush was picked from a preset that still exists).
     #[prop(flag)]
     can_update: bool,
+    /// Whether New can be clicked (on by default): off while the app's current tool has no brush preset.
+    #[prop]
+    new_available: bool,
     /// The stroke strip beside the buttons; without one the bottom row has the buttons only.
     #[prop]
     strip: Option<BrushStrokeStrip<'a>>,
@@ -90,13 +93,13 @@ impl<'a, K: Value + Eq + Hash + std::fmt::Debug> BrushSettingsPanel<'a, K> {
     /// A panel named `label` over `sections`, showing the pane of the section in `shown` (the first pane section
     /// when it holds none).
     pub fn new(label: impl Into<Label>, sections: &'a [BrushSection<K>], shown: Bind<'a, K>) -> Self {
-        Self { label: label.into(), sections, shown, link_row: false, can_update: false, strip: None }
+        Self { label: label.into(), sections, shown, link_row: false, can_update: false, new_available: true, strip: None }
     }
 
     /// Shows the panel; `pane` draws the pane of the section it is given and its result comes back in
     /// [`BrushSettingsPanelOutput::body`]. A pass may run it more than once.
     pub fn show<R>(self, ui: &mut Ui, mut pane: impl FnMut(&mut Ui, &mut BodyCx<'_>, &K) -> R) -> BrushSettingsPanelOutput<K, R> {
-        let BrushSettingsPanel { label, sections, mut shown, link_row, can_update, strip } = self;
+        let BrushSettingsPanel { label, sections, mut shown, link_row, can_update, new_available, strip } = self;
         let words = Env::of(ui).words::<BrushSettingsWords>();
         let mut section_events = Vec::new();
         let mut action = None;
@@ -113,7 +116,7 @@ impl<'a, K: Value + Eq + Hash + std::fmt::Debug> BrushSettingsPanel<'a, K> {
                         clicked(&response).then_some(which)
                     };
                     let pressed = [
-                        button(ui, &words.new_preset, "square_plus", true, BrushPanelAction::NewPreset),
+                        button(ui, &words.new_preset, "square_plus", new_available, BrushPanelAction::NewPreset),
                         button(ui, &words.reset, "undo_2", true, BrushPanelAction::Reset),
                         button(ui, &words.update, "check", can_update, BrushPanelAction::UpdatePreset),
                     ];
