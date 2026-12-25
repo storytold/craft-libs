@@ -1133,25 +1133,29 @@ impl<'a> BezierOverlay<'a> {
         let delta = view.to_object(pointer) - view.to_object(origin);
         // ⇧ keeps an anchor move on the axis within the axis band and on the diagonal past it, as the Line tool does.
         let locked = |delta: Vec2| if mods.shift { axis_or_diagonal(Point::ZERO, Point::ZERO + delta).to_vec2() } else { delta };
-        // Direct Selection's anchor drag (photocraft#19821) and the handles Convert Point pulls out or drags
-        // (photocraft#33382) snap to guides only, not to layers, the document's bounds or the selection; the grid was not
-        // measured and stays. Direct Selection's handles and the other tools snap to every kind.
-        let guides_only = match target {
-            Target::Anchors { .. } => tool.direct(),
-            Target::Handle { .. } => tool.converts_handles(),
-            Target::Convert { .. } => true,
-            _ => false,
+        // The handles Convert Point pulls out or drags snap to guides only (photocraft#33382), as Direct Selection's anchor
+        // drag does; Direct Selection's handles and the other tools snap to every kind.
+        let kinds = match target {
+            Target::Convert { .. } => guide_snap_kinds(),
+            Target::Handle { .. } if tool.converts_handles() => guide_snap_kinds(),
+            _ => SnapKinds::ALL,
         };
         // The point snaps in the document and comes back in the object's coordinates.
         let snapped = |p: Point| match snap {
-            Some(snap) if guides_only => {
+            Some(snap) => view.document_to_object(snap.apply_point(view.to_document(p), mods, kinds)),
+            None => p,
+        };
+        // Direct Selection's anchor drag snaps to guides only (photocraft#19821), not to layers, the document's bounds or
+        // the selection; the grid was not measured and stays.
+        let anchor_snapped = |p: Point| match snap {
+            Some(snap) if tool.direct() => {
                 view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(guide_snap_kinds())).0)
             }
-            _ => view.snapped(snap, p, mods),
+            _ => snapped(p),
         };
         Some(match target {
             Target::Anchors { path, anchors, from } => {
-                PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: snapped(*from + locked(delta)) - *from }
+                PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: anchor_snapped(*from + locked(delta)) - *from }
             }
             &Target::Subpath { path, subpath, from } => PathEdit::MoveSubpath { path, subpath, by: snapped(from + locked(delta)) - from },
             &Target::Handle { path, knot, side, from, anchor } => {

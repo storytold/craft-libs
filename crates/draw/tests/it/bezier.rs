@@ -3112,18 +3112,19 @@ fn direct_handle_drag_still_snaps_to_a_layer_edge() {
 // is beside a layer's edge, and on a guide at the same place.
 #[trial]
 fn convert_point_handles_snap_to_a_guide_but_not_a_layer_edge() {
-    let out_beside = |kind, line: f64, press: Point, knot: usize| {
+    let out_beside = |tool, kind, line: f64, press: Point, knot: usize| {
         let mut h = two_paths();
-        h.update(|st| (st.tool, st.selection, st.snap) = (BezierTool::Convert, sel(1, &[(0, 2)]), Some(snap_to_x(line, kind))));
+        h.update(|st| (st.tool, st.selection, st.snap) = (tool, sel(1, &[(0, 2)]), Some(snap_to_x(line, kind))));
         h.drag(h.screen(press), vec2(FAR, 0.0));
         h.state.borrow().paths[0].subpaths[0].knots[knot].out_ctrl
     };
     // The anchor (160, 60), then the out handle (290, 100) of the selected anchor.
-    for (press, knot) in [(p(160.0, 60.0), 1), (p(290.0, 100.0), 2)] {
+    let presses = [(p(160.0, 60.0), 1), (p(290.0, 100.0), 2)];
+    for (tool, (press, knot)) in [BezierTool::Convert, BezierTool::DirectConvert].into_iter().flat_map(|tool| presses.map(|at| (tool, at))) {
         let raw = press.x + f64::from(FAR);
-        let by_edge = out_beside(SnapKind::LayerEdge, raw + 3.0, press, knot);
+        let by_edge = out_beside(tool, SnapKind::LayerEdge, raw + 3.0, press, knot);
         assert!(near(by_edge, p(raw, press.y)), "a layer edge does not pull the handle: {by_edge:?}");
-        let by_guide = out_beside(SnapKind::Guide, raw + 3.0, press, knot);
+        let by_guide = out_beside(tool, SnapKind::Guide, raw + 3.0, press, knot);
         assert!((by_guide.x - raw - 3.0).abs() < 1e-9, "the guide pulls the handle onto it: {by_guide:?}");
     }
 }
