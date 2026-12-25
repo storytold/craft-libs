@@ -13,6 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   binds. Before, that part was left out, and the key could be reported as protected.
 - A Public key is read without a subkey that can't be read, and a version 4 key without a subkey of another version.
   Before, some faults in a subkey left out the whole key, and a version 6 subkey of a version 4 key was kept.
+- A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
+  packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly

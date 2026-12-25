@@ -308,7 +308,7 @@ impl PublicKey {
 
     /// At most `room` keys in binary packets.
     pub(crate) fn binary(bytes: &[u8], room: usize, total: &mut Budget) -> Vec<PublicKey> {
-        if room == 0 || count_packets(bytes) > MAX_PACKETS {
+        if room == 0 || !few_packets(bytes) {
             return Vec::new();
         }
         let bytes = without_foreign_subkeys(bytes);
@@ -331,7 +331,8 @@ impl PublicKey {
         {
             return None;
         }
-        // A malformed signature may be a revocation, which is never passed over: no key at all.
+        // A malformed signature may be a revocation: no key at all. (rPGP leaves out one cut short
+        // before it gets here: that is no more than one taken away.)
         let signatures = (key.details.revocation_signatures.iter().chain(&key.details.direct_signatures))
             .chain(key.details.users.iter().flat_map(|u| &u.signatures))
             .chain(key.details.user_attributes.iter().flat_map(|a| &a.signatures))
@@ -606,10 +607,17 @@ fn expiry(created: u32, sig: &Signature) -> Option<u64> {
     Some(u64::from(created).saturating_add(u64::from(after)))
 }
 
-/// How many packet headers `bytes` holds, counted without reading them (RFC 9580 §4.2): a
-/// cap on work for a block of many tiny packets.
-fn count_packets(bytes: &[u8]) -> usize {
-    packet_tags(bytes, MAX_PACKETS.saturating_add(1)).len()
+/// Whether `bytes` holds at most [`MAX_PACKETS`] packets, counted from their headers without
+/// reading them (RFC 9580 §4.2): a cap on work for a block of many tiny packets. A packet of
+/// partial or indeterminate length hides how many follow it, and none is in a key (partial ones
+/// are for data only, §4.2.1.4): a block with one is over the cap.
+fn few_packets(bytes: &[u8]) -> bool {
+    let (mut count, mut last) = (0usize, 0usize);
+    let end = each_packet(bytes, MAX_PACKETS.saturating_add(1), |_, packet, _| {
+        count += 1;
+        last = packet.end;
+    });
+    count <= MAX_PACKETS && last == end
 }
 
 /// The tags of the first `max` packets of `bytes` (RFC 9580 §4.2), read from their headers
@@ -629,19 +637,24 @@ pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
 
 /// `bytes` without the subkeys of another version than 4 on a version 4 key, and their
 /// signatures: such a key must have none (RFC 9580 §10.1.3), and rPGP refuses it whole for one
-/// that anybody could have put there.
+/// that anybody could have put there. One before the key's User IDs stays, and the key is
+/// refused: the signatures after it may be the key's own, its revocation among them.
 fn without_foreign_subkeys(bytes: &[u8]) -> Cow<'_, [u8]> {
-    const KEY: u8 = 6;
-    const SUBKEY: u8 = 14;
     const SIGNATURE: u8 = 2;
-    let (mut on_v4, mut leaving_out) = (false, false);
+    const KEY: u8 = 6;
+    const USER_ID: u8 = 13;
+    const SUBKEY: u8 = 14;
+    const USER_ATTRIBUTE: u8 = 17;
+    let (mut on_v4, mut past_own, mut leaving_out) = (false, false, false);
     let mut out: Vec<Range<usize>> = Vec::new();
     each_packet(bytes, usize::MAX, |tag, packet, version| {
-        if tag == KEY {
-            on_v4 = version == Some(4);
+        match tag {
+            KEY => (on_v4, past_own) = (version == Some(4), false),
+            USER_ID | USER_ATTRIBUTE => past_own = true,
+            _ => {}
         }
         leaving_out = match tag {
-            SUBKEY => on_v4 && version.is_some_and(|v| v != 4),
+            SUBKEY => on_v4 && past_own && version.is_some_and(|v| v != 4),
             SIGNATURE => leaving_out,
             _ => false,
         };
@@ -663,8 +676,9 @@ fn without_foreign_subkeys(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// Gives `found` each of the first `max` packets of `bytes`: its tag, where it is, and the first
-/// byte of its body (a key's or a signature's version), `None` when there is none or its length
-/// is partial or indeterminate. Returns the end [`packets`] tells of.
+/// byte of its body (a key's or a signature's version), `None` when there is none. One of partial
+/// or indeterminate length is the last, given up to the end of `bytes` and with `None`. Returns
+/// the end [`packets`] tells of, which is where such a last one starts.
 fn each_packet(bytes: &[u8], max: usize, mut found: impl FnMut(u8, Range<usize>, Option<u8>)) -> usize {
     let mut at = 0usize;
     let mut count = 0usize;

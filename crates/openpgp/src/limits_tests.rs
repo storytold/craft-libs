@@ -119,8 +119,31 @@ fn a_key_with_a_malformed_signature_is_refused() {
     let with = |body: &[u8]| [&key, &packet(2, body), &bytes[key.len()..]].concat();
     let keys = PublicKey::parse(&with(&body)).unwrap();
     assert_ne!(keys[0].to_bytes(), public(&alice).to_bytes(), "the revocation is kept");
+    // Behind a subkey of another version, where only the key's own signatures can be.
+    let v6 = packet(14, &[&[6u8, 0, 0, 0, 1, 25, 0, 0, 0, 32][..], &[9; 32]].concat());
+    let hidden = [&key, &v6, &packet(2, &body), &bytes[key.len()..]].concat();
+    assert_eq!(PublicKey::parse(&hidden).err(), Some(Error::Unreadable), "never read without its revocation");
     body.push(0);
     assert_eq!(PublicKey::parse(&with(&body)).err(), Some(Error::Unreadable), "a byte more in it");
+}
+
+/// What follows a packet of partial or indeterminate length can't be counted from the headers
+/// alone, so no block of keys is read with one in it (RFC 9580 §4.2.1.4: data only).
+#[test]
+fn a_key_with_a_packet_of_no_definite_length_is_refused() {
+    let alice = secret(ALICE, Make::default());
+    let bytes = public_bytes(&alice);
+    // Literal data (tag 11) of a first part of 512 bytes, then a last one of none.
+    let partial = [&[0xC0 | 11, 0xE0 | 9][..], &[0; 512], &[0]].concat();
+    // Tag 11 again, of length type 3 in the old format: up to the end.
+    let indeterminate = [0x80 | 11 << 2 | 3, 0];
+    for (made, what) in [
+        ([&partial, &bytes[..]].concat(), "partial, before the key"),
+        ([&bytes[..], &partial].concat(), "partial, after the key"),
+        ([&bytes[..], &indeterminate].concat(), "indeterminate"),
+    ] {
+        assert_eq!(PublicKey::parse(&made).err(), Some(Error::Unreadable), "{what}");
+    }
 }
 
 /// A packet that says it is four gigabytes long, with a few bytes there: read as cut short.
