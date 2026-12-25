@@ -223,10 +223,12 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
             at = at.checked_add(1 + *pic.get(at)? as usize)?;
         }
         let (key, props) = inline_shape(pic.get(at..end)?, data, pics)?;
-        // The goal size is before cropping; the crop fractions take their share off it.
+        // `mx` and `my` give the final display size from the goal size, the crop included
+        // ([MS-DOC] §2.9.193 PICMID). A ratio of 0 shows what the crop leaves, unscaled.
         let [cl, ct, cr, cb] = props.crop;
-        let w = (dxa_goal / 20.0 * (1.0 - cl - cr).max(0.01) * scale(mx)).clamp(1.0, 1584.0);
-        let h = (dya_goal / 20.0 * (1.0 - ct - cb).max(0.01) * scale(my)).clamp(1.0, 1584.0);
+        let ratio = |r: f32, cropped: f32| if r > 0.0 { r / 1000.0 } else { (1.0 - cropped).max(0.01) };
+        let w = (dxa_goal / 20.0 * ratio(mx, cl + cr)).clamp(1.0, 1584.0);
+        let h = (dya_goal / 20.0 * ratio(my, ct + cb)).clamp(1.0, 1584.0);
         return Some(Found::Shape { w, h, key, props });
     }
     let w = (dxa_goal / 20.0 * scale(mx)).clamp(1.0, 1584.0);

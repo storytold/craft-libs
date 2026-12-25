@@ -96,15 +96,44 @@ fn art_content(fbses: &[Vec<u8>], shapes: &[Vec<u8>]) -> Vec<u8> {
 
 /// A PICF for an inline OfficeArt picture: `MM_SHAPE`, 1 × 0.5 inch goal size at 100 %.
 fn picf_shape(rest: &[u8]) -> Vec<u8> {
+    picf_shape_scaled(1000, 1000, rest)
+}
+
+/// [`picf_shape`] with the final display size at `mx` and `my` tenths of a percent of the goal size.
+fn picf_shape_scaled(mx: u16, my: u16, rest: &[u8]) -> Vec<u8> {
     let mut picf = vec![0u8; 0x44];
     picf[0..4].copy_from_slice(&((0x44 + rest.len()) as u32).to_le_bytes());
     picf[4..6].copy_from_slice(&0x44u16.to_le_bytes());
     picf[6..8].copy_from_slice(&0x0064u16.to_le_bytes()); // mfpf.mm = MM_SHAPE
     picf[28..30].copy_from_slice(&1440i16.to_le_bytes());
     picf[30..32].copy_from_slice(&720i16.to_le_bytes());
-    picf[32..34].copy_from_slice(&1000u16.to_le_bytes());
-    picf[34..36].copy_from_slice(&1000u16.to_le_bytes());
+    picf[32..34].copy_from_slice(&mx.to_le_bytes());
+    picf[34..36].copy_from_slice(&my.to_le_bytes());
     [picf.as_slice(), rest].concat()
+}
+
+/// [MS-DOC] §2.9.193: `mx` and `my` are the final display size over the goal size, which is the
+/// size before cropping, so the crop is not taken off a second time.
+#[test]
+fn a_cropped_inline_picture_shows_at_its_goal_size_times_mx_and_my() {
+    let png = tiny_png();
+    // A quarter cropped off the left, a quarter off the right and half off the bottom.
+    let shape = sp(&[fsp(75, 1025, 0xA00), fopt(&[(0x0101, 0x8000), (0x0102, 0x4000), (0x0103, 0x4000), (0x0104, 1)], &[])]);
+    let rest = [shape, fbse_png(&png)].concat();
+    let size = |mx: u16, my: u16| {
+        let data = picf_shape_scaled(mx, my, &rest);
+        let pic = crate::media::Pictures::default().get(&data, 0).cloned().expect("reads");
+        assert_eq!(pic.crop, [0.25, 0.0, 0.25, 0.5]);
+        (pic.w, pic.h)
+    };
+    // The ratios the specification gives for a crop that does not scale: (goal - crops) / goal.
+    assert_eq!(size(500, 500), (36.0, 18.0));
+    // Ratios left at 100 %: what the crop leaves is stretched over the whole goal size.
+    assert_eq!(size(1000, 1000), (72.0, 36.0));
+    // Cropped and scaled to 150 %.
+    assert_eq!(size(750, 750), (54.0, 27.0));
+    // No ratios: what the crop leaves, unscaled.
+    assert_eq!(size(0, 0), (36.0, 18.0));
 }
 
 #[test]
@@ -113,7 +142,7 @@ fn inline_officeart_picture_with_crop_and_alt_text() {
     // A picture frame whose pib names the first FBSE that follows it, a quarter cropped
     // off the left, with alt text.
     let shape = sp(&[fsp(75, 1025, 0xA00), fopt(&[(0x0102, 0x4000), (0x0104, 1)], &[(0x0381, wz("Logo"))])]);
-    let data = picf_shape(&[shape, fbse_png(&png)].concat());
+    let data = picf_shape_scaled(750, 1000, &[shape, fbse_png(&png)].concat());
     let text = "Pic\u{1}!\r";
     let ccp = text.chars().count() as u32;
     let spec = StructSpec { text, data_stream: data, chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))], ..structured_spec(text, ccp) };
@@ -121,7 +150,7 @@ fn inline_officeart_picture_with_crop_and_alt_text() {
     let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
     assert_eq!(p0.text, "Pic\u{FFFC}!");
     let Some(InlineObject::Image { media, w, h, alt, crop, float, .. }) = p0.objects.first() else { panic!("no image: {:?}", p0.objects) };
-    assert_eq!((*w, *h), (54.0, 36.0)); // 72 pt less a quarter, × 36 pt
+    assert_eq!((*w, *h), (54.0, 36.0)); // 75 % of 72 pt × 36 pt
     assert_eq!(*crop, [0.25, 0.0, 0.0, 0.0]);
     assert_eq!(alt, "Logo");
     assert_eq!(float.wrap, Wrap::Inline);
