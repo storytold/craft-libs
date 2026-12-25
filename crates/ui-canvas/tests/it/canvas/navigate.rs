@@ -246,6 +246,35 @@ fn a_bound_page_key_runs_its_command_and_an_unbound_one_pages_the_canvas() {
     assert_eq!(page(&mut fixture, Key::PageUp), (Vec::new(), true), "focused: the unbound Page Up scrolls");
 }
 
+/// An arrow with Cmd, Ctrl or Alt that the app binds to a command runs it with the canvas focused, as with nothing
+/// focused, instead of nudging (storytold/photocraft#27028). A plain arrow stays the canvas's nudge.
+#[trial]
+fn a_bound_arrow_with_modifiers_runs_its_command_with_the_canvas_focused() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
+    });
+    let bindings = ["Ctrl+Right", "Alt+Up", "Right"].map(|chord| Binding::parse(chord).expect("the trial's chord parses"));
+    let command = bindings.into_iter().fold(CommandDef::new(NEXT_ARTBOARD, "Next Artboard", Scope::app()), CommandDef::with_default);
+    fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![command], 1).expect("the catalog is valid")));
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    for focused in [false, true] {
+        if focused {
+            fixture.click(&canvas);
+        }
+        assert_eq!(fixture.focused().is_some(), focused);
+        for (key, mods, runs) in
+            [(Key::ArrowRight, Modifiers::CTRL, true), (Key::ArrowUp, Modifiers::ALT, true), (Key::ArrowRight, Modifiers::NONE, false)]
+        {
+            frame::take_output(fixture.ctx());
+            fixture.key(key, mods).settle();
+            let fired = frame::take_output(fixture.ctx()).fired.len();
+            assert_eq!(fired, usize::from(runs), "{key:?} with {mods:?}, focused: {focused}");
+        }
+    }
+}
+
 const BRING_TO_FRONT: &str = "canvasTrial.bringToFront";
 const SEND_TO_BACK: &str = "canvasTrial.sendToBack";
 

@@ -3,6 +3,7 @@
 //! A `--workspace` command compiles this bin. Each dependency in the manifest has its line here, so cargo counts it as
 //! used; a dependency added there needs a line too.
 
+use craft_artcraft_ui as _;
 use craft_audio as _;
 use craft_automation as _;
 use craft_browse as _;
