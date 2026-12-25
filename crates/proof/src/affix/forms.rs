@@ -119,7 +119,7 @@ impl AffixDict {
             let needs = self.cont_holds(r, self.need_affix);
             if on_stem && !circ {
                 let form = self.prefixed(r, stem);
-                out.extend(form.clone().filter(|_| !needs));
+                out.extend(form.clone().filter(|_| !needs).and_then(non_empty));
                 if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
                     self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: false }, &mut out, &mut work, limit);
                 }
@@ -137,7 +137,7 @@ impl AffixDict {
                         continue;
                     }
                     let form = self.prefixed(r, s);
-                    out.extend(form.clone().filter(|_| !(needs && *s_needs)));
+                    out.extend(form.clone().filter(|_| !(needs && *s_needs)).and_then(non_empty));
                     if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
                         self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: true }, &mut out, &mut work, limit);
                     }
@@ -159,20 +159,20 @@ impl AffixDict {
                 return;
             }
             if has(self.set(inner.cont), r.flag) && (r.cross || !inner.suffixed) && !self.cont_holds(r, self.only_in_compound) {
-                out.extend(self.prefixed(r, inner.form));
+                out.extend(self.prefixed(r, inner.form).and_then(non_empty));
             }
         }
     }
 
     /// `root` with the prefix rule `r` added, when the checker takes it back off: the rule's
     /// condition holds for `root` (the stem, or a suffix form in a cross product), and something
-    /// stays after the strip unless `FULLSTRIP`.
+    /// stays after the strip unless `FULLSTRIP`. An empty form is no word but can take a prefix.
     fn prefixed(&self, r: &Rule, root: &str) -> Option<String> {
         let rest = root.strip_prefix(&*r.strip)?;
         if (rest.is_empty() && !self.full_strip) || !r.cond_matches(root, false) {
             return None;
         }
-        non_empty(format!("{}{rest}", r.add))
+        Some(format!("{}{rest}", r.add))
     }
 
     /// The suffix rules carrying any flag of the set `set`, in rule order.

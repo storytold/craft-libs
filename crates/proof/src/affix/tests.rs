@@ -442,6 +442,13 @@ fn complexprefixes_takes_two_prefixes_and_one_suffix() {
             }
         }
     }
+    // FULLSTRIP: the inner prefix replaces the whole word with nothing, then the outer one goes on.
+    let aff = "FULLSTRIP\nCOMPLEXPREFIXES\nPFX A Y 1\nPFX A work 0/B .\nPFX B Y 1\nPFX B 0 re .\nSFX S Y 1\nSFX S 0 s .\n";
+    let d = AffixDict::from_hunspell(aff, "1\nwork/AS\n", &[]).unwrap();
+    let mut forms = d.forms("work");
+    forms.sort();
+    assert_eq!(forms, ["re", "res", "s", "work", "works"]);
+    assert!(forms.iter().all(|form| d.check(form)));
     // A misspelled word with two prefixes gets the right one.
     let aff = format!("{HEAD}PFX A Y 1\nPFX A 0 in/B .\nPFX B Y 1\nPFX B 0 ex .\n");
     let d = AffixDict::from_hunspell(&aff, "1\nwork/A\n", &[]).unwrap();
@@ -464,7 +471,25 @@ fn hostile_prefix_chains_stay_in_the_work_budget() {
     assert_eq!(d.simple_word_budgeted(&hostile, d.excluded(false), true), None, "the chain walk must run out of steps");
     let one_prefix = AffixDict::from_hunspell(&aff.replace("COMPLEXPREFIXES\n", ""), "2\nb/1\nc\n", &[]).unwrap();
     assert_eq!(one_prefix.simple_word_budgeted(&hostile, d.excluded(false), true), Some(false), "one prefix alone is cheap");
-    assert!(d.forms("b").len() <= super::MAX_FORMS);
+    let mut left = 1000;
+    assert!(d.forms_spending("b", &mut left).len() <= super::MAX_FORMS);
+    assert_eq!(left, 0, "each second prefix tried is paid for");
+}
+
+/// Each of the many roots a first prefix leaves gets a long strip back from every second prefix.
+#[test]
+fn long_strips_of_second_prefixes_stay_in_the_work_budget() {
+    let long = "z".repeat(100_000);
+    let mut aff = "SET UTF-8\nCOMPLEXPREFIXES\nPFX O Y 128\n".to_string();
+    for i in 0..128 {
+        aff.push_str(&format!("PFX O x{i:03} a .\n"));
+    }
+    aff.push_str("PFX I Y 128\n");
+    for _ in 0..128 {
+        aff.push_str(&format!("PFX I {long} x/O .\n"));
+    }
+    let d = AffixDict::from_hunspell(&aff, "1\nb\n", &[]).unwrap();
+    assert_eq!(d.simple_word_budgeted("ab", d.excluded(false), true), None, "the second roots must run out of steps");
 }
 
 /// Taking `a` off puts one of many long strips back, and each root is searched for a second prefix.

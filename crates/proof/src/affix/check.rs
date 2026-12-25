@@ -390,6 +390,10 @@ impl AffixDict {
             if (rest.is_empty() && !self.full_strip) || self.cont_holds(r, self.only_in_compound) {
                 continue;
             }
+            // Each first prefix's root gets its own second roots, and a strip can be long.
+            if outer.is_some() && !steps.scan(r.strip.len() + rest.len()) {
+                return Vec::new();
+            }
             let root = format!("{}{rest}", r.strip);
             if r.cond_matches(&root, false) {
                 // A circumfix prefix works only with its suffix, and one that needs another
