@@ -55,6 +55,8 @@ struct Drag {
     at: Point,
     /// The pressed point unsnapped and the modifiers held there: what a click hands over.
     click: (Point, Mods),
+    /// The pointer went past the click slop during the press: no click, wherever it ends.
+    left: bool,
 }
 
 impl ArtboardTool {
@@ -190,7 +192,7 @@ impl CanvasTool for ArtboardTool {
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
         let unsnapped = cx.space().map_or(at, |space| space.view.to_doc(pointer.pos));
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, click: (unsnapped, pointer.mods) });
+        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, click: (unsnapped, pointer.mods), left: false });
         ToolAction::Claimed
     }
 
@@ -198,6 +200,7 @@ impl CanvasTool for ArtboardTool {
         let Some(at) = Self::point(pointer, cx) else { return };
         let Some(mut drag) = self.drag.take() else { return };
         drag.at = at;
+        drag.left |= pointer.pos.distance(drag.press) > cx.slop;
         if let Some(rect) = Self::drawn(&drag, cx.slop, pointer.pos)
             && let Some(run) = drag.run.as_mut()
         {
@@ -213,8 +216,6 @@ impl CanvasTool for ArtboardTool {
         let mods: Mods = pointer.mods;
         // A marquee press (no run) never places.
         let on_board_press = drag.run.is_some();
-        // A drag that drew a board and came back to its start is no click to hand over.
-        let drew = drag.run.as_ref().is_some_and(Run::began);
         match drag.run {
             None if moved => {
                 let touched = Rect::from_points(drag.start, to);
@@ -236,7 +237,7 @@ impl CanvasTool for ArtboardTool {
                     self.events.push(ArtboardEvent::Place { rect: Rect::from_origin_size(drag.start.round(), size) });
                 } else if self.rules.fit_object {
                     self.events.push(ArtboardEvent::FitObject { at: drag.start });
-                } else if self.rules.move_by_label && !drew {
+                } else if self.rules.move_by_label && self.placing.is_none() && !drag.left {
                     let (at, mods) = drag.click;
                     self.events.push(ArtboardEvent::HandOffClick { at, mods });
                 }
