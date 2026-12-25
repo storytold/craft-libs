@@ -365,8 +365,12 @@ pub(crate) struct State {
     /// back (`FocusOrigin::Returned`, `FocusOrigin::Removal`) is left as it was, so it is still known how the user got
     /// to it. Stops that no longer show are dropped as a press adds another.
     pub(super) pressed: Vec<StopKey>,
-    /// The latest frame in which the viewport's shell took a toggle of its panels (`note_chrome_toggled`).
-    chrome_toggled: Option<u64>,
+    /// The latest frame in which a shell of the viewport hid its floating windows or showed them again
+    /// (`note_floating_windows`).
+    pub(super) floating_changed: Option<u64>,
+    /// The floating tool windows that went as a shell last hid its own (`Initial::KeyboardControl`), until they show
+    /// again.
+    pub(super) hidden_windows: Vec<Id>,
     /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
     pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
@@ -1142,11 +1146,11 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
-        // A scope that takes the focus only from the keyboard has no opener the pointer left focused, and none when it
-        // comes back with the panels: nothing opened it then.
-        let back = state.chrome_toggled == Some(state.frame);
-        let opens = policy.initial != Initial::KeyboardControl || (state.visible && !back);
-        let (noted, focused) = (noted.filter(|_| opens), focused.filter(|_| opens));
+        // A floating window that comes back with the panels has no opener: nothing opened it.
+        let back = state.floating_changed == Some(state.frame) && state.hidden_windows.contains(&id);
+        // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
+        let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
+        let noted = noted.filter(|_| !back);
         let opener = opener(state, id, noted, focused, entering == Some(true));
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
         state.scope_order.push(id);
@@ -1692,10 +1696,24 @@ pub(crate) fn reached_by_press(ctx: &Context, rec: &StopRec) -> bool {
     origin(ctx, rec).is_some() && with(ctx, |state| state.pressed.contains(&rec.stop.key()))
 }
 
-/// The shell of the running viewport hides or shows its panels in this frame: a floating window that appears in it comes
-/// back with them, so it takes no focus (`push_scope_from`).
-pub(crate) fn note_chrome_toggled(ctx: &Context) {
-    with(ctx, |state| state.chrome_toggled = Some(state.frame));
+/// A shell of the running viewport hides its floating windows in this frame, or shows them again (`shown`). A window that
+/// goes in the frame that hides them is hidden with them, and one of those that appears in the frame that shows them comes
+/// back, so it takes no focus. A window the shell did not hide is a new one, and takes the focus from the keyboard. A
+/// hidden window declares nothing, so one the app closed meanwhile and opens in the very frame that shows them counts as
+/// one that comes back. The shell calls it before its body runs. `false` in a measuring run, which notes nothing.
+#[doc(hidden)]
+pub fn note_floating_windows(ctx: &Context, shown: bool) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::note_floating_windows") {
+        return false;
+    }
+    with(ctx, |state| {
+        state.floating_changed = Some(state.frame);
+        if !shown {
+            // A window the app closed while it was hidden never came back.
+            state.hidden_windows.clear();
+        }
+    });
+    true
 }
 
 /// `is_focused` and focus arrived by keyboard, so the ring shows.

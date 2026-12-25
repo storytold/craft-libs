@@ -118,10 +118,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `RootEnv::tab_toggles_chrome`, a control that a press had focused still leaves Tab to the panels after a flyout,
   a menu or the menu bar gave it the focus back. Tab went on to the next control of the panel. A control the keyboard
   reached still passes the focus on.
-- A floating window that shows again with the shell's panels takes no focus. It took the focus from the document canvas.
-  A window the app opens with a key still takes it.
-- A press on a control in a floating window that takes the focus makes hiding or closing that window give the focus back
-  to the canvas or to nothing, no longer to another control the focus was on before.
+- A floating window that the shell hid and shows again takes no focus: with the panels, after a screen mode that shows
+  the document only, and after a page closes. It took the focus from the document canvas. A window the app opens with a
+  key still takes it, also when the same key shows the panels.
+- A floating window that the shell hides after a press focused a control in it gives the focus back to the canvas or to
+  nothing, no longer to another control the focus was on before. Closing the window still gives that control the focus.
 
 ### craft-ui-contract: a window's focus is known on Wayland
 

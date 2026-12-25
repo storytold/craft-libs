@@ -8,8 +8,9 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, FloatingGroup, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::commands::CommandScope;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
-use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
+use craft_ui::runtime::focus::{FocusTarget, KeyUse, give_back_bar, host_canvas, request, take_for_bar};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::shell::{AppShell, ScreenMode, Slot};
 use craft_ui::testing::focus::{AccessActionKind, Stop, named_id, press_shape, register_stop, widget};
@@ -39,8 +40,8 @@ impl PanelSpecs<usize> for Numbered {
     }
 }
 
-/// The canvas panel draws the app's document canvas with a handle and a text field, the label, on it; every other panel holds a button, and the floating one a
-/// swatch below it that takes the focus from a press.
+/// The canvas panel draws the app's document canvas with a handle and a text field, the label, on it; every other panel
+/// holds a button, and the floating one a swatch below it that takes the focus from a press.
 struct Panels;
 
 impl DockPanels<usize> for Panels {
@@ -73,24 +74,35 @@ fn swatch(ui: &mut Ui, name: &str) {
 /// An app window with a tool bar that Shift+Tab keeps, a document canvas, an open column, a column collapsed to icons
 /// and a floating window, settled. Tab hides and shows its panels.
 fn window() -> Fixture {
-    window_with(true, false)
+    window_with(true, false, &Rc::default())
+}
+
+/// What the app shows in the window beside its panels.
+#[derive(Default)]
+struct App {
+    /// A floating window of the app's own, outside the dock's workspace: it hides with the panels.
+    palette: Cell<bool>,
+    /// A page in place of the panels and the document, with a button.
+    page: Cell<bool>,
+    mode: Cell<ScreenMode>,
 }
 
 /// [`window`] with a flyout that takes the focus into its body, also when the pointer opens it, and closes when the
 /// focus leaves it with `auto_collapse`.
 fn window_of_focused_flyouts(auto_collapse: bool) -> Fixture {
-    window_with(false, auto_collapse)
+    window_with(false, auto_collapse, &Rc::default())
 }
 
-fn window_with(flyout_keeps_focus: bool, auto_collapse: bool) -> Fixture {
+fn window_with(flyout_keeps_focus: bool, auto_collapse: bool, app: &Rc<App>) -> Fixture {
     let mut iconic = Column::new(vec![Group::new(vec![ICONIC], 0), Group::new(vec![SECOND], 0)]).with_width(240.0);
     iconic.iconic = true;
     let open = Column::new(vec![Group::new(vec![DOCKED], 0)]).with_width(240.0);
     let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![CANVAS], 0), Node::dock(DockEdge::End, vec![open, iconic]));
     let floating = Floating::single(9, vec![FLOATING], 0, Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::new(220.0, 180.0)));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), vec![floating])));
-    let (specs, mut mode) = (Tracked::new(Numbered), ScreenMode::default());
+    let (specs, app) = (Tracked::new(Numbered), Rc::clone(app));
     let mut fixture = Fixture::new(move |ui| {
+        let mut mode = app.mode.get();
         AppShell::new(WindowKey::main())
             .screen_mode(Bind::bound(&mut mode))
             .start(
@@ -101,7 +113,15 @@ fn window_with(flyout_keeps_focus: bool, auto_collapse: bool) -> Fixture {
                     swatch(ui, "tool swatch");
                 },
             )
-            .body(|ui, _, _| {
+            .page(
+                app.page.get(),
+                CommandScope::APP,
+                |_| None,
+                |ui, _, _| {
+                    Button::new("Back").show(ui);
+                },
+            )
+            .body(|ui, cx, _| {
                 let config = DockConfig::default().flyout_pointer_keeps_focus(flyout_keeps_focus);
                 let mut panels = Panels;
                 let area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config);
@@ -110,8 +130,15 @@ fn window_with(flyout_keeps_focus: bool, auto_collapse: bool) -> Fixture {
                 } else {
                     area.show(ui);
                 }
+                if app.palette.get() && cx.shell().is_some_and(|shell| shell.floating_visible()) {
+                    let rect = Rect::from_min_size(Pos2::new(160.0, 420.0), Vec2::new(180.0, 140.0));
+                    FloatingGroup::new("Palette", rect).show_group(ui, |ui, _| {
+                        Button::new("Done").show(ui);
+                    });
+                }
             })
             .show(ui, &mut ());
+        app.mode.set(mode);
     });
     let mut root = RootEnv::default();
     root.tab_toggles_chrome = true;
@@ -218,6 +245,60 @@ fn hiding_a_pressed_floating_window_gives_no_focus_back_to_the_control_before_it
     }
 }
 
+/// The app closing a window is no hiding by the shell: the control that opened it with a key has the focus back, also
+/// after a press in the window.
+#[trial]
+fn closing_a_pressed_floating_window_gives_its_opener_the_focus_back() {
+    for pressed in [false, true] {
+        let app = Rc::new(App::default());
+        let mut fixture = window_with(true, false, &app);
+        focus(&mut fixture, "Tool");
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        let tool = fixture.focused_stop();
+        app.palette.set(true);
+        fixture.settle();
+        assert_eq!(focus_name(&fixture).as_deref(), Some("Done"), "the window takes the focus");
+        if pressed {
+            click(&mut fixture, "Done");
+        }
+        app.palette.set(false);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), tool, "the tool has the focus back (after a press: {pressed})");
+    }
+}
+
+/// The app opens a window by itself, as a bound key does, after a press on the document: the window takes the focus though
+/// no focus ring shows on the document.
+#[trial]
+fn a_floating_window_a_command_opens_after_a_press_on_the_canvas_takes_the_focus() {
+    let app = Rc::new(App::default());
+    let mut fixture = window_with(true, false, &app);
+    click_canvas(&mut fixture);
+    app.palette.set(true);
+    fixture.settle();
+    assert_eq!(focus_name(&fixture).as_deref(), Some("Done"));
+}
+
+/// A menu bar that took the focus from a control in a floating window and gave it back is not where the window's focus
+/// came from: the window gives the canvas the focus as it hides, as it does without the bar.
+#[trial]
+fn hiding_a_pressed_floating_window_gives_no_focus_to_a_bar_that_gave_it_back() {
+    let mut fixture = window();
+    click_canvas(&mut fixture);
+    click_swatch(&mut fixture, "swatch");
+    let bar = named_id("tool swatch");
+    take_for_bar(fixture.ctx(), bar, FocusTarget::Id(bar));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), Some((bar, None)), "the bar takes the focus");
+    assert!(give_back_bar(fixture.ctx()), "the bar has a control to give the focus back to");
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), Some((named_id("swatch"), None)), "the swatch has the focus back");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert!(!panels_show(&fixture), "Shift+Tab hides the panels");
+    assert_eq!(fixture.focused(), Some(named_id("document")), "the document has the focus back");
+    toggles(&mut fixture, Modifiers::SHIFT, "after the bar gave the focus back");
+}
+
 /// The document keeps the keyboard past a press in a floating window: the canvas, or the control on it that had the
 /// focus, has it back once the window hides, so typed text goes on into the document.
 #[trial]
@@ -270,29 +351,78 @@ fn panels_a_command_shows_again_take_no_focus_from_a_tool() {
 }
 
 /// A floating window the app opens with a key over the document is a new one, not one that comes back with the panels:
-/// it takes the focus onto its first control.
+/// it takes the focus onto its first control, also when the same key shows the hidden panels, and also when it was open
+/// before and the app closed it while it was hidden.
 #[trial]
 fn a_new_floating_window_opened_with_a_key_over_the_canvas_takes_the_focus() {
-    let open = Rc::new(Cell::new(false));
-    let shown = Rc::clone(&open);
-    let mut fixture = Fixture::new(move |ui| {
-        let canvas = named_id("document");
-        widget(ui, canvas);
-        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
-        if shown.get() {
-            let rect = Rect::from_min_size(Pos2::new(160.0, 60.0), Vec2::new(180.0, 140.0));
-            FloatingGroup::new("Tools", rect).show_group(ui, |ui, _| {
-                Button::new("Done").show(ui);
-            });
+    for (hidden, shows_panels, open_before) in [(false, false, false), (false, true, false), (true, true, false), (true, true, true)] {
+        let case = format!("panels hidden {hidden}, shown with it {shows_panels}, open before {open_before}");
+        let app = Rc::new(App::default());
+        let mut fixture = window_with(true, false, &app);
+        click_canvas(&mut fixture);
+        let toggle = |fixture: &mut Fixture, toggle| {
+            request_chrome_toggle(fixture.ctx(), egui::ViewportId::ROOT, toggle);
+        };
+        if open_before {
+            app.palette.set(true);
+            fixture.settle();
+            assert!(fixture.by_label("Done").is_some(), "{case}: the window shows");
+            toggle(&mut fixture, ChromeToggle::Panels);
+            fixture.settle();
+            assert!(fixture.by_label("Done").is_none(), "{case}: the window hides with the panels");
+            app.palette.set(false);
+            toggle(&mut fixture, ChromeToggle::Panels);
+            fixture.settle();
         }
-    });
-    fixture.settle();
-    request(fixture.ctx(), FocusTarget::Id(named_id("document")));
-    fixture.settle();
+        if hidden {
+            toggle(&mut fixture, ChromeToggle::Panels);
+            fixture.settle();
+        }
+        assert_eq!(panels_show(&fixture), !hidden, "{case}");
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        assert_eq!(fixture.focused(), Some(named_id("document")), "{case}: the keyboard is on the document");
+        if shows_panels {
+            toggle(&mut fixture, ChromeToggle::ShowPanels);
+        }
+        app.palette.set(true);
+        fixture.settle();
+        assert!(panels_show(&fixture), "{case}: the panels show");
+        assert_eq!(focus_name(&fixture).as_deref(), Some("Done"), "{case}");
+    }
+}
+
+/// A screen mode that shows the document only hides the floating windows, and they come back with the next mode: the
+/// document keeps the focus, and Tab hides the panels again.
+#[trial]
+fn floating_windows_a_screen_mode_shows_again_take_no_focus_from_the_canvas() {
+    let app = Rc::new(App::default());
+    let mut fixture = window_with(true, false, &app);
+    click_canvas(&mut fixture);
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
-    open.set(true);
+    for mode in [ScreenMode::FullScreen, ScreenMode::Standard] {
+        app.mode.set(mode);
+        fixture.settle();
+        assert_eq!(panels_show(&fixture), mode == ScreenMode::Standard, "{mode:?}");
+        assert_eq!(fixture.focused(), Some(named_id("document")), "{mode:?} leaves the document focused");
+    }
+    toggles(&mut fixture, Modifiers::NONE, "after the screen mode");
+}
+
+/// A page takes the place of the panels, and the floating windows come back as it closes: the window does not take the
+/// focus from the page's button that closed it.
+#[trial]
+fn floating_windows_that_come_back_as_a_page_closes_take_no_focus() {
+    let app = Rc::new(App::default());
+    let mut fixture = window_with(true, false, &app);
+    app.page.set(true);
     fixture.settle();
-    assert_eq!(focus_name(&fixture).as_deref(), Some("Done"));
+    assert!(!panels_show(&fixture), "the page covers the panels");
+    focus(&mut fixture, "Back");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    app.page.set(false);
+    fixture.settle();
+    assert!(panels_show(&fixture), "the panels come back");
+    assert_eq!(fixture.focused_stop(), None, "the focus is on {:?}", focus_name(&fixture));
 }
 
 /// Keys pressed after the panels came back act on no control of a panel the pointer used before they were hidden.

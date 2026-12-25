@@ -354,26 +354,35 @@ impl State {
         }
     }
 
-    /// Notes that a press reached the stop `rec`, and drops the noted stops that neither pass shows. A floating tool
-    /// window around it (`Initial::KeyboardControl`) forgets its opener: the user left that stop for the window, so the
-    /// window gives the focus back to nothing as it hides or closes. The document canvas is still given the focus back.
+    /// Notes that a press reached the stop `rec`, and drops the noted stops that neither pass shows.
     pub(super) fn note_pressed(&mut self, rec: &StopRec) {
         let key = rec.stop.key();
         let mut pressed = std::mem::take(&mut self.pressed);
         pressed.retain(|known| *known != key && self.find_stop(*known).is_some());
         pressed.push(key);
         self.pressed = pressed;
-        let mut at = rec.scope;
-        while let Some(id) = at {
-            let Some(scope) = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id)) else { return };
-            at = scope.parent;
-            let window = scope.policy.initial == Initial::KeyboardControl;
-            if window && !scope.opener.and_then(|opener| self.find_stop(opener)).is_some_and(|opener| self.on_canvas(&opener)) {
-                for scopes in [&mut self.scopes, &mut self.last_scopes] {
-                    if let Some(scope) = scopes.get_mut(&id) {
-                        scope.opener = None;
-                    }
-                }
+    }
+
+    /// Whether `rec`, a stop that a press reached, went with a floating window the shell hid. The user had left the
+    /// window's opener for it with the pointer, so only the document canvas gets the focus back: on another control the
+    /// next Tab would walk the controls and not show the panels again.
+    fn hidden_after_press(&self, rec: &StopRec) -> bool {
+        self.pressed.contains(&rec.stop.key()) && self.hidden_windows.iter().any(|window| self.within(rec.scope, *window))
+    }
+
+    /// Keeps `State::hidden_windows` at the end of a pass of `frame`: a floating tool window that went in the frame a
+    /// shell hid its floating windows is hidden with them. One that shows is taken out in a later frame, since each pass
+    /// of the frame it comes back in reads it.
+    fn note_hidden_windows(&mut self, frame: u64) {
+        let shows = |id: &Id| self.scopes.get(id).is_some_and(|scope| !scope.closing);
+        if self.floating_changed != Some(frame) {
+            self.hidden_windows.retain(|id| !shows(id));
+            return;
+        }
+        let gone = self.last_scopes.iter().filter(|(id, scope)| scope.policy.initial == Initial::KeyboardControl && !shows(id));
+        for (id, _) in gone {
+            if !self.hidden_windows.contains(id) {
+                self.hidden_windows.push(*id);
             }
         }
     }
@@ -417,6 +426,9 @@ impl State {
     fn enter_stop_from(&mut self, rec: StopRec, origin: FocusOrigin, source: Option<&StopRec>) -> Vec<Act> {
         match source {
             Some(from) => self.note_entry_from(&rec, from),
+            // The focus given back enters nothing: the scopes around the stop keep the openers they had, not the menu
+            // bar or the menu it comes from.
+            None if origin == FocusOrigin::Returned => {}
             None => self.note_entry(&rec),
         }
         self.note_row(&rec);
@@ -1071,13 +1083,15 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it; `None` also where the shell hid
+    /// the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
         let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
-        self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
+        let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
+        (!self.hidden_after_press(inside) || self.on_canvas(opener)).then(|| opener.clone())
     }
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
@@ -1388,6 +1402,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
+    state.note_hidden_windows(frame);
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.

@@ -1,7 +1,7 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
 use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
-use crate::runtime::egui::fixture::layer_of;
+use crate::runtime::egui::fixture::{focus as focus_in_egui, layer_of};
 use crate::runtime::env::RootEnv;
 use crate::runtime::focus::{
     FocusTarget, KeyUse, enter_row, focused_stop, give_back_bar, host_empty_canvas, leave_row, request, roving_move, take_for_bar,
@@ -9,11 +9,11 @@ use crate::runtime::focus::{
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
 use crate::runtime::replay;
-use crate::testing::focus::{Group, Stop, egui_focused, key_release, named_id, press_shape, register_group, register_stop, widget};
+use crate::testing::focus::{Group, Stop, egui_focused, key_release, named_id, press_part, press_shape, register_group, register_stop, widget};
 use crate::testing::input::{key_press, key_repeat};
 use crate::testing::pointer::{click, moved, press as pointer_press, release};
 use crate::testing::{Frames, trial};
-use craft_behavior::{Input, Intent, MoveMods, NavMove, NavShape, Roving, Sense};
+use craft_behavior::{Input, Intent, MoveMods, NavMove, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_keymap::{Chord, Overrides};
 use egui::{Id, Key, Modifiers, Rect, Ui, ViewportId};
 use std::cell::Cell;
@@ -166,6 +166,32 @@ fn a_component_the_menu_bar_gives_the_focus_back_to_keeps_what_tab_does_there() 
     );
 }
 
+/// The app gives its own widget the focus through egui, so nothing says how the user reached it and Tab moves on. A
+/// press on the widget then makes it a pressed one.
+#[trial]
+fn a_press_on_the_app_s_own_focused_widget_leaves_tab_to_the_panels() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        seen.set(widget(ui, id("own")));
+        stop(ui, "button", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    for pressed in [false, true] {
+        let mut frames = shown(true, &mut show);
+        focus_in_egui(&frames.ctx, id("own"));
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(egui_focused(&frames.ctx), Some(id("own")), "the app's widget has the focus");
+        if pressed {
+            click(&mut frames, at.get().center(), &mut show);
+        }
+        take_output(&frames.ctx);
+        let toggles = press(&mut frames, &mut show, Key::Tab, Modifiers::NONE);
+        assert_eq!(toggles.len(), usize::from(pressed), "Tab hides the panels (after a press: {pressed})");
+        assert_eq!(egui_focused(&frames.ctx) == Some(id("own")), pressed, "the focus stays (after a press: {pressed})");
+    }
+}
+
 /// A press on an arena beside its members, such as on a disabled button of a dock, reaches no member: the one the
 /// keyboard focused still passes Tab on.
 #[trial]
@@ -185,6 +211,37 @@ fn a_press_beside_the_focused_member_of_an_arena_leaves_its_tab() {
     assert_eq!(focused_stop(&frames.ctx), Some((id("member"), None)), "the press leaves the focus there");
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "Tab hides no panel");
     assert_ne!(focused_stop(&frames.ctx), Some((id("member"), None)), "Tab moves the focus on");
+}
+
+/// A press on a component beside its parts, such as on a gap or a disabled part, reaches no part: the one the keyboard
+/// focused still passes Tab on. A press on the part itself leaves Tab to the panels.
+#[trial]
+fn a_press_beside_the_focused_part_of_a_component_leaves_its_tab() {
+    let part = PartRef::from(PartKey::new("cell"));
+    let focused = Some((id("cells"), Some(part)));
+    for on_part in [false, true] {
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let mut show = move |ui: &mut Ui| {
+            let rect = widget(ui, id("cells"));
+            register_stop(ui.ctx(), Stop::new(id("cells"), KeyUse::of(Input::Pointer)).part(part));
+            if on_part {
+                press_part(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("cells"), part);
+            }
+            seen.set(rect);
+            stop(ui, "canvas", KeyUse::CANVAS);
+        };
+        let mut frames = shown(true, &mut show);
+        request(&frames.ctx, FocusTarget::Part(id("cells"), part));
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(focused_stop(&frames.ctx), focused, "the part has the focus");
+        click(&mut frames, at.get().center(), &mut show);
+        take_output(&frames.ctx);
+        assert_eq!(focused_stop(&frames.ctx), focused, "the press leaves the focus there (on the part: {on_part})");
+        let toggles = press(&mut frames, &mut show, Key::Tab, Modifiers::NONE);
+        assert_eq!(toggles.len(), usize::from(on_part), "Tab hides the panels (a press on the part: {on_part})");
+        assert_eq!(focused_stop(&frames.ctx) == focused, on_part, "the focus stays (a press on the part: {on_part})");
+    }
 }
 
 /// An arrow or Escape that leaves a row's child for its list is the keyboard reaching the list: Tab moves the focus on
