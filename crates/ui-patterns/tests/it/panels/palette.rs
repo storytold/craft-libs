@@ -926,6 +926,30 @@ fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
     assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
 }
 
+/// An edit command picked in the docked face reaches the app, not the search field that still holds the focus when the
+/// pick is made: the field would take an Undo for its own text.
+#[trial]
+fn an_edit_command_picked_in_the_docked_face_reaches_the_app_and_not_the_search_field() {
+    let entries = vec![HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"]), HelpEntry::new(TrialCommand::Flip, "Flip")];
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, entries, None, None, true);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    assert!(egui_focused(fixture.ctx()).is_some(), "the field holds the focus");
+    fixture.type_text("Undo").settle();
+    assert!(rows(&fixture)[0].0.starts_with("Undo"), "{:?}", rows(&fixture));
+    let _ = take_output(fixture.ctx());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*picked.borrow(), Some(CommandRef::from(EditCommands::Undo)));
+    assert!(!open.get(), "the pick closed the panel");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(
+        fired.iter().filter(|fired| fired.command == CommandRef::from(EditCommands::Undo) && fired.source == FireSource::Palette).count(),
+        1,
+        "the app received the Undo: {fired:?}"
+    );
+}
+
 /// Escape in the docked face's field hides the results, then clears the query, then does nothing; the field keeps the
 /// focus and each step is announced. Hidden results cannot be run, and Down shows them again (storytold/photocraft#26539).
 #[trial]
