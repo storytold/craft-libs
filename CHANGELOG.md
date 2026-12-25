@@ -436,6 +436,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-ui-panels, craft-ui-patterns: the canvas's bottom edge resizes every row under it
+
+- Dragging the divider under the canvas of a `DockArea` makes all the rows below it taller or lower, each in proportion
+  to its height and within its limits. Before, only the row that touches the canvas grew. Columns side by side below
+  it change by the same height, each shared among its own rows. Rows beyond a side-by-side split that holds the canvas
+  keep their height. The keys and the divider's range follow. A divider between two rows moves as before.
+- `FrameRules::canvas` names the canvas for a host that builds its own rules. Without it nothing changes.
+
 ### craft-layers: a layer with Lock all on says why its blend mode, Opacity and Fill are greyed
 
 - When an app greys these controls (`LayerProperties::editable` false) on a layer with Lock all on, their tooltip names
