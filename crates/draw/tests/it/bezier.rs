@@ -1792,6 +1792,30 @@ fn alt_under_add_anchor_selects_or_copies_the_whole_subpath() {
         assert_eq!(st.selection, PathSelection::default());
     }
 
+    // A press that began with ⇧ too does nothing for the whole press, whatever keys are held when the drag starts; one
+    // that began with ⌥ alone keeps copying when ⇧ joins it.
+    let alt_shift = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    let mut h = add_anchor();
+    h.fixture.hold(alt_shift);
+    h.press_at(at);
+    h.fixture.hold(egui::Modifiers::ALT);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert!(st.changes.is_empty() && st.seen.is_empty(), "{:?} {:?}", st.changes, st.seen);
+        assert_eq!(st.paths, [path_a(), path_b()]);
+    }
+
+    let mut h = add_anchor();
+    h.press_at(at);
+    h.fixture.hold(alt_shift);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::DuplicateSubpath { path: 1, grabbed: Some(_), .. })), "{:?}", h.last_change());
+
     let mut h = two_paths();
     h.update(|st| st.tool = BezierTool::DeleteAnchor);
     h.fixture.hold(egui::Modifiers::ALT);

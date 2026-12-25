@@ -105,7 +105,8 @@ pub enum BezierTool {
     /// the selection, ⌥ on a handle moves it alone), and a click on empty canvas deselects the anchors and keeps the
     /// path. With ⌥ held at the press a click on a segment selects its whole subpath and a drag moves a copy of it
     /// ([`PathEdit::DuplicateSubpath`]; the subpath itself on a path that takes no copies). With only ⌥ held a drag from
-    /// an anchor moves a copy of its subpath too (nothing on a path that takes no copies); a click on it does nothing.
+    /// an anchor moves a copy of its subpath too (nothing on a path that takes no copies, or when ⇧, Ctrl or ⌘ was held at the press, whatever is held later); a click on it
+    /// does nothing.
     /// Hover: the segment mark with the anchor a click adds ([`HitMark`]) and the pen with "+"; over an anchor
     /// the arrow; with ⌥ no mark and the arrow with "+"; the crosshair under the canvas's precise cursor
     /// ([`CanvasSpace::precise`]).
@@ -316,6 +317,11 @@ struct Held {
     /// whatever the host's tool becomes.
     tool: BezierTool,
 }
+
+/// The origin of an open press that took nothing at its `Down` (a click tool's press that acted at once, or Add Anchor's
+/// on an anchor with keys that copy nothing): it stays so for the whole press, whatever keys are held when the drag starts.
+#[derive(Clone, Debug, Default)]
+struct Refused(Pos2);
 
 /// The cursors of an open press on a part, chosen at the press: the keys pressed and released during the drag do not
 /// change what it does, so they do not change its cursor either. `None` where the overlay shows none of its own.
@@ -1351,7 +1357,9 @@ impl<'a> BezierOverlay<'a> {
                         // Delete Anchor and Auto Add/Delete act on an anchor at the press.
                         tools::anchor_click(self.tool, hit, press.mods, self.selection, &mut self.report);
                         *cx.press_slot::<Held>() = None;
+                        *cx.press_slot::<Refused>() = Some(Refused(start.origin));
                     } else {
+                        *cx.press_slot::<Refused>() = None;
                         *cx.press_slot::<Held>() = Some(Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool });
                     }
                 }
@@ -1401,8 +1409,8 @@ impl<'a> BezierOverlay<'a> {
             *cx.press_slot::<Held>() = None;
         }
         // After the release the cursor follows the keys again.
-        if !open && cx.press_slot::<PressCursor>().is_some() {
-            *cx.press_slot::<PressCursor>() = None;
+        if !open {
+            Self::forget_press(cx);
         }
         if let Some((_, hit, mods)) = hovered {
             self.report.hover = Some(hit);
@@ -1425,6 +1433,16 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
+    /// Drops what a press left once it is over: its cursors and its refusal.
+    fn forget_press(cx: &mut Cx<'_, Self>) {
+        if cx.press_slot::<PressCursor>().is_some() {
+            *cx.press_slot::<PressCursor>() = None;
+        }
+        if cx.press_slot::<Refused>().is_some() {
+            *cx.press_slot::<Refused>() = None;
+        }
+    }
+
     /// One pass of a press dragged to `pos`; `first` on the pass the drag begins.
     fn drag(&mut self, cx: &mut Cx<'_, Self>, at: Pointing<'_>, item: Option<&Item>, paths: &[EditPath], first: bool) {
         let Pointing { view, start, pos, mods, .. } = at;
@@ -1432,7 +1450,10 @@ impl<'a> BezierOverlay<'a> {
         let mut held = match (kept, item) {
             (Some(held), _) => held,
             (None, Some(item)) => {
-                let target = self.item_press_target(item, item.hit(paths, view, start.origin), start, mods, paths);
+                // A press refused at its `Down` stays a no-op: the keys held now do not give it a target.
+                let refused = cx.press_slot::<Refused>().as_ref().is_some_and(|refused| refused.0 == start.origin);
+                let target =
+                    if refused { Target::Nothing } else { self.item_press_target(item, item.hit(paths, view, start.origin), start, mods, paths) };
                 Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool }
             }
             (None, None) => Held {
