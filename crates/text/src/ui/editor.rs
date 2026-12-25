@@ -203,6 +203,12 @@ pub enum CharToggle {
     FauxItalic,
     /// Strikethrough.
     Strikethrough,
+    /// Small Caps. It and All Caps replace each other.
+    SmallCaps,
+    /// Superscript. It and Subscript replace each other.
+    Superscript,
+    /// Subscript.
+    Subscript,
 }
 
 /// A formatting key the editor recognised, for the app to apply to [`TextEditorHost::style_key`]'s selection. The
@@ -210,7 +216,7 @@ pub enum CharToggle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum StyleKey {
-    /// All Caps, Underline, Faux Bold, Faux Italic or Strikethrough.
+    /// All Caps, Small Caps, Superscript, Subscript, Underline, Faux Bold, Faux Italic or Strikethrough.
     Toggle(CharToggle),
     /// Hyphenate on the selected paragraphs.
     Hyphenate,
