@@ -273,6 +273,6 @@ fn the_groups_rows_answer_to_its_keys() {
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the keys are in row order: {tops:?}");
     let plain = shown(None);
     let tree = plain.tree();
-    let given: Vec<&str> = tree.keys().into_iter().filter_map(|node| tree.key_of(node)).filter(|key| key.starts_with("look.")).collect();
+    let given: Vec<&str> = tree.keys().into_iter().filter_map(|node| tree.key_of(node)).collect();
     assert!(given.is_empty(), "no prefix, no keys: {given:?}");
 }
