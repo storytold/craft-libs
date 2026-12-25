@@ -160,8 +160,8 @@ fn a_number_field_reads_its_unit_after_its_number() {
 }
 
 /// A plainly typed field (`plain_edit`) edits the number alone, and its value still reads the unit once: at rest, where
-/// the shown text carries it, with its edit menu open, while it is edited, after a step puts a draft in, and with the
-/// unit typed by hand.
+/// the shown text carries it, with its edit menu opening and open, while it is edited, after a step puts a draft in, and
+/// with the unit typed by hand.
 #[trial]
 fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     // a unit typed by hand, in any case, is read as typed, not twice; a typed sum and digits of another script get
@@ -199,6 +199,8 @@ fn reads_its_unit_once_while_edited(unit: &'static str, typed: &[&str]) {
     let at = target.center();
     fixture.frame(vec![pointer::secondary(at, true)]);
     fixture.frame(vec![pointer::secondary(at, false)]);
+    // the frame that opens the menu, where the text part still shows the number with its unit
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "menu opening: {:?}", read(&fixture));
     fixture.settle();
     assert!(fixture.by_label("Select All").is_some(), "the edit menu is open");
     assert_eq!(read(&fixture).matches(unit).count(), 1, "menu open: {:?}", read(&fixture));

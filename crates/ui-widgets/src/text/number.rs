@@ -2399,8 +2399,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     /// The edit menu, the presets list and the popup slider.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        crate::menu::text_menu(ui, cx, &self.options);
+        // Read before `text_menu` can open the menu: the text part has already chosen its text from the state until now.
         self.edit_menu_open = self.plain_edit && cx.popup(crate::contract::EDIT_MENU).is_open(cx);
+        crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
         } else {
