@@ -1860,7 +1860,7 @@ fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
     let canvas = |panel: &P| scene.spec(panel).canvas;
     let bands = frame::edge_bands(scene.layout, leaves, &canvas, scene.config, &scene.sizes, scene.rtl);
     // The bands leave out the docks over the canvas.
-    let bands: Vec<_> = bands.into_iter().filter_map(|band| over.iter().try_fold(band, |band, dock| band.beside(*dock))).collect();
+    let bands: Vec<_> = over.iter().fold(bands, |bands, dock| bands.into_iter().flat_map(|band| band.beside(*dock)).collect());
     frame::register_edge_bands::<P>(ctx, scene.dock, &bands, scene.sizes.strip_reach);
     if scene.config.new_dock_zones {
         let flow = Flow::new(area, scene.rtl);

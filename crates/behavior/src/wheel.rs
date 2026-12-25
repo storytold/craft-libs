@@ -955,13 +955,12 @@ fn split_at<O: Copy + PartialEq>(
     latch: Option<Option<O>>,
 ) -> Vec<(O, Wheel)> {
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
-    // What a covering taker lies over is out of the pointer's reach, but for a running gesture whose owner lies there: it
-    // began beside the cover and goes on, its pinch too.
+    // What a covering taker lies over is out of the pointer's reach, but for the running gesture's owner: it began beside
+    // the cover and goes on, its pinch too.
     let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
-    if let Some(cover) = under.iter().position(|taker| taker.covers)
-        && !under[cover + 1..].iter().any(|taker| latch.flatten() == Some(taker.owner))
-    {
-        under.truncate(cover + 1);
+    if let Some(cover) = under.iter().position(|taker| taker.covers) {
+        let covered = under.split_off(cover + 1);
+        under.extend(covered.into_iter().filter(|taker| latch.flatten() == Some(taker.owner)));
     }
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
     // Read intent without changing anyone's input: a running panel gesture can cross a
@@ -1140,8 +1139,10 @@ mod tests {
         let pinch = wheel(0.0, 0.0).zoom(1.25);
         let mut pinched = WheelGesture::default();
         split(&[canvas], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
-        let goes_on = split(&takers, pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
-        assert!(goes_on.iter().any(|(owner, share)| *owner == 1 && share.zoom > 1.0), "its pinch too: {goes_on:?}");
+        // A smaller view under the dock does not take the pinch over.
+        let covered = WheelTaker::new(4u8, rect(90.0)).zoom(true);
+        let goes_on = split(&[canvas, covered, dock], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        assert!(matches!(goes_on[..], [(1, share)] if share.zoom > 1.0), "its pinch too: {goes_on:?}");
     }
 
     #[test]

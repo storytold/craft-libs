@@ -257,22 +257,20 @@ pub fn edge_bands<P: Clone + Eq + Hash>(
 }
 
 impl EdgeBand {
-    /// The band where `cover`, a dock that lies over the area, leaves it bare: the longer part beside the cover along the
-    /// band's edge, or `None` when none is left. A band the cover does not reach stays as it is.
-    pub fn beside(mut self, cover: Rect) -> Option<Self> {
+    /// The parts of the band that `cover`, a dock that lies over the area, leaves bare along the band's edge: up to two,
+    /// before and after the cover. A band the cover does not reach stays as it is.
+    pub fn beside(self, cover: Rect) -> Vec<Self> {
         if !self.band.intersect(cover).is_positive() {
-            return Some(self);
+            return vec![self];
         }
         let upright = matches!(self.side, DockSide::Start | DockSide::End);
         let (along, covered) = if upright { (self.band.y_range(), cover.y_range()) } else { (self.band.x_range(), cover.x_range()) };
         let (before, after) = (egui::Rangef::new(along.min, covered.min), egui::Rangef::new(covered.max, along.max));
-        let bare = if before.span() >= after.span() { before } else { after };
-        if bare.span() <= 0.0 {
-            return None;
-        }
-        let cut = |rect: Rect| if upright { Rect::from_x_y_ranges(rect.x_range(), bare) } else { Rect::from_x_y_ranges(bare, rect.y_range()) };
-        (self.band, self.line) = (cut(self.band), cut(self.line));
-        Some(self)
+        let part = |bare: egui::Rangef| {
+            let cut = |rect: Rect| if upright { Rect::from_x_y_ranges(rect.x_range(), bare) } else { Rect::from_x_y_ranges(bare, rect.y_range()) };
+            EdgeBand { band: cut(self.band), line: cut(self.line), ..self.clone() }
+        };
+        [before, after].into_iter().filter(|bare| bare.span() > 0.0).map(part).collect()
     }
 }
 
