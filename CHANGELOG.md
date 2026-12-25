@@ -979,9 +979,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lock at its end.
 - The column's lock is filled for Lock All and outlined for any other lock, as the lock at the row's end is, and its
   name and tooltip give `LayerInfo::lock_hint` after "Lock {row}" (the new word `layersPanel.lockCellHint`).
-- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus. The lock at
-  the row's end was a focus stop and the column's cells are not, so an app with the column needs this key, or a command
-  of its own, to unlock a layer from the keyboard.
+- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus, for the
+  layers whose rows the list shows. The lock at the row's end was a focus stop and the column's cells are not, so an app
+  with the column needs this key, or a command of its own, to unlock a layer from the keyboard.
 - `visibility_key` reports nothing for a spine, which has no eye cell. A key of either column reports the layers it
   flipped as one `LayersEvent::Toggle`. It reported one for each.
 - The key of a toggle column (`ToggleColumn::key`) flips the selected rows when the lead's own cell is closed. It did
