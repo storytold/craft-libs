@@ -1302,6 +1302,23 @@ pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&e
     }
 }
 
+/// Whether an event is a press of a chord that the keymap binds to Undo or Redo. The IME stage asks before the key stage
+/// reads the frame: such a press parts the keys after it from a commit before it (`ime::input_hook`).
+pub(crate) fn presses_history(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Event) -> bool + use<> {
+    let os = crate::runtime::windows::os_of(ctx);
+    let chords = commands::edit_chords(ctx);
+    let mut layout = with(ctx, input.viewport_id, |stage| stage.layout.clone());
+    layout.set_latin(input.keyboard_layout_is_latin);
+    let latin = input.latin_layout_chars.clone();
+    // Only a press is read, and it carries its own modifiers.
+    move |event: &egui::Event| match raw_input::key_event(event, os, &latin, Mods::NONE) {
+        KeyEvent::Press { input: pressed, .. } => {
+            chords.iter().any(|(command, chord)| matches!(command, EditCommand::Undo | EditCommand::Redo) && layout.matches(chord, &pressed, os))
+        }
+        _ => false,
+    }
+}
+
 /// Notes the key presses of `events` that an input method's commit follows, before the IME stage takes the commits out
 /// of the input: the key stage reads such a press as typing through the input method (`Press::ime`).
 pub(crate) fn note_ime_presses(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {

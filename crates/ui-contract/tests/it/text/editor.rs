@@ -1475,6 +1475,36 @@ fn a_key_after_an_undo_in_the_frame_of_a_commit_reaches_the_editor() {
     assert_eq!(inputs, [EditorInput::ImeCommit, EditorInput::Text("k".into())], "the Enter that confirmed the commit is no newline");
 }
 
+/// The same holds for a commit that began in an earlier frame: one that waited behind an Undo, one the editor already
+/// has, and one that ends a composition running since. A new Undo after it parts the Backspace from it, so the editor
+/// gets the Backspace. A composition that starts after that Undo guards its own confirming key again.
+#[trial]
+fn a_key_after_a_new_undo_in_the_frame_after_a_commit_reaches_the_editor() {
+    let delete = EditorInput::delete(false, Granularity::Unit);
+    let backspace = || key_press(Key::Backspace, Modifiers::NONE);
+    let release = || key_release(Key::Z, Modifiers::COMMAND);
+    for (how, first, second) in [
+        ("held", vec![Event::Text("b".into()), undo(), commit("k")], vec![release(), undo(), backspace()]),
+        ("delivered", vec![commit("k")], vec![undo(), backspace()]),
+        ("composed", vec![preedit("k")], vec![commit("k"), undo(), backspace()]),
+        // An empty commit with nothing marked ends no composition, so it guards no key.
+        ("delivered, with an empty commit after the Undo,", vec![commit("k")], vec![undo(), commit(""), backspace()]),
+    ] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.take();
+        rig.frame(first);
+        assert_eq!(in_one_frame(&mut rig, second), (Vec::new(), "a".to_owned()), "the Undo takes the {how} commit back");
+        let inputs = rig.take();
+        assert_eq!(inputs.last(), Some(&delete), "the Backspace after the Undo of a {how} commit is kept: {inputs:?}");
+    }
+
+    let mut rig = undo_rig(Some(History::default()));
+    rig.frame(vec![Event::Text("b".into()), undo(), commit("k")]);
+    in_one_frame(&mut rig, vec![release(), undo(), preedit("m"), key_press(Key::Enter, Modifiers::NONE)]);
+    let inputs = rig.take();
+    assert!(!inputs.iter().any(|input| matches!(input, EditorInput::Newline { .. })), "the Enter of the new composition is no newline: {inputs:?}");
+}
+
 /// An Undo behind typing waits a frame, and a composition or a commit after it waits with it. The Enter that confirms the
 /// composition and arrives in that next frame is still no newline.
 #[trial]

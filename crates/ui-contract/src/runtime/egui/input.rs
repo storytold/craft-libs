@@ -31,8 +31,8 @@ pub(crate) struct Arrived {
     injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
     /// The IME step of an earlier frame saw the event, and the key stage held it. A key stays, whatever has composed or
-    /// been committed since (`ime::take_events`). An IME event guards the keys that arrive after its own frame
-    /// (`Engine::held_guards`).
+    /// been committed since (`ime::take_events`), as does one after a new Undo in the frame it arrives in
+    /// (`Engine::part_keys`). An IME event guards the keys that arrive after its own frame (`Engine::held_guards`).
     pub(crate) past_ime: bool,
 }
 

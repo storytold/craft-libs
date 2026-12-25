@@ -3,7 +3,7 @@
 //! the one writer of `PlatformOutput.ime`; otherwise both stay with egui and the app's own widgets.
 
 use crate::runtime::egui::ime as os;
-use crate::runtime::egui::input::Arrived;
+use crate::runtime::egui::input::{Arrived, RawInput};
 use crate::runtime::egui::pass;
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_behavior::{EditorInput, PartKey};
@@ -300,6 +300,37 @@ impl Engine {
         !self.stale && (committed || marked)
     }
 
+    /// Whether the IME events go to a framework editor or to the fence of a pending reset.
+    fn takes(&self) -> bool {
+        self.owner.is_some() || self.next.is_some() || self.reset.is_some()
+    }
+
+    /// Whether the keys that end a composition are dropped from `events`: a composition runs, one was committed last
+    /// frame, or held events do either.
+    fn guards(&self, events: &[Arrived]) -> bool {
+        self.composing || self.guard > 0 || (self.takes() && self.held_guards(events))
+    }
+
+    /// Lifts the guard for the keys of `events` after a new Undo or Redo (`history`) with no composition running: the
+    /// Undo parts them from the commit before it, so none of them confirmed it. A composition or a commit after the
+    /// Undo guards the keys after it again.
+    fn part_keys(&self, events: &mut [Arrived], history: impl Fn(&Event) -> bool) {
+        let (mut marked, mut cleared) = (self.composing, self.cleared);
+        let mut parted = false;
+        for arrived in events {
+            if let Some(raw) = os::read(&arrived.event) {
+                // An empty commit with nothing marked ends no composition (`deliver`).
+                let committed = matches!(&raw, os::Raw::Commit(text) if marked || !text.is_empty());
+                follow_marked(&mut marked, &mut cleared, &raw);
+                parted &= !marked && !committed;
+            } else if parted {
+                arrived.past_ime = true;
+            } else {
+                parted = !marked && !arrived.past_ime && history(&arrived.event);
+            }
+        }
+    }
+
     /// Adds `raw` to the events queued from `start` on, behind those that arrived before the event at `place`.
     fn queue_at(&mut self, start: usize, place: usize, raw: os::Raw) {
         let start = start.min(self.queue.len());
@@ -409,16 +440,21 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
 /// completion ends the fence too. `waiting` is whether events of this frame wait for the next one (`HeldInput::holds`).
-pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId, waiting: bool) -> Vec<(Arrived, usize)> {
+pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>, waiting: bool) -> Vec<(Arrived, usize)> {
+    let viewport = input.viewport_id;
     let held_answers = crate::runtime::frame::held_reset_answers(ctx, viewport);
     let frame = pass::frame_nr(ctx, viewport);
+    if with(ctx, viewport, |engine| engine.guards(events)) {
+        let history = crate::runtime::keys::presses_history(ctx, input);
+        with(ctx, viewport, |engine| engine.part_keys(events, history));
+    }
     with(ctx, viewport, |engine| {
         engine.before_hook = (engine.host.is_some_and(|host| host.composing), engine.cleared);
         // A repeated pass of the frame the clear arrived in is not the next frame.
         if engine.hooked.replace(frame) != Some(frame) && !waiting {
             engine.cleared = false;
         }
-        let take = engine.owner.is_some() || engine.next.is_some() || engine.reset.is_some();
+        let take = engine.takes();
         let host_resets = engine.host_resets.clone();
         engine.host_answers.retain(|id| {
             held_answers.contains(id)
@@ -445,7 +481,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             }
             _ => None,
         };
-        let guarded = engine.composing || engine.guard > 0 || (take && engine.held_guards(events));
+        let guarded = engine.guards(events);
         let ends_composition = |event: &Event| {
             matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
         };
