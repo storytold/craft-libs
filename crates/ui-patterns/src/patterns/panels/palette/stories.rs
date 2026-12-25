@@ -112,6 +112,11 @@ fn in_place_face(palette: CommandPalette<'_>) -> CommandPalette<'_> {
     palette.face(PaletteFace::InPlace).placeholder(Label::from("Search commands"))
 }
 
+/// The docked face with its hint.
+fn docked_face(palette: CommandPalette<'_>) -> CommandPalette<'_> {
+    palette.face(PaletteFace::Docked).placeholder(Label::from("Search commands"))
+}
+
 /// Suggested commands for the empty query and the fallback row.
 fn with_suggested_and_fallback(palette: CommandPalette<'_>) -> CommandPalette<'_> {
     let suggested = [PhotoCraftCommand::Levels, PhotoCraftCommand::Brush].map(CommandRef::from).to_vec();
@@ -137,6 +142,11 @@ fn command_palette_recents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "In place", commands = commands)]
 fn command_palette_in_place(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     configured(ui, data, ENTRIES.as_slice(), Vec::new(), false, in_place_face)
+}
+
+#[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Docked", commands = commands)]
+fn command_palette_docked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    configured(ui, data, ENTRIES.as_slice(), Vec::new(), true, docked_face)
 }
 
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Suggested and fallback", commands = commands)]
