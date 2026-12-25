@@ -203,7 +203,10 @@ fn the_hidden_count_says_how_many_the_filter_hides_and_show_hidden_photos_brings
     assert!(fixture.by_label("Show hidden photos").is_none(), "nothing is hidden");
     let left = |fixture: &Fixture| fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview").rect.min.x;
     let before = left(&fixture);
+    let _ = craft_ui::runtime::frame::take_output(fixture.ctx());
     set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
+    let announced = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    assert_eq!(announced.iter().filter(|text| text.contains("2 hidden, 1 selected")).count(), 1, "announced once: {announced:?}");
     fixture.idle(6);
     assert_eq!(left(&fixture), before, "the notice does not widen the filmstrip's column");
     assert!(fixture.by_label("2 hidden, 1 selected").is_some(), "the count is told while the filter row is closed, with the shown photo among them");
@@ -237,6 +240,24 @@ fn select_all_leaves_a_photo_the_filter_hides_out_of_the_selection() {
     set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3}}));
     set(&host, &mut fixture, "selectAll", json!(true));
     assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1, 2]));
+}
+
+#[trial]
+fn select_all_with_a_tile_focused_keeps_a_selected_photo_the_filter_hides() {
+    for in_grid in [false, true] {
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "select", json!([2]));
+        set(&host, &mut fixture, "browse", json!({"grid": in_grid, "filter": {"stars": 3}}));
+        fixture.idle(4);
+        // The one tile the filter leaves, added to the selection by a click that also takes the keyboard focus.
+        let tree = fixture.tree();
+        let mut tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| fixture.by_role(role));
+        let tile = tiles.find(|target| tree.name_of(target.node).is_some_and(|name| name.starts_with("a.NEF"))).expect("the tile");
+        fixture.hold(Modifiers::COMMAND).click(&tile).hold(Modifiers::NONE).idle(4);
+        assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1, 2]), "grid {in_grid}");
+        fixture.key(Key::A, Modifiers::COMMAND).idle(4);
+        assert_eq!(fields(&host)["filmstrip"]["selected"], json!([0, 1, 2]), "grid {in_grid}: the hidden photo stays selected");
+    }
 }
 
 #[trial]

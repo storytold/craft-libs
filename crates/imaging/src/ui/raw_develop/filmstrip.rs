@@ -319,6 +319,8 @@ impl<'a> RawFilmstrip<'a> {
                 .sizing(Sizing::Content)
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
+                // The workspace's Select All keeps the photos the filter hides selected.
+                .select_all(false)
                 .picks_beside_current(multi)
                 .current(Some(at))
                 .activate(ActivateOn::Click)

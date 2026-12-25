@@ -434,6 +434,8 @@ pub struct RawDevelopWorkspace {
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
     announced: usize,
+    /// The count of hidden photos last announced.
+    hidden_announced: Option<String>,
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
     opened: RawDevelopSettings,
     /// The defaults Reset to Default gives it without a filmstrip.
@@ -510,6 +512,7 @@ impl RawDevelopWorkspace {
             selected: Selection::single(open.current),
             items,
             announced: 1,
+            hidden_announced: None,
             opened: open.settings.clone(),
             defaults: open.defaults,
             picking: None,
@@ -842,6 +845,21 @@ impl RawDevelopWorkspace {
                 ("count", count.as_str()),
             ])
         }
+    }
+
+    /// Announces how many photos the filter hides when that changed, in the words the notice over the preview shows.
+    fn announce_hidden(&mut self, ctx: &Context, words: &RawDevelopWords) {
+        let hidden = match &self.browse {
+            Some(browse) if self.filmstrip.len() > 1 => grid::hidden_text(&Env::of_root(ctx), words, &self.filmstrip, &self.selected(), browse),
+            _ => None,
+        };
+        if hidden == self.hidden_announced {
+            return;
+        }
+        if let Some(text) = &hidden {
+            announce(ctx, text.clone(), Politeness::Polite);
+        }
+        self.hidden_announced = hidden;
     }
 
     /// Announces how many raws are selected when that changed.
@@ -1653,6 +1671,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.save_scope(&ctx);
         self.save_browse(&ctx);
         self.announce_selection(&ctx, &words);
+        self.announce_hidden(&ctx, &words);
 
         let footer = output.picked.and_then(|index| kinds.get(index)).copied();
         match footer {

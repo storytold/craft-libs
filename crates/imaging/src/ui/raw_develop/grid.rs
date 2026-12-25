@@ -489,25 +489,29 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
     });
 }
 
+/// How many photos the filter hides, and how many of the `selected` ones are among them; `None` when it hides none.
+pub(crate) fn hidden_text(env: &Env, words: &RawDevelopWords, items: &[RawFilmItem], selected: &[usize], browse: &RawBrowse) -> Option<String> {
+    let hides = |index: usize| items.get(index).is_some_and(|item| !browse.filter.shows(item));
+    let hidden = (0..items.len()).filter(|index| hides(*index)).count();
+    if hidden == 0 {
+        return None;
+    }
+    let unseen = selected.iter().filter(|index| hides(**index)).count();
+    let format = env.format();
+    let n = format.integer(hidden as u64);
+    Some(if unseen > 0 {
+        words.hidden_selected.fill(&[("n", n.as_str()), ("m", format.integer(unseen as u64).as_str())])
+    } else {
+        words.hidden_count.fill(&[("n", n.as_str())])
+    })
+}
+
 /// A row over the preview or the grid while the filter hides photos, with the filter row open or closed: how many it
 /// hides, how many of the `selected` ones are among them, and a button that clears the filter and keeps its rating
 /// comparison; nothing otherwise. Edits and marks made from the filmstrip reach a selected photo the filter hides, so
 /// the count says it is there.
 pub(crate) fn hidden_notice(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], selected: &[usize], browse: &mut RawBrowse) {
-    let hides = |index: usize| items.get(index).is_some_and(|item| !browse.filter.shows(item));
-    let hidden = (0..items.len()).filter(|index| hides(*index)).count();
-    if hidden == 0 {
-        return;
-    }
-    let unseen = selected.iter().filter(|index| hides(**index)).count();
-    let env = Env::of(ui);
-    let format = env.format();
-    let n = format.integer(hidden as u64);
-    let text = if unseen > 0 {
-        words.hidden_selected.fill(&[("n", n.as_str()), ("m", format.integer(unseen as u64).as_str())])
-    } else {
-        words.hidden_count.fill(&[("n", n.as_str())])
-    };
+    let Some(text) = hidden_text(&Env::of(ui), words, items, selected, browse) else { return };
     let text = Label::from(text);
     Row::new().wrap(true).show(ui, |ui, _| {
         Text::new(text.clone()).show(ui);
@@ -624,6 +628,8 @@ pub(crate) fn grid_view(
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
+            // The workspace's Select All keeps the photos the filter hides selected.
+            .select_all(false)
             .picks_beside_current(true)
             .current(Some(current))
             .activate(craft_ui::contract::ActivateOn::Click)
