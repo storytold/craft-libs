@@ -1261,6 +1261,17 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     let points = committed_polygon(&rig.tool_mut().events());
     assert!(on_edge(&points), "a double click closes: {points:?}");
 
+    // A double click on the start closes with its first press; the second is no click inside the new selection.
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 400.0, 300.0));
+    rig.double_press_at(at(pt(on(0.0))));
+    let events = rig.tool_mut().events();
+    assert!(matches!(events.as_slice(), [SelectEvent::Commit { .. }]), "a double click on the start only closes: {events:?}");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle);
+
     let (mut rig, _) = magnetic();
     click(&mut rig, pt(on(0.0)), NONE);
     glide_along(&mut rig, 0.0, 1.5);

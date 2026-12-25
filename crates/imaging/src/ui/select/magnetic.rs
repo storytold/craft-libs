@@ -289,6 +289,8 @@ pub struct MagneticLassoTool<T> {
     outline: Option<MagneticOutline>,
     /// The selection drag in progress and the document it began on; never while an outline is open.
     inside: Option<(InsideDrag, u64)>,
+    /// The last press closed an outline: the second press of a double-click there does nothing more.
+    closed: bool,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
     /// The modifiers of the last pass, to see Alt pressed or released during a drag.
@@ -305,6 +307,7 @@ impl<T: EdgeTracer> MagneticLassoTool<T> {
             bar: SelectionOperation::New,
             outline: None,
             inside: None,
+            closed: false,
             snap: SelectSnap::ALL,
             mods: Mods::NONE,
             report: Report::default(),
@@ -614,6 +617,12 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         let Some(place) = Place::of(cx) else { return ToolAction::Ignored };
         let search = tool.settings.search(pen_pressure(pointer));
         let p = place.doc(pointer.pos);
+        // A double-click on the start closed the outline with its first press; its second must not take the new
+        // selection for a click inside it.
+        if tool.closed && pointer.clicks >= 2 && tool.outline.is_none() {
+            return ToolAction::Done;
+        }
+        tool.closed = false;
         let Some(o) = tool.outline.as_mut() else {
             // Cmd makes it the Move tool (the app's rule).
             if pointer.mods.cmd {
@@ -644,6 +653,7 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         };
         if pointer.clicks >= 2 || o.near_start(pointer.pos, &place) {
             tool.close(pointer.mods.alt);
+            tool.closed = true;
             return ToolAction::Claimed;
         }
         o.down = true;
