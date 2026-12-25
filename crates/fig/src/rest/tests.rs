@@ -859,6 +859,10 @@ struct StaleSize {
     factor: f64,
     /// Fields the Button instance overrides on the pill's layers.
     layer_override: Vec<(&'static str, Kv<'static>)>,
+    /// The Scale tool factor of the Button instance.
+    outer_factor: f64,
+    /// Fields the pill instance itself overrides on its layers, in the Button main.
+    own_override: Vec<(&'static str, Kv<'static>)>,
     /// The Button instance is this wide and the pill holds to its right edge.
     pinned_right_in: Option<f64>,
 }
@@ -873,6 +877,8 @@ impl Default for StaleSize {
             swapped: false,
             factor: 1.0,
             layer_override: Vec::new(),
+            outer_factor: 1.0,
+            own_override: Vec::new(),
             pinned_right_in: None,
         }
     }
@@ -896,7 +902,17 @@ fn stale_size_case(case: StaleSize) -> Mapped {
     }
     pill.extend([
         ("size", xy(40.0, 40.0)),
-        ("symbolData", o(vec![("symbolID", g(10)), ("uniformScaleFactor", f(case.factor))])),
+        (
+            "symbolData",
+            o(vec![
+                ("symbolID", g(10)),
+                ("uniformScaleFactor", f(case.factor)),
+                (
+                    "symbolOverrides",
+                    arr(if case.own_override.is_empty() { vec![] } else { [11, 12].map(|child| row(&[child], case.own_override.clone())).to_vec() }),
+                ),
+            ]),
+        ),
         ("stackPositioning", e("ABSOLUTE")),
     ]);
     if case.swapped {
@@ -925,7 +941,7 @@ fn stale_size_case(case: StaleSize) -> Mapped {
                 "Button copy",
                 vec![
                     ("size", xy(case.pinned_right_in.unwrap_or(40.0), 40.0)),
-                    ("symbolData", symbol(20, rows)),
+                    ("symbolData", o(vec![("symbolID", g(20)), ("symbolOverrides", arr(rows)), ("uniformScaleFactor", f(case.outer_factor))])),
                     ("derivedSymbolData", arr(vec![derived(11), derived(12)])),
                 ],
             ),
@@ -972,7 +988,22 @@ fn a_scaled_nested_instance_is_measured_at_its_own_scale() {
     // Twice the size, the main is 120 wide and its layers 80: grown to 140, they are 100.
     let case = StaleSize { factor: 2.0, layer_size: (40.0, 40.0), pill_row: (140.0, 80.0), layer_derived: (100.0, 80.0), ..StaleSize::default() };
     let out = stale_size_case(case);
-    assert!(width(pill_of(&out)) > 120.0, "the row agrees with the layers: {}", pill_of(&out));
+    assert_eq!(width(pill_of(&out)), 140.0, "the row agrees with the layers: {}", pill_of(&out));
+}
+
+#[test]
+fn a_nested_instances_scale_stops_where_its_layers_scale_does() {
+    // 500 times 3 is held to 1000: the main is 60000 wide and its layers 40000, 50000 once grown.
+    let case = StaleSize {
+        outer_factor: 500.0,
+        factor: 3.0,
+        layer_size: (40.0, 40.0),
+        pill_row: (70_000.0, 40_000.0),
+        layer_derived: (50_000.0, 40_000.0),
+        ..StaleSize::default()
+    };
+    let out = stale_size_case(case);
+    assert_eq!(width(pill_of(&out)), 70_000.0, "the row agrees with the layers: {}", pill_of(&out));
 }
 
 #[test]
@@ -994,6 +1025,34 @@ fn a_rotated_layer_tells_nothing() {
     // Turned a quarter, the layer grows down its own height as the pill grows wider.
     let out = stale_size_case(StaleSize { rotated: true, layer_size: (20.0, 10.0), layer_derived: (20.0, 20.0), ..StaleSize::default() });
     assert!(width(pill_of(&out)) > 60.0, "{}", pill_of(&out));
+}
+
+#[test]
+fn a_layer_an_override_turns_tells_nothing() {
+    let turn = o(vec![("m00", f(0.0)), ("m01", f(-1.0)), ("m02", f(10.0)), ("m10", f(1.0)), ("m11", f(0.0)), ("m12", f(0.0))]);
+    let layer_override = || vec![("transform", turn.clone()), ("verticalConstraint", e("MIN"))];
+    let case = StaleSize { layer_size: (20.0, 10.0), layer_derived: (20.0, 20.0), ..StaleSize::default() };
+    let out = stale_size_case(StaleSize { layer_override: layer_override(), ..case });
+    assert_eq!(width(pill_of(&out)), 70.0, "turned by the button: {}", pill_of(&out));
+    let case = StaleSize { layer_size: (20.0, 10.0), layer_derived: (20.0, 20.0), ..StaleSize::default() };
+    let out = stale_size_case(StaleSize { own_override: layer_override(), ..case });
+    assert_eq!(width(pill_of(&out)), 70.0, "turned by the pill: {}", pill_of(&out));
+}
+
+#[test]
+fn a_layer_the_nested_instance_sizes_tells_nothing() {
+    let out = stale_size_case(StaleSize { own_override: vec![("size", xy(40.0, 40.0))], ..StaleSize::default() });
+    assert_eq!(width(pill_of(&out)), 70.0, "{}", pill_of(&out));
+}
+
+#[test]
+fn a_layer_with_no_width_left_tells_nothing_of_the_width() {
+    // 20 wide in a pill narrowed from 60 to 30, a layer has nothing left, as at any width up to 40.
+    let out = stale_size_case(StaleSize { pill_row: (30.0, 40.0), layer_size: (20.0, 40.0), layer_derived: (0.0, 40.0), ..StaleSize::default() });
+    assert_eq!(width(pill_of(&out)), 30.0, "{}", pill_of(&out));
+    // With no width to begin with, it has none at any size.
+    let out = stale_size_case(StaleSize { layer_size: (0.0, 40.0), layer_derived: (0.0, 40.0), ..StaleSize::default() });
+    assert_eq!(width(pill_of(&out)), 70.0, "{}", pill_of(&out));
 }
 
 #[test]
