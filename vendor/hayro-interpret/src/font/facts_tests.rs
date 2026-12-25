@@ -431,6 +431,33 @@ fn fonts_with_one_dictionary_are_one_font_unless_kept_per_object() {
     assert_eq!(keys, drawn);
 }
 
+/// Fonts that can't be read draw with the Helvetica fallback. With a font kept per object, the
+/// fallback each object draws with still has that object's key, so two such objects stay apart.
+#[cfg(feature = "embed-fonts")]
+#[test]
+fn a_fallback_for_a_font_kept_per_object_has_that_objects_key() {
+    let broken = b"<< /Type /Font /Subtype /Type0 /BaseFont /Broken /Encoding /Identity-H >>".to_vec();
+    let pdf = document(
+        "/F1 5 0 R /F2 6 0 R",
+        "BT /F1 10 Tf <0041> Tj /F2 10 Tf <0041> Tj ET",
+        &[broken.clone(), broken],
+    );
+    let apart = glyphs_with(
+        &pdf,
+        InterpreterSettings {
+            font_per_object: true,
+            ..InterpreterSettings::default()
+        },
+    );
+    assert!(apart.len() >= 2, "both fonts draw: {}", apart.len());
+    let mut keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
+    keys.sort_unstable();
+    let mut drawn: Vec<u128> = apart.iter().map(|g| g.key).collect();
+    drawn.sort_unstable();
+    drawn.dedup();
+    assert_eq!(drawn, keys, "each fallback has its object's key");
+}
+
 /// A Type 3 font's facts: the codes with a glyph procedure, their `/Widths`, the encoding's
 /// names, the code as the glyph's id, and its descriptor.
 #[test]
@@ -475,7 +502,9 @@ fn a_type3_fonts_facts_give_its_procedures_widths_and_names() {
 }
 
 /// A simple Type 1 font's facts: the encoding's names with its `/Differences`, `/BaseFont` as
-/// written and the descriptor.
+/// written and the descriptor. The font draws with the standard-font stand-in, which only the
+/// `embed-fonts` resolver gives.
+#[cfg(feature = "embed-fonts")]
 #[test]
 fn a_type1_fonts_facts_give_its_encoding_names() {
     let pdf = document(
@@ -658,7 +687,9 @@ fn a_cid_cff_fonts_facts_give_its_charset() {
 }
 
 /// A Type 0 font without a program draws with a substitute, whose glyph ids are its own: no
-/// program is given, and the font is of no kind a reader reads by number.
+/// program is given, and the font is of no kind a reader reads by number. The substitute comes
+/// from the `embed-fonts` resolver.
+#[cfg(feature = "embed-fonts")]
 #[test]
 fn a_substitute_cid_fonts_facts_give_no_program() {
     let pdf = document(

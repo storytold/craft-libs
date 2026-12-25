@@ -748,8 +748,14 @@ impl<'a> Context<'a> {
         if let Some(resolved) = resolved {
             Some(TextStateFont::Font(resolved))
         } else {
-            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver)
-                .map(TextStateFont::Fallback)
+            // PdfCraft patch (107): kept per object, the fallback a font object draws with is
+            // that object's font too.
+            Font::new_standard(StandardFont::Helvetica, &self.settings.font_resolver).map(|font| {
+                if let Some(key) = object_key {
+                    font.set_object_key(key);
+                }
+                TextStateFont::Fallback(font)
+            })
         }
     }
 }
