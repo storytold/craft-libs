@@ -4313,6 +4313,21 @@ fn a_nested_name_without_disclosures_ends_inside_a_very_narrow_row() {
     assert!(name.width() > 0.0 && name.right() <= width, "the name {name:?} ends inside a row {width} wide");
 }
 
+/// Under `TreeLeaves::NoDisclosure` a trailing field gives up its spare width before the indent narrows, so the levels
+/// keep their step beside it.
+#[trial]
+fn a_trailing_field_narrows_before_the_indent_without_disclosures() {
+    let field: Dress = |row| row.trailing_field(Narrows { common: craft_ui::contract::Common::new() }.label("Narrows"), |_| {});
+    let at = |width: f32, depth: usize| {
+        let fixture = nested_without_disclosure(width, depth, field);
+        (nested_name(&fixture).left(), fixture.by_label("Narrows").expect("the field shows").rect.width())
+    };
+    let step = at(800.0, 4).0 - at(800.0, 3).0;
+    let ((third, _), (fourth, narrowed)) = (at(180.0, 3), at(180.0, 4));
+    assert!(narrowed < at(800.0, 4).1, "the field narrows: {narrowed}");
+    assert!((fourth - third - step).abs() < 0.5, "the fourth level stands {} past the third, not {step}", fourth - third);
+}
+
 /// The editor that renames a deeply nested row takes room from the indent, so the name can be read while it is typed.
 #[trial]
 fn renaming_a_deep_row_without_disclosures_takes_room_from_the_indent() {

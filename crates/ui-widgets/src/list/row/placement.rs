@@ -828,28 +828,32 @@ impl ListRow<'_> {
         }
         // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
         // every row: each toward its least (the indent's is none) by the same share of what it can give.
-        let units: Vec<ShrinkUnit> = items
-            .iter()
-            .zip(&kept)
-            .filter(|(_, kept)| **kept)
-            .map(|(item, _)| ShrinkUnit::new(item.width, item.least))
-            .chain(std::iter::once(ShrinkUnit::new(indent_full, 0.0)))
-            .collect();
-        let gaps = kept.iter().filter(|kept| **kept).count() as f32 * sizes.gap;
-        let mut given = shrink_widths(&units, base + column + leading_width + sizes.min_label + gaps, end, ShrinkOrder::Even);
+        let mut units: Vec<ShrinkUnit> =
+            items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
+        let gaps = units.len() as f32 * sizes.gap;
+        let before_label = base + column + leading_width;
+        let (indent_unit, least_label) = if self.keeps_indent() {
+            // The indent keeps the width it has beside the items at their least and the short label, so the items and
+            // then the label give way before it and every level keeps its step.
+            let items_least: f32 = items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| item.least).sum();
+            let room = end - before_label - gaps - items_least;
+            let short = sizes.min_label.min(sizes.short_label);
+            let indent = indent_full.min((room - short).max(0.0));
+            (ShrinkUnit::new(indent, indent), sizes.min_label.min((room - indent).max(short)))
+        } else {
+            (ShrinkUnit::new(indent_full, 0.0), sizes.min_label)
+        };
+        units.push(indent_unit);
+        let mut given = shrink_widths(&units, before_label + least_label + gaps, end, ShrinkOrder::Even);
         let indent_given = given.pop().unwrap_or(0.0);
         let used = gaps + given.iter().sum::<f32>();
         let label_end = end - used;
         // A row without columns keeps its label's least width and runs past its end, where the collection clips it; a
         // label column's cell is the label's hard end, so it elides there instead of running into the next column.
         let in_cell = self.label_span(cells_of).is_some();
-        // A row that keeps its indent takes back what the shrink took from it, down to the short label: the label elides
-        // instead, so every level keeps its step.
-        let (indent_given, least_label) =
-            if self.keeps_indent() { (indent_full, sizes.min_label.min(sizes.short_label)) } else { (indent_given, sizes.min_label) };
-        let overflow = if in_cell { 0.0 } else { (base + column + leading_width + least_label - label_end).max(0.0) };
+        let overflow = if in_cell { 0.0 } else { (before_label + least_label - label_end).max(0.0) };
         let label_end = label_end + overflow;
-        let indent = indent_given.min((label_end - base - column - leading_width - least_label).max(0.0));
+        let indent = indent_given.min((label_end - before_label - least_label).max(0.0));
         let label_start = base + indent + column + leading_width;
         // A row whose trailing items follow its label stands them a gap past the label's text, while they fit before the
         // end; the label keeps the room up to them.
