@@ -580,21 +580,26 @@ fn a_kept_selection_picks_one_row() {
     assert!(matches!(ran[..], [TextStyleAction::Delete(_)]), "{ran:?}");
 }
 
-/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row.
+/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row. On macOS those are two
+/// keys, so Command is up before Control+Space. The list takes the toggle only while Control or Command is held, so Control
+/// goes down a frame before Space, as on a keyboard.
 #[trial]
 fn picking_several_works_from_the_keyboard() {
-    let (mut fixture, state) = picking_panel();
-    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
-    assert_eq!(picked(&state), [2]);
-    fixture.hold(Modifiers::COMMAND).idle(2);
-    fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
-    assert_eq!(picked(&state), [2], "the arrow picked nothing");
-    fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
-    fixture.hold(Modifiers::NONE).idle(2);
-    assert_eq!(picked(&state), [2, 3]);
-    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing");
-    fixture.key(Key::Delete, Modifiers::NONE).idle(4);
-    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted]);
+    use craft_host::target::Os;
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let (mut fixture, state) = picking_panel();
+        fixture.os(os).idle(2);
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        assert_eq!(picked(&state), [2], "{os:?}");
+        fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
+        assert_eq!(picked(&state), [2], "the arrow picked nothing, {os:?}");
+        let (space, control) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(craft_keymap::egui::platform(fixture.ctx()));
+        fixture.hold(control).idle(1).key(space, control).hold(Modifiers::NONE).idle(2);
+        assert_eq!(picked(&state), [2, 3], "{os:?}");
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing, {os:?}");
+        fixture.key(Key::Delete, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted], "{os:?}");
+    }
 }
 
 /// While several rows are selected, Delete is the only footer button and row menu entry on a style that is enabled.
@@ -731,4 +736,74 @@ fn a_check_that_refuses_a_picked_batch_keeps_the_selection() {
     assert_eq!(picked(&state), [2], "the refused batch is not selected");
     fixture.advance(1.0).key(Key::Delete, Modifiers::NONE).idle(4);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::Delete(2)], "Delete acts on the style still selected");
+}
+
+/// A panel of `kind` with the four-button footer over style 0, "Emphasis" (current and overridden) and "Strong", whose
+/// rows can be dragged.
+fn four_button_panel(kind: TextStyleKind) -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Styles", kind, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .highlighting(true)
+            .four_button_footer(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// The names of the panel's buttons from left to right.
+fn button_names(fixture: &Fixture) -> Vec<String> {
+    let mut buttons = fixture.by_role(Role::BUTTON);
+    buttons.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+    buttons.iter().map(|button| fixture.tree().name_of(button.node).unwrap_or_default().to_owned()).collect()
+}
+
+const FOUR_CHARACTER_BUTTONS: [&str; 4] =
+    ["Clear Override", "Update the character style with the text's overrides", "Create a character style", "Delete the character style"];
+
+/// Each button of the four-button footer reports what it reports in the footer of six, and the row menu keeps the two
+/// commands the footer lost.
+#[trial]
+fn the_four_button_footer_names_the_character_style_and_reports_the_same_actions() {
+    let (mut fixture, state) = four_button_panel(TextStyleKind::Character);
+    assert_eq!(button_names(&fixture), FOUR_CHARACTER_BUTTONS);
+    let expected =
+        [TextStyleAction::ClearOverride, TextStyleAction::Redefine(1), TextStyleAction::new_style(true, false), TextStyleAction::Delete(1)];
+    for (name, action) in FOUR_CHARACTER_BUTTONS.into_iter().zip(expected) {
+        let button = fixture.by_label(name).expect("the footer button");
+        fixture.advance(1.0).click(&button).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![action], "{name}");
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Style Options…"), vec![TextStyleAction::Options(2)]);
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Duplicate Style"), vec![TextStyleAction::Duplicate(2)]);
+}
+
+/// A row dropped on New is duplicated and one dropped on Delete is deleted, whichever place the footer gives the button.
+#[trial]
+fn a_row_dropped_on_new_or_delete_of_the_four_button_footer_is_duplicated_or_deleted() {
+    let (mut fixture, state) = four_button_panel(TextStyleKind::Character);
+    for (name, action) in [(FOUR_CHARACTER_BUTTONS[2], TextStyleAction::Duplicate(2)), (FOUR_CHARACTER_BUTTONS[3], TextStyleAction::Delete(2))] {
+        let from = fixture.by_label("Strong").expect("the Strong row is shown").center();
+        let to = fixture.by_label(name).expect("the footer button").center();
+        state.borrow_mut().1.clear();
+        fixture.advance(1.0).drag_at(from, to - from).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![action], "{name}");
+    }
+}
+
+/// The words about a character style are not shown in a Paragraph Styles panel.
+#[trial]
+fn the_four_button_footer_of_a_paragraph_panel_does_not_name_a_character_style() {
+    let (fixture, _) = four_button_panel(TextStyleKind::Paragraph);
+    let names = button_names(&fixture);
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(!names.iter().any(|name| name.contains("character")), "{names:?}");
 }

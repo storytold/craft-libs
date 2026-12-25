@@ -14,7 +14,7 @@ use crate::{Error, KeyRing};
 
 // Accept/reject fixtures keep the same V4 protection, with less derivation work. The default API is exercised below.
 fn test_s2k(seed: u64) -> S2kParams {
-    let mut params = S2kParams::new_default(StdRng::seed_from_u64(seed), KeyVersion::V4);
+    let mut params = S2kParams::new_default(&mut StdRng::seed_from_u64(seed), KeyVersion::V4);
     let reduced = if let S2kParams::Cfb { s2k: StringToKey::IteratedAndSalted { count, .. }, .. } = &mut params {
         *count = 0;
         true
@@ -143,7 +143,7 @@ fn an_empty_passphrase_is_no_protection() {
 #[test]
 fn a_default_s2k_empty_passphrase_is_no_protection() {
     let mut key = secret("Ada <ada@example.org>", Make::default());
-    key.primary_key.set_password(StdRng::seed_from_u64(3), &Password::empty()).unwrap();
+    key.primary_key.set_password(&mut StdRng::seed_from_u64(3), &Password::empty()).unwrap();
     assert!(key.primary_key.secret_params().is_encrypted());
     assert!(!read(&key.to_bytes().unwrap()).unwrap().protected, "the default derivation opens with nothing typed");
 }
