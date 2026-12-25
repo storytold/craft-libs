@@ -11,7 +11,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Flags, Rgba, Stateful, States, Variant,
+    Contrast, Flags, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -33,6 +33,8 @@ pub(crate) struct FaceLook {
     pub arrow: Option<f32>,
     /// Most characters a stacked ribbon label keeps on one line.
     pub one_line: usize,
+    /// How far the busy spinner's arc sits inside its square.
+    pub busy_inset: f32,
 }
 
 impl FaceLook {
@@ -47,6 +49,7 @@ impl FaceLook {
             stacked_top: stacked_lines(cx.env::<ControlPlace>()) > 0,
             arrow: arrow_room(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
             one_line: one_line_chars(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
+            busy_inset: cx.tokens.space.gap.tight,
         }
     }
 }
@@ -434,7 +437,26 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
     }
     look.fill = off.fill.clone().on(on.fill.off);
     look.border = off.edge.clone().map(|edge| edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off)));
+    if cx.contrast() == Contrast::High {
+        let clear = cx.color(Rgba::TRANSPARENT);
+        look.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, on.text.off.disabled)));
+    }
     look
+}
+
+/// The on look `on` with what it wears while disabled at high contrast: no plate of its own, and the disabled ink on the
+/// disabled fill, or the host's on a fill of its host. An on look without a plate keeps its clear fill.
+fn quiet_while_disabled(cx: &StyleCx<'_>, mut on: VariantParts) -> VariantParts {
+    if cx.contrast() != Contrast::High || on.fill.off.disabled.egui().a() == 0 {
+        return on;
+    }
+    let colors = &cx.tokens.color;
+    (on.fill.off.disabled, on.text.off.disabled) = if cx.on_fill() {
+        (cx.color(Rgba::TRANSPARENT), cx.host_ink(cx.variant_look().text).off.disabled)
+    } else {
+        (cx.color(colors.state.disabled_fill), cx.color(colors.text.disabled))
+    };
+    on
 }
 
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
@@ -476,7 +498,7 @@ fn on_fill_parts(cx: &StyleCx<'_>) -> VariantParts {
 /// The on plate, edge and ink of `look`. On a fill of its host a look that shows on in the accent takes `on_fill_parts`:
 /// the accent may be that fill, and the off glyph there reads in the brighter ink.
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
-    match look {
+    let parts = match look {
         ActiveLook::Accent | ActiveLook::Indicator | ActiveLook::Ink if cx.on_fill() => on_fill_parts(cx),
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
@@ -486,7 +508,8 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Indicator => VariantParts { text: cx.accent_indicator(), ..cx.variant_look() },
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
-    }
+    };
+    quiet_while_disabled(cx, parts)
 }
 
 /// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
@@ -530,10 +553,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     }
 }
 
-/// The look of a control that is on: the soft accent variant, its fill kept in every state.
+/// The look of a control that is on: the soft accent variant, its fill kept in every state but disabled at high contrast.
 pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let soft = cx.with_variant(Variant::look(Emphasis::Soft, Tone::Accent)).variant_look();
-    VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft }
+    quiet_while_disabled(cx, VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft })
 }
 
 /// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid
@@ -542,7 +565,8 @@ pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
     let soft = on_parts(cx);
     let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
     let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
-    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+    let text = Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled));
+    quiet_while_disabled(cx, VariantParts { fill: Stateful::new(fill), text, edge: None, ..soft })
 }
 
 /// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high
@@ -772,16 +796,22 @@ fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primit
 /// Paints the face in `area`, placed by `spec.align`: the leading icon at the reading start, the trailing icon at the
 /// reading end, the chord after the label when it fits beside the whole label, the detail line centred in `area` with
 /// them as one block. A face that drops its label (`FaceSpec::drops_label`) says so in the paint record, so the
-/// tooltip shows the label.
-pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+/// tooltip shows the label. Returns where the busy spinner of a loading face goes.
+pub(crate) fn paint<C: Component>(
+    ui: &PaintUi<'_>,
+    cx: &Cx<'_, C>,
+    ink: (&TextLook, &IconLook),
+    look: &FaceLook,
+    spec: &FaceSpec<'_>,
+    area: Rect,
+) -> Option<Rect> {
     let level = cx.env.get::<GroupLevel>();
     if spec.drops_label(level) {
         ui.draw().drop_label();
     }
     let spec = &spec.at(level);
     if spec.arrangement == Arrangement::Stacked {
-        paint_stacked(ui, cx, ink, look, spec, area);
-        return;
+        return paint_stacked(ui, cx, ink, look, spec, area);
     }
     let (text_look, icon_look) = ink;
     let (text_color, icon_color, side) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color), icon_look.side);
@@ -828,11 +858,21 @@ pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextL
         let (slot, _) = rest.take_start(width);
         draw.galley(pos2(slot.min.x, row.max.y + look.gap), detail);
     }
+    let busy = if spec.leads() { slots.lead } else { slots.text };
+    busy.filter(|_| spec.loading).map(|slot| icon_at(slot, row, side))
 }
 
 /// Paints a stacked face in `area` (`stack`): the leading icon over the label's lines, the trailing icon after the
-/// last line. A loading face leaves the leading icon's slot (the label's, without an icon) to the spinner.
-fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+/// last line. A loading face leaves the leading icon's slot (the label's, without an icon) to the spinner, and returns
+/// it.
+fn paint_stacked<C: Component>(
+    ui: &PaintUi<'_>,
+    cx: &Cx<'_, C>,
+    ink: (&TextLook, &IconLook),
+    look: &FaceLook,
+    spec: &FaceSpec<'_>,
+    area: Rect,
+) -> Option<Rect> {
     let (text_look, icon_look) = ink;
     let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
@@ -857,6 +897,8 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
     if let (Some(trail), Some(slot)) = (spec.trail, placed.trail) {
         draw.icon(slot, &tinted(trail, icon_color));
     }
+    let busy = placed.lead.or(placed.lines.first().copied());
+    busy.filter(|_| spec.loading).map(|slot| Rect::from_center_size(slot.center(), Vec2::splat(side)))
 }
 
 /// A stacked face placed in `area` as `paint_stacked` places it, its lines laid out for `area`'s width.

@@ -291,7 +291,8 @@ pub struct WriteOptions {
     pub new_file_permissions: NewFilePermissions,
     /// Where the destination's folder refuses the staging file or the rename, copy the content
     /// into the destination itself instead of failing (see the crate docs). Off by default:
-    /// that copy is not atomic. Applies to the `atomic_write*` methods only.
+    /// that copy is not atomic. Applies to the `atomic_write*` methods only, except
+    /// [`WriteOptions::atomic_write_checked`].
     pub copy_when_refused: bool,
 }
 
@@ -339,6 +340,40 @@ impl WriteOptions {
         write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         replace_with_options(fs, retry, path, self, write_fn, None)
+    }
+
+    /// [`atomic_write_checked`] with this new-file permission policy. A refused staging file or
+    /// rename is an error: `copy_when_refused` does not apply.
+    ///
+    /// ```
+    /// use craft_atomic::{NewFilePermissions, WriteOptions};
+    /// use std::io::Write;
+    /// # let dir = std::env::temp_dir().join(format!("craft-atomic-doc-checked-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let dir = std::fs::canonicalize(&dir)?;
+    /// // Writes `cache.bin` in `dir`, and nothing when a link there leads to another file.
+    /// let cache = dir.join("cache.bin");
+    /// let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private);
+    /// private.atomic_write_checked(&cache, |file| file.write_all(b"names"), |target| {
+    ///     if target == cache { Ok(()) } else { Err(std::io::Error::other("a link is in the way")) }
+    /// })?;
+    /// # std::fs::remove_dir_all(&dir)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn atomic_write_checked(
+        self,
+        path: &Path,
+        write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+        check: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+        {
+            anchored::replace_checked(path, self.new_file_permissions, write_fn, &check)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+        {
+            replace_with_options(&RealFs, RenameRetry::platform(), path, self.with_copy_when_refused(false), write_fn, Some(&check))
+        }
     }
 
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
@@ -414,19 +449,15 @@ pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, b
 /// the save fails with an error saying the folder moved, in place of the check's error. A move
 /// between that last check and the rename is not caught. A path written as a folder (`name/`,
 /// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
+///
+/// New files use normal OS creation permissions. Use [`WriteOptions::atomic_write_checked`] for
+/// private data.
 pub fn atomic_write_checked(
     path: &Path,
     write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
-    {
-        anchored::replace_checked(path, write_fn, &check)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
-    {
-        replace_with_options(&RealFs, RenameRetry::platform(), path, WriteOptions::default(), write_fn, Some(&check))
-    }
+    WriteOptions::default().atomic_write_checked(path, write_fn, check)
 }
 
 /// [`atomic_write_checked`] while holding the [`WriteLock`] on `path`, from before the first

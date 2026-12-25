@@ -530,7 +530,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // The rows see the panel around the collection through the transform they are shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
-                scoped.panel = Some(panel.seen_from(areas::layer_to_screen(&ctx, ui.layer_id()), rows));
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
             }
         });
         let known = self.known(comp, false);
@@ -943,6 +944,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let before = Rename { key, name };
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
+        }
+        if self.renaming.key.is_some() && self.renaming.held && !self.ended_rename && comp.items().rename_plain_enter {
+            // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
+            // hold lasts through the next frame's input, so a rename that ended in this pass takes none, and a rename
+            // whose editor never held the focus (`Collection::rename_editor` gives none) holds none.
+            // Off macOS `CMD` is the Ctrl key; the Control key of macOS still commits.
+            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD] {
+                keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
+            }
         }
         self.continue_tab_rename(comp, (&ctx, id), &layout);
         self.settle_rename(&ctx, id);
