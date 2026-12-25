@@ -741,7 +741,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   again on its 30-second retry. It asks again when the preview settings change, and when Try Again or a finished
   download ends the notice about a preview server that doesn't answer.
 - After a change of the preview settings, the Fonts panel ignores failures that waited from before it.
-- A panic in the `Previews::on_ready` callback no longer ends the thread that called it.
+- A panic in the `Previews::on_ready` callback no longer ends the worker thread that called it.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

@@ -547,8 +547,8 @@ impl Previews {
     }
 
     /// Calls `wake` after each result, such as egui's `request_repaint`: from a worker thread, or inside
-    /// [`request`](Self::request) when no thread could start. The thread that called it goes on loading after a panic in
-    /// `wake`.
+    /// [`request`](Self::request) when no thread could start. A worker thread goes on loading after a panic in `wake`;
+    /// [`request`](Self::request) and [`retry_service`](Self::retry_service) pass one on to their caller.
     pub fn on_ready(mut self, wake: impl Fn() + Send + Sync + 'static) -> Previews {
         self.wake = Some(Arc::new(wake));
         self
@@ -870,7 +870,7 @@ mod tests {
             previews.decode = panic_unless_sound;
             previews.request(key(1), 1);
             wakes.recv().unwrap();
-            assert_eq!(previews.poll().into_iter().map(|preview| preview.font).collect::<Vec<_>>(), [font.clone()]);
+            assert_eq!(previews.poll().into_iter().map(|preview| preview.font).collect::<Vec<_>>(), std::slice::from_ref(&font));
             assert_eq!(previews.cache().unwrap().get(&key(1).path()), font.is_ok().then(|| answer.to_vec()));
         }
         let _ = std::fs::remove_dir_all(dir);
