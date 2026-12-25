@@ -858,6 +858,11 @@ fn aes_stream_ciphertext_is_an_iv_and_whole_blocks() {
         for len in [1, 15, 16, 31, whole.len() - 1] {
             assert!(h.stream_ciphertext_damaged(whole.get(..len).unwrap(), StreamKind::Normal), "{alg:?} {len}");
         }
+        // Past the shortest whole data (an initialization vector and one block), only whole
+        // blocks are: a partial one is damaged however long the data is.
+        for (len, damaged) in [(32, false), (33, true), (47, true), (48, false)] {
+            assert_eq!(h.stream_ciphertext_damaged(&vec![0; len], StreamKind::Normal), damaged, "{alg:?} {len}");
+        }
     }
     let rc4 = create_legacy(
         &NewEncryption {

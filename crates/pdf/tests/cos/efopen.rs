@@ -298,6 +298,45 @@ fn damaged_aes_data_is_known_by_the_reference_that_read_it() {
     assert!(!doc.ciphertext_damaged(ObjRef { generation: 2, ..EMBEDDED }), "a generation nothing accepts");
 }
 
+/// From the review of the AES change: what a clone reads through its own edit, here a `/Length`
+/// given by reference and edited to take in the white space before `endstream`, is the clone's.
+/// The record of damaged data is shared with every clone, so that read doesn't go in it, and the
+/// document it was cloned from still reads its intact stream as intact.
+#[test]
+fn a_clones_edited_length_does_not_mark_the_stream_damaged() {
+    for algorithm in [Algorithm::Aes128, Algorithm::Aes256] {
+        let bytes = fixture_stored(algorithm, "DocOpen", false, |mut cipher| {
+            assert_eq!(cipher.len(), 48);
+            cipher.extend_from_slice(b"\n\n");
+            cipher
+        });
+        // Object 8, the `/Length` by reference, in an update appended to the file; the stream's
+        // dictionary rewritten in as many bytes, so every offset stays.
+        let patch = |bytes: Vec<u8>, from: &[u8], to: &[u8]| {
+            assert_eq!(from.len(), to.len());
+            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+            [&bytes[..at], to, &bytes[at + from.len()..]].concat()
+        };
+        let mut bytes = patch(bytes, b"/Type /EmbeddedFile /Length 50 >>", b"/Type/EmbeddedFile/Length 8 0 R>>");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let prev = text.rsplit("startxref\n").next().unwrap().lines().next().unwrap().to_owned();
+        let trailer = text.rsplit("trailer\n").next().unwrap();
+        let trailer = trailer.get(..trailer.find(">>\nstartxref").unwrap()).unwrap().replace("/Size 8", "/Size 9");
+        let at = bytes.len();
+        bytes.extend_from_slice(b"8 0 obj\n48\nendobj\n");
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n8 1\n{at:010} 00000 n \ntrailer\n{trailer} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some(PASSWORD)).unwrap();
+        assert_eq!(stream(&doc, EMBEDDED).decoded().unwrap(), ATTACHED, "{algorithm:?}");
+        assert!(!doc.ciphertext_damaged(EMBEDDED), "{algorithm:?}");
+        let mut clone = doc.clone();
+        clone.set(ObjRef { num: 8, generation: 0 }, Object::Int(50));
+        // The clone reads the two bytes of white space in, which isn't whole AES data.
+        let _ = stream(&clone, EMBEDDED);
+        assert!(!doc.ciphertext_damaged(EMBEDDED), "{algorithm:?}");
+    }
+}
+
 /// The attachment the names tree lists, as `doc` holds it, and its object number.
 fn listed_attachment(doc: &Document) -> (u32, craft_pdf::cos::Stream) {
     let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap();

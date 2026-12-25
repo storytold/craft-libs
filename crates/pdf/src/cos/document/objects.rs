@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use super::reader::find;
 use super::state::{
-    LENGTHS, LoadGuard, Noted, ObjStm, ObjectNotes, ObjectReader, ReadFrame, ReadState, ScanLengths, Slot, SourceIdentity, loaded_bytes, loading,
-    note_overlay_read, note_read, objstm_member, overlay_reads,
+    DamageFrame, LENGTHS, LoadGuard, Noted, ObjStm, ObjectNotes, ObjectReader, ReadFrame, ReadState, ScanLengths, Slot, SourceIdentity, loaded_bytes,
+    loading, note_overlay_read, note_read, objstm_member, overlay_reads,
 };
 use super::xref::{Revision, XrefEntry, XrefIndex};
 use super::{
@@ -136,10 +136,19 @@ impl Document {
     }
 
     /// Record that stream `id`'s stored data, decrypted as it was read, is not whole AES ciphertext.
+    /// Inside a load it is held until the load is done, and dropped if the load read this
+    /// document's edits (see [`DamageFrame`]).
     pub(crate) fn note_damaged_ciphertext(&self, id: ObjRef) {
+        if !DamageFrame::hold(id.num) {
+            self.record_damaged_ciphertext(std::iter::once(id.num));
+        }
+    }
+
+    /// Add `nums` to the streams known to hold damaged AES data, shared with every clone.
+    fn record_damaged_ciphertext(&self, nums: impl IntoIterator<Item = u32>) {
         // A poisoned lock only leaves the stream unrecorded, as before this was recorded.
         if let Ok(mut damaged) = self.damaged_ciphertext.lock() {
-            damaged.insert(id);
+            damaged.extend(nums);
         }
     }
 
@@ -148,12 +157,10 @@ impl Document {
     /// so what it decrypted to lacks the rest. Known once the stream has been read; an edited
     /// stream is this document's own and never is. Data that must be whole, such as an attachment
     /// exported as a file, is refused on it; drawing tolerates it. Any reference that reaches the
-    /// stream asks about it: one read through a damaged xref row is recorded with its header's
-    /// generation, and one number holds one object.
+    /// stream asks about it: the record is by object number, which holds one object, so a damaged
+    /// xref row's generation and its header's both reach it.
     pub fn ciphertext_damaged(&self, id: ObjRef) -> bool {
-        !self.overlay.contains_key(&id.num)
-            && self.reference_matches(id)
-            && self.damaged_ciphertext.lock().is_ok_and(|d| d.iter().any(|r| r.num == id.num))
+        !self.overlay.contains_key(&id.num) && self.reference_matches(id) && self.damaged_ciphertext.lock().is_ok_and(|d| d.contains(&id.num))
     }
 
     /// Record `num` as unreadable. `reason` is built only for an object not yet listed, so a file
@@ -655,6 +662,7 @@ impl Document {
             LoadGuard::enter(num).ok_or_else(|| CosError::Syntax { offset: 0, detail: format!("reference cycle while loading object {num}") })?;
         let _scope = crate::cos::security::FollowScope::enter();
         let edits_read = overlay_reads();
+        let damage = DamageFrame::enter();
         // Takes the repairs of every attempt `load` makes, so an object found only at a second offset is
         // listed if an abandoned copy needed a syntax repair: a rare false report, never a missed one.
         let outer = crate::cos::parser::swap_syntax_repairs(0);
@@ -665,8 +673,10 @@ impl Document {
         // The notes are shared by clones, so a load that read this document's edits (an edited
         // object stream) is not noted, as it is not cached below.
         let repairs = crate::cos::parser::swap_syntax_repairs(outer);
+        let damaged = damage.finish();
         if loaded.is_ok() && overlay_reads() == edits_read {
             self.note_syntax_repairs(num, repairs);
+            self.record_damaged_ciphertext(damaged);
         }
         if let Err(e) = &loaded
             && !matches!(e, CosError::Poisoned)
@@ -849,6 +859,7 @@ impl Document {
         // overlay or in a saved revision's table, is what that says it is: the file's copy
         // must not come back.
         let edits_read = overlay_reads();
+        let damage = DamageFrame::enter();
         let loaded = match self.try_get(num) {
             Ok(o) if matches!(*o, Object::Stream(_)) => o,
             _ if self.overlay.contains_key(&num) || matches!(self.xref_entry(num), Some(XrefEntry::Free { .. })) => {
@@ -875,9 +886,11 @@ impl Document {
         let stm = Arc::new(ObjStm { index, data: Arc::new(data), reads: frame.reads() });
         // A stream whose load or decoding read this document's edits (its `/Length`, its
         // `/DecodeParms`) is as much its own as an edited one.
+        let damaged = damage.finish();
         if edited || overlay_reads() != edits_read {
             return Ok(stm);
         }
+        self.record_damaged_ciphertext(damaged);
         // Same bound as the object cache: decoded object streams can be megabytes each.
         // Insert first so the retained `num` is actually in the map.
         self.objstms.lock().map_err(|_| CosError::Poisoned)?.insert(num, stm.clone());
