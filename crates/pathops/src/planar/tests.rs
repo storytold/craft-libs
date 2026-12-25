@@ -2604,13 +2604,16 @@ fn contacts_are_single_points_within_reach() {
     };
     assert_eq!(find(&[arc(1.0), arc(-1.0)], TOUCH_WORK).map(|f| f.0), Ok(1));
     // So do shorter ones 1.4e-5 apart there, whose ends are 1.76e-5 apart.
-    let shorter = |up: f64| {
+    let shorter = |up: f64, end: f64, handle: f64| {
         let mut b = BezPath::new();
-        b.move_to((-0.135, up * 8.8e-6));
-        b.quad_to((0.0, up * 5.2e-6), (0.135, up * 8.8e-6));
+        b.move_to((-0.135, up * end));
+        b.quad_to((0.0, up * handle), (0.135, up * end));
         Shape::new(PathData::from_bezpath(&b), FillRule::NonZero, 0)
     };
-    assert_eq!(find(&[shorter(1.0), shorter(-1.0)], TOUCH_WORK).map(|f| f.0), Ok(1));
+    let pair = |end: f64, handle: f64| [shorter(1.0, end, handle), shorter(-1.0, end, handle)];
+    assert_eq!(find(&pair(8.8e-6, 5.2e-6), TOUCH_WORK).map(|f| f.0), Ok(1));
+    // Ends 1.58e-5 apart are within reach, and the place between them is no contact of its own.
+    assert_eq!(find(&pair(7.91125e-6, 6.08875e-6), TOUCH_WORK).map(|f| f.0), Ok(2), "the two ends");
     // Copies of one circle 1e-5 apart all the way round touch nowhere in particular.
     let rings = [turned(0.0, 40.0), turned(0.0, 40.00001)];
     let (_, work) = find(&rings, TOUCH_WORK).unwrap();
