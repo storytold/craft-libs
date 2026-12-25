@@ -2015,9 +2015,12 @@ impl Color {
             .to_rgba(&self.components, self.opacity, false)
     }
 
-    /// PdfCraft patch (107): the colour's components as the content set them (`g`, `rg`, `k`,
-    /// `sc`/`scn`), before its colour space reads them: Copy with formatting compares a glyph's
-    /// paint with the colour an editor reads from the same operators.
+    /// PdfCraft patch (107): the components stored in this colour, as the content set them
+    /// (`g`, `rg`, `k`, `sc`/`scn`), before its colour space reads them: Copy with formatting
+    /// compares a glyph's paint with the colour an editor reads from the same operators. The
+    /// accessor converts nothing, but it can't recover operands replaced before the paint
+    /// reached the device: under an active transfer function the paint is a new RGB colour, so
+    /// CMYK text gives three RGB values there, not its four `k` operands.
     pub fn components(&self) -> &[f32] {
         &self.components
     }
