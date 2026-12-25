@@ -3694,6 +3694,19 @@ mod cal_rgb_white_point_tests {
             assert!(bradford.iter().all(|v| v.is_finite()), "{white:?}: {bradford:?}");
         }
     }
+
+    /// A white whose cone responses are zero or not finite leaves the colour unadapted: the
+    /// XYZ comes back as it went in, instead of divided by zero.
+    #[test]
+    fn bradford_adapt_returns_xyz_for_degenerate_cone_responses() {
+        let xyz = [0.2, 0.5, 0.7];
+        for white in [[0.0; 3], [f32::NAN, 1.0, 1.0], [f32::INFINITY, 1.0, 1.0]] {
+            let got = CalRgb::bradford_adapt(&white, &CalRgb::D65_WHITEPOINT, &xyz);
+            assert_eq!(got, xyz, "source white {white:?}");
+            let got = CalRgb::bradford_adapt(&CalRgb::D65_WHITEPOINT, &white, &xyz);
+            assert_eq!(got, xyz, "destination white {white:?}");
+        }
+    }
 }
 
 /// PdfCraft patch (110, storytold/pdfcraft#7396): 8-bit CalRGB images convert through tables to
