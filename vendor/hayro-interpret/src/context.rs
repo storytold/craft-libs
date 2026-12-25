@@ -204,6 +204,9 @@ pub(crate) fn take_nested_paint(depth: u32) -> bool {
 pub struct InterpreterCache<'a> {
     pub(crate) font_cache: Rc<RefCell<HashMap<u128, Option<Font<'a>>>>>,
     pub(crate) object_cache: Cache,
+    /// Craft patch (default spaces): the named colour spaces read with a default, one for each
+    /// default a space is drawn with.
+    pub(crate) spaces_with_default: Cache,
     /// PdfCraft patch: decoded images, shared by every render through this cache so a tile
     /// no longer decodes its page's images again.
     pub(crate) decoded_cache: DecodedImageCache,
@@ -211,6 +214,10 @@ pub struct InterpreterCache<'a> {
     /// procedures, together (see `font::type3`).
     pub(crate) type3_procs: Rc<Type3Procs>,
 }
+
+/// Craft patch (default spaces): how many colour spaces read with a default a cache keeps. A
+/// document can pair each of its spaces with each of its defaults.
+const MAX_SPACES_WITH_DEFAULT: usize = 256;
 
 /// PdfCraft patch (87): decoded Type 3 glyph procedure bytes all the fonts of one
 /// [`InterpreterCache`] keep together. Fonts live as long as the cache, so the bound is on the
@@ -237,6 +244,7 @@ impl<'a> InterpreterCache<'a> {
         Self {
             font_cache: Rc::new(RefCell::new(HashMap::new())),
             object_cache: Cache::new(),
+            spaces_with_default: Cache::bounded(MAX_SPACES_WITH_DEFAULT),
             decoded_cache: DecodedImageCache::new(),
             type3_procs: Rc::default(),
         }
@@ -652,13 +660,16 @@ impl<'a> Context<'a> {
         let cs_object = resources.get_color_space(name)?;
         // Craft patch (default spaces): a default under a special space is part of the space's key.
         let (default, underlying_default) = defaults.under_special(&cs_object).unzip();
-        let key = match underlying_default {
-            Some(default) => hash128(&(cs_object.cache_key(), default)),
-            None => cs_object.cache_key(),
+        let cache = &self.interpreter_cache.object_cache;
+        let (kept_in, key) = match underlying_default {
+            Some(default) => (
+                &self.interpreter_cache.spaces_with_default,
+                hash128(&(cs_object.cache_key(), default)),
+            ),
+            None => (cache, cs_object.cache_key()),
         };
         // Craft patch (ICC fallback): a space read for an earlier page reports for this one.
-        let cache = &self.interpreter_cache.object_cache;
-        ColorSpace::cached(cache, key, || {
+        ColorSpace::cached(kept_in, key, || {
             ColorSpace::read_allowing_tableless(cs_object.clone(), cache, default.as_ref())
         })
         .map(|space| NamedColorSpace { space, default: None, underlying_default })
