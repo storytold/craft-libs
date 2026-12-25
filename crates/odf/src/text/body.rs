@@ -369,6 +369,9 @@ pub(super) struct Body<'a> {
     /// keeps it as its replacement.
     frame_unread: Option<Vec<u8>>,
     in_desc: bool,
+    /// The open `svg:title` or `svg:desc` is a title: its text is the frame's title, not its
+    /// description.
+    in_title: bool,
     /// The master pages' page setups.
     pages: &'a Pages,
     /// The current master page's setup (a column section's page, without its columns).
@@ -520,6 +523,7 @@ impl<'a> Body<'a> {
             frame: None,
             frame_unread: None,
             in_desc: false,
+            in_title: false,
             pages,
             sec: page.clone(),
             page,
@@ -1358,7 +1362,14 @@ impl Body<'_> {
             return;
         }
         if self.in_desc {
-            if let Some(fr) = &mut self.frame {
+            // A frame's title is kept apart from its description, with its float until the
+            // frame ends (see `end_frame`).
+            if self.in_title {
+                if let Some(f) = self.frame_float.as_mut().filter(|_| self.frame.is_some()) {
+                    let room = craft_wordmodel::para::MAX_ALT_TEXT.saturating_sub(f.alt.title.chars().count());
+                    f.alt.title.extend(t.chars().take(room));
+                }
+            } else if let Some(fr) = &mut self.frame {
                 fr.3.push_str(t);
             }
             return;
@@ -1821,7 +1832,10 @@ impl Body<'_> {
                     self.read_object(href, local(q) == "object-ole");
                 }
             }
-            "desc" | "title" if self.frame.is_some() => self.in_desc = true,
+            "desc" | "title" if self.frame.is_some() => {
+                self.in_desc = true;
+                self.in_title = local(q) == "title";
+            }
             // The outline a frame's tight or through wrapping follows.
             "contour-polygon" if self.frame.is_some() => {
                 if let Some(f) = &mut self.frame_float {
@@ -2191,7 +2205,10 @@ impl Body<'_> {
                     self.container().push(FBlock::Table(t.finish()));
                 }
             }
-            "desc" | "title" => self.in_desc = false,
+            "desc" | "title" => {
+                self.in_desc = false;
+                self.in_title = false;
+            }
             "section" if q.starts_with("text:") && self.cols_at == Some(self.depth + 1) => {
                 self.end_para();
                 self.cols_at = None;

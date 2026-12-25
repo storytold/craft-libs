@@ -588,7 +588,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 w: w * sx,
                 h: h * sy,
                 alt: alt.to_string(),
-                float: kept_float(float),
+                float: titled_float(float),
                 object: ole.as_deref().filter(|_| opts.boxes).and_then(|e| super::odf_object::load(doc, e)),
                 crop: if opts.paras { *crop } else { [0.0; 4] },
             }))
@@ -621,6 +621,15 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
 fn kept_float(f: &craft_wordmodel::para::Float) -> Option<Box<craft_wordmodel::para::Float>> {
     let turned = f.rot.is_finite() && f.rot.rem_euclid(360.0) > 0.001 && f.rot.rem_euclid(360.0) < 359.999;
     (f.wrap != craft_wordmodel::para::Wrap::Inline || turned || f.flip_h || f.flip_v || f.z != 0).then(|| Box::new(f.clone()))
+}
+
+/// A picture's or chart's float: as [`kept_float`] keeps it, and for one left out there that has
+/// a title (`Float::alt`), the title alone: its description is in its own `alt`, and a format
+/// that keeps both (ODT) writes them apart. A decorative one exports with neither.
+fn titled_float(f: &craft_wordmodel::para::Float) -> Option<Box<craft_wordmodel::para::Float>> {
+    kept_float(f).or_else(|| {
+        (!f.alt.title.is_empty() && !f.alt.decorative).then(|| Box::new(craft_wordmodel::para::Float { alt: f.alt.clone(), ..Default::default() }))
+    })
 }
 
 fn flow_comment(doc: &Document, c: &craft_wordmodel::Comment, parent: Option<u32>, opts: FlowOpts, links: &mut DrawingLinks) -> FComment {
@@ -846,7 +855,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                             w: *w,
                             h: *h,
                             alt: alt.to_string(),
-                            float: kept_float(float).filter(|_| opts.paras),
+                            float: titled_float(float).filter(|_| opts.paras),
                             object: ole.as_deref().filter(|_| opts.boxes).and_then(|e| super::odf_object::load(doc, e)),
                             crop: if opts.paras { *crop } else { [0.0; 4] },
                         })),
@@ -969,7 +978,7 @@ fn graphic_inline(
             w,
             h,
             alt: alt.to_string(),
-            float: kept_float(float).filter(|_| opts.paras),
+            float: titled_float(float).filter(|_| opts.paras),
             source: graphic.source.as_deref().and_then(|e| super::odf_object::load(doc, e)),
         }));
     }

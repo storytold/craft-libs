@@ -117,6 +117,7 @@ impl Body<'_> {
         self.item_used = d.item_used;
         self.frame = None;
         self.in_desc = false;
+        self.in_title = false;
         self.para_cont = false;
         if let Some((_, r)) = &mut self.region {
             r.blocks = blocks;

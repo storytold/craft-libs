@@ -103,10 +103,20 @@ impl Body<'_> {
                 f.flip_h |= h;
                 f.flip_v ^= v;
             }
+            // Its title (`svg:title`, read into its float), a picture's or chart's to keep.
+            let title = float.as_mut().map(|f| std::mem::take(&mut f.alt.title)).unwrap_or_default();
             // Kept when it floats, or turns or mirrors the object in line.
             let float = float.filter(|f| {
                 f.wrap != craft_wordmodel::para::Wrap::Inline || crate::text::frames::turned(f) || f.flip_h || f.flip_v || f.y != 0.0 || f.z != 0
             });
+            // A picture's or chart's float with its title: kept for the title alone too.
+            let titled = |mut float: Option<craft_wordmodel::para::Float>| {
+                let title = title.trim();
+                if !title.is_empty() {
+                    float.get_or_insert_with(Default::default).alt.title = title.to_string();
+                }
+                float.map(Box::new)
+            };
             if let Some(blocks) = &boxed
                 && self.take_watermark(blocks)
             {
@@ -145,7 +155,7 @@ impl Body<'_> {
                     w: w.unwrap_or(360.0),
                     h: h.unwrap_or(216.0),
                     alt: alt.trim().to_string(),
-                    float: float.map(Box::new),
+                    float: titled(float),
                     source: object.map(std::sync::Arc::new),
                 })),
                 // An object kept whole: shown by its replacement picture when WordCraft can show
@@ -159,14 +169,14 @@ impl Body<'_> {
                         .or_else(|| crate::text::objects::placeholder(&o.mime).and_then(|p| make_img(p, w, h, alt.trim())));
                     shown.map(|mut img| {
                         fit_to(&mut img, fit);
-                        img.float = float.map(Box::new);
+                        img.float = titled(float);
                         img.object = Some(std::sync::Arc::new(o));
                         Inline::Image(img)
                     })
                 }
                 (None, None) => img.and_then(|data| picture(data, w, h, alt.trim())).map(|mut img| {
                     fit_to(&mut img, fit);
-                    img.float = float.map(Box::new);
+                    img.float = titled(float);
                     if let Some(clip) = self.frame_clip.take() {
                         img.crop = crop_fractions(clip, &img.data);
                     }

@@ -207,9 +207,7 @@ impl Writer {
             pt(c.w),
             pt(c.h),
         ));
-        if !c.alt.is_empty() {
-            out.push_str(&format!("<svg:desc>{}</svg:desc>", x(&c.alt)));
-        }
+        out.push_str(&super::drawing::alt_text(c.float.as_deref(), &c.alt));
         out.push_str("</draw:frame>");
     }
 }
