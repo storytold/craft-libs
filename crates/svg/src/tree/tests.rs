@@ -335,6 +335,43 @@ mod resource_limit_usage {
         (found, resolver.usage())
     }
 
+    #[test]
+    fn embedded_svgs_share_what_their_entities_may_expand_to() {
+        // Each document's entity expands to 100 bytes.
+        let document = |body: &str| {
+            let text = svg(&format!("<title>&a;</title><rect width='1' height='1'/>{body}"));
+            format!("<!DOCTYPE svg [<!ENTITY a '{}'>]>{text}", "x".repeat(100))
+        };
+        let one = embed(&document(""));
+        let nested = format!("{}{one}", embed(&document(&one)));
+        let three = one.repeat(3);
+        // One that is refused before a reader expands anything takes nothing from the next.
+        let deep = format!("{}{one}", embed(&document(&groups(30))));
+        let counts =
+            |usage: ImageUsage| (usage.embedded_svg_count, usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images);
+        for (body, entity_bytes, expected) in [
+            (&one, 100, (1, 0, 0, 0)),
+            // Over the limit on its own.
+            (&one, 99, (0, 0, 0, 1)),
+            (&three, 300, (3, 0, 0, 0)),
+            (&three, 299, (2, 1, 1, 0)),
+            (&nested, 300, (3, 0, 0, 0)),
+            (&nested, 299, (2, 1, 1, 0)),
+            (&deep, 100, (1, 1, 0, 0)),
+        ] {
+            let limits = Limits { entity_bytes, ..shallow() };
+            let (found, usage) = resolved(&svg(body), limits, 1);
+            assert_eq!(found, vec![true; expected.0], "{entity_bytes}");
+            assert_eq!(counts(usage), expected, "{entity_bytes}");
+            #[cfg(feature = "tree-render")]
+            {
+                let resolver = ValidatedImageResolver::new(limits);
+                resolver.parse_preflight(preflight(&svg(body), &limits).unwrap(), usvg::Options::default()).unwrap();
+                assert_eq!(counts(resolver.usage()), expected, "{entity_bytes}");
+            }
+        }
+    }
+
     fn expanding_encoded_children() -> Vec<(&'static str, Vec<u8>)> {
         let latin =
             format!("<?xml version='1.0' encoding='ISO-8859-1'?>{}", svg(&format!("<title>{}</title><rect width='1' height='1'/>", "é".repeat(100))));

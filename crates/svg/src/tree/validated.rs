@@ -5,6 +5,7 @@ use super::{
     ChildRefusal, Error, ImageUsage, Limits, Preflight, child_total_depth, declared_raster, embedded_text, image_href, preflight, preflight_child,
     usvg,
 };
+use crate::guard::EntityAllowance;
 use crate::svgz;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +15,7 @@ struct State {
     pixels_left: u64,
     svg_byte_limit: usize,
     svg_bytes_left: usize,
+    entities: EntityAllowance,
     svg_failure_exhausted: bool,
     classification_bytes_left: usize,
     classification_content_left: usize,
@@ -39,6 +41,7 @@ impl State {
             pixels_left: limits.embedded_raster_pixels,
             svg_byte_limit: limits.embedded_bytes,
             svg_bytes_left: limits.embedded_bytes,
+            entities: EntityAllowance::new(limits.entity_bytes),
             svg_failure_exhausted: false,
             classification_bytes_left: limits.embedded_bytes,
             classification_content_left: limits.embedded_bytes,
@@ -313,7 +316,9 @@ impl ValidatedImageResolver {
             // an attribute or conversion subsequently fails.
             state.svg_bytes_left = left;
         }
-        let checked = match preflight_child(text, &self.limits) {
+        // The state is locked for this check alone: an image inside this child takes from the same allowance.
+        let checked = preflight_child(text, &self.limits, &mut self.state.lock().unwrap_or_else(PoisonError::into_inner).entities);
+        let checked = match checked {
             Ok(checked) => checked,
             Err(error) => {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

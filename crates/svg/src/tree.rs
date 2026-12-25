@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
+use crate::guard::EntityAllowance;
 use crate::paths::{MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, parse_stylesheets};
 use crate::{guard, svgz};
 
@@ -57,7 +58,8 @@ pub struct Limits {
     /// clip paths, masks and markers (the root alone is 1). Choose this for the stack available
     /// to the parsing thread; usvg conversion recurses after this preflight.
     pub tree_depth: usize,
-    /// Bytes the document type's entity references may expand to in all.
+    /// Bytes the document type's entity references may expand to in all. The SVG documents embedded
+    /// in `<image>` data URLs may expand to as much again, all of them together.
     pub entity_bytes: usize,
     /// Refuse a document type that declares an entity holding markup, instead of counting what
     /// it expands to ([`guard::entity_holds_markup`]).
@@ -347,6 +349,12 @@ const UNSUPPORTED: &[&str] = &[
 
 /// Checks already-decoded SVG text once, retaining the parsed XML for both depth policy and tree conversion.
 pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Error> {
+    preflight_within(svg, limits, &mut EntityAllowance::new(limits.entity_bytes))
+}
+
+/// [`preflight`], with the entity references taken from `entities`, which the embedded documents
+/// of one import share.
+fn preflight_within<'s>(svg: &'s str, limits: &Limits, entities: &mut EntityAllowance) -> Result<Preflight<'s>, Error> {
     #[cfg(test)]
     PREFLIGHT_PASSES.with(|count| count.set(count.get().saturating_add(1)));
     let preflight_limits = crate::preflight::Limits {
@@ -359,7 +367,7 @@ pub fn preflight<'s>(svg: &'s str, limits: &Limits) -> Result<Preflight<'s>, Err
         xml_nodes: limits.xml_nodes,
         allow_dtd: limits.allow_dtd,
     };
-    let (xml, _, depth) = crate::preflight::parse_text_with_depth(svg, &preflight_limits).map_err(|e| match e {
+    let (xml, _, depth) = crate::preflight::parse_text_within(svg, &preflight_limits, entities).map_err(|e| match e {
         crate::preflight::Error::Text(e) => Error::Text(e),
         crate::preflight::Error::Entities => Error::Entities,
         crate::preflight::Error::EntityMarkup => Error::EntityMarkup,
@@ -554,6 +562,8 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
 /// What the embedded SVGs of one import have used so far.
 struct Used {
     bytes: AtomicUsize,
+    /// What their entity references may still come to.
+    entities: Mutex<EntityAllowance>,
     depth: AtomicUsize,
     xml_depth: AtomicUsize,
     svg_count: AtomicUsize,
@@ -588,10 +598,11 @@ pub struct ImageUsage {
     pub raster_limit_images: usize,
     /// Embedded SVG data that was invalid.
     pub invalid_svg_images: usize,
-    /// Embedded SVG data refused by byte, nesting or style limits.
+    /// Embedded SVG data refused by byte, entity, nesting or style limits.
     pub svg_limit_images: usize,
-    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, or
-    /// for more styles than the parser keeps.
+    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, for
+    /// entity references that come to more than the embedded documents before it left, or for more
+    /// styles than the parser keeps.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
     pub svg_resource_limit_images: usize,
@@ -614,6 +625,7 @@ impl ImageResolver {
             limits,
             used: Arc::new(Used {
                 bytes: AtomicUsize::new(0),
+                entities: Mutex::new(EntityAllowance::new(limits.entity_bytes)),
                 depth: AtomicUsize::new(0),
                 xml_depth: AtomicUsize::new(0),
                 svg_count: AtomicUsize::new(0),
@@ -796,15 +808,19 @@ fn embedded_text<'a>(data: &'a [u8], room: usize, limits: &Limits) -> Result<Cow
 #[cfg(feature = "tree")]
 enum ChildRefusal {
     Depth,
+    /// More text than the limit, or entity references that come to more than the documents before
+    /// this one left.
     Bytes,
     Invalid,
 }
 
 #[cfg(feature = "tree")]
-fn preflight_child<'a>(text: &'a str, limits: &Limits) -> Result<Preflight<'a>, ChildRefusal> {
-    preflight(text, limits).map_err(|error| match error {
+fn preflight_child<'a>(text: &'a str, limits: &Limits, entities: &mut EntityAllowance) -> Result<Preflight<'a>, ChildRefusal> {
+    preflight_within(text, limits, entities).map_err(|error| match error {
         Error::TooDeep(_) => ChildRefusal::Depth,
         Error::Text(svgz::Error::TooLarge(_)) => ChildRefusal::Bytes,
+        // On its own it is within the limits: the documents before it took what it needs.
+        Error::Entities if !guard::entities_expand_past(text, limits.entity_bytes) => ChildRefusal::Bytes,
         _ => ChildRefusal::Invalid,
     })
 }
@@ -838,10 +854,13 @@ fn embedded(used: &Used, limits: &Limits, data: &[u8], options: &usvg::Options<'
         }
     };
     used.bytes.fetch_add(text.len(), Ordering::Relaxed);
-    let checked = match preflight_child(&text, limits) {
+    // The lock is held for this check alone: an image inside this document takes from the same allowance.
+    let checked = preflight_child(&text, limits, &mut used.entities.lock().unwrap_or_else(PoisonError::into_inner));
+    let checked = match checked {
         Ok(checked) => checked,
         // Decoding UTF-16 or Latin-1 can exceed the text cap after the
-        // raw/inflated bytes fitted. This is a resource refusal, not invalid XML.
+        // raw/inflated bytes fitted, and other documents can have used up the
+        // entity allowance. This is a resource refusal, not invalid XML.
         Err(ChildRefusal::Bytes) => {
             used.svg_limit.fetch_add(1, Ordering::Relaxed);
             used.svg_resource_limit.fetch_add(1, Ordering::Relaxed);

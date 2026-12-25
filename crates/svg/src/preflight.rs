@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 
+use crate::guard::EntityAllowance;
+
 /// Limits for decoding and validating one SVG document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -48,7 +50,7 @@ pub enum Error {
     /// The bytes are too large, corrupt SVGZ, nested SVGZ, or invalid text encoding.
     #[error(transparent)]
     Text(#[from] crate::svgz::Error),
-    /// Entity references expand past the configured limit.
+    /// Entity references expand past the configured limit, or are too many for the entities declared.
     #[error("the SVG's entities expand to too much text")]
     Entities,
     /// A doctype entity contains markup and is refused by the caller's policy.
@@ -80,15 +82,23 @@ pub fn parse_text<'a>(svg: &'a str, limits: &Limits) -> Result<roxmltree::Docume
 /// [`parse_text`], with the source nesting: the deepest element nesting (markup entities count
 /// ten times) and the deepest stack of open elements (a self-closing leaf opens none).
 pub fn parse_text_with_depth<'a>(svg: &'a str, limits: &Limits) -> Result<(roxmltree::Document<'a>, usize, usize), Error> {
+    parse_text_within(svg, limits, &mut EntityAllowance::new(limits.entity_bytes))
+}
+
+/// [`parse_text_with_depth`], with the entity references taken from `entities`, which other
+/// documents may share, instead of held to [`Limits::entity_bytes`].
+pub(crate) fn parse_text_within<'a>(
+    svg: &'a str,
+    limits: &Limits,
+    entities: &mut EntityAllowance,
+) -> Result<(roxmltree::Document<'a>, usize, usize), Error> {
     if svg.len() > limits.bytes {
         return Err(Error::Text(crate::svgz::Error::TooLarge(limits.bytes)));
     }
     if limits.refuse_entity_markup && crate::guard::entity_holds_markup(svg) {
         return Err(Error::EntityMarkup);
     }
-    if crate::guard::entities_expand_past(svg, limits.entity_bytes) {
-        return Err(Error::Entities);
-    }
+    let Some(cost) = entities.cost(svg) else { return Err(Error::Entities) };
     if crate::guard::too_wide(svg, limits.attributes, limits.attribute_work) {
         return Err(Error::TooWide(limits.attributes));
     }
@@ -96,6 +106,8 @@ pub fn parse_text_with_depth<'a>(svg: &'a str, limits: &Limits) -> Result<(roxml
     if prescan.too_deep {
         return Err(Error::TooDeep(limits.depth));
     }
+    // Only now: a document refused above has had nothing expanded.
+    entities.spend(cost);
     let options = roxmltree::ParsingOptions { allow_dtd: limits.allow_dtd, nodes_limit: limits.xml_nodes, ..Default::default() };
     let xml = roxmltree::Document::parse_with_options(svg, options).map_err(|e| Error::Xml(e.to_string()))?;
     Ok((xml, prescan.depth, prescan.open_depth))
