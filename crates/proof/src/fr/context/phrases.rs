@@ -222,7 +222,7 @@ const WISHES: &[&str] =
 const NE: &[&str] = &["ne", "n"];
 
 /// Starts of the verbs with a mute `h` (`il n’habite pas`); the others keep `ne` (`je ne hais pas`).
-const MUTE_H: &[&str] = &["habill", "habit", "héberg", "hérit", "hésit", "honor", "humili", "hydrat", "hypnotis"];
+const MUTE_H: &[&str] = &["habill", "habit", "héberg", "hérit", "hésit", "honor", "humili", "hydrat", "hypnotis", "hypoth"];
 
 /// Imperfects of `nous` and `vous` that no present looks like (`nous oublions` is a present).
 const PAST_WE: &[&str] = &[
@@ -279,15 +279,12 @@ fn ne_elides(verb: &str) -> bool {
 }
 
 impl Checker<'_> {
-    pub(super) fn phrases(&mut self, i: usize, lexicon: Option<&Lexicon>) {
+    pub(super) fn phrases(&mut self, i: usize, lex: &Lexicon, dictionary: bool) {
         let Some(t) = self.at(i) else { return };
         let (word, plain, t_joined) = (t.lower.clone(), t.plain(), t.joined);
         let word = word.as_str();
         // `A très bientôt`; `A est plus grand que B` is about a letter.
-        if let Some(lex) = lexicon.filter(|_| word == "a")
-            && self.at(i).is_some_and(|t| t.text == "A")
-            && self.starts_sentence(i)
-        {
+        if self.at(i).is_some_and(|t| t.text == "A") && self.starts_sentence(i) {
             let french = self.next(i).is_some_and(|n| {
                 lex.0.check(&n.lower) && !n.is(&["est", "et", "ou", "a", "vaut", "ne", "n", "t", "i", "of", "the", "part"])
                     || n.is(&["l", "la", "le", "part"])
@@ -301,13 +298,18 @@ impl Checker<'_> {
             self.missing_ne(i);
         }
         self.inversion(i, word);
-        self.hyphens(i, word, lexicon);
-        let Some(lex) = lexicon.filter(|_| plain) else { return };
-        self.far_subject(i, word, lex);
-        self.past_participle(i, word, lex);
-        self.object_after(i, word, lex);
-        self.arrived(i, word, lex);
-        self.infinitive_or_not(i, word, lex);
+        self.hyphens(i, word, lex);
+        if !plain {
+            return;
+        }
+        // These need to tell a noun from a verb.
+        if dictionary {
+            self.far_subject(i, word, lex);
+            self.past_participle(i, word, lex);
+            self.object_after(i, word, lex);
+            self.arrived(i, word, lex);
+            self.infinitive_or_not(i, word, lex);
+        }
         match word {
             // `un problème don il faut parler`.
             "don"
@@ -1082,7 +1084,8 @@ impl Checker<'_> {
         let (Some(s), Some(n)) = (self.at(i), self.at(i + 1)) else { return };
         let subject = if s.lower == "j" { "je" } else { s.lower.as_str() }.to_string();
         let next = n.lower.clone();
-        if ne_elides(&next) {
+        // `j’hallucine` shows that its `h` is mute.
+        if s.lower == "j" || ne_elides(&next) {
             self.mark(i, i + 1, "Négation incomplète", &[&format!("{subject} n’{next}")]);
         } else {
             self.mark(i, i, "Négation incomplète", &[&format!("{subject} ne")]);
@@ -1111,7 +1114,7 @@ impl Checker<'_> {
 
 /// Words that hyphens join, when what is before and after allows no other reading.
 impl Checker<'_> {
-    fn hyphens(&mut self, i: usize, word: &str, lexicon: Option<&Lexicon>) {
+    fn hyphens(&mut self, i: usize, word: &str, lex: &Lexicon) {
         let next = |n: usize, list: &[&str]| self.next_is(i + n, list);
         let (last, fix): (usize, String) = match word {
             "grand" | "arrière" if next(0, &["mère", "père", "mères", "pères", "parents", "oncle", "tante"]) => {
@@ -1227,7 +1230,7 @@ impl Checker<'_> {
                         | "permets"
                         | "permettez"
                         | "attends"
-                ) || lexicon.is_some_and(|lex| lex.root(word, &["e", "ez"]).is_some() && !lex.0.is_entry(word));
+                ) || (lex.root(word, &["e", "ez"]).is_some() && !lex.0.is_entry(word));
                 let Some(who) = self.next(i).filter(|_| order) else { return };
                 (i + 1, format!("{}-{}", if word == "dite" { "dites" } else { word }, who.lower))
             }
@@ -1347,6 +1350,8 @@ mod tests {
         one("On y va pas.", "On y", "On n’y");
         one("Je suis pas d'accord.", "Je", "Je ne");
         one("Je hais pas Paul.", "Je", "Je ne");
+        one("Il hypothèque pas la maison.", "Il hypothèque", "Il n’hypothèque");
+        one("J'hallucine pas.", "J'hallucine", "Je n’hallucine");
         one("Il habite pas là.", "Il habite", "Il n’habite");
         quiet(&["Je ne sais pas.", "Il va pas à pas.", "C'est le plus petit que j'aie jamais vu.", "J'ai rien que ça."]);
     }

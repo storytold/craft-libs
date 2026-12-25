@@ -131,6 +131,8 @@ const BASE_VERBS: &[&str] = &[
     "drive",
     "do",
 ];
+/// Words after `need` the modal (`he need not worry`, `she need only ask`).
+const AFTER_MODAL_NEED: &[&str] = &["not", "never", "only", "hardly", "scarcely", "be", "have", "do", "fear"];
 /// Past tenses and their base form, wrong after `did` or `do` (`didn't went`).
 const PASTS: &[(&str, &str)] = &[
     ("went", "go"),
@@ -263,14 +265,16 @@ impl Checker<'_> {
             }
             "affect" if self.before_is(i, &["the"]) && self.next_is(i, &["of"]) => "effect",
             "affect" if self.before_is(i, &["an", "no", "any"]) && self.next_is(i, &["on"]) => "effect",
-            "advise" if self.before_is(i, &["some", "good", "an", "your", "any", "bad", "of"]) => "advice",
+            "advise" if self.before_is(i, &["good", "an", "your", "bad", "of"]) => "advice",
+            // `Some advise caution` has a subject and its verb.
+            "advise" if self.before_is(i, &["some", "any"]) && !self.starts(i - 1) && self.ends(i) => "advice",
             "passed" if self.before_is(i, &["the"]) && self.ends(i) && i >= 2 && self.is(i - 2, &["in", "from"]) => "past",
             "lets" if self.starts(i) && self.next_is(i, &["go", "see", "say", "talk", "start", "get", "do", "be", "take", "look", "try"]) => "let's",
             // `I am agree`: `agree` is the verb.
             "am" | "are" if self.next_is(i, &["agree"]) && self.before_is(i, PRONOUNS) => {
                 let end = self.words.get(i + 1).map_or(0, |w| w.end);
                 let marks = self.found.len();
-                self.mark(i, "agree");
+                self.mark(i, if self.before_is(i, &["he", "she", "it"]) { "agrees" } else { "agree" });
                 if let Some(issue) = self.found.get_mut(marks) {
                     issue.end = end;
                 }
@@ -308,6 +312,14 @@ impl Checker<'_> {
     /// wish (`insist that he have`) and an object (`one of you was`) put a word before it.
     fn agreement(&mut self, i: usize) {
         if !self.opens_with_pronoun(i) || !self.words.get(i + 1).is_some_and(|w| w.follows) {
+            return;
+        }
+        // `I are agree`: the correction of both verbs together is made with the second.
+        if self.is(i + 1, &["am", "are"]) && self.next_is(i + 1, &["agree"]) {
+            return;
+        }
+        // `he need not worry`: the modal has no `-s`.
+        if self.is(i + 1, &["need"]) && self.next_is(i + 1, AFTER_MODAL_NEED) {
             return;
         }
         let Some(verb) = self.words.get(i + 1) else { return };
@@ -429,6 +441,9 @@ mod tests {
             ("There is many ways.", "is", "are"),
             ("You should have did it.", "did", "done"),
             ("I have saw him.", "saw", "seen"),
+            ("He am agree with you.", "am agree", "agrees"),
+            ("I are agree with you.", "are agree", "agree"),
+            ("He need help.", "need", "needs"),
             ("I didn't saw you.", "saw", "see"),
             ("Its going to rain.", "Its", "It's"),
             ("Its not fair.", "Its", "It's"),
@@ -463,6 +478,7 @@ mod tests {
             "They object to its going to waste. Your going to Paris surprised us.",
             "You're parents now. You're friends again.",
             "Please accept for the team. They may accept for the moment.",
+            "Some advise caution. He need not worry. She need only ask.",
             // A tab joins words like a space does.
             "I insist that\the have time.",
             "Write to softwares@example.org or read https://example.org/informations today.",

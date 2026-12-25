@@ -1195,7 +1195,10 @@ impl<'a> Checker<'a> {
         // The noun first: its determiner may be the mistake (`un maison est fermée`). `mon` and
         // `l'` don't tell the gender (`mon amie est arrivée`).
         let one = lex.singular(&n.lower).unwrap_or(&n.lower);
-        let feminine = if let Some(g) = gender::of(one, lex) {
+        let feminine = if t.lower == "un" && one == "somme" {
+            // `un somme`, a nap.
+            Some(false)
+        } else if let Some(g) = gender::of(one, lex) {
             Some(g == Gender::Feminine)
         } else if t.is(&["la", "une", "cette", "ma", "ta", "sa"]) {
             Some(true)
@@ -1476,8 +1479,11 @@ impl<'a> Checker<'a> {
 pub(super) fn check(text: &str, dictionary: Option<&AffixDict>) -> Vec<Issue> {
     let mut c = Checker { tokens: tokens(text), text, addresses: crate::addresses(text), found: Vec::new() };
     let lexicon = dictionary.filter(|d| !d.is_empty()).map(Lexicon);
+    // Without a dictionary no word is known beyond the closed lists.
+    let empty = AffixDict::default();
+    let closed = Lexicon(&empty);
     for i in 0..c.tokens.len() {
-        c.phrases(i, lexicon.as_ref());
+        c.phrases(i, lexicon.as_ref().unwrap_or(&closed), lexicon.is_some());
         c.homophones(i);
         c.locutions(i);
         c.pronoun_agreement(i, lexicon.as_ref());
@@ -1544,6 +1550,8 @@ pub(super) mod tests {
             "fermer/V",
             "problème/S",
             "maison/S",
+            "somme/S",
+            "terminer/V",
             "homme/S",
             "voiture/S",
             "image/S",
@@ -1756,12 +1764,17 @@ pub(super) mod tests {
             ("Il faut que je fais attention.", "fasse"),
             ("Je sais pas.", "Je ne"),
             ("Est ce que tu viens ?", "Est-ce"),
+            ("Il a dit quand à moi, je pars.", "quant à"),
+            ("Une montre don il parle.", "dont"),
+            ("Il viendra le plutôt possible.", "plus tôt"),
+            ("Merci pour tous.", "tout"),
+            ("Il a beaucoup de cadeau.", "cadeaux"),
         ] {
             let fixes: Vec<_> = check(text, None).into_iter().flat_map(|i| i.suggestions).collect();
             assert_eq!(fixes, [fix], "{text:?}");
         }
         // Told by a dictionary only.
-        assert!(check("Porte moi ça.", None).is_empty());
+        assert!(check("Porte moi ça. Les enfants, nous serons là. Il a une voiture et un nouveau appareil.", None).is_empty());
     }
 
     #[test]
@@ -1775,6 +1788,7 @@ pub(super) mod tests {
     fn a_participle_follows_the_noun_not_its_wrong_determiner() {
         one("Un maison est fermée.", "Un", "Une");
         one("La problème est fermé.", "La", "Le");
+        quiet(&["Un somme est terminé."]);
         let d = dictionary();
         let fixes: Vec<_> = check("Un maison est fermé.", Some(&d)).into_iter().flat_map(|i| i.suggestions).collect();
         assert_eq!(fixes, ["Une", "fermée"]);
