@@ -1055,10 +1055,31 @@ impl State {
         {
             self.bar_return = None;
             opener = held;
-        } else if [self.menu_bar, self.record.menu_bar].contains(&Some(opener.0)) {
+        } else if self.is_menu_bar(opener.0) {
             return Some(PickedFocus::Leave(inside.stop.root));
         }
         self.find_stop(opener).map(PickedFocus::To)
+    }
+
+    /// Takes the keyboard off the menu bar at the pass's end, as Escape on the bar does: focus goes back to the stop the
+    /// bar took it from, or to none when it took it from none or the pass no longer has that stop. `None` when the focus
+    /// is not on the bar.
+    fn leave_bar(&mut self) -> Option<Vec<Act>> {
+        let on = self.stop_of_focus().filter(|rec| self.is_menu_bar(rec.stop.id))?.stop;
+        let held = self.bar_return.take().filter(|(bar, _)| *bar == on.id).map(|(_, held)| held);
+        let held = self.stops.iter().find(|rec| Some(rec.stop.key()) == held && !self.fading(rec.scope)).cloned();
+        Some(match held {
+            Some(rec) => self.focus_stop_in_place(rec),
+            None => {
+                self.focus_now = None;
+                vec![Act::Surrender(on.root)]
+            }
+        })
+    }
+
+    /// Whether `id` is the window's menu bar, registered in this pass or, settled, in the last.
+    pub(super) fn is_menu_bar(&self, id: Id) -> bool {
+        [self.menu_bar, self.record.menu_bar].contains(&Some(id))
     }
 
     /// Whether the scope `from` is `scope` or sits inside it.
@@ -1340,6 +1361,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
+    let beside_bar = state.pressed_beside_bar();
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.
@@ -1362,6 +1384,13 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     });
     state.focus_now = now;
     state.focused.retain(|root, _| Some(*root) == now);
+    // The bar holds the keyboard on loan, so a press beside it that moved no focus above (a tool button's keeps it) gives
+    // the keyboard back.
+    if beside_bar && let Some(left) = state.leave_bar() {
+        acts = left;
+        let now = state.focus_now;
+        state.focused.retain(|root, _| Some(*root) == now);
+    }
     let stop = state.stop_of_focus().map(|rec| rec.stop);
     let keys = stop.as_ref().map(|stop| stop.keys);
     state.record = super::FocusedRecord {

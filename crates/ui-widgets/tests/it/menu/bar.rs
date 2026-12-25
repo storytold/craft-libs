@@ -1447,6 +1447,124 @@ fn leave_bar(fixture: &mut Fixture, layer: egui::Id) {
     }
 }
 
+/// A Windows window with a File bar, a tool strip whose Brush button leaves the keyboard where it is, and a Layer button
+/// for the bar to give the keyboard back to; returns the fixture, the Layer button's id and the Brush clicks.
+fn tool_strip_rig() -> (Fixture, egui::Id, Rc<Cell<u32>>) {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    let (button, picks) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (seen, picked) = (Rc::clone(&button), Rc::clone(&picks));
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        seen.set(Some(Button::new("Layer").show(ui).response.id));
+        Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+            if Button::new("Brush").show(ui).clicked() {
+                picked.set(picked.get() + 1);
+            }
+        });
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let layer = button.get().expect("the button ran");
+    (fixture, layer, picks)
+}
+
+/// A press beside the menu bar that F10 or a lone Alt focused takes the keyboard off it, also on a tool button, whose
+/// press moves no focus: the keyboard goes back to where the bar took it from, or to nothing when nothing had it, so
+/// the next letter opens no menu.
+#[trial]
+fn a_press_on_a_tool_button_takes_the_keyboard_off_the_focused_bar() {
+    let (mut fixture, layer, picks) = tool_strip_rig();
+    for (alt, held) in [(false, Some(layer)), (true, Some(layer)), (false, None), (true, None)] {
+        if held.is_some() {
+            focus_layer(&mut fixture, layer);
+        } else {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(fixture.focused_stop(), None, "nothing holds the keyboard (alt {alt})");
+        }
+        if alt {
+            fixture.hold(Modifiers::ALT).settle();
+            fixture.hold(Modifiers::NONE).settle();
+        } else {
+            fixture.key(Key::F10, Modifiers::NONE).settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "the bar takes the keyboard (alt {alt}, held {held:?})");
+        let before = picks.get();
+        let brush = fixture.by_label("Brush").expect("the tool button shows");
+        fixture.click(&brush).settle();
+        assert_eq!(picks.get(), before + 1, "the press still picks the tool (alt {alt}, held {held:?})");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), held, "the bar gives the keyboard back (alt {alt}, held {held:?})");
+        fixture.key(Key::F, Modifiers::NONE).settle();
+        assert!(fixture.by_label("New").is_none(), "the next letter opens no menu (alt {alt}, held {held:?})");
+    }
+}
+
+/// A press beside a menu opened from the focused bar only closes the menu and leaves the keyboard on the bar; the next
+/// press on a tool button takes it off.
+#[trial]
+fn a_press_on_a_tool_button_after_the_bars_menu_closed_takes_the_keyboard_off_the_bar() {
+    let (mut fixture, layer, picks) = tool_strip_rig();
+    focus_layer(&mut fixture, layer);
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("New").is_some(), "Enter opens the focused title's menu");
+    let brush = fixture.by_label("Brush").expect("the tool button shows");
+    fixture.click(&brush).settle();
+    assert!(fixture.by_label("New").is_none(), "the first press closes the menu");
+    assert_eq!(picks.get(), 0, "and goes no further");
+    fixture.click(&brush).settle();
+    assert_eq!(picks.get(), 1, "the next press picks the tool");
+    fixture.key(Key::F, Modifiers::NONE).settle();
+    assert!(fixture.by_label("New").is_none(), "the next letter opens no menu");
+}
+
+/// A press on the bar's own title is no press beside it: it opens the title's menu, whose rows take their letters.
+#[trial]
+fn a_press_on_a_title_of_the_focused_bar_opens_its_menu() {
+    let (mut fixture, layer, _) = tool_strip_rig();
+    focus_layer(&mut fixture, layer);
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    let file = fixture.by_label("File").expect("the title shows");
+    fixture.click(&file).settle();
+    assert!(fixture.by_label("New").is_some(), "the title opens its menu");
+    assert_ne!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the menu has the keyboard");
+}
+
+/// A control that goes away in the pass of the press gets no keyboard back: nothing holds it then.
+#[trial]
+fn a_press_that_removes_the_control_the_bar_took_the_keyboard_from_leaves_it_nowhere() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    let button = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+            Button::new("Brush").show(ui);
+        });
+        if !ui.input(|input| input.pointer.primary_down()) {
+            seen.set(Some(Button::new("Layer").show(ui).response.id));
+        }
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let layer = button.get().expect("the button ran");
+    focus_layer(&mut fixture, layer);
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "the bar takes the keyboard");
+    let brush = fixture.by_label("Brush").expect("the tool button shows");
+    fixture.press(&brush);
+    assert_eq!(fixture.focused_stop(), None, "the button is gone, so nothing holds the keyboard");
+}
+
 /// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
 /// menu, while F10, a letter on the bar F10 focused and a click on a title still work. Ctrl+Alt with a letter (AltGr on
 /// Windows) opens no menu either way. With `alt_keys` on, the default, the same keys focus and open the bar.
