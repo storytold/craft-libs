@@ -14,7 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   one weight (`Roboto Light`) is listed with the family name. An app that reads the list as names that differ from the
   family compares each with `FaceInfo::family`.
 - A legacy name stays out of the list when the typographic records name the family in the same language under another
-  region (`de-AT` beside `de-DE`). Simplified and Traditional Chinese count as two languages.
+  region (`de-AT` beside `de-DE`). Simplified and Traditional Chinese count as two languages, and so does a
+  language in a region that writes it in another script (`sr-ME` beside `sr-RS`).
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 

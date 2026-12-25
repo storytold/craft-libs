@@ -694,7 +694,9 @@ const OTHER_SCRIPT: u8 = 3;
 /// `zh-TW`), [`OTHER_SCRIPT`]. `zh-Hant` names no region and is also the tag of a font's Hong Kong record, so it is 1
 /// for every Traditional Chinese interface.
 fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
-    let subtags = |tag: &str| tag.split(['-', '_']);
+    fn subtags(tag: &str) -> impl Iterator<Item = &str> {
+        tag.split(['-', '_'])
+    }
     if !subtags(tag).next()?.eq_ignore_ascii_case(subtags(wanted).next()?) {
         return None;
     }

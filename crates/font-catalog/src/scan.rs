@@ -512,24 +512,46 @@ fn sort_dedup(v: &mut Vec<String>) {
 
 /// The language of a BCP 47 tag with the script it is written in, without the region: a font can tag its typographic
 /// and legacy names with different regions of one language (`de-DE`, `de-AT`). Chinese has a script also where the tag
-/// names none, from its region: `zh-CN` is `hans`, `zh-HK` is `hant`.
-fn written_language(tag: &str) -> (String, Option<String>) {
+/// names none, from its region: `zh-CN` is `hans`, `zh-HK` is `hant`. Another language has one where its region writes
+/// another script than the language's usual one (`sr-ME` is `latn`). The regions are those of `craft_i18n::scripts` and
+/// `craft_i18n::han`, which the font picker reads the interface language with.
+pub(crate) fn written_language(tag: &str) -> (String, Option<String>) {
     let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
     let language = subtags.next().unwrap_or_default();
-    let rest: Vec<String> = subtags.collect();
+    // An extension or a private use (`zh-x-hant`) starts with a one-letter subtag and names no script or region.
+    let rest: Vec<String> = subtags.take_while(|s| s.len() != 1).collect();
     let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic())).cloned();
-    if script.is_some() || language != "zh" {
+    if script.is_some() {
         return (language, script);
     }
-    let traditional = rest.iter().any(|s| matches!(s.as_str(), "tw" | "hk" | "mo"));
-    let script = if traditional { "hant" } else { "hans" };
+    let region = rest.iter().find(|s| s.len() == 2).map_or("", String::as_str);
+    let script = match (language.as_str(), region) {
+        ("az", "iq" | "ir")
+        | ("ha", "cm" | "sd")
+        | ("kk", "af" | "cn" | "ir" | "mn")
+        | ("ku", "iq" | "ir" | "lb")
+        | ("ky", "cn")
+        | ("ms", "cc")
+        | ("pa" | "tg", "pk")
+        | ("uz", "af") => "arab",
+        ("az", "ru") | ("ku", "am" | "az" | "ge" | "tm") | ("ug", "kz" | "mn") | ("uz", "cn") => "cyrl",
+        ("ky", "tr") | ("sr", "me" | "ro" | "tr") => "latn",
+        ("sd", "in") => "deva",
+        ("zh", "au" | "bn" | "gb" | "gf" | "hk" | "id" | "mo" | "pa" | "pf" | "ph" | "sr" | "th" | "tw" | "us" | "vn") => "hant",
+        ("zh", _) | ("yue", "cn") => "hans",
+        _ => return (language, None),
+    };
     (language, Some(script.to_owned()))
 }
 
 /// The names of `family` in other languages: the typographic records, then the legacy ones of the languages those leave
 /// out (`宋体` beside an English-only typographic `SimSun`). Without a typographic family, the legacy records. Each name
 /// once in a language; the family's own name only where it is a name in a language other than English.
-fn localized_families(family: &str, typographic: Option<&[(Option<String>, String)]>, legacy: &[(Option<String>, String)]) -> Vec<LocalizedName> {
+pub(crate) fn localized_families(
+    family: &str,
+    typographic: Option<&[(Option<String>, String)]>,
+    legacy: &[(Option<String>, String)],
+) -> Vec<LocalizedName> {
     let written = |language: &Option<String>| language.as_deref().map(written_language);
     let english = |language: &Option<String>| written(language).is_some_and(|(l, _)| l == "en");
     let (records, legacy_only) = typographic.map_or((legacy, &[][..]), |records| (records, legacy));

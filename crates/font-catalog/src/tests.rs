@@ -2155,6 +2155,42 @@ fn a_typographic_family_name_covers_every_region_of_its_language() {
     assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
 }
 
+/// A legacy name in another script than the typographic one of its language stays, whichever tags the font writes in its
+/// name table: a private-use subtag is no script, and a region can name one.
+#[test]
+fn a_legacy_family_name_in_another_script_is_listed() {
+    let listed = |typographic: (&str, &str), legacy: (&str, &str)| {
+        let records =
+            |own: &str, (language, name): (&str, &str)| [(Some("en".to_owned()), own.to_owned()), (Some(language.to_owned()), name.to_owned())];
+        let (typographic, legacy) = (records("Test Gothic", typographic), records("Test Gothic Light", legacy));
+        let names = crate::scan::localized_families("Test Gothic", Some(&typographic), &legacy);
+        names.into_iter().map(|n| n.name).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(("zh-x-hant", "测试黑体"), ("zh-TW", "測試黑體")), ["测试黑体", "測試黑體"], "a private-use subtag");
+    assert_eq!(listed(("zh-u-co-stroke-tw", "测试黑体"), ("zh-TW", "測試黑體")), ["测试黑体", "測試黑體"], "an extension");
+    assert_eq!(listed(("zh-US", "測試黑體"), ("zh-SG", "测试黑体")), ["測試黑體", "测试黑体"], "Traditional Chinese in the United States");
+    assert_eq!(listed(("sr", "Тест"), ("sr-ME", "Test")), ["Тест", "Test"], "Latin Serbian in Montenegro");
+    assert_eq!(listed(("zh-US", "測試黑體"), ("zh-TW", "測試黑體 Light")), ["測試黑體"], "Traditional Chinese in two regions");
+    assert_eq!(listed(("ms-MY", "Ujian"), ("ms-BN", "Ujian Light")), ["Ujian"], "Latin Malay in two regions");
+    assert_eq!(listed(("kk-KZ", "Сынақ"), ("kk", "Сынақ Light")), ["Сынақ"], "a region with the usual script");
+}
+
+/// The script the catalog reads from a language's region is the one craft-i18n gives it, which the font picker reads the
+/// interface language with, and a region it reads none from writes the language's usual script.
+#[test]
+fn regions_name_the_script_craft_i18n_gives_them() {
+    use craft_i18n::{Han, han, scripts};
+    let read = |tag: &str| (scripts(tag), han(tag) == Some(Han::Simplified));
+    for language in ["az", "de", "ha", "kk", "ku", "ky", "ms", "pa", "sd", "sr", "tg", "ug", "uz", "yue", "zh"] {
+        for region in ('a'..='z').flat_map(|a| ('a'..='z').map(move |b| format!("{a}{b}"))) {
+            let tag = format!("{language}-{region}");
+            let (_, script) = crate::scan::written_language(&tag);
+            let written = script.map_or_else(|| language.to_owned(), |script| format!("{language}-{script}"));
+            assert_eq!(read(&tag), read(&written), "{tag} is read as {written}");
+        }
+    }
+}
+
 /// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
 /// record's plain bytes) is one of the face's localized families and finds its family, like a Unicode record would.
 /// storytold/photocraft#13425: a Chinese font named its Chinese family only in a GBK record and could not be found by it.

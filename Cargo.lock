@@ -2995,6 +2995,7 @@ dependencies = [
  "craft-font-instructions",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
+ "craft-i18n",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
