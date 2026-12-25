@@ -127,6 +127,21 @@ fn what_an_erase_leaves_of_two_paths_has_one_anchor_at_each_crossing() {
     }
 }
 
+/// A cut that takes 0.5 pt off the rounded bottom of a shape stays a cut 100,000 pt from the origin,
+/// where the allowance for rounding is wider than that. The cut's line runs on from the curve almost
+/// smoothly.
+#[test]
+fn a_shallow_cut_far_from_the_origin_is_kept() {
+    let (left, right, reach) = (99_000.0, 101_000.0, 2000.0 / 3.0);
+    let depth = -50.0 / 3.0;
+    let bowl = curved(&[[left, 50.0, left, 50.0, left + reach, depth], [right, 50.0, right - reach, depth, right, 50.0]]);
+    let cutter = shapes::rectangle(Rect::new(left, -10.0, right, 0.5));
+    let cut = boolean(&bowl, NZ, &cutter, NZ, BoolOp::Difference);
+    let bounds = cut.to_bezpath().bounding_box();
+    assert!((bounds.y0 - 0.5).abs() < 0.01, "{bounds:?}: {cut:?}");
+    assert_eq!(cut.anchor_count(), 4, "{cut:?}");
+}
+
 /// vectorcraft#14836: circles that cross anywhere leave one anchor at each crossing, in the same
 /// place in every face, so no gap opens between the faces.
 #[test]

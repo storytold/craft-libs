@@ -716,6 +716,12 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
     Some(Seg { c, line: false })
 }
 
+/// Is the straight piece `line` within `tol` of `curve` at its ends and at the eighths between them?
+fn lies_on(line: &CubicBez, curve: &CubicBez, tol: f64) -> bool {
+    use kurbo::ParamCurveNearest;
+    (0..=8).all(|k| curve.nearest(line.p0.lerp(line.p3, f64::from(k) / 8.0), 1e-12).distance_sq.sqrt() <= tol)
+}
+
 /// If every piece of `run` lies on one input cubic, return the exact sub-curve spanning the run.
 /// Only the input curves whose bounds hold both ends of the run are tested
 /// ([`Tidy::curves_around`]).
@@ -725,6 +731,10 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
     let b = run[run.len() - 1].c.p3;
     let scale = 1.0 + a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
     let tol = 1e-6 * scale;
+    // Far from the origin `tol` is wider than the precision, and a line can be a cut across the
+    // curve. The faces of a merge are swept twice, each time with a tolerance as in `eps_for` that
+    // moves a point by up to four times as much.
+    let line_tol = (tidy.precision * 0.5).max(8.0 * (scale * f64::EPSILON * 64.0).max(1e-6));
     for c in tidy.curves_around(a, b) {
         #[cfg(test)]
         EXACT_MERGE_CURVES.with(|n| n.set(n.get() + 1));
@@ -756,7 +766,11 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
         if (length(&sub) - run.iter().map(|s| length(&s.c)).sum::<f64>()).abs() > slack * run.len() as f64 {
             continue;
         }
-        return Some(CubicBez::new(a, sub.p1, sub.p2, b));
+        let merged = CubicBez::new(a, sub.p1, sub.p2, b);
+        if run.iter().any(|s| s.line && !lies_on(&s.c, &merged, line_tol)) {
+            continue;
+        }
+        return Some(merged);
     }
     None
 }
@@ -1515,6 +1529,21 @@ mod tests {
         assert_eq!(exact_merge(&ends.map(|c| Seg { c, line: false }), &tidy), None);
         let tidy = Tidy { precision: 0.0, ..tidy };
         assert!(exact_merge(&halves.map(|c| Seg { c, line: false }), &tidy).is_some());
+    }
+
+    /// The short line the sweep leaves at the level end of a curve joins the curve, also when a finer
+    /// precision is asked for than the sweep has.
+    #[test]
+    fn a_short_line_at_the_level_end_of_a_curve_joins_it_at_any_precision() {
+        let c = CubicBez::new((-10.0, 10.0), (-10.0, 4.5), (-5.0, 0.0), (0.0, 0.0));
+        let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)]);
+        // The cut is 0.007 before the end.
+        let piece = c.subsegment(0.0..1.0 - 0.007 / 15.0);
+        let run = [Seg { c: piece, line: false }, Seg::line(piece.p3, c.p3)];
+        for precision in [0.0, 1e-6, DEFAULT_PRECISION] {
+            let joined = try_merge(&run, &Tidy::keeping(precision, [&outline])).expect("the line is on the curve");
+            assert!(!joined.line && joined.c.p2.distance(c.p2) < 1e-4, "at {precision}: {joined:?}");
+        }
     }
 
     /// A contour of one curve keeps its outline when its ends are a rounding error apart.
