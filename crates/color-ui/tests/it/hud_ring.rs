@@ -190,9 +190,14 @@ fn a_ring_larger_than_the_window_stays_under_the_pointer_and_does_not_scroll() {
 fn a_ring_at_the_bottom_of_its_room_does_not_open_above_the_pointer() {
     for below in [30.0, 30.3, 30.5, 61.7] {
         let region = Rect::from_min_max(Pos2::ZERO, pos2(600.0, AT.y + below));
-        let rig = Rig::sized(true, Vec2::splat(100.0), 200.0, Some(region));
+        let mut rig = Rig::sized(true, Vec2::splat(100.0), 200.0, Some(region));
         let (area, ring) = (rig.area(), rig.ring());
         assert!(ring.bottom() > region.bottom(), "{below}: the room cuts the ring off: {ring:?}");
+        // The ring's layout rect reaches past the room; what is painted does not (a physical pixel of rounding aside).
+        for (clip, shape) in rig.fixture.frame_clipped_shapes() {
+            let shown = shape.visual_bounding_rect().intersect(clip);
+            assert!(!shown.is_positive() || shown.bottom() <= region.bottom() + 1.0, "{below}: {shown:?} is painted below the room {region:?}");
+        }
         let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
         assert!(spot.distance(AT) <= 2.0, "{below}: the start colour's spot {spot:?} is under {AT:?}");
     }
