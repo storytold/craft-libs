@@ -8,7 +8,8 @@ use crate::{Token, unescape_attr};
 
 /// Where [`Tok::Text`] has spaces and tabs written as character references (`&#32;`, `&#9;`): byte ranges, in
 /// order. Unlike literal source white space they are kept, as Word keeps them on paste. They are told apart out of
-/// band, so the text is exactly what the source says and no character of it can pass for a mark.
+/// band, so the text is exactly what the source says and no character of it can pass for a mark. Paragraph text is
+/// what keeps them: titles and ruby still collapse referenced white space like any other.
 pub(super) type Kept = Vec<Range<usize>>;
 
 #[derive(Debug)]

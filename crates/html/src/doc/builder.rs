@@ -219,8 +219,9 @@ fn is_void(n: &str) -> bool {
     )
 }
 
-/// Stands on both sides of referenced white space ([`Kept`]) in the paragraph being read, so that no trimming
-/// reaches it; [`Builder::flush`] takes the marks out. A field's end, which this reader never makes otherwise.
+/// Stands before the first and after the last referenced white space ([`Kept`]) of each piece of text added to the
+/// paragraph being read, so that no trimming reaches any of it; [`Builder::flush`] takes the marks out. A field's
+/// end, which this reader never makes otherwise.
 const KEPT_EDGE: Inline = Inline::FieldEnd;
 
 pub(super) fn block_kind(n: &str) -> Option<ElKind> {
@@ -812,20 +813,23 @@ impl<'r> Builder<'r> {
         c.push(FBlock::Para(p));
     }
 
-    /// Add `s` to the paragraph; `at` is where it starts in the text `kept` counts in.
+    /// Add `s` to the paragraph; `at` is where it starts in the text `kept` counts in. Trimming works from the
+    /// paragraph's ends, so only the outermost referenced white space needs a mark: one before the first range in
+    /// `s` and one after the last, however many lie between.
     fn push_marked(&mut self, s: &str, at: usize, kept: &Kept, f: &Fmt) {
         let p = self.start_para();
-        let mut done = 0;
         let first = kept.partition_point(|r| r.end <= at);
-        for r in kept.iter().skip(first).take_while(|r| r.start < at + s.len()) {
-            let (from, to) = (r.start.saturating_sub(at), r.end.saturating_sub(at));
-            p.push_text(s.get(done..from).unwrap_or(""), f);
-            p.inlines.push(KEPT_EDGE);
-            p.push_text(s.get(from..to).unwrap_or(""), f);
-            p.inlines.push(KEPT_EDGE);
-            done = to;
-        }
-        p.push_text(s.get(done..).unwrap_or(""), f);
+        let last = kept.partition_point(|r| r.start < at + s.len());
+        let (Some(a), Some(b)) = (kept.get(first), last.checked_sub(1).filter(|l| *l >= first).and_then(|l| kept.get(l))) else {
+            p.push_text(s, f);
+            return;
+        };
+        let (from, to) = (a.start.saturating_sub(at), b.end.saturating_sub(at));
+        p.push_text(s.get(..from).unwrap_or(""), f);
+        p.inlines.push(KEPT_EDGE);
+        p.push_text(s.get(from..to).unwrap_or(""), f);
+        p.inlines.push(KEPT_EDGE);
+        p.push_text(s.get(to..).unwrap_or(""), f);
     }
 
     pub(super) fn text(&mut self, t: &str, kept: &Kept) {
