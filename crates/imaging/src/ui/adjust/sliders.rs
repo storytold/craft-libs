@@ -56,6 +56,10 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    /// Letters are refused as they are typed ([`NumberCodec::refuse_letters_but_marks`]).
+    refuse_letters: bool,
+    /// The value typed text the field cannot read commits as, on Tab, Enter or focus loss ([`Self::invalid_as`]).
+    invalid: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
 }
@@ -72,6 +76,8 @@ impl AdjustField {
             step: None,
             track: AdjustTrack::Plain,
             unreadable: None,
+            refuse_letters: false,
+            invalid: None,
             signed_unitless_range_tip: None,
         }
     }
@@ -101,6 +107,23 @@ impl AdjustField {
     #[must_use]
     pub fn unreadable_as(mut self, x: f64) -> Self {
         self.unreadable = Some(x);
+        self
+    }
+
+    /// Letters are refused as they are typed or pasted ("a7" types as "7"); digits, `.` and `,` (whichever the locale
+    /// writes, so the other one still reaches the reader), `-` and the arithmetic operators still go in.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.refuse_letters = true;
+        self
+    }
+
+    /// Typed text the field cannot read as a number (a lone "-", a decimal with the mark the locale does not use, a
+    /// word) shows the field invalid while it is typed and commits as `x`, held in the range, when Tab, Enter or focus
+    /// loss ends the entry, whatever the row held before. Escape and cleared text keep the value, as without this option.
+    #[must_use]
+    pub fn invalid_as(mut self, x: f64) -> Self {
+        self.invalid = Some(x);
         self
     }
 
@@ -137,12 +160,23 @@ impl AdjustField {
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
-        if let Some(unreadable) = self.unreadable {
-            // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`.
+        if self.unreadable.is_some() || self.refuse_letters {
+            // The locale's reader, as the field's own codec has it: words that are not numbers read as `unreadable` when
+            // it is set, and letters stay out of the text with `refuse_letters`.
             let reader = Env::of(ui).units().reader(self.unit_kind);
-            let codec = NumberCodec::new(reader, decimals_for_step(self.stride()))
-                .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
+            let mut codec = NumberCodec::new(reader, decimals_for_step(self.stride()));
+            if let Some(unreadable) = self.unreadable {
+                codec =
+                    codec.or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
+            }
+            if self.refuse_letters {
+                codec = codec.refuse_letters_but_marks();
+            }
             slider = slider.number_codec(codec);
+        }
+        if self.invalid.is_some() {
+            // The field reports text it cannot read when Tab, Enter or focus loss ends it; the row then commits `invalid`.
+            slider = slider.invalid_entries();
         }
         if let Some(template) = &self.signed_unitless_range_tip {
             // The bounds are written in the locale's digits and decimal mark, as the field writes its value, with at
@@ -197,6 +231,12 @@ impl AdjustField {
     /// Posterize's row: Levels 2..255, default 4; key `levels`.
     pub fn posterize(words: &AdjustWords) -> Vec<AdjustField> {
         vec![AdjustField::new("levels", words.levels.clone(), 2.0..=255.0, 4.0)]
+    }
+
+    /// Posterize's row as its dialog shows it: [`Self::posterize`], with letters refused as typed and text the field
+    /// cannot read (a lone "-", the decimal mark the locale does not use) committing as the lowest level, 2.
+    pub fn posterize_dialog(words: &AdjustWords) -> Vec<AdjustField> {
+        Self::posterize(words).into_iter().map(|field| field.refuse_letters().invalid_as(2.0)).collect()
     }
 }
 
@@ -407,7 +447,11 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         set: impl Fn(&V, f64) -> V,
     ) {
         let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
+        let out = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui);
+        // Text the field could not read, let go by Tab, Enter or focus loss, commits as the row's `invalid_as` value;
+        // cleared text keeps the value.
+        let invalid = field.invalid.filter(|_| out.invalid_entry.is_some() && out.emptied.is_none());
+        let mut edit = out.edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
@@ -418,6 +462,10 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             })
             .collect();
         self.push(cx, edit, |now, x| set(now, *x));
+        if let Some(x) = invalid {
+            let after = set(&self.landed(), field.round(field.clamp(x)));
+            self.set(cx, &field.label, after);
+        }
     }
 
     /// The pass's edit of the value. The response is the first part's until the caller puts the container's in
