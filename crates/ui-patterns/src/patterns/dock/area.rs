@@ -2937,9 +2937,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         shell.reveal_rect(&ctx, side, rect);
                     }
                     if at.over {
-                        // The groups' spots under the dock take no drop, and the area's edge bands run along the part
-                        // of the groups the dock leaves bare. The dock's own spots follow, where the area shows it.
-                        DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+                        // The area's edge bands run along the part of the groups the dock leaves bare.
                         // A dock that covers only a part of a group's height leaves the group's edge where it is, and
                         // cuts the bands there.
                         for (_, leaf) in &mut leaves[..groups] {
@@ -2981,7 +2979,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 }
                 register_bands(scene, &ctx, at.room, &leaves, &over);
                 // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
-                for rect in covered {
+                // The own spots of a dock over the canvas follow, where the area shows it.
+                for rect in covered.into_iter().chain(over) {
                     DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
                 }
             });
