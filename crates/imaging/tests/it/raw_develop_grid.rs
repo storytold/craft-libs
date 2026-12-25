@@ -10,7 +10,7 @@ use craft_imaging::ui::raw_develop::{
 };
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
@@ -211,6 +211,54 @@ fn the_strip_turns_horizontal_and_its_tiles_hide_names_and_marks() {
 }
 
 #[trial]
+fn the_filmstrip_button_hides_the_strip_gives_the_preview_its_room_and_is_remembered() {
+    let (host, mut fixture) = opened();
+    let canvas = |fixture: &Fixture| fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview").rect.width();
+    let before = canvas(&fixture);
+    assert!(fixture.by_label("b.CR3").is_some(), "the strip shows at first");
+    let button = fixture.by_label("Filmstrip").expect("the toggle");
+    fixture.click(&button).idle(6);
+    assert!(fixture.by_label("b.CR3").is_none(), "no tiles");
+    assert!(canvas(&fixture) > before, "the preview takes the room");
+    assert!(fixture.by_label("Filter").is_some(), "the bar stays");
+    assert_eq!(fields(&host)["browse"]["showStrip"], json!(false));
+    let cancel = fixture.by_label("Cancel").expect("Cancel");
+    fixture.click(&cancel).idle(4);
+    assert!(host.borrow_mut().take::<Hosted>().is_some());
+    open_three(&host);
+    fixture.idle(10);
+    assert!(!fixture.by_role(Role::CANVAS).is_empty(), "the workspace is open again");
+    assert!(fixture.by_label("b.CR3").is_none(), "still hidden at the next opening");
+}
+
+#[trial]
+fn the_photo_menu_hides_the_filmstrip_and_the_bar_then_counts_a_selection_no_tile_shows() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "selectAll", json!(true));
+    assert!(fixture.by_label("3 of 3 selected").is_none(), "the tiles show the selection themselves");
+    let tile = fixture.by_label("b.CR3").expect("the shown photo's tile");
+    let at = tile.rect.left_top() + egui::Vec2::new(16.0, 6.0);
+    fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(4);
+    // The bar's button has the same name: the menu's row is the one meant.
+    let tree = fixture.tree();
+    let row =
+        fixture.by_role(Role::MENU_ITEM_CHECK_BOX).into_iter().find(|target| tree.name_of(target.node) == Some("Filmstrip")).expect("the menu's row");
+    fixture.click(&row).idle(6);
+    assert_eq!(fields(&host)["browse"]["showStrip"], json!(false), "the row runs the command");
+    assert!(fixture.by_label("b.CR3").is_none(), "no tiles");
+    assert!(fixture.by_label("3 of 3 selected").is_some(), "the bar says that three photos are selected");
+    // A mark still reaches each of them, as the count says.
+    focus_canvas(&mut fixture);
+    fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    let photos = fields(&host)["photos"].clone();
+    for index in 0..3 {
+        assert_eq!(photos[index]["rejected"], json!(true), "photo {index}");
+    }
+    set(&host, &mut fixture, "select", json!([]));
+    assert!(fixture.by_label("3 of 3 selected").is_none(), "one photo selected needs no count");
+}
+
+#[trial]
 fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
     let (host, mut fixture) = opened();
     focus_canvas(&mut fixture);
@@ -267,12 +315,16 @@ fn scroll_leaves_preview_and_completion_controls_clear() {
         let measure = |f: &Fixture| {
             let canvas = f.by_role(Role::CANVAS).into_iter().next().expect("preview").rect;
             let buttons = ["Done", "Open", "Cancel"].map(|s| f.by_label(s).expect("completion control").rect);
-            let list = f
+            let mut list = f
                 .by_role(Role::LIST_BOX)
                 .into_iter()
                 .find(|node| (0..12).any(|n| f.by_label(&format!("frame-{n}.NEF")).is_some_and(|tile| node.rect.contains(tile.center()))))
                 .expect("filmstrip viewport")
                 .rect;
+            if horizontal {
+                // The row's tiles run on under the settings, clipped to the preview's column.
+                list.max.x = list.max.x.min(canvas.max.x);
+            }
             for rect in [canvas, buttons[0], buttons[1], buttons[2]] {
                 assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "{rect:?}");
                 assert!(!list.shrink(0.5).intersects(rect), "filmstrip {list:?} obscures {rect:?}");
@@ -292,30 +344,46 @@ fn scroll_leaves_preview_and_completion_controls_clear() {
             assert!(f.by_label("frame-0.NEF").is_none_or(|first| first.rect.top() < initial.top()));
             assert_eq!(measure(&f), before);
         }
-        let mut h = host.borrow_mut();
-        let events = h.get_mut::<Hosted>().unwrap().take_events();
+        let events = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
         assert!(events.iter().all(|e| !matches!(e, craft_imaging::ui::raw_develop::RawDevelopEvent::Show(_))));
+        // Nor does the strip take a click meant for a completion button.
+        let cancel = f.by_label("Cancel").expect("Cancel");
+        f.click(&cancel).idle(4);
+        assert!(host.borrow_mut().take::<Hosted>().is_some(), "the click on Cancel closes the workspace");
     }
 }
 
-/// The bar under the vertical strip (Grid View, Sort By, Filter) stays in the window however many raws the strip
-/// holds: the strip scrolls in the room left above it.
+/// The browse bar (the filmstrip toggle, Grid View, Sort By, Filter) stays in the window however many raws a vertical
+/// strip holds: the strip scrolls in the room beside it. Its toggle hides a long strip, and brings it back with the raw
+/// shown in view.
 #[trial]
 fn the_bar_under_a_long_vertical_filmstrip_stays_in_the_window() {
     use egui::{Rect, Vec2};
-    for count in [2, 64] {
+    for count in [2, 64, 1000, 3000] {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let mut f = fixture(&host, &Rc::new(Cell::new(false)));
         let room = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 600.0));
         f.room(room.size());
         let items = (0..count).map(|n| RawFilmItem::new(format!("frame-{n}.NEF"))).collect();
-        let open =
-            RawDevelopOpen::new("frame-0.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+        let shown = count / 2;
+        let open = RawDevelopOpen::new(format!("frame-{shown}.NEF"), PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default())
+            .filmstrip(items, shown);
         host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
         f.idle(12);
-        let bar = ["Grid View", "Filter"].map(|label| f.by_label(label).unwrap_or_else(|| panic!("{label} at {count} raws")).rect);
-        for rect in bar {
-            assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "the bar leaves the window at {count} raws: {rect:?}");
+        let bar_in_window = |f: &Fixture| {
+            let bar = ["Filmstrip", "Grid View", "Filter"].map(|label| f.by_label(label).unwrap_or_else(|| panic!("{label} at {count} raws")).rect);
+            for rect in bar {
+                assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "the bar leaves the window at {count} raws: {rect:?}");
+            }
+        };
+        let tile_in_window = |f: &Fixture| f.by_label(&format!("frame-{shown}.NEF")).is_some_and(|tile| room.expand(0.5).contains_rect(tile.rect));
+        bar_in_window(&f);
+        assert!(tile_in_window(&f), "the strip opens with the raw shown in view at {count} raws");
+        for strip in [false, true] {
+            let toggle = f.by_label("Filmstrip").expect("the toggle");
+            f.click(&toggle).idle(8);
+            bar_in_window(&f);
+            assert_eq!(tile_in_window(&f), strip, "the strip shows, with the raw shown in view, only while it is on, at {count} raws");
         }
     }
 }
