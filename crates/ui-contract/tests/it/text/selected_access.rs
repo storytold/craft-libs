@@ -2808,7 +2808,7 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
 #[trial]
 fn redo_with_ctrl_y_does_not_cut_a_value_past_a_utf16_budget() {
     let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(4), ..TextOptions::default() }, false);
-    fixture.os(craft_keymap::Os::Linux);
+    fixture.os(craft_host::target::Os::Linux);
     *value.borrow_mut() = "abcdefgh".into();
     fixture.settle();
     fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
