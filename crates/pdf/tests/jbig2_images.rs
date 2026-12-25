@@ -348,8 +348,9 @@ impl Bits {
 /// A JBIG2 page of 4,100 × 65,535 (268,693,500 pixels, just past 2^28), white on its left 2,048
 /// columns and black on the rest: one immediate generic region over the page, MMR coded (ITU-T
 /// T.88 6.2.6, which codes it as T.6 does). Its first row is a horizontal mode (`001`), a white run
-/// of 2,048 (extended make-up code 2048, then terminating code 0) and a black run of 2,052 (make-up
-/// 2048, terminating 4); every row after it repeats the one above, two vertical modes of 0 (`1`).
+/// of 2,048 (extended make-up code 2048, then white terminating code 0) and a black run of 2,052
+/// (make-up 2048, then black terminating code 4, `011` in T.4 Table 2); every row after it repeats
+/// the one above, two vertical modes of 0 (`1`).
 fn half_black_mmr_page() -> (u32, u32, Vec<u8>) {
     let (width, height) = (4100_u32, 65535_u32);
     let mut mmr = Bits::default();
