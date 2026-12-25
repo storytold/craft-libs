@@ -766,6 +766,8 @@ pub struct TransformBox<'a> {
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
     dragging: bool,
+    /// Whether a press of this pass moved the focus to a handle from one of its measured zones.
+    press_focused: bool,
     /// A tool shows the box and hands its snapped lines to the tool host, which draws them: the canvas does not.
     snapped_by_tool: bool,
     report: Report,
@@ -807,6 +809,7 @@ impl<'a> TransformBox<'a> {
             handle_bounds: None,
             pivot_held: false,
             dragging: false,
+            press_focused: false,
             snapped_by_tool: false,
             report: Report::default(),
         }
@@ -851,6 +854,8 @@ impl<'a> TransformBox<'a> {
     /// A negative `inside` starts the edges that far outside their lines, so a press on a line is not the edge's;
     /// [`TransformBox::control_handles`] then keeps the handles' reach inside the box.
     /// The bands of a negative `inside` start at least 0.001 points outside the lines, which outlasts rounding.
+    /// An edge's band stands for its middle handle: the handle shows the pointer over the band, and a press there
+    /// focuses it, as a press on a corner's zones focuses the corner.
     /// This opt-in is for a rectangular box without a line or move-only reach, using [`RotateZone::Band`], or
     /// [`RotateZone::Outside`], where everything past `outside` rotates and `rotate` is not read, whatever it is. With
     /// [`RotateZone::Band`], `rotate` must be finite and greater than `outside`, or the bands are ignored.
@@ -1306,6 +1311,16 @@ impl<'a> TransformBox<'a> {
                 };
                 cx.cursor(cursor, CursorPriority::Part);
             }
+            // A press and release in one pass report only the release.
+            let pressed = match press.phase {
+                PressPhase::Down { start, .. } => Some(start),
+                PressPhase::Release { start, .. } if held.is_none() => Some(start),
+                _ => None,
+            };
+            if pressed.is_some_and(|start| start.button == PointerButton::Primary) && self.presses_for_handle(reference.key) {
+                cx.focus_part(BOX.at(part.index()));
+                self.press_focused = true;
+            }
             match press.phase {
                 // Past a border zone's reach the outside keeps the press and does nothing with it.
                 PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
@@ -1486,7 +1501,8 @@ impl<'a> TransformBox<'a> {
         // a press (the handle a drag just ended on) is not picked, so the arrows move the whole box.
         let arrived = cx.focus_arrived_by_key().filter(|part| part.key == BOX).and_then(|part| part.index).and_then(BoxPart::from_index);
         let keyed = cx.memory::<KeyPicked>();
-        if pressing || focused.is_none() {
+        // The focus a press on a handle's zone just moved reads as a request's arrival; it is the press's.
+        if pressing || self.press_focused || focused.is_none() {
             keyed.0 = None;
         } else if arrived.is_some() {
             keyed.0 = arrived;
@@ -1767,28 +1783,32 @@ impl TransformBox<'_> {
     }
 
     /// The part whose state fills handle `part`: its own `BOX` part, which takes the presses of every other box. On
-    /// measured zones with a reach of their own for the handles, the presses go to pointer-only zones that cover the
-    /// handle's `BOX` part (the middle handle's half disc, the corner's discs), so the handle shows the state of the
-    /// zone the pointer is over; one pressed on its side's band, which resizes that side, shows pressed.
+    /// measured zones pointer-only zones take presses for a handle too, some of them over its `BOX` part, so the handle
+    /// shows the state of whichever of its parts is pressed, else hovered: a middle handle its half disc inside the box
+    /// and its side's band, which resizes that side; a corner its discs.
     fn handle_state_part(&self, cx: &Cx<'_, Self>, part: BoxPart) -> PartRef {
         let own = BOX.at(part.index());
         if !self.uses_control_bands() {
             return own;
         }
-        let (over, along) = match part {
-            BoxPart::Edge(k) if self.control_handles.is_some() => (vec![EDGE.at(4 + u64::from(k))], vec![EDGE.at(u64::from(k))]),
-            BoxPart::Corner(k) => (vec![CORNER_REACH.at(2 * u64::from(k)), CORNER_REACH.at(2 * u64::from(k) + 1)], Vec::new()),
+        let parts = match part {
+            BoxPart::Edge(k) => [own, EDGE.at(4 + u64::from(k)), EDGE.at(u64::from(k))],
+            BoxPart::Corner(k) => [own, CORNER_REACH.at(2 * u64::from(k)), CORNER_REACH.at(2 * u64::from(k) + 1)],
             _ => return own,
         };
         let state = |zone: &PartRef| cx.part_if_declared(*zone);
-        let zones: Vec<PartRef> = std::iter::once(own).chain(over.iter().copied()).collect();
-        zones
+        parts
             .iter()
-            .chain(&along)
             .find(|zone| state(zone).is_some_and(|result| result.pressed()))
-            .or_else(|| zones.iter().find(|zone| state(zone).is_some_and(|result| result.hovered)))
+            .or_else(|| parts.iter().find(|zone| state(zone).is_some_and(|result| result.hovered)))
             .copied()
             .unwrap_or(own)
+    }
+
+    /// Whether a press on a pointer-only part of `key` is a press on the handle the part stands for, which takes the
+    /// focus: on measured zones, a side's parts and a corner's.
+    fn presses_for_handle(&self, key: PartKey) -> bool {
+        self.uses_control_bands() && matches!(key, EDGE | CORNER_REACH)
     }
 
     /// A live line's controls: the segment-aligned box with a square at the middle of each side (drawn only), a
@@ -2061,8 +2081,8 @@ impl Component for TransformBox<'_> {
     /// they rank above a side, which ranks above the inside, which ranks above the outside. Every part takes a press's
     /// click with its drag, so a press on the box is the box's alone, not split with what lies under it (8.3). A live
     /// line's controls declare its two ends only; free ends as points of their own. In [`RotateZone::Handle`] the
-    /// rotate handle ranks with the handles and is the only outside part. On measured zones the handles' own zones
-    /// (their `EDGE` and `CORNER_REACH` parts) take a press's focus as the handles do.
+    /// rotate handle ranks with the handles and is the only outside part. On measured zones a press on a side's or a
+    /// corner's pointer-only part moves the focus to that handle.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (Some(space), Some(state)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
         if !self.takes_input() {
@@ -2088,15 +2108,9 @@ impl Component for TransformBox<'_> {
                     LINE_END => LINE_END_BY_KEY,
                     _ => ROTATE_BY_KEY,
                 };
-                // A press on the zones that take a handle's presses, where its own `BOX` part does not (a measured
-                // reach of its own for the handles), takes focus as a press on the handle does.
-                let for_handle = self.uses_control_bands()
-                    && match reference.key {
-                        EDGE => self.control_handles.is_some(),
-                        CORNER_REACH => true,
-                        _ => false,
-                    };
-                let builder = if for_handle { builder.sense(sense | Sense::TAKE_FOCUS) } else { builder };
+                // These parts have no stop of their own, so `run_pointer` moves the focus to the handle's `BOX` part.
+                // The sense makes the press one that takes focus, which also commits a text draft it leaves.
+                let builder = if self.presses_for_handle(reference.key) { builder.sense(sense | Sense::TAKE_FOCUS) } else { builder };
                 builder.pointer_only(by_key);
             }
         });
@@ -2633,6 +2647,70 @@ pub(crate) mod hit_trials {
         });
         fixture.room(egui::vec2(720.0, 540.0)).settle();
         assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_handle_on_measured_zones_takes_the_focus_and_shows_the_pointer() {
+        let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+        let value = Rc::new(RefCell::new(BoxState::from_rect(start)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let picked = Rc::new(Cell::new(None));
+        let placed = Rc::new(Cell::new(None));
+        let (shown, named, choice, seen_view) = (Rc::clone(&value), Rc::clone(&id), Rc::clone(&picked), Rc::clone(&placed));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, start.center(), 1.0);
+            seen_view.set(Some(view));
+            let _ = Canvas::new("Zones").view(view).show_at(ui, room, |ui, body| {
+                let mut value = shown.borrow_mut();
+                let output = TransformBox::new("Session", Bind::bound(&mut *value), start, 0.0)
+                    .reference_point(false)
+                    .control_bands(-0.5, 12.5, 7.5, 24.5)
+                    .control_handles(11.0)
+                    .control_corners(11.0)
+                    .show_at(ui, body.rect);
+                named.set(output.edit.response.id);
+                choice.set(output.picked);
+            });
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        let view = placed.get().expect("the canvas was shown");
+        let on = |x: f64, y: f64| view.to_screen(Point::new(x, y));
+        // Inside and outside the box, on pointer-only parts that lie over or beside each handle's own part.
+        for (at, part) in [
+            (on(105.0, 104.0), BoxPart::Corner(0)),
+            (on(307.0, 100.0), BoxPart::Corner(1)),
+            (on(200.0, 104.0), BoxPart::Edge(0)),
+            (on(302.0, 160.0), BoxPart::Edge(1)),
+        ] {
+            fixture.click_at(at);
+            assert_eq!(fixture.focused_stop(), Some((id.get(), Some(BOX.at(part.index())))), "a click focuses {part:?}");
+            assert_eq!(picked.get(), None, "a press picks nothing for the arrows");
+        }
+        // A press and release in one pass.
+        let at = on(295.0, 216.0);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at), pointer::release(at)]);
+        assert_eq!(picked.get(), None, "a quick press picks nothing either");
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some((id.get(), Some(BOX.at(BoxPart::Corner(2).index())))));
+        assert_eq!(picked.get(), None);
+        assert_eq!(*value.borrow(), BoxState::from_rect(start), "clicks move nothing");
+
+        // Both halves of a middle handle light it, the outer one lying on its side's band.
+        let middle = on(200.0, 100.0);
+        let mut fill_at = |pointer_at: Pos2| {
+            fixture.frame(vec![pointer::moved(pointer_at)]).settle();
+            fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.width() < 20.0 && rect.rect.center().distance(middle) < 1.0 => Some(rect.fill),
+                _ => None,
+            })
+        };
+        let resting = fill_at(on(200.0, 160.0));
+        assert!(resting.is_some(), "the middle handle is drawn");
+        for at in [on(200.0, 98.0), on(200.0, 103.0)] {
+            assert_ne!(fill_at(at), resting, "hovering at {at:?}");
+        }
     }
 
     #[trial]
