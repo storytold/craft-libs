@@ -89,10 +89,9 @@ impl BezierTool {
         matches!(self, BezierTool::AddAnchor | BezierTool::DeleteAnchor | BezierTool::AutoAddDelete)
     }
 
-    /// Whether the tool has the arrow and ⌘A keys: Direct, DirectConvert, Convert, Curvature and Add Anchor. Delete
-    /// Anchor has Delete only, Auto Add/Delete none.
+    /// Whether the tool has the arrow and ⌘A keys: all but Anchors and Auto Add/Delete.
     pub(super) fn keyed(self) -> bool {
-        matches!(self, BezierTool::Direct | BezierTool::DirectConvert | BezierTool::Convert | BezierTool::Curvature | BezierTool::AddAnchor)
+        !matches!(self, BezierTool::Anchors | BezierTool::AutoAddDelete)
     }
 
     /// Whether Delete and Backspace report [`AnchorDelete`](super::AnchorDelete) for the selection. Under Anchors and
