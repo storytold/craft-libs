@@ -359,6 +359,12 @@ pub(crate) fn open_audit(ctx: &Context) {
     push(ctx, Open { audit: true, ..Open::empty(ctx) });
 }
 
+/// Whether a record's journal is being replayed in place of running its view: registrations
+/// are made again, but effects of the run (delivering a returned press) are not repeated.
+pub(crate) fn replaying(ctx: &Context) -> bool {
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying)
+}
+
 /// Whether the running code is inside a run of the replay audit.
 #[cfg(feature = "testing")]
 pub(crate) fn in_audit_run(ctx: &Context) -> bool {

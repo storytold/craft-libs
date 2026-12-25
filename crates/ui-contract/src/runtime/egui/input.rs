@@ -1450,6 +1450,55 @@ pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButto
     }
 }
 
+/// Takes the presses of `chords` still in egui's input this pass (a press that arrived before
+/// any capture of the chord was registered, so the key stage left it unclaimed), returning how
+/// many were fresh; with `repeats_only`, only the repeats are taken and fresh presses stay.
+/// A chord matches exactly, modifiers included. A press is a repeat when the event says so,
+/// its key already went down in this pass with no release between, or its key was already
+/// down before this pass (`down_before`, the key stage's record from the earlier passes),
+/// as the key stage reads it; a fresh press after a release is fresh again, the release
+/// clearing the seeded key as it clears one pressed in this pass.
+pub(crate) fn take_chord_presses(
+    ctx: &Context,
+    os: Os,
+    chords: &[craft_keymap::Chord],
+    repeats_only: bool,
+    down_before: &[craft_keymap::Key],
+) -> usize {
+    if chords.is_empty() {
+        return 0;
+    }
+    ctx.input_mut(|input| {
+        let mut fresh = 0;
+        let mut down: Vec<craft_keymap::Key> = down_before.to_vec();
+        input.events.retain(|event| {
+            let Event::Key { pressed, repeat, .. } = event else { return true };
+            let Some(read) = KeyInput::from_egui(event, os) else { return true };
+            let Some(key) = read.typed else { return true };
+            if !pressed {
+                down.retain(|held| *held != key);
+                return true;
+            }
+            let repeat = *repeat || down.contains(&key);
+            if !down.contains(&key) {
+                down.push(key);
+            }
+            if !chords.iter().any(|chord| chord.key == key && chord.mods == read.mods) {
+                return true;
+            }
+            if repeat {
+                return false;
+            }
+            if repeats_only {
+                return true;
+            }
+            fresh += 1;
+            false
+        });
+        fresh
+    })
+}
+
 /// Removes the first commit-on character typed this pass from the input events, keeping the text typed before it in
 /// the same event; returns whether there was one. Pasted text arrives as a paste event and is left alone.
 pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {

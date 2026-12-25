@@ -399,9 +399,11 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         // The advertised Alt+P owns the chord while this dialog is topmost: the fresh-only
         // capture is registered before the editor shows, so a ParamRows P access key in the
         // editor cannot take the chord first, and a held Alt+P's repeats are withheld at the
-        // claim stage and delivered to no one. The raw-event count below covers only a press
-        // that arrived before any capture was registered (the first pass); once the capture
-        // holds, the key stage withholds the press from egui and it arrives as a claim.
+        // claim stage and delivered to no one. The unclaimed count covers only a press that
+        // arrived before any capture was registered (the first pass), through the key
+        // stage's shared route; once the capture holds, the key stage withholds the press
+        // from egui and it arrives as a claim, never counted twice. The chord matches
+        // exactly, so Alt+Shift+P toggles nothing.
         let preview_pressed = self.open && self.preview_shortcut && stack.top() == Some(self.id) && !ui.is_sizing_pass() && {
             let chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::P);
             let owner = self.id.with("preview-shortcut");
@@ -410,19 +412,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             while craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
                 fresh_presses += 1;
             }
-            fresh_presses += ui.input_mut(|input| {
-                let mut fresh = 0;
-                input.events.retain(|event| match event {
-                    egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers, .. }
-                        if modifiers.alt && !modifiers.ctrl && !modifiers.command =>
-                    {
-                        fresh += usize::from(!repeat);
-                        false
-                    }
-                    _ => true,
-                });
-                fresh
-            });
+            fresh_presses += craft_ui::runtime::keys::take_unclaimed_presses(ui.ctx(), chord);
             fresh_presses % 2 == 1
         };
         if preview_pressed {

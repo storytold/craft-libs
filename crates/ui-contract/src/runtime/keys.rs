@@ -31,12 +31,17 @@ pub use claims::take_claimed;
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
-pub use claims::{capture, capture_fresh};
+pub use claims::{capture, capture_fresh, capture_holdover};
 #[doc(hidden)]
 pub use claims::{claim, claim_primary_drag_escape};
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
-pub(crate) use claims::{fire_claimed, hold_escape};
+#[doc(hidden)]
+pub use claims::{drop_unclaimed_repeats, take_unclaimed_presses};
+pub(crate) use claims::{
+    end_captures, end_captures_under, end_dialog_captures, fire_claimed, hold_escape, publish_outside_hold, return_beneath_claims,
+    return_outside_claims,
+};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 #[doc(hidden)]
@@ -496,8 +501,31 @@ pub(crate) struct Stage {
     fired_claims: Vec<(Id, Chord)>,
     /// Chords a container holds for itself while focus is anywhere in the viewport (a window mode), from the
     /// pass that registered them, each with whether only its fresh presses are delivered
-    /// (`claims::capture_fresh`); the first capture of a chord owns it.
-    captures: Vec<(Id, Chord, bool)>,
+    /// (`claims::capture_fresh`), the stack dialog it was registered under, if any
+    /// (`overlay::running_dialog`), and whether the hold is deliberate past that dialog
+    /// closing (`claims::capture_holdover`); the first capture of a chord owns it.
+    captures: Vec<(Id, Chord, bool, Option<Id>, bool)>,
+    /// This pass's claimed presses a capture owned: owner, chord, the dialog the capture was
+    /// registered under, whether it is a deliberate holdover, and whether the press is a
+    /// repeat. A dialog newly taking the top returns the ones beneath it
+    /// (`claims::return_beneath_claims`); a press already returned once is not among them.
+    capture_claimed: Vec<(Id, Chord, Option<Id>, bool, bool)>,
+    /// Presses returned by a dialog newly taking the top: the chord, whether it is a repeat,
+    /// the covering dialog and the dialogs above it a capture may be registered under to take
+    /// it, and whether it already waited one pass for such a capture to register. Delivered to
+    /// the first such capture, at the next pass's begin or as it registers in that pass (a
+    /// covering dialog's access keys register only once it is the top modal of the last pass,
+    /// a pass after it first shows), and dropped if that capture withholds a repeat, if the
+    /// covering dialog closes, or if no such capture registers within that pass.
+    returned_presses: Vec<(Chord, bool, Id, Vec<Id>, bool)>,
+    /// The dialog whose established modal hold covers outside captures in the next pass
+    /// (`claims::publish_outside_hold`), published by the dialog host after it shows: a press
+    /// claimed for an owner outside any dialog is not readable before that host next runs
+    /// (`claims::take_claimed`), so an owner reading in the app UI ahead of the host (the
+    /// window move and size modes) cannot take it under the modal. `outside_held` is that
+    /// hold as it applies to the running pass, moved here at its begin.
+    outside_hold: Option<Id>,
+    outside_held: Option<Id>,
     menu: Vec<MenuKey>,
     layout: Layout,
     nodes: HashMap<u64, Node>,
@@ -509,6 +537,13 @@ pub(crate) struct Stage {
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
     down: Vec<(Key, KeyInput)>,
+    /// The keys down before this pass's events, each as its physical key, typed key and the
+    /// key it is recorded under in `down`: the first-pass fallback
+    /// (`claims::take_unclaimed_presses`) seeds its repeat reading from these, so a key held
+    /// from an earlier pass is a repeat there as the input hook reads it, while a key first
+    /// pressed in this pass is fresh. Snapshotted by the input hook before it reads the
+    /// pass's events (`input::input_hook`), as `fired_before` is.
+    down_before_pass: Vec<Key>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,

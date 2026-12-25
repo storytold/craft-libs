@@ -66,8 +66,9 @@ fn focused(fixture: &Fixture, label: &str) -> bool {
 
 /// Alt with a letter, as a keyboard sends it: the press carries the text the chord would type.
 fn alt(fixture: &mut Fixture, key: Key, typed: &str) {
+    use craft_ui::testing::focus::key_release;
     use craft_ui::testing::input::{key_press, text};
-    fixture.frame(vec![key_press(key, Modifiers::ALT), text(typed)]).settle();
+    fixture.frame(vec![key_press(key, Modifiers::ALT), text(typed), key_release(key, Modifiers::ALT)]).settle();
 }
 
 #[trial]
@@ -153,6 +154,8 @@ fn holding_an_access_key_toggles_its_box_once() {
         assert_eq!(field(&host, "a"), Some(json!(true)), "each held Alt+A repeat leaves the box ticked");
         assert!(focused(&fixture, "A"), "each repeat leaves the focus where it is");
     }
+    let release = egui::Event::Key { key: Key::A, physical_key: Some(Key::A), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![release]).settle();
     fixture.frame(vec![press(false)]).settle();
     assert_eq!(field(&host, "a"), Some(json!(false)), "a later fresh Alt+A unticks it");
     let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);

@@ -1112,23 +1112,12 @@ impl<'p> Pass<'p> {
         let chords: Vec<_> = bindings.iter().map(|(chord, _)| *chord).collect();
         // Holding an access key auto-repeats: the fresh-only capture below withholds
         // each repeat at the claim stage and delivers it to no one, so it neither
-        // re-toggles a Bool row nor cycles focus. This filter only consumes a raw
-        // repeat that reached egui before any capture was registered (the first
-        // pass), so it cannot leak elsewhere either. Fresh presses are untouched
-        // and keep input order through the capture.
-        let names: Vec<String> = bindings.iter().map(|(_, letter)| letter.to_string()).collect();
-        ctx.input_mut(|input| {
-            input.events.retain(|event| {
-                !matches!(
-                    event,
-                    egui::Event::Key { key, pressed: true, repeat: true, modifiers, .. }
-                        if modifiers.alt
-                            && !modifiers.ctrl
-                            && !modifiers.command
-                            && names.iter().any(|name| name.eq_ignore_ascii_case(key.name()))
-                )
-            });
-        });
+        // re-toggles a Bool row nor cycles focus. This only drops a repeat that reached
+        // egui before any capture was registered (the first pass), through the key
+        // stage's shared route, so it cannot leak elsewhere either. Fresh presses are
+        // untouched and keep input order through the capture; the chord matches exactly,
+        // so Alt+Shift with the letter is no access key.
+        crate::runtime::keys::drop_unclaimed_repeats(ctx, &chords);
         for &chord in &chords {
             crate::runtime::keys::capture_fresh(ctx, owner, chord);
         }

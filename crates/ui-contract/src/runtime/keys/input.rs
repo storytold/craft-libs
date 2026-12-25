@@ -904,6 +904,7 @@ pub(crate) fn input_hook(
         // still move the pointer and let keys go.
         let os = crate::runtime::windows::os_of(ctx);
         with(ctx, viewport, |stage| {
+            snapshot_down_before(stage);
             seed_alt_buttons(&mut stage.alt, &buttons_held);
             for (place, arrived) in events.iter().enumerate() {
                 follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(place));
@@ -982,6 +983,7 @@ pub(crate) fn input_hook(
         let claims = stage_claims(&record, target_canvas.as_ref(), stage);
         let edits = |command| !record.host && keys.is_some_and(|keys| keys.edits.contains(command));
         stage.layout.set_latin(input.keyboard_layout_is_latin);
+        snapshot_down_before(stage);
         let strip = Strip {
             os,
             layout: &stage.layout,
@@ -1218,7 +1220,7 @@ fn target_canvas(ctx: &Context, viewport: ViewportId, record: &focus::FocusedRec
 fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, stage: &Stage) -> Claims {
     let (mut framework, mut host) =
         if record.host { (state_claims(record, stage), record.claims.clone()) } else { (focused_claims(record, stage), Vec::new()) };
-    framework.extend(stage.captures.iter().map(|(_, chord, _)| *chord));
+    framework.extend(stage.captures.iter().map(|(_, chord, _, _, _)| *chord));
     if let Some(canvas) = canvas {
         let to = if canvas.host { &mut host } else { &mut framework };
         to.extend_from_slice(canvas.keys.claims);
@@ -1302,6 +1304,20 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
 pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
     let (_, event) = events.iter().find(|(at, _)| *at == place)?;
     matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
+}
+
+/// Records the keys down before this pass's events (`Stage::down_before_pass`), each by the
+/// key it is held under and by its press's typed and physical keys, so the first-pass
+/// fallback reads a held key's press as a repeat by whichever of them it matches.
+fn snapshot_down_before(stage: &mut super::Stage) {
+    stage.down_before_pass.clear();
+    for (key, press) in &stage.down {
+        for held in [Some(*key), press.typed, press.physical].into_iter().flatten() {
+            if !stage.down_before_pass.contains(&held) {
+                stage.down_before_pass.push(held);
+            }
+        }
+    }
 }
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus

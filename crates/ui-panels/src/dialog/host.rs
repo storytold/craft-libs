@@ -493,6 +493,32 @@ pub struct DialogHost {
     opening_from: Option<egui::Id>,
     /// App values the dialogs of a key show with over the app's ([`key_env`](DialogHost::key_env)).
     key_values: Vec<(String, crate::runtime::env::AppValues)>,
+    /// The serials of the dialogs that have already shown in a `run`, wherever they stood on
+    /// the stack, and of the dialogs that were modal at the last `run`: a serial showing for
+    /// the first time at the top, however it was opened, ends the captures beneath it before
+    /// it first shows (`overlay::hold_for_top_dialog`), and a dialog that is the top modal
+    /// now but was modeless (or not open) at the last `run` holds from that pass, even when
+    /// it held before and turned modeless in between. Revealing a dialog that already showed
+    /// beneath the one that closed, or under a modeless dialog that closed, holds nothing,
+    /// so a live owner outside or in a modeless dialog keeps its press. Both are rebuilt
+    /// from the open dialogs each `run`, so a dialog opened during a `run` counts as new at
+    /// the next one, when it first shows.
+    shown_dialogs: Vec<u64>,
+    modal_last_run: Vec<u64>,
+    /// The serial of the top modal at the last `run`, if any: the same top modal again is
+    /// established, so an outside owner renewing its capture under it has its press returned
+    /// each run -- and, the hold being published after each show
+    /// (`overlay::publish_outside_hold`), cannot read it before the host runs either --
+    /// while a different top modal (one revealed by the dialog over it closing or turning
+    /// modeless) holds nothing that run.
+    top_modal_last_run: Option<u64>,
+    /// Whether that top modal had a modeless dialog over it at the last `run`: the same
+    /// top modal again with nothing over it now was revealed by that dialog closing, so
+    /// it holds nothing that run, as a modal revealed by a covering modal closing does,
+    /// even though it was already the top modal under the modeless dialog and held the
+    /// outside press while covered. From the next run it is established at the top and
+    /// holds again.
+    top_modal_covered_last_run: bool,
 }
 
 /// Owns an opening's identity from the time it joins the stack until its result is stored.
@@ -699,6 +725,84 @@ impl DialogHost {
             }
         }
         self.open_next_queued();
+        // A dialog newly taking the top, however it was opened (plain `open` and `open_child`
+        // have no `Context`, a child request and the startup queue open inside `run`): the
+        // captures beneath it end before it first shows, and a press this pass claimed for an
+        // owner beneath it is returned for its own capture, so the covered dialog retains no
+        // chord for a pass it no longer reads. That is the top dialog, modal or modeless: a
+        // hosted dialog registers its shortcut only while topmost, so a modeless cover ends
+        // it too, while leaving live owners outside any dialog their press. A modal newly
+        // taking effect under a modeless cover (it turned modal, or opened under one) holds
+        // likewise, keeping the modeless dialogs above it. Revealing a dialog that already
+        // held the top (the one over it closed, or turned modeless) holds nothing.
+        let open_serials: Vec<u64> = self.open.iter().map(|dialog| dialog.serial).collect();
+        let top_dialog = self.open.last().map(|dialog| (dialog.id(), dialog.serial, dialog.modeless()));
+        let top_modal_at = self.open.iter().rposition(|dialog| !dialog.modeless());
+        let top_modal = top_modal_at.map(|at| (self.open[at].id(), self.open[at].serial));
+        // Every dialog open now shows in this run, so each counts as shown from the next run
+        // on, wherever it stands: two dialogs opening before one run both show in it, and
+        // revealing the lower one later holds nothing. A dialog opened during the run is not
+        // among them and counts as new at the next run, when it first shows.
+        let top_dialog_new = top_dialog.is_some_and(|(_, serial, _)| !self.shown_dialogs.contains(&serial));
+        // The modal hold runs first, before a new top dialog's own hold: when a modal newly
+        // takes effect under a modeless dialog that also newly took the top (both opened
+        // before this run, or the modal turned modal the run the modeless dialog opened over
+        // it), the outside and beneath-modal presses are the modal's to return, tagged for
+        // the modal or a dialog above it, and the modal's own press stays its own through
+        // the top dialog's hold (`keep`). A top modal that was modeless at the last run --
+        // it turned modal, turned modal again after a modeless spell, or opened under a
+        // modeless cover -- needs that hold, while one that was already modal at the last
+        // run, revealed by the dialog over it closing or turning modeless, holds nothing
+        // that run. The same top modal as the last run is established: an owner outside any
+        // dialog renewing its capture under it has its press returned each run, and the hold
+        // published after the last show kept it from reading the press before this run, so
+        // it claims no later press either. A modal that only opens or turns modal for this
+        // run was not published before it, so a press an outside owner already read in the
+        // app UI ahead of this run is that owner's, as the modal had not shown yet; from
+        // the next run the published hold covers it.
+        let mut modal_keep: Vec<DialogId> = Vec::new();
+        if let Some(at) = top_modal_at
+            && let Some((id, serial)) = top_modal
+        {
+            let above: Vec<DialogId> = self.open[at + 1..].iter().map(|dialog| dialog.id()).collect();
+            if !self.modal_last_run.contains(&serial) {
+                // Only a modal newly taking effect keeps its own press through a new
+                // modeless top's hold: it turned modal, or opened, the run the modeless
+                // dialog took the top over it. An established or just-revealed modal
+                // beneath a dialog newly taking the top is covered like any dialog
+                // beneath it, so a capture it registered only while topmost ends and
+                // its press returns for the covering dialog; the established modal
+                // still holds the outside press below.
+                modal_keep.push(id);
+                crate::runtime::overlay::hold_for_top_dialog(&ctx, id, true, &above, &[]);
+            } else if self.top_modal_last_run == Some(serial) && self.top_modal_covered_last_run && above.is_empty() {
+                // Revealed by the modeless dialog over it closing: it was already the top
+                // modal while covered and held the outside press then, but the reveal
+                // itself holds nothing, so lift the hold published after the last show
+                // and an owner reading after this run takes its press this pass. The
+                // hold is republished after the show below, so it holds from the next
+                // run, when it stands established at the top.
+                crate::runtime::overlay::publish_outside_hold(&ctx, None);
+            } else if self.top_modal_last_run == Some(serial) {
+                crate::runtime::overlay::hold_outside_for_modal(&ctx, id, &above);
+            }
+        }
+        if let Some((id, serial, modeless)) = top_dialog
+            && top_dialog_new
+            && top_modal.map(|(_, modal_serial)| modal_serial) != Some(serial)
+        {
+            crate::runtime::overlay::hold_for_top_dialog(&ctx, id, !modeless, &[], &modal_keep);
+        }
+        // The dialogs under this run's top modal: captures their owners renew while showing
+        // under it (a sampling row's Escape) end after the show, below, so none claims the
+        // next pass's press from under the modal.
+        let under_modal: Vec<DialogId> = top_modal_at.map(|at| self.open[..at].iter().map(|dialog| dialog.id()).collect()).unwrap_or_default();
+        let top_modal_serial = top_modal.map(|(_, serial)| serial);
+        let modal_serials_at_start: Vec<u64> = self.open.iter().filter(|dialog| !dialog.modeless()).map(|dialog| dialog.serial).collect();
+        self.shown_dialogs.clone_from(&open_serials);
+        self.modal_last_run = self.open.iter().filter(|dialog| !dialog.modeless()).map(|dialog| dialog.serial).collect();
+        self.top_modal_last_run = top_modal_serial;
+        self.top_modal_covered_last_run = top_modal_at.is_some_and(|at| at + 1 < self.open.len());
         self.finish_hidden_accepted(ui);
         let ids: Vec<DialogId> = self.stack.ids().collect();
         // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
@@ -742,9 +846,41 @@ impl DialogHost {
             // The dialogs that closed are off the stack, and the ids still to show take its order.
             pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
         }
+        // End what owners under this run's top modal renewed while showing under it, unless
+        // that modal closed or turned modeless during the show and revealed them. A modal
+        // opened during the run, or queued below, holds at the next run instead, when it
+        // first shows and a press claimed beneath it can still be returned.
+        if top_modal_serial.is_some_and(|serial| self.open.iter().any(|dialog| dialog.serial == serial && !dialog.modeless())) {
+            crate::runtime::overlay::end_captures_under_modal(&ctx, &under_modal);
+        }
         if self.open_next_queued() {
             crate::runtime::frame::request_repaint(&ctx);
         }
+        // Publish the established modal's hold on outside captures for the next pass, so an
+        // owner reading in the app UI ahead of the host (the window move and size modes)
+        // takes no press under it and this run's return is not undoing a read. The modal
+        // standing at the end of the show holds when it was the top modal at the start, or
+        // newly took effect or opened during the show (a child request, the startup queue):
+        // its first show is then covered too. A modal revealed by the dialog over it
+        // closing or turning modeless during the show was modal at the start but not the
+        // top modal, so it publishes no hold and holds nothing in the pass it is revealed,
+        // as a modal that closed or turned modeless publishes none; from the next run the
+        // revealed modal is the top modal at the start and holds again.
+        let standing_at = self.open.iter().rposition(|dialog| !dialog.modeless());
+        let standing = standing_at.map(|at| (self.open[at].id(), self.open[at].serial));
+        // A top modal covered by a modeless dialog at the start and standing at the top
+        // at the end was revealed by that dialog closing during the show: like a modal
+        // revealed by a covering modal, it publishes no hold, so the next pass is the
+        // reveal pass that holds nothing and the one after holds again.
+        let revealed_during_show = standing_at.is_some_and(|at| at + 1 == self.open.len())
+            && top_modal_at.is_some_and(|at| at + 1 < open_serials.len())
+            && standing.map(|(_, serial)| serial) == top_modal_serial;
+        let publish = standing.and_then(|(id, serial)| {
+            (!revealed_during_show
+                && (top_modal_serial == Some(serial) || !open_serials.contains(&serial) || !modal_serials_at_start.contains(&serial)))
+            .then_some(id)
+        });
+        crate::runtime::overlay::publish_outside_hold(&ctx, publish);
     }
 
     /// Takes the open dialog at `at` off the host and the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then

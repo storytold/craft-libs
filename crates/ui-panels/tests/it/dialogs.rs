@@ -2054,6 +2054,592 @@ fn shows_modal_follows_the_open_dialogs_modality() {
     assert!(host.shows_modal(), "the modality is the dialog's current state");
 }
 
+/// A dialog that captures its chord only while topmost, as a hosted dialog's Preview shortcut
+/// does, recording whether a press reached it. Its modality is current state.
+struct CaptureDialog<const N: usize> {
+    key: &'static str,
+    modeless: bool,
+    chord: craft_keymap::Chord,
+    taken: Arc<AtomicBool>,
+    /// Capture whether topmost or not, as a sampling row's Escape does.
+    always: bool,
+}
+
+impl<const N: usize> StackDialog for CaptureDialog<N> {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn modeless(&self) -> bool {
+        self.modeless
+    }
+
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<()>> {
+        let owner = StackDialog::id(self).with("capture");
+        if self.always || stack.is_top(StackDialog::id(self)) {
+            craft_ui::runtime::keys::capture_fresh(ui.ctx(), owner, self.chord);
+        }
+        if craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, self.chord) {
+            self.taken.store(true, Ordering::Relaxed);
+        }
+        None
+    }
+}
+
+/// One pass of `host` with a plain capture owner outside any dialog (a window move mode)
+/// renewing before the host runs and reading after it, as the app UI does.
+fn capture_pass(frames: &mut Frames, host: &mut DialogHost, outside: &Arc<AtomicBool>, events: Vec<egui::Event>) {
+    let chord = craft_keymap::Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::F6);
+    frames.frame(events, |ui| {
+        let owner = dialog_id("move-mode");
+        craft_ui::runtime::keys::capture(ui.ctx(), owner, chord);
+        host.run(ui);
+        if craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+            outside.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+/// One pass of `host` with the outside owner renewing and reading before the host runs, as
+/// the window move and size modes do in the app UI, and reading again after it: `before`
+/// and `after` record which read took the press.
+fn capture_pass_reading_before(
+    frames: &mut Frames,
+    host: &mut DialogHost,
+    before: &Arc<AtomicBool>,
+    after: &Arc<AtomicBool>,
+    events: Vec<egui::Event>,
+) {
+    let chord = craft_keymap::Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::F6);
+    frames.frame(events, |ui| {
+        let owner = dialog_id("move-mode");
+        craft_ui::runtime::keys::capture(ui.ctx(), owner, chord);
+        if craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+            before.store(true, Ordering::Relaxed);
+        }
+        host.run(ui);
+        if craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+            after.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+fn capture_dialog<const N: usize>(key: &'static str, modeless: bool, key_code: craft_keymap::Key) -> (CaptureDialog<N>, Arc<AtomicBool>) {
+    let taken = Arc::new(AtomicBool::new(false));
+    let dialog = CaptureDialog {
+        key,
+        modeless,
+        chord: craft_keymap::Chord::new(craft_keymap::Mods::NONE, key_code),
+        taken: Arc::clone(&taken),
+        always: false,
+    };
+    (dialog, taken)
+}
+
+/// Only a dialog newly taking the top, or newly turning modal, holds the captures beneath
+/// it. Revealing one that already showed beneath the dialog that closed or turned modeless
+/// -- including one that opened in the same run as the dialog over it -- steals no live
+/// press from an owner outside any dialog or in a modeless dialog above; a modeless dialog
+/// covering a topmost-only capture ends and returns it for the covering dialog, while an
+/// established modal beneath it still holds the outside press; a dialog turning modal,
+/// again after a modeless spell or under a modeless cover, holds the outside capture from
+/// that pass; a capture renewed under a
+/// modal cover takes neither the returned press nor a later one.
+#[trial]
+fn only_a_dialog_newly_taking_the_top_holds_the_captures_beneath_it() {
+    use craft_keymap::Key as ChordKey;
+    let press = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    let release = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: false, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    // A modal under a modal under a modeless dialog: closing the middle modal reveals the
+    // first as top modal, and the outside and modeless owners keep their first-pass presses.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (b, _b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        let b_id = host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        assert!(host.cancel_by_id(&frames.ctx, b_id), "the covering modal closes");
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6, egui::Key::F7]));
+        assert!(outside.load(Ordering::Relaxed), "revealing a shown modal steals no outside press");
+        assert!(m_taken.load(Ordering::Relaxed), "revealing a shown modal steals no modeless press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6, egui::Key::F7]));
+    }
+    // The covering modal closes, revealing the dialog under it as top: the outside owner
+    // keeps its press in the first pass after the close.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (b, _b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        let b_id = host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        assert!(host.cancel_by_id(&frames.ctx, b_id), "the covering modal closes");
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(outside.load(Ordering::Relaxed), "a revealed top dialog steals no outside press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+    }
+    // The top modal turns modeless, revealing the modal under it: its own owner and the
+    // outside owner keep their presses in that pass.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (b, b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        host.get_mut::<CaptureDialog<2>>().expect("the covering dialog is open").modeless = true;
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6, egui::Key::F8]));
+        assert!(outside.load(Ordering::Relaxed), "turning modeless steals no outside press");
+        assert!(b_taken.load(Ordering::Relaxed), "turning modeless keeps its own press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6, egui::Key::F8]));
+    }
+    // A modeless dialog covers an established modal's topmost-only capture: the first
+    // covered pass returns that press for the covering dialog's own capture of the chord,
+    // and the established modal beneath still holds the outside press in that same pass,
+    // as it does in every pass it stands (a modeless dialog alone leaves the outside
+    // owner its press, covered by the before-host trial below).
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F5);
+        host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5, egui::Key::F6]));
+        assert!(!a_taken.load(Ordering::Relaxed), "a modeless cover retains no press for the covered dialog");
+        assert!(!outside.load(Ordering::Relaxed), "an established modal under a modeless cover still holds the outside press");
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        assert!(m_taken.load(Ordering::Relaxed), "the modeless covering dialog takes the returned press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5, egui::Key::F6]));
+    }
+    // The top dialog turns modal: the outside capture is held from that pass, its press
+    // returned to nobody, while the dialog's own capture keeps its press.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F5);
+        host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        host.get_mut::<CaptureDialog<3>>().expect("the modeless dialog is open").modeless = false;
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5, egui::Key::F6]));
+        assert!(m_taken.load(Ordering::Relaxed), "turning modal keeps its own press");
+        assert!(!outside.load(Ordering::Relaxed), "turning modal holds the outside press");
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        assert!(!outside.load(Ordering::Relaxed), "the held outside press reaches nobody later");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5, egui::Key::F6]));
+    }
+    // The top dialog turns modal, modeless, then modal again: the second turn holds again,
+    // as the first did, while its own capture keeps its press.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (b, b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        host.get_mut::<CaptureDialog<2>>().expect("the covering dialog is open").modeless = true;
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        host.get_mut::<CaptureDialog<2>>().expect("the covering dialog is open").modeless = false;
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6, egui::Key::F8]));
+        assert!(!outside.load(Ordering::Relaxed), "turning modal a second time holds the outside press again");
+        assert!(b_taken.load(Ordering::Relaxed), "turning modal a second time keeps its own press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6, egui::Key::F8]));
+    }
+    // A modal under a modeless cover turns modeless, then modal again: the second turn holds
+    // the outside press, keeping the modeless dialog above it its press.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        host.get_mut::<CaptureDialog<1>>().expect("the covered dialog is open").modeless = true;
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        host.get_mut::<CaptureDialog<1>>().expect("the covered dialog is open").modeless = false;
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6, egui::Key::F7]));
+        assert!(!outside.load(Ordering::Relaxed), "a modal under a modeless cover turning modal again holds the outside press");
+        assert!(m_taken.load(Ordering::Relaxed), "the modeless dialog above keeps its press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6, egui::Key::F7]));
+    }
+    // Two dialogs open before one run, a modal under a modal: both show in that run, so
+    // revealing the lower one when the upper closes holds nothing.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        let (b, _b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        let b_id = host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        assert!(host.cancel_by_id(&frames.ctx, b_id), "the covering modal closes");
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(outside.load(Ordering::Relaxed), "revealing a dialog that showed beneath another from the same run steals no outside press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+    }
+    // Two dialogs open before one run, a modal under a modeless dialog: revealing the modal
+    // when the modeless dialog closes holds nothing either.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        let (m, _m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        let m_id = host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        outside.store(false, Ordering::Relaxed);
+        assert!(host.cancel_by_id(&frames.ctx, m_id), "the modeless dialog closes");
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(outside.load(Ordering::Relaxed), "revealing a modal that showed under a modeless dialog from the same run steals no outside press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+        outside.store(false, Ordering::Relaxed);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(!outside.load(Ordering::Relaxed), "the revealed modal holds the outside press from the next pass");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+    }
+    // A capture renewed under a modal cover, as a sampling row's Escape is, takes neither
+    // the returned press nor a later press while covered: the covering dialog takes both.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (mut a, a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        a.always = true;
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (b, b_taken) = capture_dialog::<2>("b", false, ChordKey::F5);
+        host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5]));
+        assert!(!a_taken.load(Ordering::Relaxed), "a capture renewed under a modal takes no returned press");
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        assert!(b_taken.load(Ordering::Relaxed), "the covering dialog takes the returned press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5]));
+        a_taken.store(false, Ordering::Relaxed);
+        b_taken.store(false, Ordering::Relaxed);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5]));
+        assert!(!a_taken.load(Ordering::Relaxed), "a capture renewed under a modal claims no later press");
+        assert!(b_taken.load(Ordering::Relaxed), "the covering dialog takes the later press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5]));
+    }
+}
+
+/// A modal newly taking effect under a modeless dialog that also newly took the top holds
+/// the outside and beneath-modal presses in that opening pass, keeping its own and the
+/// modeless dialog's; and an outside owner renewing under an established modal takes no
+/// later press, the modal taking it instead, until the modal closes.
+#[trial]
+fn a_modal_under_a_new_modeless_top_and_an_established_modal_hold_outside_presses() {
+    use craft_keymap::Key as ChordKey;
+    let press = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    let release = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: false, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    // A modal and a modeless dialog open before one run over a dialog that already showed:
+    // in that opening pass the outside press and the press claimed beneath the modal are
+    // held by the modal, the beneath press returned for the modal's own capture, while
+    // the modeless dialog above keeps its own press from the next pass.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        // The modal's capture registers under it even beneath the modeless top, as its
+        // access keys do while it is the top modal.
+        let (mut b, b_taken) = capture_dialog::<2>("b", false, ChordKey::F5);
+        b.always = true;
+        host.open(b);
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        host.open(m);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5, egui::Key::F6]));
+        assert!(!a_taken.load(Ordering::Relaxed), "a modal opening under a new modeless top retains no press beneath it");
+        assert!(!outside.load(Ordering::Relaxed), "a modal opening under a new modeless top holds the outside press in the opening pass");
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        assert!(b_taken.load(Ordering::Relaxed), "the modal takes the returned beneath press");
+        assert!(!outside.load(Ordering::Relaxed), "the held outside press reaches nobody later");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5, egui::Key::F6]));
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F7]));
+        assert!(m_taken.load(Ordering::Relaxed), "the modeless dialog above the modal keeps its own press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F7]));
+    }
+    // A dialog turns modal the run a modeless dialog opens over it: the outside press is
+    // held in that pass and the modal's own press stays its own.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (b, b_taken) = capture_dialog::<2>("b", true, ChordKey::F5);
+        host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        host.open(m);
+        host.get_mut::<CaptureDialog<2>>().expect("the covered dialog is open").modeless = false;
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5, egui::Key::F6]));
+        assert!(b_taken.load(Ordering::Relaxed), "turning modal under a new modeless top keeps its own press");
+        assert!(!outside.load(Ordering::Relaxed), "turning modal under a new modeless top holds the outside press in that pass");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5, egui::Key::F6]));
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F7]));
+        assert!(m_taken.load(Ordering::Relaxed), "the new modeless top keeps its own press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F7]));
+    }
+    // An outside owner renewing under an established modal takes no later press: each
+    // press is returned to nobody while the modal stands, and the outside capture takes
+    // its press again in the first pass after the modal closes.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        let a_id = host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(!outside.load(Ordering::Relaxed), "an outside owner renewing under an established modal takes no later press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(!outside.load(Ordering::Relaxed), "the established modal holds the next outside press too");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+        assert!(host.cancel_by_id(&frames.ctx, a_id), "the modal closes");
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(outside.load(Ordering::Relaxed), "the outside capture takes its press again after the modal closes");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+    }
+    // The established modal's own capture of the outside chord takes the returned press.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, a_taken) = capture_dialog::<1>("a", false, ChordKey::F6);
+        host.open(a);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F6]));
+        assert!(!outside.load(Ordering::Relaxed), "an outside owner renewing under an established modal takes no later press");
+        assert!(a_taken.load(Ordering::Relaxed), "the established modal takes the returned outside press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F6]));
+    }
+}
+
+/// An outside owner that reads before the host runs, as the window move and size modes do,
+/// takes no press under an established modal: the hold published after the last show keeps
+/// the press claimed for the host to return to the modal's capture, or a modeless dialog
+/// above it. Closing the modal, or revealing the one under a closing dialog, lifts the hold
+/// at once, so the outside owner takes the next press before the host again; a modal
+/// turning modeless between passes is seen only by the host, so that pass's press reaches
+/// the owner reading after the host and the next press reaches it before the host. A
+/// modeless dialog alone holds nothing.
+#[trial]
+fn an_outside_owner_reading_before_the_host_takes_no_press_under_an_established_modal() {
+    use craft_keymap::Key as ChordKey;
+    let press = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    let release = |keys: &[egui::Key]| {
+        keys.iter()
+            .map(|key| egui::Event::Key { key: *key, physical_key: Some(*key), pressed: false, repeat: false, modifiers: Modifiers::NONE })
+            .collect::<Vec<_>>()
+    };
+    // The established modal's own capture of the outside chord takes each press the
+    // outside owner would have read before the host; after the modal closes, the outside
+    // owner takes its press before the host again.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (a, a_taken) = capture_dialog::<1>("a", false, ChordKey::F6);
+        let a_id = host.open(a);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "reading before the host takes no press under an established modal");
+        assert!(!after.load(Ordering::Relaxed), "the held press is not the outside owner's after the host either");
+        assert!(a_taken.load(Ordering::Relaxed), "the established modal takes the press read before the host would have taken");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+        a_taken.store(false, Ordering::Relaxed);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "the established modal holds the next press from a read before the host too");
+        assert!(a_taken.load(Ordering::Relaxed), "the established modal takes the next press too");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+        assert!(host.cancel_by_id(&frames.ctx, a_id), "the modal closes");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(before.load(Ordering::Relaxed), "after the modal closes, the outside owner takes its press before the host again");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+    // A modeless dialog above the established modal takes the press instead.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        let (m, m_taken) = capture_dialog::<3>("m", true, ChordKey::F6);
+        host.open(m);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "reading before the host takes no press under a modal with a modeless dialog above it");
+        assert!(m_taken.load(Ordering::Relaxed), "the modeless dialog above the modal takes the held press");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+    // Revealing the modal under a closing dialog lifts the hold at once; the revealed
+    // modal then holds from the next pass.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        let (b, _b_taken) = capture_dialog::<2>("b", false, ChordKey::F8);
+        let b_id = host.open(b);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        assert!(host.cancel_by_id(&frames.ctx, b_id), "the covering modal closes");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(before.load(Ordering::Relaxed), "revealing a shown modal holds no press from a read before the host");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+        before.store(false, Ordering::Relaxed);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "the revealed modal holds from the next pass");
+        assert!(!after.load(Ordering::Relaxed), "the revealed modal's held press reaches nobody");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+    // Revealing a modal that showed under a modeless dialog from the same run: the
+    // published hold keeps that pass's press from a read before the host, the host
+    // lifts it so a read after the host takes it, and the revealed modal holds both
+    // reads from the next pass.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        let (m, _m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        let m_id = host.open(m);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        assert!(host.cancel_by_id(&frames.ctx, m_id), "the modeless dialog closes");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(
+            !before.load(Ordering::Relaxed),
+            "revealing a modal from under a modeless dialog is seen only by the host, so that press is not read before it"
+        );
+        assert!(after.load(Ordering::Relaxed), "revealing a modal from under a modeless dialog holds no press from a read after the host");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+        before.store(false, Ordering::Relaxed);
+        after.store(false, Ordering::Relaxed);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "the modal revealed from under a modeless dialog holds before the host from the next pass");
+        assert!(!after.load(Ordering::Relaxed), "the modal revealed from under a modeless dialog holds after the host from the next pass");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+    // A modal turning modeless between passes: that pass's press reaches the owner
+    // reading after the host, and the next press reaches it before the host.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (a, _a_taken) = capture_dialog::<1>("a", false, ChordKey::F5);
+        host.open(a);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        host.get_mut::<CaptureDialog<1>>().expect("the modal is open").modeless = true;
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(!before.load(Ordering::Relaxed), "a turn to modeless is seen only by the host, so that press is not read before it");
+        assert!(after.load(Ordering::Relaxed), "the turning-modeless pass holds nothing from a read after the host");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(before.load(Ordering::Relaxed), "once modeless, the outside owner takes its press before the host again");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+    // A modeless dialog alone holds nothing from a read before the host.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let (before, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (m, _m_taken) = capture_dialog::<3>("m", true, ChordKey::F7);
+        host.open(m);
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, Vec::new());
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, press(&[egui::Key::F6]));
+        assert!(before.load(Ordering::Relaxed), "a modeless cover leaves the outside owner its press before the host");
+        capture_pass_reading_before(&mut frames, &mut host, &before, &after, release(&[egui::Key::F6]));
+    }
+}
+
 /// A dialog with a text field and a number field before any other control, holding `name` and `radius`.
 fn first_field_dialog(name: Rc<RefCell<String>>, radius: Rc<Cell<Option<f64>>>, number_first: bool) -> Fixture {
     use craft_ui::text::{NumberField, TextField};

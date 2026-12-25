@@ -1158,7 +1158,48 @@ pub fn take_keys_for_new_dialog(ctx: &Context) {
 #[doc(hidden)]
 pub fn hold_for_new_modal(ctx: &Context) {
     crate::runtime::keys::take_routed_input(ctx);
+    crate::runtime::keys::end_captures(ctx);
     crate::runtime::pointer::cancel_press(ctx, craft_behavior::PressCancel::Host);
+}
+
+/// A dialog newly took a host's top (`dialog`, modal or modeless), or a modal newly took effect
+/// under the modeless dialogs in `above`: however it was opened (plain `open`, `open_child`, a
+/// child request, the startup queue, none of which has a `Context` when it opens), the captures
+/// beneath it end before it first shows, and a press this pass claimed for an owner beneath it
+/// is returned for the covering dialog's own capture (`keys::return_beneath_claims`), so no
+/// press is claimed for an owner that no longer reads it. Revealing a dialog that already held
+/// the top is not this: the host holds only a serial newly taking the top.
+#[doc(hidden)]
+pub fn hold_for_top_dialog(ctx: &Context, dialog: Id, modal: bool, above: &[Id], keep: &[Id]) {
+    crate::runtime::keys::return_beneath_claims(ctx, dialog, modal, above, keep);
+}
+
+/// A dialog host showed the same top modal (`dialog`) as the last run: a press claimed for an
+/// owner outside any dialog that renews its capture under the modal is returned for the
+/// modal's own capture, or one in the modeless dialogs `above` it, while the outside
+/// registration stays for the pass the modal closes, turns modeless or is revealed
+/// (`keys::return_outside_claims`).
+#[doc(hidden)]
+pub fn hold_outside_for_modal(ctx: &Context, dialog: Id, above: &[Id]) {
+    crate::runtime::keys::return_outside_claims(ctx, dialog, above);
+}
+
+/// A dialog host showed its dialogs: `dialog` is the established top modal standing at the
+/// end of the show, holding outside captures in the next pass so an owner reading before
+/// the host runs takes no press under it, or `None` when no such modal stands -- it closed
+/// or turned modeless, or the dialog over it did and revealed the one under it, which
+/// holds nothing in the pass it is revealed (`keys::publish_outside_hold`).
+#[doc(hidden)]
+pub fn publish_outside_hold(ctx: &Context, dialog: Option<Id>) {
+    crate::runtime::keys::publish_outside_hold(ctx, dialog);
+}
+
+/// A dialog host showed its dialogs with a modal over `dialogs`: the captures owners there
+/// renewed while covered end before the next pass, so none of them claims a press from under
+/// the modal (`keys::end_captures_under`).
+#[doc(hidden)]
+pub fn end_captures_under_modal(ctx: &Context, dialogs: &[Id]) {
+    crate::runtime::keys::end_captures_under(ctx, dialogs);
 }
 
 /// A dialog host removed `dialog`: the layers it showed for it (`stack_place`) in the running or the last pass end
@@ -1169,6 +1210,7 @@ pub fn hold_for_new_modal(ctx: &Context) {
 /// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
+    crate::runtime::keys::end_dialog_captures(ctx, dialog);
     let shown: Vec<Id> = with_pass(ctx, |pass| {
         let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
         pass.current.retain(|entry| entry.dialog != Some(dialog));

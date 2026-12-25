@@ -25,7 +25,17 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let os = crate::runtime::windows::os_of(ctx);
     let target = focus::focused_rec(ctx);
     let after_discard = !crate::runtime::egui::pass::first_of_frame(ctx);
-    let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows) = current(ctx, |stage| {
+    let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows, returned) = current(ctx, |stage| {
+        // The established modal's hold on outside captures, published after the last show,
+        // applies to this pass: a press claimed for an owner outside any dialog is not
+        // readable before the dialog host runs (`claims::held_outside`). A discarded pass
+        // rerunning the frame keeps the hold it began with; a fresh frame with no hold
+        // published -- the host stopped running, or lifted it -- holds nothing.
+        if stage.outside_hold.is_some() {
+            stage.outside_held = stage.outside_hold.take();
+        } else if !after_discard {
+            stage.outside_held = None;
+        }
         stage.routed.clear();
         stage.fired.clear();
         stage.intents_read = false;
@@ -53,6 +63,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             fired,
             std::mem::take(&mut stage.hover_keys),
             std::mem::take(&mut stage.scalar_rows),
+            std::mem::take(&mut stage.returned_presses),
         )
     });
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
@@ -328,6 +339,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // A text opener's list keys arrive as claimed chords, withheld from its text part: they go to the list. The chords
     // fired commands stood for go to the owners of their claims.
     let mut claimed: Vec<(Id, Chord, Option<usize>)> = fired_claims.into_iter().map(|(id, chord)| (id, chord, None)).collect();
+    let mut capture_claimed: Vec<(Id, Chord, Option<Id>, bool, bool)> = Vec::new();
     // A fresh-only capture's repeat was withheld from egui at the claim stage; it is
     // delivered to no one, so a held access key or toggle chord acts once per press.
     // A plain capture's repeats (a window mode's arrows) are delivered as before.
@@ -346,7 +358,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // document canvas's with nothing focused: a state-dependent claim it holds, else one it declares
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
-                let owner = captures.iter().find(|(_, held, _)| held == chord).map(|(owner, _, _)| *owner);
+                let repeat = batch.claimed_repeats.get(at).copied().unwrap_or(false);
+                let owner = capture_owner(&captures, *chord, repeat, &mut capture_claimed);
                 // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
                 // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
                 // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
@@ -379,6 +392,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             }
         }
     }
+    let returned = deliver_returned(returned, &captures, &mut claimed);
     // A release goes to the stop focused when it arrived: an AccessKit request before it may have moved focus.
     let (mut released, mut release_to) = (0, focused);
     for request in &batch.access {
@@ -398,6 +412,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.claimed = claimed;
+        stage.returned_presses = returned;
+        stage.capture_claimed = capture_claimed;
         stage.activated = activated;
         stage.menu = batch.menu;
         if std::mem::take(&mut stage.fired_menu) {
@@ -425,10 +441,55 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     escapes
 }
 
+/// The owner capturing `chord`, if any, recording the claimed press so a modal taking the top
+/// can return it (`claims::return_beneath_claims`).
+fn capture_owner(
+    captures: &[(Id, Chord, bool, Option<Id>, bool)],
+    chord: Chord,
+    repeat: bool,
+    capture_claimed: &mut Vec<(Id, Chord, Option<Id>, bool, bool)>,
+) -> Option<Id> {
+    let (owner, _, _, under, holdover) = captures.iter().find(|(_, held, _, _, _)| *held == chord)?;
+    capture_claimed.push((*owner, chord, *under, *holdover, repeat));
+    Some(*owner)
+}
+
+/// A press a dialog taking the top returned (`claims::return_beneath_claims`) goes to the first
+/// capture of its chord registered under the covering dialog, or a dialog above it, now; a
+/// capture beneath it that renewed after the hold (a sampling Escape) is passed over, never
+/// given the press back. A repeat that first such capture withholds (fresh-only) is dropped,
+/// as at the claim stage, never passed to a later capture. When no such capture is registered
+/// yet -- a covering dialog's access keys register only once it is the top modal of the last
+/// pass, a pass after it first shows -- the press waits this one pass and is delivered as
+/// that capture registers (`claims::capture_presses`); a press still untaken after that pass
+/// is dropped, as a first-pass access key is. A returned press is not recorded as
+/// capture-claimed, so a later top change cannot return it again: unread, it expires at the
+/// next pass, as a normal claimed press does. Returns the presses still waiting.
+fn deliver_returned(
+    returned: Vec<(Chord, bool, Id, Vec<Id>, bool)>,
+    captures: &[(Id, Chord, bool, Option<Id>, bool)],
+    claimed: &mut Vec<(Id, Chord, Option<usize>)>,
+) -> Vec<(Chord, bool, Id, Vec<Id>, bool)> {
+    let mut waiting = Vec::new();
+    for (chord, repeat, dialog, above, waited) in returned {
+        let eligible = |under: &Option<Id>| under.is_some_and(|under| under == dialog || above.contains(&under));
+        match captures.iter().find(|(_, held, _, under, _)| *held == chord && eligible(under)) {
+            Some((owner, _, fresh_only, _, _)) => {
+                if !(repeat && *fresh_only) {
+                    claimed.push((*owner, chord, None));
+                }
+            }
+            None if !waited => waiting.push((chord, repeat, dialog, above, true)),
+            None => {}
+        }
+    }
+    waiting
+}
+
 /// Whether a claimed press is an auto-repeat of a chord whose first capture is fresh-only
 /// (`claims::capture_fresh`): withheld from egui at the claim stage, delivered to no one.
-fn dropped_repeat(captures: &[(Id, Chord, bool)], chord: &Chord, repeat: bool) -> bool {
-    repeat && captures.iter().find(|(_, held, _)| held == chord).is_some_and(|(_, _, fresh_only)| *fresh_only)
+fn dropped_repeat(captures: &[(Id, Chord, bool, Option<Id>, bool)], chord: &Chord, repeat: bool) -> bool {
+    repeat && captures.iter().find(|(_, held, _, _, _)| held == chord).is_some_and(|(_, _, fresh_only, _, _)| *fresh_only)
 }
 
 /// The Alt and Shift held at the press of the pass's last Escape that became a `Cancel`; `None` when the pass had none.

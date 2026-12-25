@@ -875,7 +875,7 @@ fn hold_enter(ctx: &Context, owner: Id) {
     for bits in 0..16_u8 {
         let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
         let enter = Chord::new(mods, Key::Enter);
-        keys::capture(ctx, owner, enter);
+        keys::capture_holdover(ctx, owner, enter);
         keys::take_claimed(ctx, owner, enter);
     }
 }
@@ -1174,7 +1174,7 @@ impl FooterBar {
                         let modified = button.chord.filter(|_| chorded);
                         let chords = letter.into_iter().chain(alt).chain(modified);
                         for chord in chords.filter(|_| live && !measured && !ui.is_sizing_pass()) {
-                            keys::capture(&ctx, owner, chord);
+                            keys::capture_holdover(&ctx, owner, chord);
                             if keys::take_claimed(&ctx, owner, chord) {
                                 shown.picked = Some(at);
                             }

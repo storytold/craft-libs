@@ -491,6 +491,11 @@ fn alt_p_preview_owns_the_chord_over_a_param_rows_p_access_key() {
     assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "a held Alt+P repeat does not re-toggle Preview");
     assert_eq!(print(), Some(FieldValue::Bool(false)), "a held Alt+P repeat does not reach the P row");
 
+    let release = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![release]).idle(4);
+    fixture.key(Key::P, Modifiers::ALT | Modifiers::SHIFT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "Alt+Shift+P is not the Alt+P Preview shortcut");
+    assert_eq!(print(), Some(FieldValue::Bool(false)), "Alt+Shift+P does not toggle the P access-key row either");
     fixture.key(Key::P, Modifiers::ALT).idle(4);
     assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P toggles Preview back");
     assert_eq!(print(), Some(FieldValue::Bool(false)), "the P row stays unticked");
@@ -498,20 +503,40 @@ fn alt_p_preview_owns_the_chord_over_a_param_rows_p_access_key() {
 
 #[trial]
 fn a_covered_adjustment_dialog_does_not_toggle_preview() {
+    use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamRows};
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
+    fixture.os(craft_host::target::Os::Windows);
     host.borrow_mut().open(brightness_contrast().preview_shortcut());
     fixture.idle(10);
 
-    host.borrow_mut().open(layer_style());
-    fixture.idle(10);
-    assert!(host.borrow().is_open::<HostedLayerStyle>());
+    // The covering dialog has a P access-key row: the returned press reaches it, so a lost
+    // press cannot pass this trial by leaving Preview unchanged.
+    let fields = Arc::new(Mutex::new(DialogFields::new()));
+    let editor_fields = Arc::clone(&fields);
+    let params = vec![Param::new("p", "Print", ParamKind::bool(false)).access_key('P')];
+    let covering = HostedAdjustDialog::new(
+        "image.adjustments.covering",
+        "Covering",
+        BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy: false },
+        move |ui, _value, _cx| {
+            let mut fields = editor_fields.lock().unwrap();
+            ParamRows::new("Params", &params, craft_ui::contract::Bind::bound(&mut *fields)).show(ui);
+            Some(1u32)
+        },
+    );
+    host.borrow_mut().open(covering);
+    assert!(host.borrow().is_open::<HostedAdjustDialog<BrightnessContrast, u32>>());
 
+    // The first covered pass, with no idle frames after the covering dialog opened: the
+    // covered dialog's Alt+P capture retains no press it no longer reads, and the covering
+    // dialog's P row takes the returned press.
     fixture.key(Key::P, Modifiers::ALT).idle(4);
     assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    assert_eq!(fields.lock().unwrap().get("p").cloned(), Some(FieldValue::Bool(true)), "the covering dialog's P row takes the returned Alt+P");
 
     fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert!(!host.borrow().is_open::<HostedLayerStyle>());
+    assert!(!host.borrow().is_open::<HostedAdjustDialog<BrightnessContrast, u32>>());
 
     fixture.key(Key::P, Modifiers::ALT).idle(4);
     assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
