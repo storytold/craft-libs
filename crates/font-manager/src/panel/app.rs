@@ -43,6 +43,7 @@ use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
+use crate::panel::reply::{Reply, STOPPED};
 use crate::panel::samples;
 use crate::panel::subsets::Subsets;
 
@@ -807,14 +808,12 @@ impl FontsPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         let installer = Arc::clone(&self.installer);
         self.sources_job = Some(rx);
-        let wake = self.jobs.waker();
+        let reply = Reply::new(tx, self.jobs.waker());
         jobs::spawn(
             host,
             "font-sources",
             self.jobs.guarded(injected, false, move |refused| {
-                let result = (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes());
-                let _ = tx.send(result);
-                wake.wake();
+                reply.run(|| (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes()));
             }),
         );
     }
@@ -848,8 +847,12 @@ impl FontsPanel {
                 self.sources_job = None;
                 self.notice = Some(Problem::OnlyTheUser);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.sources_job = None,
+            Err(TryRecvError::Empty) => {}
+            // The job answers also when it could not run.
+            Err(TryRecvError::Disconnected) => {
+                self.sources_job = None;
+                self.source_message = Some((true, STOPPED.to_owned()));
+            }
         }
     }
 
@@ -1227,7 +1230,9 @@ impl FontsPanel {
                 Ok(Finished::Canceled) => {
                     announce(ctx, words.download_canceled.as_str(), Politeness::Polite);
                 }
-                Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
+                // The start-up copy has no family; a family's switch reports its failure with the family.
+                Err(e) if job.kind == Kind::SystemFonts && job.family.is_empty() => self.notice = Some(Problem::SystemFonts(e.0)),
+                Err(e) if job.kind == Kind::SystemFonts => self.record_system_font_change(key, Some(SystemFontChange::ChoiceFailed(e))),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
                     let mut faces = Vec::new();

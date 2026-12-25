@@ -290,6 +290,8 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_tab_selects: bool,
+    rename_ignores_down: bool,
     rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
@@ -396,6 +398,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_tab_selects: false,
+            rename_ignores_down: false,
             rename_plain_enter: false,
             label_colors: None,
             reveal: None,
@@ -635,6 +639,21 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
+    /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
+    /// the default, they open the field of the next renamable row and keep the selection.
+    pub fn rename_tab_selects(mut self, on: bool) -> Self {
+        self.rename_tab_selects = on;
+        self
+    }
+
+    /// The plain Down arrow does nothing in the name field, which stays open with the typed text. Off, the default, it
+    /// commits the name and selects the next row.
+    pub fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
     /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
     /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
     pub fn rename_plain_enter(mut self, on: bool) -> Self {
@@ -738,6 +757,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors,
             reveal,
@@ -781,6 +802,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
+            rename_ignores_down,
             rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
@@ -880,18 +903,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if blend_rows {
                 let properties = tree.properties();
                 let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                let active = cx.selection.active.as_ref();
+                let background = properties.as_ref().is_some_and(|p| !p.editable) && active.is_some_and(|active| tree.info(active).background);
                 // A lone Background layer's percents explain themselves on hover and stay out of the keyboard path.
-                let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                    && cx
-                        .selection
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
+                let background_percent_hover_only =
+                    background && active.is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active));
                 let mut edits = Vec::new();
                 let props = BlendProps {
                     properties: properties.as_ref(),
                     modes: &modes,
                     background_percent_hover_only,
+                    background,
                     enabled: blend_controls_enabled,
                     fill_enabled,
                     lock_buttons_enabled,
@@ -1026,6 +1048,7 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    background: bool,
     enabled: bool,
     fill_enabled: bool,
     lock_buttons_enabled: bool,
@@ -1035,6 +1058,7 @@ struct BlendProps<'a> {
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
     let rows = BlendRows::new(props.properties, props.modes)
         .background_percent_hover_only(props.background_percent_hover_only)
+        .background(props.background)
         .enabled(props.enabled)
         .fill_enabled(props.fill_enabled)
         .lock_buttons_enabled(props.lock_buttons_enabled);
