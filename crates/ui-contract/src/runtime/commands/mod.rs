@@ -729,11 +729,11 @@ impl CommandInput {
     }
 
     /// Whether [`EditCommands::Paste`] (and any app command marked with [`AppCatalog::paste_reads_clipboard`]), fired
-    /// at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard in the
-    /// pass that fires it and reaches the app with the clipboard's content, as ⌘V does. Off (the default), it reaches
-    /// the app at once with no content and the app reads its clipboard itself. When another clipboard acquisition is
-    /// already pending in the same viewport, the command is queued without sending `RequestPaste` in its firing pass:
-    /// it is delivered, in queue order, by a later clipboard delivery.
+    /// at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard and reaches
+    /// the app with the clipboard's content, as ⌘V does. Off (the default), it reaches the app at once with no content
+    /// and the app reads its clipboard itself. The platform is asked in the pass that fires the command, unless another
+    /// request waits in the same viewport or input there is held for a later frame: then it is asked later, in queue
+    /// order.
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
@@ -873,17 +873,20 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
 }
 
 /// Requests the platform clipboard for `command` (for example an app paste variant such as keep-text-only or
-/// merge-formatting, or a fallback when the system clipboard cannot be opened); the next clipboard delivery in this
-/// viewport fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
+/// merge-formatting, or a fallback when the system clipboard cannot be opened); a clipboard delivery in this viewport
+/// then fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
 /// order: only the first in line has asked the platform, a clipboard delivery fires that one, and the next then asks for
 /// itself. A request with no answer in four seconds is dropped, and the next one asks for itself. Input that cancels a
 /// read (a key or pointer press, Copy, Cut, an IME commit or lost focus) after the platform was asked drops every
-/// request still waiting, except a first one whose paste arrived ahead of that input. Returns `false` when the command
-/// cannot run in the current scope or is disabled.
+/// request still waiting, except a first one whose paste arrived ahead of that input; it also drops requests not yet sent
+/// because input is held for a later frame. Returns `false` when the command cannot run in the current scope or is
+/// disabled.
 ///
-/// A paste event does not say which read it answers, so two limits remain: V pressed while Ctrl (Cmd) is already held,
-/// or a bare Paste key, reaches egui only as the paste itself, which goes to the waiting request; and a browser answers
-/// no `RequestPaste`, so there the user's next paste within four seconds does.
+/// A paste event does not say which read it answers, so limits remain. V pressed while Ctrl (Cmd) is already held, or a
+/// bare Paste key, reaches egui only as the paste itself, which goes to the waiting request. A browser answers no
+/// `RequestPaste`, so there the user's next paste within four seconds goes to it. A request for another viewport counts
+/// as sent when the requesting pass ends, so input that viewport had not yet read can cancel it, and the answer then
+/// pastes as an ordinary paste. A `Copy` or `Cut` the app itself requested earlier in the same pass can cancel it too.
 pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
         return false;

@@ -669,3 +669,27 @@ fn a_newer_point_paste_replaces_only_a_waiting_one() {
     assert_eq!(points(&mut frames, "one"), [merge]);
     assert_eq!(points(&mut frames, "two"), [point(2.0)]);
 }
+
+/// A discarded pass runs the input hook again with no events while the frame's later press still waits: the read is not
+/// sent then either. The held input asks for the frame that sends it, or cancels the request.
+#[trial]
+fn a_discarded_pass_does_not_ask_for_a_paste_ahead_of_held_input() {
+    for (held, survives) in [(vec![click(true), click(false)], true), (vec![click(true), click(false), click(true)], false)] {
+        let mut frames = paste_variants();
+        let mut asked = Vec::new();
+        let passes = frames.frame(held, &mut |ui: &mut Ui| {
+            if asked.is_empty() {
+                assert!(craft_ui::runtime::commands::request_paste(ui.ctx(), CommandRef::new("edit.pasteText"), FireSource::Menu));
+                ui.ctx().request_discard("a second pass");
+            }
+            asked.push(ui.ctx().viewport(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste)));
+        });
+        assert_eq!(passes, 2);
+        assert_eq!(asked, [false, false], "held input goes first");
+        assert!(frames.next_frame_asked(), "the held input is not left waiting");
+
+        assert_eq!(asks_in_frame(&mut frames, Vec::new()), survives);
+        let by = if survives { "edit.pasteText" } else { EditCommands::Paste.id() };
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("content".into())]), [pasted(by, "content")]);
+    }
+}

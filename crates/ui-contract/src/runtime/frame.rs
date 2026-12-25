@@ -1109,7 +1109,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
-    // The next requested paste asks now that this frame's input, held-back events included, has not cancelled it.
+    // The next requested paste asks now that this frame's input has not cancelled it and none is held back.
     let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
     commands::board::start_waiting_paste(ctx, viewport, arriving);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.

@@ -2465,9 +2465,13 @@ pub(crate) fn supersede_pending_pastes<'a>(ctx: &Context, viewport: ViewportId, 
     }
 }
 
-/// Sends the read of the next request in line in `viewport`, once the frame's input has been judged and delivered. `now`
-/// as in [`has_pending_paste`].
+/// Sends the read of the next request in line in `viewport`, once the frame's input has been judged and delivered,
+/// unless input waits for a later frame: that input, which asked for the frame, is newer than the request. `now` as in
+/// [`has_pending_paste`].
 pub(crate) fn start_waiting_paste(ctx: &Context, viewport: ViewportId, now: f64) {
+    if frame::holds_input(ctx, viewport) {
+        return;
+    }
     let send = with(ctx, |board| board.pending_pastes.get_mut(&viewport).is_some_and(|pending| pending.start(now)));
     if send {
         crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
