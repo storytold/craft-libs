@@ -132,12 +132,14 @@
       "light": {
         "line.focus": "#1e76e3",
         "overlay.cursor": "#ffffff",
+        "surface.background": "#dbdbdb",
         "surface.canvas": "#939393",
         "surface.page": "#d6d6d6"
       },
       "dark": {
         "line.focus": "#3584f4",
         "overlay.cursor": "#ffffff",
+        "surface.background": "#262626",
         "surface.canvas": "#191919",
         "surface.page": "#282828"
       }

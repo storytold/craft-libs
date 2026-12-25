@@ -166,7 +166,7 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 | Releases | The release of every key the runtime took is taken too. |
 | Focus surrender | The runtime moves its own focus on press (8.3): a press a framework component takes moves focus to it; a press no component takes drops the framework's focus, and leaves the app's document canvas (`host_canvas`) focused, whoever gave it the focus and whatever egui's option says. egui's click-away never takes the framework's focus. egui's surrender option (`InputOptions::surrender_focus_on`) stays the app's and governs the focus of the app's own widgets, however they got it (the app's code, a click, Tab, F6, a framework request), as in egui alone: a press no component takes leaves that focus to egui's rule, except that a press that gives the focus, and its release, never take it back: the next press or click elsewhere does. Escape releases it too, unless the widget's egui key filter keeps Escape. |
 | Clicks | egui's click options (`InputOptions::max_click_dist`, `max_click_duration`) stay the app's, for its own widgets. A framework component clicks and drags by the framework's press lifecycle: a release within the slop (`HitSizes::slop`), whatever its duration. Read a component's click with `contract::clicked(&response)` or its output's `clicked()`; egui's `Response::clicked()` on a component's response also needs a click by egui's options. |
-| Zoom keys | egui's keyboard zoom is off and nothing takes its place: the interface scale is `RootEnv::scale`, and an app whose ⌘= and ⌘- changed it binds them itself. |
+| Zoom keys | egui's keyboard zoom is off and nothing takes its place: the interface scale is `RootEnv::scale` (or `RootEnv::scale_over_window`, which keeps the text size an X11 window's scale carries), and an app whose ⌘= and ⌘- changed it binds them itself. |
 | Quit | egui's quit shortcuts are cleared. ⌘Q (Ctrl+Q on Windows and Linux) is the default of the command `QuitCommand::Quit` (id `window.quit`), which the runtime runs from any source: it asks the root window to close through the close path below, so the app's close decision asks about unsaved work. It fires with a modal open; the close path then refuses under an app-modal layer. Its default is bound and yielded as F6 is; an app whose own shortcut table reads its quit key from egui unbinds it there. |
 | Close path | The runtime's window host owns the root window's close request (with a windowless root, the root's close from quit or from its last document window, [below](#the-root-is-a-windowless-logical-root)). `embed::logic` asks the app through its closure, then hands the close to the platform quit where there is one (macOS). Open requests instead run in `embed::before_input`, which hands the host their failures in `FrameOutput::open_failures`. |
 | Wheel | `RootEnv::wheel_speed` scales each wheel delta once; a Ctrl or Cmd wheel keeps the device's distance. The install's `WheelModifiers` set egui's zoom and sideways modifiers. On Windows and Linux, a Ctrl+wheel in fractions of a notch (a point-unit one on Linux) is a touchpad pinch and arrives as `Event::Zoom`, at egui's Ctrl-scroll zoom speed: Windows hands a precision touchpad's pinch to apps only that way. Whole notches stay wheel events, except within 0.25 s of a pinch step. An app whose Ctrl+wheel does something else, or zooms at its own rate, sets `RootEnv::ctrl_wheel_pinch(false)` and reads the wheel events itself. |
@@ -269,7 +269,7 @@ graph TD
 
 ### 3.3 The `craft` facade
 
-- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`.
+- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`. `craft-artcraft-ui` holds screens only and has no `ui` module, so its types are at the crate root: `craft::artcraft_ui::AccountPage`.
 - `craft::prelude` holds `AppInfo`, `Host`, `Section`, `Tokens`, `DialogStack` and `Outcome`. There are no other preludes.
 - A feature can move between crates as long as `craft::<family>` stays.
 
@@ -283,7 +283,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | --- | --- | --- |
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
-| Domain families | Features with core logic and egui UI | `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
+| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
@@ -518,6 +518,8 @@ Accent fills that carry text use the fill pair: the accent moved in lightness on
 
 A disabled component looks one of two ways (`Component::DISABLED`). A control whose look is chrome (a button, a field, a slider) takes its style's Disabled state: `text.disabled` ink and the disabled fills, and the data colours it shows (a tone dot on a picker, a swatch icon, a gradient ramp) paint at `Opacity::DISABLED`, so they dim and keep their hues: its `Draw` paints them so, and so do a content painter's data paths (`ContentPainterCx::data_shapes`, `picture`, `checker`, `ramp`). A component that shows data (a picture, a colour, a plot, a tile), or paints data with a content painter's bare `painter`, declares `DisabledLook::Faded`: step 13 paints its enabled look, faces included, at `Opacity::DISABLED`, so its data dims with the rest. The children it shows stay outside its fade and show their own disabled look.
 
+At high contrast a disabled control also differs in shape. It loses its solid fill and has a broken outline: a surface look that shows an edge draws the outline in place of its edge and bevel, and the paint step draws one around a control that has no edge of its own, along the control's focus shape (`Cx::focus_shape`) or the circle a data control takes its presses in. The outline is in the disabled ink, or in the surface's own ink on an accent fill or a picture. A toggle that is on has a whole line inside the broken one (`SurfaceLook::inner`); a mixed one does not. A knob is hollow, a link has no underline and a disclosure triangle is an outline. A component that paints a part itself calls `Draw::disabled_outline` for a part with an edge, `Draw::disabled_outline_in` for one that needs an ink of its own, and `StyleCx::disabled_surface` for a knob. Standard contrast has none of this.
+
 ### 5.2 Typography
 
 App text maps to the nearest named role. A real new need gets a new role. No role serves a single use.
@@ -610,7 +612,8 @@ Standard contrast follows each theme's design. Derived colours reach the minimum
 | State cue | Accent border of selected controls; selected anchor outline on its fill; curve and channel colours on their plot | none | 4.5:1 |
 | Control edge | Field and button borders, slider tracks | none | 3:1 |
 | Active popup row | The active row of a menu or list popup | 1.12:1 | 3:1 |
-| No rule | Dividers, hover and pressed fills, disabled text and fills | none | none |
+| Disabled text | Disabled text on the background, panel, chrome, raised, sunken, title and control surfaces and the disabled fill | none | 4.5:1 |
+| No rule | Dividers, hover and pressed fills, disabled fills | none | none |
 | Exempt | Guides, smart guides, path outlines and box lines: bare lines in a colour the user chooses | none | none |
 
 ## 6. Components
@@ -1146,6 +1149,19 @@ Shared data model for AI connections, roles, requests and jobs. No egui.
 | `payload`, `provider`, `request`, `role`, `spec` | The provider trait, requests and payloads, roles, declarative routes | exists |
 | `ui::models`, `ui::settings` | Model download UI; AI settings page | planned, step 4 |
 
+#### craft-artcraft-ui
+
+The ArtCraft account screens the apps share. They take plain data and report the button pressed: no network, and never the approval link or the session. The facade exports them at `craft::artcraft_ui` with the feature `artcraft-ui`.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `account` | The account, its balance, who shares the sign-in, and what the page and row report | exists |
+| `identity` | Is this you?, asked before a sign-in is saved | exists |
+| `notices` | The account's notice: which shows, once announced, dismissed | exists |
+| `page`, `row` | The account page of Preferences; the account row of a panel | exists |
+| `sign_in` | The Sign In to ArtCraft dialog | exists |
+| `sign_out` | The Sign out of ArtCraft? dialog | exists |
+
 #### craft-atomic
 
 Crash-safe atomic file writing. One module at the root; exists.
@@ -1336,6 +1352,7 @@ Installed fonts: discovery on every platform, family and style lookup, shared lo
 | --- | --- | --- |
 | `catalog` | Every installed face, found by any of its names | exists |
 | `env`, `fontconfig`, `registry` | Font folders, fontconfig folders, registry-listed faces | exists |
+| `saved` | The saved font list, for an app that names a folder for it (`set_saved_list_dir`): later launches read only new and changed font files | exists |
 | `scan` | Face records from font files | exists |
 | `suitcase` | Classic suitcase font files | exists |
 | `system` | The platform's font service | exists |
@@ -1374,7 +1391,7 @@ The fontconfig calls craft-font-catalog needs to list the files of every install
 
 #### craft-font-os-windows
 
-The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the change time of a file for craft-font-catalog's saved font list, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-font-store
 
@@ -1850,7 +1867,7 @@ Test kits the library crates' integration binaries share: components written wit
 | `buttons` | `Button`, `IconButton`, `ToggleButton`, `SplitButton`, `Link` | exists |
 | `choice` | `Checkbox`, `Switch`, `RadioGroup`, `Segmented`, `Rating` | exists |
 | `controls` | `Disclosure` | exists |
-| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `Text`, `Icon`, `Picture`, `Divider`, `StatusCard` | exists |
+| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `PlaceholderBlock`, `Text`, `Icon`, `Picture`, `Divider`, `StatusCard` | exists |
 | `edit` | Undo adapters over `EditHistory`, panel events and `DialogValue` | exists |
 | `form` | `Field`, `FieldGroup`, `SliderField` | exists |
 | `graph` | `NodeGraph`, `Node`, `NodeKind` | exists |
