@@ -3,6 +3,7 @@
 //! packs (`primitives::svg_set`).
 
 use crate::primitives::IconSet;
+use crate::primitives::svg_set::Layer;
 use craft_theme::IconPackId;
 use craft_theme::icon_pack::IconPackDef;
 use std::sync::{Arc, OnceLock};
@@ -39,6 +40,9 @@ pub(crate) struct PackIcon {
     /// Whether the drawing parses, found at its first lookup.
     #[plain_data(assume = "a check of `svg`, which never changes")]
     pub(crate) parses: OnceLock<bool>,
+    /// The layer of the drawing's marks when it has white parts beside them, found when a pointer first draws it.
+    #[plain_data(assume = "a check of `svg`, which never changes")]
+    pub(crate) marks: OnceLock<Option<Layer>>,
 }
 
 impl IconPack {
