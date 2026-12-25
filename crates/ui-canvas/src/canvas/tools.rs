@@ -673,9 +673,8 @@ impl HandTool {
     /// go, with 100 points of the document left in view at the opposite edge of the part the canvas's chrome leaves
     /// ([`CanvasScrollbars::clamp_overscroll`], photocraft#12025); a turned view keeps 100 points of the turned
     /// document's screen-aligned bounds instead (photocraft#18745, [`clamp_hand_overscroll`]). With Overscroll off the
-    /// canvas clamps the view it is given to the document's edges; an upright view's glide steps are the tool's own
-    /// motion and keep their run, because the issue measured none. A view the drag began past the limit is not pulled
-    /// back ([`limit_drag`]).
+    /// canvas clamps the view it is given to the document's edges. A glide's steps stop at the same limit
+    /// ([`limit_glide`](Self::limit_glide)). A view the drag began past the limit is not pulled back ([`limit_drag`]).
     fn limit_pan(&self, start: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
         if !self.options.overscroll {
             return;
@@ -706,15 +705,19 @@ impl HandTool {
         Some(next)
     }
 
-    /// The limit of a glide's step from `from` to `view` in a turned view: the drag's ([`limit_pan`](Self::limit_pan)),
-    /// and a step it stops ends the glide, without a bounce (photocraft#18745). An upright view's glide keeps its run.
+    /// The limit of a glide's step from `from` to `view`: the drag's ([`limit_pan`](Self::limit_pan)), without a bounce.
+    /// In an upright view the glide ends along the axis that reached its limit and runs on along the other
+    /// (photocraft#32944); in a turned view a step the limit stops ends the whole glide (photocraft#18745).
     fn limit_glide(&mut self, from: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
-        if from.rotation.abs() < 1e-8 {
-            return;
-        }
         let stepped = view.center;
         self.limit_pan(from, view, cx);
-        if view.center != stepped {
+        // The limit is measured in the part of the view the chrome leaves, and the way there and back can round the
+        // center: only a move past that rounding is the limit's.
+        let limited = |at: f64, stepped: f64| (at - stepped).abs() > 1e-6;
+        let (x, y) = (limited(view.center.x, stepped.x), limited(view.center.y, stepped.y));
+        if from.rotation.abs() < 1e-8 {
+            self.flick.stop_axes(x, y);
+        } else if x || y {
             self.flick.stop();
         }
     }
