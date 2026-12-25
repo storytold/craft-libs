@@ -577,9 +577,10 @@ fn cell_width(css: &str, attrs: &[(String, String)]) -> Option<f32> {
 }
 
 /// Whether a `style` attribute starts a page before its element (`page-break-before: always`,
-/// `break-before: page`).
+/// `break-before: page`). As in [`Builder::css_of`], an `!important` declaration wins over a later
+/// normal one.
 fn breaks_page(style: &str) -> bool {
-    decls(style).filter(|(k, _)| matches!(k.as_str(), "page-break-before" | "break-before")).last().is_some_and(|(_, v)| {
+    decls(&important_last(style)).filter(|(k, _)| matches!(k.as_str(), "page-break-before" | "break-before")).last().is_some_and(|(_, v)| {
         let v = v.trim();
         v.eq_ignore_ascii_case("always") || v.eq_ignore_ascii_case("page")
     })
@@ -629,6 +630,10 @@ impl<'r> Builder<'r> {
 
     /// Paragraph context from the open elements (innermost first, up to the enclosing cell).
     pub(super) fn start_para(&mut self) -> &mut Para {
+        // A page break asked for while the open paragraph was still empty is that paragraph's.
+        if let Some(p) = self.para.as_mut().filter(|p| p.is_empty()) {
+            p.page_break |= std::mem::take(&mut self.pending_page_break);
+        }
         if self.para.is_none() {
             let mut p = Para::default();
             let mut list_level: Option<(bool, usize)> = None;
@@ -708,7 +713,8 @@ impl<'r> Builder<'r> {
                 self.para_cont = false;
             }
             let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
-            p.page_break = pb_before || std::mem::take(&mut self.pending_page_break);
+            // Both are used up here: a paragraph with a break of its own leaves none pending.
+            p.page_break = std::mem::take(&mut self.pending_page_break) || pb_before;
             let block_shading = self
                 .stack
                 .iter()
@@ -758,7 +764,8 @@ impl<'r> Builder<'r> {
             return;
         }
         if p.is_empty() && p.kind != Kind::Code && p.list.is_none() {
-            // Whitespace-only text between blocks.
+            // Whitespace-only text between blocks. Its page break is the next paragraph's.
+            self.pending_page_break |= p.page_break;
             return;
         }
         let cont = std::mem::take(&mut self.para_cont);

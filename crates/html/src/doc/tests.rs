@@ -317,6 +317,24 @@ fn a_line_break_that_starts_a_page_is_a_page_break() {
     assert_eq!(got, want.map(|(t, b)| (t.to_string(), b)));
 }
 
+/// A page-break `br` reads its `style` as the cascade does, and its break goes to the paragraph
+/// it stands in and to no other.
+#[test]
+fn a_page_break_line_break_marks_only_its_own_paragraph() {
+    let pb = "<br style='page-break-before:always'>";
+    let read = |html: &str| -> Vec<(String, bool)> { paras(&parse(html)).iter().map(|p| (p.text(), p.page_break)).collect() };
+    let want = |w: &[(&str, bool)]| -> Vec<(String, bool)> { w.iter().map(|(t, b)| (t.to_string(), *b)).collect() };
+    // An `!important` declaration wins over a later normal one.
+    assert_eq!(read("<p>A<br style='break-before:auto!important;break-before:page'>B</p>"), want(&[("A\nB", false)]));
+    assert_eq!(read("<p>A<br style='break-before:page!important;break-before:auto'>B</p>"), want(&[("A\u{000C}B", false)]));
+    // A paragraph that is open but still empty (here, after a ruby with no text) starts the page.
+    assert_eq!(read(&format!("<p><ruby></ruby>{pb}A</p><p>B</p>")), want(&[("A", true), ("B", false)]));
+    // If that paragraph stays empty and is dropped, the next one does.
+    assert_eq!(read(&format!("<p><ruby></ruby>{pb}<ruby></ruby></p><p>B</p>")), want(&[("B", true)]));
+    // A paragraph with a break of its own takes the pending one too, instead of leaving it.
+    assert_eq!(read(&format!("{pb}\n<p style='break-before:page'>A</p><p>B</p>")), want(&[("A", true), ("B", false)]));
+}
+
 #[test]
 fn page_break_after_and_before() {
     let f = parse("<p style='page-break-after: always'>First</p><p>Second</p>");
