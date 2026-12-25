@@ -11,7 +11,7 @@ use crate::runtime::overlay::Under;
 use crate::runtime::pointer::{self, PointerFrame};
 use crate::runtime::sampler;
 use craft_behavior::nav::WheelCarry;
-use craft_behavior::wheel::split;
+use craft_behavior::wheel::{split, under_pointer};
 use craft_behavior::{
     GESTURE_GAP, MultiTouch, PointerButton, PointerEvent, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource,
     WheelTaker, WheelUnit,
@@ -539,9 +539,9 @@ impl State {
         // An open sideways zone under the pointer (a timeline) gives the wheel under the zoom modifier its own meaning:
         // that wheel scrolls, and the split routes it by its modifiers (`SidewaysWheel::Command`). The zoom keeps only
         // the turn's pinch, which `zoom_and_rotation` multiplied in the same order.
-        let in_zone = eligible.iter().any(|taker| {
-            taker.sideways.is_some() && taker.rect.contains(at) && (!taker.gated || focused == Some(taker.owner) || self.armed == Some(taker.owner))
-        });
+        let in_zone = under_pointer(&eligible, at, turn.captured.or(latched.running))
+            .into_iter()
+            .any(|taker| taker.sideways.is_some() && (!taker.gated || focused == Some(taker.owner) || self.armed == Some(taker.owner)));
         let mut share = turn.share.at(at);
         // The zoom's wheel lines go with it: in the zone that wheel scrolls.
         if turn.read.held != Vec2::ZERO && in_zone {

@@ -944,6 +944,17 @@ pub fn split<O: Copy + PartialEq>(
     shares
 }
 
+/// The takers under the pointer `at`, the last registered first. What a covering taker ([`WheelTaker::covers`]) lies over
+/// is out of its reach, but for `running`, the owner of a gesture that began beside the cover and goes on.
+pub fn under_pointer<O: Copy + PartialEq>(takers: &[WheelTaker<O>], at: Pos2, running: Option<O>) -> Vec<&WheelTaker<O>> {
+    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
+    if let Some(cover) = under.iter().position(|taker| taker.covers) {
+        let covered = under.split_off(cover + 1);
+        under.extend(covered.into_iter().filter(|taker| running == Some(taker.owner)));
+    }
+    under
+}
+
 /// The split of the scroll and zoom shares. `latch` is `None` for a new gesture, which splits by position, and the
 /// running gesture's owner otherwise.
 fn split_at<O: Copy + PartialEq>(
@@ -955,13 +966,7 @@ fn split_at<O: Copy + PartialEq>(
     latch: Option<Option<O>>,
 ) -> Vec<(O, Wheel)> {
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
-    // What a covering taker lies over is out of the pointer's reach, but for the running gesture's owner: it began beside
-    // the cover and goes on, its pinch too.
-    let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
-    if let Some(cover) = under.iter().position(|taker| taker.covers) {
-        let covered = under.split_off(cover + 1);
-        under.extend(covered.into_iter().filter(|taker| latch.flatten() == Some(taker.owner)));
-    }
+    let mut under = under_pointer(takers, at, latch.flatten());
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
     // Read intent without changing anyone's input: a running panel gesture can cross a
     // directional control without that control becoming an eligible recipient.
