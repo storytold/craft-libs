@@ -776,17 +776,20 @@ pub fn spiral(center: Point, radius: f64, decay_percent: f64, segments: u32, clo
     // radius does not shrink, and the curve stays within 0.8% of the spiral's radius at 20% decay.
     let outer = 2.0 * KAPPA * (step_decay.sqrt() - 1.0) / step_decay.ln();
     let inner = outer / step_decay.sqrt();
+    // A centre and radius near `f64::MAX` overflow when added: hold each coordinate at that limit.
+    let held = |p: Point| Point::new(p.x.clamp(-f64::MAX, f64::MAX), p.y.clamp(-f64::MAX, f64::MAX));
     let mut anchors = Vec::new();
     let mut r = radius;
     for i in 0..=segments {
         let a = dir * (i as f64) * PI / 2.0;
         let (cos, sin) = (a.cos(), a.sin());
-        let p = Point::new(center.x + r * cos, center.y + r * sin);
+        // Held before the handles are taken from it, as infinity minus infinity is NaN.
+        let p = held(Point::new(center.x + r * cos, center.y + r * sin));
         // The spiral's derivative by the angle turned: the radius changes along the radial
         // direction while the point turns along the circle's tangent.
         let d = Vec2::new(cos, sin) * (r * k) + Vec2::new(-sin, cos) * (r * dir);
-        let h_in = p - d * inner;
-        let h_out = p + d * outer;
+        let h_in = held(p - d * inner);
+        let h_out = held(p + d * outer);
         anchors.push(Anchor { p, h_in: if i == 0 { p } else { h_in }, h_out: if i == segments { p } else { h_out }, kind: AnchorKind::Smooth });
         r *= step_decay;
     }
@@ -1557,6 +1560,22 @@ mod tests {
                 p.subpaths[0].anchors.iter().all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite()),
                 "decay {decay} gave a non-finite anchor"
             );
+        }
+    }
+
+    /// A centre and a radius near `f64::MAX` overflow when added: the coordinates stay finite.
+    #[test]
+    fn spiral_with_huge_finite_input_is_finite() {
+        for big in [1e308, -1e308, f64::MAX, -f64::MAX] {
+            for (center, radius) in [(Point::new(big, big), big), (Point::ZERO, big)] {
+                for (decay, segments, clockwise) in [(0.0, 8, true), (80.0, 1, false), (100.0, 1000, true)] {
+                    let p = spiral(center, radius, decay, segments, clockwise);
+                    assert!(
+                        p.subpaths[0].anchors.iter().all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite()),
+                        "centre {center:?}, radius {radius}, decay {decay} gave a non-finite anchor"
+                    );
+                }
+            }
         }
     }
 
