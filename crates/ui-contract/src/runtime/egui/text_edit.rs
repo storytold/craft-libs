@@ -419,25 +419,28 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     }
 }
 
-/// With `first_line`, cuts the text of the middle clicks that land in `rect` to its first line. A middle click pastes the primary selection
-/// straight into egui's widget, which joins the lines with spaces before the buffer sees them, so the cut is made on the
-/// event. The events are shared: a click that lands on a layer above this one belongs to a field there, which keeps its
-/// lines.
+/// With `first_line`, cuts the text of the middle clicks that land on what `ui`'s clip shows of `rect`, a rect in the space
+/// of `ui`'s layer, to its first line. A middle click pastes the primary selection straight into egui's widget, which
+/// joins the lines with spaces before the buffer sees them, so the cut is made on the event. The events are shared: a
+/// click that lands on a layer above this one belongs to a field there, which keeps its lines.
 fn cut_middle_click_pastes(ui: &Ui, rect: Rect, first_line: bool) {
     if !first_line {
         return;
     }
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    // The event's position is on screen, which a transformed layer maps to other points than its own.
+    let (map, shown) = (super::areas::layer_map(ctx, layer), rect.intersect(ui.clip_rect()));
+    let over = |pos: egui::Pos2| shown.contains(map.map_or(pos, |map| map.to_layer(pos)));
     let clicks: Vec<(usize, egui::Pos2)> = ui.input(|input| {
         let events = input.events.iter().enumerate();
         events
             .filter_map(|(at, event)| match event {
-                egui::Event::MiddleClickPaste { pos, .. } if rect.contains(*pos) => Some((at, *pos)),
+                egui::Event::MiddleClickPaste { pos, .. } if over(*pos) => Some((at, *pos)),
                 _ => None,
             })
             .collect()
     });
     // egui's context is locked while the events are changed, so the layers are read before.
-    let (ctx, layer) = (ui.ctx(), ui.layer_id());
     let mine: Vec<usize> =
         clicks.into_iter().filter(|&(_, pos)| super::areas::layer_at(ctx, pos).is_none_or(|top| top == layer)).map(|(at, _)| at).collect();
     if mine.is_empty() {

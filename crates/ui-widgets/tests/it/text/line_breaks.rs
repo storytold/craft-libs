@@ -5,6 +5,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::primitives::{LineBreak, LineBreaks};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
+use egui::emath::TSTransform;
 use egui::{Event, Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -115,11 +116,17 @@ fn entered(breaks: LineBreaks, event: impl FnOnce(egui::Id) -> Event) -> String 
 
 /// `entered`, with the events given the middle of the field as well.
 fn entered_at(breaks: LineBreaks, events: impl FnOnce(egui::Id, egui::Pos2) -> Vec<Event>) -> String {
+    entered_on(TSTransform::IDENTITY, breaks, events)
+}
+
+/// `entered_at`, with the fields on a layer that `transform` maps to the screen, and the middle given as it shows there.
+fn entered_on(transform: TSTransform, breaks: LineBreaks, events: impl FnOnce(egui::Id, egui::Pos2) -> Vec<Event>) -> String {
     let text = Rc::new(RefCell::new("Old".to_owned()));
     let id = Rc::new(Cell::new(egui::Id::NULL));
     let (shown, field) = (text.clone(), id.clone());
     let mut other = String::new();
     let mut fixture = Fixture::new(move |ui| {
+        ui.ctx().set_transform_layer(ui.layer_id(), transform);
         let out = TextField::new("Name", Bind::bound(&mut *shown.borrow_mut())).select_on_focus().line_breaks(breaks).show(ui);
         field.set(out.response.id);
         TextField::new("Other", Bind::bound(&mut other)).show(ui);
@@ -127,7 +134,7 @@ fn entered_at(breaks: LineBreaks, events: impl FnOnce(egui::Id, egui::Pos2) -> V
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let middle = fixture.by_label("Name").expect("the name field").center();
-    fixture.frame(events(id.get(), middle)).settle();
+    fixture.frame(events(id.get(), transform * middle)).settle();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let other = fixture.by_label("Other").expect("the other field");
     fixture.click(&other).settle();
@@ -185,4 +192,9 @@ fn a_first_line_field_takes_the_first_line_however_text_comes_in() {
         entered_at(LineBreaks::Field, primary("one two")),
         "without the option a middle click keeps every line"
     );
+    // The click's position is on screen, which a transformed layer maps away from the field's own.
+    let moved = TSTransform::from_translation(egui::vec2(0.0, 200.0));
+    let plain = entered_on(moved, LineBreaks::Field, primary("one"));
+    assert_ne!(plain, "Old", "a middle click enters its text on a transformed layer");
+    assert_eq!(entered_on(moved, LineBreaks::FirstLine, primary("one\ntwo")), plain, "a middle click on a transformed layer");
 }
