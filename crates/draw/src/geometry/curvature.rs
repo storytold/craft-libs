@@ -68,18 +68,19 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 /// The Curvature Pen's handles for `anchors`: for each anchor its (in, out) handle points, so the
 /// curve passes smoothly through every anchor.
 ///
-/// - Every smooth anchor gets a tangent and a curvature from the anchors at most two away: the
+/// - Every smooth anchor gets a tangent and a curvature from the anchors at most two away (an open end: three): the
 ///   kappa-curve through them (Yan, Schiller, Wilensky, Carr and Schaefer, "κ-Curves: Interpolation
 ///   at Local Maximum Curvature", 2017), whose curvature peaks at the anchors. An anchor that is
 ///   evenly placed between its neighbours moves towards the circle through the three, as far as the
-///   circles of the anchors beside it agree, so anchors on a circle give that circle.
+///   circles of the anchors beside it agree, so evenly spaced anchors on a circle give that circle (a
+///   closed three only come close).
 /// - Each segment is the cubic with those tangents and, as far as one exists, those curvatures at its ends.
 /// - The ends of an open path have no handle on their outer side. An end beside a corner aims straight at it, a
 ///   third of the way long.
 /// - `corners[i]` true keeps anchor `i`'s handles on the anchor (a corner point); an index past
 ///   `corners` is smooth.
 /// - Fewer than three anchors give straight segments: every handle on its anchor.
-/// - Coincident points give handles on the anchor, never NaN.
+/// - A handle towards a coincident point is on the anchor, never NaN.
 ///
 /// The result has one entry per anchor.
 pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> Vec<(Point, Point)> {
@@ -336,8 +337,15 @@ fn segment_lengths(chord: Vec2, start: Frame, end: Frame) -> (f64, f64) {
     let even0 = meeting(turn1) * lerp(shorter, 1.0, first_turns_more);
     let even1 = meeting(turn0) * lerp(1.0, shorter, first_turns_more);
 
+    // An end that runs straight along its chord, as after anchors in a row, keeps its curvature only if the other end
+    // has no handle, which is a kink. Its curvature gives way instead, and the even handles are a third of the chord.
+    let straight = |turn: f64, n: f64| 1.0 - smooth((turn + n.abs()) / 0.05);
+    let (straight0, straight1) = (straight(turn0, n0), straight(turn1, n1));
+    let either = straight0.max(straight1);
+    let (even0, even1) = (lerp(even0, 1.0 / 3.0, either), lerp(even1, 1.0 / 3.0, either));
+
     // Damped Gauss-Newton steps.
-    let (w0, w1) = (1.0 / (n0.abs() + 0.573), 1.0 / (n1.abs() + 0.573));
+    let (w0, w1) = ((1.0 - straight0) / (n0.abs() + 0.573), (1.0 - straight1) / (n1.abs() + 0.573));
     let (mut a, mut b) = (even0, even1);
     for _ in 0..100 {
         let (f0, f1) = (n0 * a * a - s0 + b * s2, n1 * b * b - s1 + a * s2);

@@ -75,6 +75,18 @@ fn an_open_end_beside_a_corner_is_straight() {
     assert!((h[3].0 - anchors[3]).cross(anchors[2] - anchors[3]).abs() > 1.0, "the other end still bends");
 }
 
+// Anchors in a row that then bend stay smooth: no handle shrinks to nothing, which would be a kink.
+#[trial]
+fn a_straight_run_that_starts_to_bend_has_no_kink() {
+    let anchors = [p(0.0, 0.0), p(50.0, 0.0), p(100.0, 0.0), p(150.0, 0.0), p(200.0, 90.0)];
+    let h = curvature_handles(&anchors, &[], false);
+    for i in 1..4 {
+        let (before, after) = (anchors[i] - h[i].0, h[i].1 - anchors[i]);
+        assert!(before.hypot() > 5.0 && after.hypot() > 5.0, "anchor {i}: {:?}", h[i]);
+        assert!(before.cross(after).abs() < 1e-6 && before.dot(after) > 0.0, "anchor {i} is smooth");
+    }
+}
+
 // Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
 #[trial]
 fn degenerate_anchors_give_finite_handles() {
