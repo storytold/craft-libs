@@ -189,7 +189,7 @@ fn is_degenerate(s: &Segment) -> bool {
 /// are added as drawn, then its left-side segments reversed, so each style's list is the order
 /// [`fill_region_loops`] chains. Style 0 (no fill) is omitted.
 ///
-/// Look a style up with `get(&style)` or `[&style]`. A style no edge names has no entry, which
+/// Look a style up with `get(&style)`. A style no edge names has no entry, which
 /// means the same as an empty list. Keys iterate in ascending style order.
 pub fn collect_fill_segments(edges: &[Edge]) -> BTreeMap<u32, Vec<Segment>> {
     let mut buckets: BTreeMap<u32, Vec<Segment>> = BTreeMap::new();
@@ -262,7 +262,7 @@ pub fn fill_region_loops(segments: &[Segment]) -> (Vec<Vec<Segment>>, usize) {
 /// The edges of each stroke style, grouped in one pass. Style 0 (no stroke) is left out, and each
 /// group keeps the drawing order of its edges.
 ///
-/// Look a style up with `get(&style)` or `[&style]`. A style no edge names has no entry, which
+/// Look a style up with `get(&style)`. A style no edge names has no entry, which
 /// means the same as an empty group. Keys iterate in ascending style order.
 pub fn group_strokes(edges: &[Edge]) -> BTreeMap<u32, Vec<&Edge>> {
     let mut groups: BTreeMap<u32, Vec<&Edge>> = BTreeMap::new();
