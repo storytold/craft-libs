@@ -196,6 +196,13 @@ impl Pasting {
         frames.idle(8, &mut show);
     }
 
+    /// Whether the open menu shows Paste enabled.
+    fn paste_enabled(&mut self) -> bool {
+        let tree = self.frames.tree();
+        let row = tree.with_role(Role::MENU_ITEM).into_iter().find(|key| tree.name_of(*key) == Some("Paste"));
+        !tree.is_disabled_key(row.expect("the edit menu has Paste"))
+    }
+
     /// Whether the field's edit menu, opened now with `items` offered on the clipboard before it, offers Paste. While
     /// the menu stays open the clipboard isn't asked again.
     fn offered(&mut self, items: &[ClipItem]) -> bool {
@@ -205,9 +212,7 @@ impl Pasting {
         self.frames.advance(1.0);
         self.frames(vec![pointer::moved(self.at), pointer::secondary(self.at, true)]);
         self.frames(vec![pointer::secondary(self.at, false)]);
-        let tree = self.frames.tree();
-        let row = tree.with_role(Role::MENU_ITEM).into_iter().find(|key| tree.name_of(*key) == Some("Paste"));
-        let offered = !tree.is_disabled_key(row.expect("the edit menu has Paste"));
+        let offered = self.paste_enabled();
         let asked = self.asked.load(Ordering::SeqCst);
         self.frames(vec![]);
         assert_eq!(self.asked.load(Ordering::SeqCst), asked, "an open menu doesn't ask the clipboard in every frame");
@@ -232,4 +237,19 @@ fn paste_stays_offered_when_the_clipboard_cannot_be_looked_at() {
     let mut rig = rig();
     rig.right_click_in("Find");
     assert!(!rig.disabled("Paste"));
+}
+
+/// Another app is where the clipboard changes while a menu is open: when the window has the focus again, the menu that
+/// is still open shows what can be pasted now.
+#[trial]
+fn paste_follows_a_copy_made_in_another_app_while_the_menu_is_open() {
+    let mut pasting = Pasting::new();
+    pasting.frames.advance(1.0);
+    pasting.frames(vec![pointer::moved(pasting.at), pointer::secondary(pasting.at, true)]);
+    pasting.frames(vec![pointer::secondary(pasting.at, false)]);
+    assert!(!pasting.paste_enabled(), "the clipboard is empty");
+    pasting.frames(vec![Event::WindowFocused(false)]);
+    ClipboardHandle::of(&pasting.frames.ctx).put(&[ClipItem::Text("dog".into())]);
+    pasting.frames(vec![Event::WindowFocused(true)]);
+    assert!(pasting.paste_enabled(), "the text copied elsewhere can be pasted");
 }

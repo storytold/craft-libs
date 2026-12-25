@@ -199,7 +199,7 @@ pub(crate) struct TextState {
     /// menu closes.
     pub held_selection: Option<(usize, usize)>,
     /// While the part's edit menu is open: whether the clipboard had no text to paste when it opened, so the menu shows
-    /// Paste disabled. Asked once for each opening.
+    /// Paste disabled. Asked once for each opening, and again when the window gets the focus back.
     pub nothing_to_paste: Option<bool>,
     /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
     /// before it applies any edit, so an edit in that pass is a step Undo takes back.

@@ -916,6 +916,7 @@ fn prepare(
     state.nothing_to_paste = held.then(|| {
         state
             .nothing_to_paste
+            .filter(|_| !crate::runtime::egui::input::window_came_back(&ctx))
             .unwrap_or_else(|| crate::runtime::egui::clipboard::with(&ctx, |clipboard| clipboard.lacks(&[craft_platform::clipboard::TEXT])))
     });
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
