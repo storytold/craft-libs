@@ -20,13 +20,13 @@
       "path": "Cargo.lock",
       "source_sha256": "a8a0e3460e43e7305385c01c3060ed34e4fdf13495d61b8a6bd1314d8a1c91a1",
       "source_git_blob": "c10e1749882fc27c11322f338b7e7f9568643b3c",
-      "sha256": "c9109a3318b0ae9bd674ef44244725d11c8cd7733ee0993396a4af8051b3ca5c"
+      "sha256": "22717727c1b1accc94d808b718b7083efc0d6e00f47ef0f0dd64a960c169dabe"
     },
     {
       "path": "Cargo.toml",
       "source_sha256": "cdb6fc309585747b98c029d2e2d48f31bc06595871aa3cce041786e5f78f61bf",
       "source_git_blob": "8141e63df329caeebd66392643848cdbdae5fb4e",
-      "sha256": "fada6f6980bb507802ebb15a743e233af5ace27ec04cd1fa2226d62df219676b"
+      "sha256": "aa3af17fe792451792cb70601f0cac9b4ee8c65226076df8490bb622dec98f32"
     },
     {
       "path": "Cargo.toml.orig",
