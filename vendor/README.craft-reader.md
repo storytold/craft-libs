@@ -143,6 +143,13 @@ from the current point, which `re` left where the last `m` or `l` put it, or at 
 a line drawn straight after a rectangle ran from there. Tests: `path_tests.rs` in
 hayro-interpret.
 
+A craft-libs patch, labeled `Craft patch (color key soft mask)` in code comments
+(storytold/vectorcraft#14502), draws an image with a color key `/Mask` through the soft mask of
+the graphics state as well. ISO 32000-1 §11.6.4.3 has either form of mask in the image dictionary
+override that soft mask, but Ghostscript, PDFium, MuPDF and Poppler apply both for a color key.
+An image's `/SMask`, soft mask in JPEG 2000 data or stencil `/Mask` still overrides it. Tests:
+`crates/pdf/tests/image_soft_masks.rs`.
+
 The output-intent conversion of patch 36 goes through a `color::CmykConversion` trait, so
 that callers can convert with their own color management. `CmykSimulation::new` keeps
 #2770's moxcms conversion as the default, and `CmykSimulation::with_conversion` takes a

@@ -503,7 +503,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
     // If image has smask, the soft mask from the graphics state should be discarde.
-    if has_alpha {
+    if x_object.overrides_soft_mask() {
         soft_mask = None;
     }
 
@@ -930,6 +930,15 @@ impl<'a> ImageXObject<'a> {
         dict.get::<u8>(SMASK_IN_DATA) != Some(1)
             && dict.get::<Stream<'_>>(SMASK).is_none()
             && dict.get::<SmallVec<[u16; 4]>>(MASK).is_some()
+    }
+
+    /// Craft patch (color key soft mask): whether the image's own mask replaces the soft mask of
+    /// the graphics state. ISO 32000-1 §11.6.4.3 says so of every mask in the image dictionary,
+    /// but Ghostscript, PDFium, MuPDF and Poppler draw a colour-keyed image through both, so it
+    /// is drawn that way here too. Soft masks, in the data as well, and stencil masks replace it.
+    fn overrides_soft_mask(&self) -> bool {
+        let soft_mask_in_data = self.stream.dict().get::<u8>(SMASK_IN_DATA).is_some_and(|v| v != 0);
+        self.has_mask() && (soft_mask_in_data || !self.has_colour_key_mask())
     }
 
     fn has_mask(&self) -> bool {
