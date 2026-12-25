@@ -729,6 +729,17 @@ pub(crate) fn route_whole_reset(ctx: &Context, target: Id) {
     });
 }
 
+/// Takes the Enters out of this pass, before the field `owner` reads them, when an Enter or a Tab of the pass waited for
+/// the field's list (`Stage::accepts`): the field shows another target now, and they were all pressed before it did.
+/// Returns whether one had waited.
+pub(crate) fn take_accept(ctx: &Context, owner: Id) -> bool {
+    let waited = current(ctx, |stage| stage.accepts == Some(owner));
+    if waited {
+        crate::runtime::egui::input::take_enter(ctx);
+    }
+    waited
+}
+
 /// Takes an untaken `Submit` for the innermost scope with a default action.
 #[doc(hidden)]
 pub fn take_submit(ctx: &Context) -> bool {

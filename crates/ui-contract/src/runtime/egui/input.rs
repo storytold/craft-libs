@@ -30,6 +30,9 @@ pub(crate) struct Arrived {
     /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
     injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// The focused field of an Enter or a Tab that waits for the field's list (`Strip::waits_for_list`): it accepts for
+    /// that field, and for the edit target the field had, or for nothing.
+    pub(crate) accepts: Option<Id>,
 }
 
 impl Arrived {
@@ -68,7 +71,7 @@ impl Arrived {
                 } else {
                     None
                 };
-                Arrived { event, at: None, reported, physical_pointer, injected_step }
+                Arrived { event, at: None, reported, physical_pointer, injected_step, accepts: None }
             })
             .collect()
     }
@@ -181,6 +184,11 @@ impl HeldInput {
             }
             _ => true,
         });
+    }
+
+    /// Drops the held Enter and Tab that accept for `owner`: its edit target changed.
+    pub(crate) fn discard_accepts(&mut self, owner: Id) {
+        self.events.retain(|arrived| arrived.accepts != Some(owner));
     }
 
     pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
@@ -1485,7 +1493,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, accepts: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
@@ -1823,6 +1831,11 @@ pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {
         });
         input.events.len() != before
     })
+}
+
+/// Removes this pass's presses of Enter from the input events, whatever modifiers are held.
+pub(crate) fn take_enter(ctx: &Context) {
+    ctx.input_mut(|input| input.events.retain(|event| !matches!(event, Event::Key { key: Key::Enter, pressed: true, .. })));
 }
 
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was

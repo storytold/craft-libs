@@ -1353,6 +1353,10 @@ pub(crate) fn discard_target_requests(core: &mut CxCore<'_>) {
     while core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
     let ctx = &core.ctx;
     crate::runtime::frame::discard_held_text_edits(ctx, crate::runtime::egui::pass::current_viewport(ctx), core.id);
+    // An Enter that waited for the list of the previous target submits nothing for the new one.
+    if crate::runtime::keys::take_accept(ctx, core.id) {
+        while core.intents.take(craft_behavior::Intent::Submit) || core.intents.take(craft_behavior::Intent::SubmitForce) {}
+    }
 }
 
 /// Takes the text part's memory out of the component's for this pass, and its adapter state out of that.

@@ -384,6 +384,8 @@ impl Component for ComboBox<'_> {
                 self.end_preview(cx);
                 if !query.trim().is_empty() {
                     cx.memory::<Typing>().released += 1;
+                    // The list drops its lead in the next pass, whose keys are read before it.
+                    crate::runtime::focus::registration::record_lead(&cx.core.ctx, list, false);
                 }
             } else if over_rows
                 && !led
