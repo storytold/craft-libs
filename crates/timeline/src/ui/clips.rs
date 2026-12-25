@@ -1807,11 +1807,13 @@ impl<'a> ClipLane<'a> {
             pressing = Some((None, result.press));
         }
         // A press takes the tool of the modifiers it went down with and keeps it to its end; with none, the tool follows
-        // the held modifiers.
+        // the held modifiers. A drag of a value line, whose parts are not the clips', keeps the latch `run_lines` set.
         if !self.modifier_tools.is_empty() {
+            let line_drag = value_line::dragged_line(cx).is_some();
             let slot = cx.press_slot::<LatchedTool>();
             match pressing {
-                None => *slot = None,
+                None if !line_drag => *slot = None,
+                None => {}
                 Some((_, press)) if slot.is_none() && press.phase.button_down() => *slot = Some(LatchedTool(self.tool_for(press.mods))),
                 Some(_) => {}
             }
@@ -2019,6 +2021,11 @@ impl<'a> ClipLane<'a> {
             {
                 events.context = Some((ContextTarget::Bend { line: owner, segment }, rect, pointer));
             }
+        }
+        value_line::drop_ended_drag(cx);
+        // A line drag keeps the tool it began under, as a press on a clip keeps its own.
+        if !self.modifier_tools.is_empty() && value_line::dragged_line(cx).is_some() {
+            cx.press_slot::<LatchedTool>().get_or_insert(LatchedTool(self.tool));
         }
     }
 

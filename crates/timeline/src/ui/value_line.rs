@@ -115,7 +115,8 @@ pub struct ValueLineEvents {
     pub context: Option<(Tick, Rect, Option<Pos2>)>,
     /// A primary click on the line that added no key: its modifiers and its press origin. The
     /// host applies it as a click on what lies under the line at that origin, so the line's rank does not swallow a
-    /// click on the clip body. A level drag short enough to count as a click passes too, unless Shift is held.
+    /// click on the clip body. A level drag short enough to count as a click passes too, unless Shift or Cmd/Ctrl is
+    /// held.
     pub passed: Option<(craft_keymap::Mods, Pos2)>,
     /// A bend handle asked for its menu: its segment, the handle's rect to open it at and the pointer's position.
     pub bend_context: Option<(usize, Rect, Option<Pos2>)>,
@@ -321,6 +322,15 @@ pub(super) fn cancel_lost_drag<C: Component>(
     drag.over = true;
     let why = if document_moved { PressCancel::Host } else { PressCancel::Disabled };
     Some((owner, EditEvent::cancel(drag.id, why.into(), Some(Mixed::Same(drag.rest.clone())))))
+}
+
+/// Drops the edit drag the slot still holds once the lines have read the pass, if its button is up: no line read the
+/// release (the host changed the line's tool, or a key or bend went away), so nothing may end the drag later, when the
+/// host would revert the edits made since.
+pub(super) fn drop_ended_drag<C: Component>(cx: &mut Cx<'_, C>) {
+    if !cx.response.ctx.input(|input| input.pointer.primary_down()) {
+        cx.press_slot::<LineDrag>().take_if(|drag| !matches!(drag.grab, Grab::Sweep { .. }));
+    }
 }
 
 /// Whether `press` is the one whose line drag [`cancel_lost_drag`] ended.
@@ -865,9 +875,13 @@ impl<'a> ValueLine<'a> {
                 }
             }
         }
-        for (bend, rect) in self.shown_bends(axis, look) {
+        // Every bend, as with the keys: a held handle that left the view is still followed to its release.
+        let shown = self.shown_bends(axis, look);
+        for bend in self.info.bends.iter().filter(|bend| (bend.segment as u64) < KEYS_PER_LINE) {
             let part = self.bend_part(bend.segment);
-            if let Some((at, by_pointer)) = context_menu(cx, part) {
+            if let Some(&(_, rect)) = shown.iter().find(|(shown, _)| shown.segment == bend.segment)
+                && let Some((at, by_pointer)) = context_menu(cx, part)
+            {
                 events.bend_context = Some((bend.segment, rect, by_pointer.then_some(at)));
             }
             let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
@@ -960,9 +974,9 @@ impl<'a> ValueLine<'a> {
         } else {
             match press.phase {
                 // A release within the click distance is still a click for the clip under the line, but one that moved
-                // the level with Shift held does not toggle the clip in the selection.
+                // the level with Shift or Cmd/Ctrl held does not toggle the clip in the selection.
                 PressPhase::Release { start, click: true, .. } if !add_key || level_held => {
-                    events.passed = (!add_key && !(level_held && press.mods.shift)).then_some((press.mods, start.origin));
+                    events.passed = (!add_key && !(level_held && (press.mods.shift || press.mods.cmd))).then_some((press.mods, start.origin));
                     events.edit = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Level { .. }));
                 }
                 PressPhase::Release { start, click: true, .. } if start.clicks < 2 => {
