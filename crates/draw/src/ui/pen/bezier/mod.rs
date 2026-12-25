@@ -1140,13 +1140,10 @@ impl<'a> BezierOverlay<'a> {
             Target::Handle { .. } if tool.converts_handles() => guide_snap_kinds(),
             _ => SnapKinds::ALL,
         };
-        // The point snaps in the document and comes back in the object's coordinates.
-        let snapped = |p: Point| match snap {
-            Some(snap) => view.document_to_object(snap.apply_point(view.to_document(p), mods, kinds)),
-            None => p,
-        };
+        let snapped = |p: Point| view.snapped(snap, p, mods, kinds);
         // Direct Selection's anchor drag snaps to guides only (photocraft#19821), not to layers, the document's bounds or
-        // the selection; the grid was not measured and stays.
+        // the selection; the grid was not measured and stays. The point snaps in the document and comes back in the
+        // object's coordinates, as `snapped` does.
         let anchor_snapped = |p: Point| match snap {
             Some(snap) if tool.direct() => {
                 view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(guide_snap_kinds())).0)
