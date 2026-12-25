@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: the index of a set of objects is in the order of its keys
+
+- A written AAF file lists the mobs, the definitions and the other strong reference sets in the order of increasing key,
+  as the AAF Stored Format Specification asks (1.2.1.6.4). They were in the order in which they were added, so a program
+  that searches the index by key could miss an object that is there.
+- `aaf::read` gives the objects of a set in the order of their local keys, not in that of the index, so compositions and
+  sources still come back in the order they were written in. An older version of this crate that reads a new file lists
+  several compositions in key order.
+
 ### craft-barcode: Code 128 and QR Code symbols from text
 
 - New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a

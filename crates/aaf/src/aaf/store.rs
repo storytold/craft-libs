@@ -288,14 +288,20 @@ impl W {
                         index.extend_from_slice(&k.to_le_bytes());
                         index.push(key_size as u8);
                     }
+                    let mut entries = Vec::with_capacity(items.len());
                     for (i, item) in items.iter().enumerate() {
                         let s = self.cfb.storage(node, &format!("{name}{{{i:x}}}"), item.class).map_err(|e| e.to_string())?;
                         self.obj(s, item)?;
-                        index.extend_from_slice(&(i as u32).to_le_bytes());
-                        if let Some(k) = set_key {
+                        let mut key = set_key.and_then(|k| item.data(k)).unwrap_or(&[]).to_vec();
+                        key.resize(key_size, 0);
+                        entries.push((key, i as u32));
+                    }
+                    // a set's index is in the order of the keys (AAF Stored Format Specification, 1.2.1.6.4)
+                    entries.sort();
+                    for (key, local) in entries {
+                        index.extend_from_slice(&local.to_le_bytes());
+                        if set_key.is_some() {
                             index.extend_from_slice(&1u32.to_le_bytes());
-                            let mut key = item.data(k).unwrap_or(&[]).to_vec();
-                            key.resize(key_size, 0);
                             index.extend_from_slice(&key);
                         }
                     }
@@ -532,8 +538,8 @@ impl R<'_, '_> {
                     let name = utf16_of(v);
                     let idx = self.stream(entry, &format!("{name} index"))?;
                     let count = rd_u32(&idx, 0).ok_or_else(|| bad("short collection index"))? as usize;
-                    let mut items = Vec::new();
                     if sf == SF_STRONG_VECTOR {
+                        let mut items = Vec::new();
                         for k in 0..count {
                             let key = rd_u32(&idx, 12 + k * 4).ok_or_else(|| bad("short vector index"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
@@ -544,15 +550,18 @@ impl R<'_, '_> {
                         let key_pid = rd_u16(&idx, 12).ok_or_else(|| bad("short set index"))?;
                         let key_size = *idx.get(14).ok_or_else(|| bad("short set index"))? as usize;
                         let stride = 8 + key_size;
+                        let mut items = Vec::new();
                         for k in 0..count {
                             let key = rd_u32(&idx, 15 + k * stride).ok_or_else(|| bad("short set index"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
                             if self.owned.contains(&c) {
                                 return Err(bad(format!("duplicate local reference in {}", name.split('-').next().unwrap_or(&name).to_lowercase())));
                             }
-                            items.push(self.obj(c, depth + 1)?);
+                            items.push((key, self.obj(c, depth + 1)?));
                         }
-                        Value::StrongSet(items, key_pid)
+                        // the index is in key order; the local keys keep the order the objects were added in
+                        items.sort_by_key(|(local, _)| *local);
+                        Value::StrongSet(items.into_iter().map(|(_, o)| o).collect(), key_pid)
                     }
                 }
                 SF_WEAK => {
