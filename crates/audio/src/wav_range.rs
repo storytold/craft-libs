@@ -72,7 +72,7 @@ impl<S: ByteSource> WavRange<S> {
         let mut data = None;
         let mut bext_tr = None;
         let mut ixml_tr = None;
-        let mut ixml_tracks = Vec::new();
+        let (mut ixml_tracks, mut ixml_seen) = (Vec::new(), false);
         let mut ds64_data = None;
         for _ in 0..MAX_CHUNKS {
             let Some(body) = pos.checked_add(8).filter(|&b| b <= len) else { break };
@@ -111,8 +111,11 @@ impl<S: ByteSource> WavRange<S> {
                 b"iXML" => {
                     let b = read_range(&source, body, clen.min(IXML_MAX) as usize)?;
                     ixml_tr = ixml_time_reference(&b);
-                    // A longer document was cut short above: its names would come from part of it.
-                    ixml_tracks = if clen <= IXML_MAX { ixml_track_list(&b) } else { Vec::new() };
+                    // Only the first iXML chunk names tracks, as the README says of the other reader.
+                    if !std::mem::replace(&mut ixml_seen, true) {
+                        // A longer document was cut short above: its names would come from part of it.
+                        ixml_tracks = if clen <= IXML_MAX { ixml_track_list(&b) } else { Vec::new() };
+                    }
                 }
                 _ => {}
             }
@@ -361,7 +364,9 @@ fn ixml_track_list(x: &[u8]) -> Vec<IxmlTrack> {
             ..craft_xml::Limits::default()
         })
     };
-    let Ok(root) = options.parse(x) else { return Vec::new() };
+    // Zero bytes at the end, or a letter in another 8-bit encoding, must not cost the other names.
+    let lenient = || options.parse(String::from_utf8_lossy(x).trim_end_matches('\0').as_bytes());
+    let Ok(root) = options.parse(x).or_else(|_| lenient()) else { return Vec::new() };
     if root.name != "BWFXML" {
         return Vec::new();
     }
@@ -553,6 +558,20 @@ mod probe_tests {
         // A document longer than the reader reads names nothing, though its first MiB is a whole list.
         let long = format!("{positional}{}", " ".repeat(IXML_MAX as usize));
         assert!(open(&[fmt(1, 2, 16, &[]), ixml(&long), data(4, 4)]).ixml_tracks.is_empty());
+        // Zero padding, or one name in an 8-bit encoding, keeps the other names.
+        let two = "<BWFXML><TRACK_LIST><TRACK><NAME>Boom</NAME></TRACK><TRACK><NAME>Lav</NAME></TRACK></TRACK_LIST></BWFXML>";
+        for pad in [1, 7] {
+            let padded = [two.as_bytes(), &vec![0; pad]].concat();
+            let wav = open(&[fmt(1, 2, 16, &[]), chunk(b"iXML", &padded), data(4, 4)]);
+            assert_eq!((wav.channel_name(0), wav.channel_name(1)), (Some("Boom"), Some("Lav")), "{pad} zero bytes");
+        }
+        // "Lavé" with the é as one Latin-1 byte
+        let latin1: Vec<u8> = two.replace("Lav", "Lav\u{1}").bytes().map(|b| if b == 1 { 0xE9 } else { b }).collect();
+        let wav = open(&[fmt(1, 2, 16, &[]), chunk(b"iXML", &latin1), data(4, 4)]);
+        assert_eq!(wav.channel_name(0), Some("Boom"), "a stray byte in one name costs only that name's letter");
+        // The first iXML chunk names the tracks; a broken second one changes nothing.
+        let wav = open(&[fmt(1, 2, 16, &[]), ixml(two), ixml("<BWFXML><TRACK_LIST>"), data(4, 4)]);
+        assert_eq!(wav.channel_name(0), Some("Boom"));
     }
 
     // Ported from SoundCraft's `wav_info` test, plus the data placement it did not report.
