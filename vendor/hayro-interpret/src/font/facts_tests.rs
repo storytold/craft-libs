@@ -438,10 +438,9 @@ fn fonts_with_one_dictionary_are_one_font_unless_kept_per_object() {
     assert_eq!(apart[0].cache_key, shared[0].cache_key);
     assert_eq!(apart[0].strict, shared[0].strict, "the text is the same");
     // A reader that finds the fonts in the resources keys them as their glyphs are keyed.
-    let mut keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
-    let mut drawn: Vec<u128> = apart.iter().map(|g| g.key).collect();
-    keys.sort_unstable();
-    drawn.sort_unstable();
+    // In draw order: `/F1` (object 5) first, as `page_fonts` lists them.
+    let keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
+    let drawn: Vec<u128> = apart.iter().map(|g| g.key).collect();
     assert_eq!(keys, drawn);
 }
 
@@ -464,10 +463,9 @@ fn a_fallback_for_a_font_kept_per_object_has_that_objects_key() {
         },
     );
     assert!(apart.len() >= 2, "both fonts draw: {}", apart.len());
-    let mut keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
-    keys.sort_unstable();
+    // In draw order: `/F1` (object 5) first, as `page_fonts` lists them.
+    let keys: Vec<u128> = page_fonts(&pdf).iter().map(font_object_key).collect();
     let mut drawn: Vec<u128> = apart.iter().map(|g| g.key).collect();
-    drawn.sort_unstable();
     drawn.dedup();
     assert_eq!(drawn, keys, "each fallback has its object's key");
 }
@@ -865,7 +863,9 @@ fn page_fonts(pdf: &Pdf) -> Vec<Dict<'_>> {
 /// the number of the glyph each code draws, through an identity `/CIDToGIDMap`, a map stream
 /// (a CID it leaves out has no number) and a CFF charset. Fonts it doesn't read by number (an
 /// Adobe collection, another CMap, a substitute) are `None` both ways, and a program shared by
-/// two fonts is read once.
+/// two fonts is read once. So are an embedded CMap that only calls itself `Identity-H` (it maps
+/// code 1 to CID 3) and a Type 3 dictionary left with a Type 0 font's `/Encoding` and
+/// `/DescendantFonts`, which a page draws as Type 3.
 #[test]
 fn a_probe_reads_cid_fonts_as_the_built_font_does() {
     let tt = truetype(6, &[]);
@@ -907,8 +907,21 @@ fn a_probe_reads_cid_fonts_as_the_built_font_does() {
         stream(&map, ""),
         stream(&tt, ""),
         stream(&cff, "/Subtype /CIDFontType0C"),
+        // 21: an embedded CMap named `Identity-H` that isn't the identity. 22: a Type 3 font.
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding 23 0 R /DescendantFonts [10 0 R] >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0]            /CharProcs << >> /Encoding /Identity-H /DescendantFonts [12 0 R] >>"
+            .to_vec(),
+        stream(
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Identity-H def               /CMapType 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange               1 begincidrange <0000> <FFFF> 0 endcidrange 1 begincidchar <0001> 3 endcidchar               endcmap CMapName currentdict /CMap defineresource pop end end",
+            "/Type /CMap /CMapName /Identity-H              /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+        ),
     ];
-    let pdf = document("/A 5 0 R /B 6 0 R /C 7 0 R /D 8 0 R /E 9 0 R", "", &objects);
+    let pdf = document(
+        "/A 5 0 R /B 6 0 R /C 7 0 R /D 8 0 R /E 9 0 R /F 21 0 R /G 22 0 R",
+        "",
+        &objects,
+    );
     let settings = InterpreterSettings::default();
     let codes = || 0..=80u16;
     let mut seen = CidProbeCache::default();
@@ -945,6 +958,8 @@ fn a_probe_reads_cid_fonts_as_the_built_font_does() {
             )),
             None,
             None,
+            None,
+            None,
         ]
     );
     assert_eq!(
@@ -952,6 +967,40 @@ fn a_probe_reads_cid_fonts_as_the_built_font_does() {
         2,
         "one TrueType program for two fonts, one CFF"
     );
+}
+
+/// A `/CIDToGIDMap` stream of more than 65,536 entries numbers them modulo 65,536, the last one
+/// with a number winning, in the probe as in the built font, which keeps only those entries.
+#[test]
+fn a_probe_reads_a_map_past_65536_entries_as_the_built_font_does() {
+    let tt = truetype(6, &[]);
+    // Entries 0–2 say 4, 4, 4; entries 65,536–65,538 renumber CIDs 0–2 as 0, 5, 3.
+    let mut glyphs = vec![0u16; 65_539];
+    glyphs[..3].copy_from_slice(&[4, 4, 4]);
+    glyphs[65_536..].copy_from_slice(&[0, 5, 3]);
+    glyphs[7] = 2;
+    let map: Vec<u8> = glyphs.iter().flat_map(|g| g.to_be_bytes()).collect();
+    let pdf = document(
+        "/A 5 0 R",
+        "",
+        &[
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H /DescendantFonts [6 0 R] >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>                /CIDToGIDMap 8 0 R /FontDescriptor 7 0 R >>"
+                .to_vec(),
+            b"<< /Type /FontDescriptor /Flags 4 /FontFile2 9 0 R >>".to_vec(),
+            stream(&map, ""),
+            stream(&tt, ""),
+        ],
+    );
+    let dict = page_fonts(&pdf).into_iter().next().unwrap();
+    let codes = || [0u16, 1, 2, 3, 7, 65_535];
+    let probe = CidFontProbe::read(&dict, &mut CidProbeCache::default())
+        .map(|p| codes().map(|c| p.number(c)).to_vec())
+        .unwrap();
+    let built = built_cid_font_numbers(&dict, &InterpreterSettings::default(), codes()).unwrap();
+    assert_eq!(probe, built.2);
+    assert_eq!(probe, vec![Some(0), Some(5), Some(3), Some(0), Some(2), Some(0)]);
 }
 
 /// The glyph-name readings a reader of the facts shares with the strict text.
