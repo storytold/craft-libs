@@ -1010,10 +1010,15 @@ impl CanvasTool for PenTool {
     }
 
     /// The pen with its badge; under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the
-    /// plain crosshair, as the anchor tools and the Freeform Pen show.
+    /// plain crosshair, as the anchor tools and the Freeform Pen show. While ⌘ is held with no draft open it is Direct
+    /// Selection's hollow arrow, whose press that is (the Pen does not take it, [`takes`](CanvasTool::takes)); ⌘⌥ and
+    /// ⌘ with an open draft keep the pen.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if cx.precise() {
             return Cursor::Painted(PaintedCursor::Crosshair);
+        }
+        if cx.mods.cmd && !cx.mods.alt && self.shown.knots.is_empty() {
+            return Cursor::Painted(PaintedCursor::arrow(true));
         }
         let icon = match self.mode {
             PenMode::Pen | PenMode::Corners => ToolIcon::Pen,

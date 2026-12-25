@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
+use craft_behavior::{CancelReason, CanvasView, GesturePhase, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
     RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
@@ -1030,5 +1030,140 @@ fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
     for (name, at) in spots {
         assert_eq!(pointer_at(&mut plain, at), None, "{name} keeps the default arrow");
         assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
+    }
+}
+
+/// With the double press guide off, a double press on a strip reports that strip once and places no guide, also when
+/// its second press goes on as a drag; a double press on the corner reports nothing; a single press reports nothing and
+/// a drag out of a strip still places a guide. By default a double press places a guide and reports no strip.
+#[trial]
+fn a_double_press_reports_its_strip_instead_of_a_guide_when_asked_to() {
+    type Reported = Rc<RefCell<(Vec<RulerPart>, Vec<GesturePhase>)>>;
+    /// `place` is what the app sets, `None` when it sets nothing.
+    fn ruled(place: Option<bool>) -> (Fixture, Rect, Reported) {
+        let reported: Reported = Rc::default();
+        let seen = Rc::clone(&reported);
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let shown_room = Rc::clone(&room);
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let mut rulers = Rulers::new("Rulers", Bind::bound(&mut *zero));
+            if let Some(place) = place {
+                rulers = rulers.double_press_guide(place);
+            }
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                let mut seen = seen.borrow_mut();
+                seen.0.extend(rulers.double_pressed);
+                seen.1.extend(rulers.guide.map(|guide| guide.phase));
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let rect = room.get();
+        (fixture, rect, reported)
+    }
+    let press = |fixture: &mut Fixture, at: Pos2, times: usize| {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        for _ in 0..times {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.settle();
+    };
+    let spots = |canvas: Rect| {
+        [
+            (egui::pos2(canvas.center().x, canvas.min.y + 4.0), Some(RulerPart::Horizontal)),
+            (egui::pos2(canvas.min.x + 4.0, canvas.center().y), Some(RulerPart::Vertical)),
+            (canvas.min + Vec2::splat(4.0), None),
+        ]
+    };
+    for index in 0..3 {
+        let (mut fixture, canvas, reported) = ruled(Some(false));
+        let (at, strip) = spots(canvas)[index];
+        press(&mut fixture, at, 1);
+        assert_eq!(*reported.borrow(), (vec![], vec![]), "a single press at {at:?} reports nothing");
+
+        let (mut fixture, _, reported) = ruled(Some(false));
+        press(&mut fixture, at, 2);
+        assert_eq!(*reported.borrow(), (Vec::from_iter(strip), vec![]), "a double press at {at:?}");
+
+        let (mut fixture, _, reported) = ruled(None);
+        press(&mut fixture, at, 2);
+        let placed = Vec::from_iter(strip.map(|_| GesturePhase::Commit));
+        assert_eq!(*reported.borrow(), (vec![], placed), "a double press at {at:?} by default");
+    }
+
+    for presses in [1, 2] {
+        let (mut fixture, canvas, reported) = ruled(Some(false));
+        let (at, _) = spots(canvas)[0];
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        if presses == 2 {
+            fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        for down in [40.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(at + Vec2::new(0.0, down))]);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(at + Vec2::new(0.0, 80.0))]);
+        fixture.settle();
+        let end = reported.borrow().1.last().copied();
+        assert_eq!(end, (presses == 1).then_some(GesturePhase::Commit), "a drag from press {presses} places a guide only when it is the first");
+    }
+}
+
+/// A press keeps the double press guide it began with: turning the option on while the button is down starts no guide
+/// from a double press already reported, and turning it off mid-drag still ends the drag's guide, on a release and on
+/// a cancel.
+#[trial]
+fn a_press_keeps_the_double_press_guide_it_began_with() {
+    for (place, cancel) in [(false, false), (true, false), (true, true)] {
+        let option = Rc::new(Cell::new(place));
+        let phases: Rc<RefCell<Vec<GesturePhase>>> = Rc::default();
+        let strips: Rc<Cell<usize>> = Rc::default();
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let (asked, seen, reported, shown_room) = (Rc::clone(&option), Rc::clone(&phases), Rc::clone(&strips), Rc::clone(&room));
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).double_press_guide(asked.get());
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                seen.borrow_mut().extend(rulers.guide.map(|guide| guide.phase));
+                reported.set(reported.get() + usize::from(rulers.double_pressed.is_some()));
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+        let down = |by: f32| at + Vec2::new(0.0, by);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        if place {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(40.0))]);
+            assert!(phases.borrow().contains(&GesturePhase::Begin), "the drag began");
+        }
+        phases.borrow_mut().clear();
+        option.set(!place);
+        for by in [60.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(by))]);
+        }
+        if cancel {
+            fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(down(80.0))]);
+        fixture.settle();
+        let end = phases.borrow().last().copied();
+        let expected = place.then_some(if cancel { GesturePhase::Cancel } else { GesturePhase::Commit });
+        assert_eq!(end, expected, "begun with {place}, cancelled {cancel}");
+        assert_eq!(strips.get(), usize::from(!place), "begun with {place}: the strip is reported by the press, not later");
     }
 }

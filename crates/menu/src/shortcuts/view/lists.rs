@@ -17,7 +17,7 @@ use egui::Ui;
 
 use super::Titles;
 use super::detail::{binding_text, label_of, new_shortcut};
-use super::table::{row_keys, stamp_of};
+use super::table::{areas_stamp, row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
 use crate::shortcuts::state::{DialogState, Env};
 
@@ -78,6 +78,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .max_rows(rows)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
+        .rows_stamp(areas_stamp(&state.areas))
         .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event

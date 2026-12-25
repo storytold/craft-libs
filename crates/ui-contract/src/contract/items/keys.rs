@@ -153,7 +153,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.pick_by(comp, row, false, true, PickBy::Keys);
         }
-        self.column_keys(cx, lead_at.filter(|_| !header_held));
+        // An open rename that ignores Shift+Enter and Ctrl/Cmd+Enter holds them (`rename_plain_enter`): a toggle column
+        // bound to one of them reads the press and flips nothing.
+        let ignoring = props.rename_plain_enter && self.renaming.key.is_some();
+        self.column_keys(cx, lead_at.filter(|_| !header_held && !ignoring));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
         // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
@@ -292,11 +295,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
                         return;
                     }
-                    let before = self.selection.clone();
-                    self.pick_by(comp, row, false, false, PickBy::Keys);
-                    if self.selection == before && self.holds(row) {
-                        self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
-                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
                 }
                 _ => {
                     if !self.source.enabled(row) {
@@ -316,17 +315,33 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The keys of the toggle columns, claimed while the collection has focus: each flips its column at the lead.
+    /// The keys of the toggle columns, claimed while the collection has focus: each flips its column at the lead. When
+    /// the lead's cell is closed and the lead is selected, the selected rows with an open cell flip.
     fn column_keys(&mut self, cx: &mut Cx<'_, C>, lead_at: Option<usize>) {
         let keyed: Vec<_> = self.header.toggle_columns().filter_map(|(column, toggle)| Some((toggle.key?, column, toggle))).collect();
         for (chord, column, toggle) in keyed {
             crate::contract::Focus::claim(cx, chord);
             while crate::runtime::keys::take_claimed(&cx.core.ctx, cx.core.id, chord) {
-                if let Some(row) = lead_at.filter(|&row| self.source.toggle_enabled(row, &column)) {
+                if let Some(row) = lead_at.and_then(|lead| self.toggle_from(lead, &column, toggle)) {
                     self.toggle_column(cx, row, column.clone(), toggle);
                 }
             }
         }
+    }
+
+    /// The row whose cell of `column` a key flips first with the lead at `lead`: the lead, or the first selected row
+    /// with an open cell when the lead is selected and its own cell is closed. A sub-row leads other sub-rows only, so
+    /// its key does not reach the selected row that holds it. An exclusive column reads the lead only.
+    fn toggle_from(&self, lead: usize, column: &ColumnKey, toggle: ToggleColumn) -> Option<usize> {
+        if self.toggle_open(lead, column) {
+            return Some(lead);
+        }
+        if toggle.exclusive || !self.holds(lead) {
+            return None;
+        }
+        let sub_row = self.source.sub_row(lead).is_some();
+        let open = |at: usize| self.source.sub_row(at).is_some() == sub_row && self.source.enabled(at) && self.toggle_open(at, column);
+        self.placed().rows().into_iter().find(|&at| open(at))
     }
 
     /// Flips the first enabled toggle cell of row `row`.
@@ -336,19 +351,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Flips the cell of `column` in row `row`; when the row is selected, the same cell of every selected row follows
-    /// to the value the row took, as a sweep would.
+    /// to the value the row took, as a sweep would. The edits name no modifiers: those held belong to the key, not to a
+    /// press on the cell.
     fn toggle_column(&mut self, cx: &mut Cx<'_, C>, row: usize, column: ColumnKey, toggle: ToggleColumn) {
         let selected = self.holds(row);
         let others: Vec<usize> =
             if selected && !toggle.exclusive { self.placed().rows().into_iter().filter(|&at| at != row).collect() } else { Vec::new() };
-        let Some(on) = self.flip_toggle(cx, row, column.clone(), toggle) else { return };
+        let mods = craft_keymap::Mods::NONE;
+        let Some(on) = self.flip_toggle(cx, row, column.clone(), toggle, mods) else { return };
         for at in others {
             if self.source.enabled(at)
                 && !self.source.is_section(at)
                 && self.source.toggle_enabled(at, &column)
                 && self.source.toggled(at, &column) != on
             {
-                self.flip_toggle(cx, at, column.clone(), toggle);
+                self.flip_toggle(cx, at, column.clone(), toggle, mods);
             }
         }
     }

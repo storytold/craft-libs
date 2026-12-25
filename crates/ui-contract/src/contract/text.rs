@@ -74,10 +74,26 @@ fn state_id(id: egui::Id) -> egui::Id {
     sub(id, "text_state")
 }
 
+/// Sets what an Escape puts back in a text part that restores the value it took the focus with
+/// (`TextOptions::restore_on_escape`) around a scrub that focuses it. While the scrub is `running` that is nothing of
+/// the part's own, so the Escape cancels the scrub; once it ended, the value the part shows in the next pass.
+pub(super) fn scrub_sets_escape_value(core: &mut CxCore<'_>, running: bool) {
+    core.memory.shown::<TextMemory>(state_id(core.id)).text.at_focus = running.then_some(None);
+}
+
 #[cfg(feature = "testing")]
 pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize {
     let state = MemoryStage::open_peek(ctx, id).recall::<TextMemory>(state_id(id)).text;
     state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
+}
+
+/// Has the text part of the component `id`, which keeps the focus, place its caret at the start of its next pass as it
+/// does when focus arrives: with `select_on_focus` its text is selected again. The component has run in this pass.
+/// The request does nothing when the focus is gone in that pass, a screen reader makes a selection in it, or a
+/// composition is under way.
+pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
+    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.arrive_again = true);
+    crate::runtime::egui::repaint::request(ctx);
 }
 
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
@@ -260,7 +276,7 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
-    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    /// Enter met an open run: it committed the typed value, or refused it.
     ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
@@ -394,8 +410,12 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
+                    ended_edit = true;
                 }
-                (Ended::Rejected, _) => submit_rejected = end == End::Submit,
+                (Ended::Rejected, _) => {
+                    submit_rejected = end == End::Submit;
+                    ended_edit = submit_rejected;
+                }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },
@@ -948,6 +968,13 @@ fn prepare(
     let may_drag = drag_select.is_some() && !select_all;
     if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
+    // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
+    // the pass goes on where it began.
+    let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
+    if again && !access_selected && state.preedit.is_none() {
+        arrive(&ctx, widget, decl, state, false, select_all);
     }
     // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
     if state.select_on_click && focused && takes_press && core.press.phase.is_click() {

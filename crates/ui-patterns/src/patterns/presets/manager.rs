@@ -189,6 +189,8 @@ pub struct HostedPresetManager<G> {
     kinds: Vec<Entry<G>>,
     kind: G,
     names: Vec<String>,
+    /// The host's rows of the picked kind, with their pictures; `None` lists `names` alone.
+    rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
     queued: PresetManagerTaken<G, usize>,
 }
@@ -207,6 +209,7 @@ impl<G: Value> HostedPresetManager<G> {
             kinds,
             kind,
             names: Vec::new(),
+            rows: None,
             actions: Vec::new(),
             queued: PresetManagerTaken::default(),
         }
@@ -215,6 +218,15 @@ impl<G: Value> HostedPresetManager<G> {
     /// Sets the names of the picked kind's presets.
     pub fn names(&mut self, names: Vec<String>) {
         self.names = names;
+        self.rows = None;
+    }
+
+    /// Sets the picked kind's presets as rows keyed by their index, for presets the list shows with a picture (a row's
+    /// `preview_face`: the icon of a tool preset's tool). Their labels are the names, and they replace what
+    /// [`names`](Self::names) set, as `names` replaces them.
+    pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
+        self.names = rows.iter().map(|row| row.label.clone()).collect();
+        self.rows = Some(rows);
     }
 
     /// Sets the host's footer buttons: a label and a tooltip each. A press is reported by its index in
@@ -242,8 +254,11 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let HostedPresetManager { title, kinds, kind, names, actions, queued, .. } = self;
-        let source = PresetSource::new(&*names, PresetFns::new(name_rows));
+        let HostedPresetManager { title, kinds, kind, names, rows, actions, queued, .. } = self;
+        let source = match rows {
+            Some(rows) => PresetSource::listed(rows.as_slice()),
+            None => PresetSource::new(&*names, PresetFns::new(name_rows)),
+        };
         let out = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source).actions(actions.clone()).show(ui);
         queued.absorb(out.taken);
         match out.closed? {

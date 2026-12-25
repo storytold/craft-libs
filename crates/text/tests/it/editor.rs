@@ -11,6 +11,7 @@ use craft_behavior::CancelReason;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
+use craft_text::ui::character::TextAlign;
 use craft_text::ui::editor::{
     CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
 };
@@ -782,6 +783,24 @@ fn escape_ends_an_untouched_session_and_a_typed_one() {
     assert_eq!(editor.cancels.get(), 1, "the typed session's gesture is cancelled");
 }
 
+/// Each reset key asks the host for its own setting's default (storytold/photocraft#28588).
+#[trial]
+fn reset_keys_ask_the_host_for_their_setting() {
+    use craft_text::ui::editor::CharReset;
+    let mut editor = session_on(Host { text: "abcdefgh".to_owned(), formats: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let tracking = if cfg!(target_os = "macos") { shift | Modifiers::CTRL } else { shift };
+    for (key, modifiers) in [(Key::Q, tracking), (Key::X, shift), (Key::X, shift | Modifiers::ALT), (Key::A, shift | Modifiers::ALT)] {
+        editor.fixture.key(key, modifiers).settle();
+    }
+    assert_eq!(
+        editor.host.borrow().styles,
+        [CharReset::Tracking, CharReset::HorizontalScale, CharReset::VerticalScale, CharReset::Leading].map(StyleKey::Reset)
+    );
+    assert_eq!(editor.text(), "abcdefgh", "Cmd+Shift+X cuts nothing");
+}
+
 /// In vertical text Alt+Down follows the flow and loosens the tracking; a host that applies no formatting leaves
 /// Alt+Up to move the caret a line up.
 #[trial]
@@ -800,6 +819,23 @@ fn formatting_keys_follow_the_flow_and_fall_back_to_caret_moves() {
     plain.fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
     assert!(!plain.host.borrow().styles.is_empty(), "the host was asked for the leading step");
     assert_eq!(plain.selection.borrow().caret, before.saturating_sub(LINE), "the step the host did not take moved the caret a line up");
+}
+
+/// The alignment keys ask the host for their alignment and leave the text and the selection alone
+/// (storytold/photocraft#28586).
+#[trial]
+fn alignment_keys_ask_the_host_for_their_alignment() {
+    let mut editor = session_on(Host { text: "abcdefgh".to_owned(), formats: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let selection = *editor.selection.borrow();
+    for key in [Key::C, Key::R, Key::J, Key::F, Key::L] {
+        editor.fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    }
+    assert_eq!(
+        editor.host.borrow().styles,
+        [TextAlign::Center, TextAlign::Right, TextAlign::JustifyLeft, TextAlign::JustifyAll, TextAlign::Left].map(StyleKey::Align)
+    );
+    assert_eq!((editor.text().as_str(), *editor.selection.borrow()), ("abcdefgh", selection));
 }
 
 /// A focused editor in `mode` over "abc", `masked` or not, with the caret after the text.

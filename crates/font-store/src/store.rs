@@ -336,7 +336,7 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
-    /// Signals that an install tried the lock while it was held.
+    /// Signals that a call tried the lock while it was held.
     #[cfg(test)]
     pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
     /// Runs after sharing finishes copying the files.
@@ -345,6 +345,12 @@ pub struct FontStore {
     /// Runs immediately before the store attempts an atomic write.
     #[cfg(test)]
     pub(crate) before_write: Option<WriteHook>,
+    /// Runs when an app's own family is in and the store is unlocked, before its copies are made.
+    #[cfg(test)]
+    own_unlocked: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Runs before each file of an app's own family is read, compared or prepared.
+    #[cfg(test)]
+    own_file: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -390,6 +396,10 @@ impl FontStore {
             after_share: None,
             #[cfg(test)]
             before_write: None,
+            #[cfg(test)]
+            own_unlocked: None,
+            #[cfg(test)]
+            own_file: None,
         }
     }
 
