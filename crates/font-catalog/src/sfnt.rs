@@ -101,8 +101,9 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
     let count = be16(b, 2)? as usize;
     let storage = be16(b, 4)? as usize;
     let mut best: Option<(u8, String)> = None;
-    // Byte ranges already found blank: (UTF-16, offset parity, start, end), merged and
-    // merged. A blank record does not advance best, so without this thousands of records
+    // Byte ranges already found blank, keyed by (UTF-16, offset parity, range start)
+    // and valued by range end, with overlapping ranges merged into one entry. A blank
+    // record does not advance best, so without this thousands of records
     // pointing at overlapping ranges of one huge whitespace string would each decode it
     // again. Only the parts of a range not already known blank are scanned, so the total
     // blank scanning in one call is bounded by the table size, however the ranges shift
