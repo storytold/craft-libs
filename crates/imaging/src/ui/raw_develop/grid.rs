@@ -326,6 +326,13 @@ pub enum StripOrientation {
 /// The tile size factor of the grid view: from small to large thumbnails, 1 the filmstrip's large thumbnail.
 pub(crate) const GRID_ZOOM: TileZoom = TileZoom::bounded(0.6, 3.0, 0.2, 1.2);
 
+/// The vertical filmstrip's width in points at the start, which a double click on its divider sets back.
+pub(crate) const STRIP_WIDTH: f32 = 176.0;
+/// The narrowest and the widest the divider makes the vertical filmstrip.
+pub(crate) const STRIP_WIDTHS: (f32, f32) = (128.0, 360.0);
+/// The narrowest preview column beside a vertical filmstrip; a window too narrow for both hides the strip.
+pub(crate) const PREVIEW_MIN_WIDTH: f32 = 240.0;
+
 /// How the raws are browsed: the grid view and its tile size, the sort, whether the filmstrip shows, its orientation
 /// and what its tiles show are kept between openings; the filter starts empty each time.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -344,6 +351,8 @@ pub struct RawBrowse {
     pub show_strip: bool,
     /// Where the filmstrip runs.
     pub orientation: StripOrientation,
+    /// The vertical filmstrip's width in points, as its divider left it.
+    pub strip_width: f32,
     /// Tiles show the raws' names.
     pub show_names: bool,
     /// Tiles show the stars and the colour label.
@@ -365,6 +374,7 @@ impl Default for RawBrowse {
             reverse: false,
             show_strip: true,
             orientation: StripOrientation::Vertical,
+            strip_width: STRIP_WIDTH,
             show_names: true,
             show_marks: true,
             filter_bar: false,
@@ -374,6 +384,12 @@ impl Default for RawBrowse {
 }
 
 impl RawBrowse {
+    /// [`strip_width`](Self::strip_width) within the divider's range; a value that is not a number reads as the width
+    /// at the start.
+    pub(crate) fn strip_width_in_range(&self) -> f32 {
+        if self.strip_width.is_finite() { self.strip_width.clamp(STRIP_WIDTHS.0, STRIP_WIDTHS.1) } else { STRIP_WIDTH }
+    }
+
     /// The indexes of `items` the filter shows, in the sort's order (ties keep the order they were opened in).
     pub fn order(&self, items: &[RawFilmItem]) -> Vec<usize> {
         let sort = if self.sort.has_data(items) { self.sort } else { RawSortBy::Added };

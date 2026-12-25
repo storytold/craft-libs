@@ -10,6 +10,7 @@ use craft_imaging::ui::raw_develop::{
 };
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
@@ -256,6 +257,78 @@ fn the_photo_menu_hides_the_filmstrip_and_the_bar_then_counts_a_selection_no_til
     }
     set(&host, &mut fixture, "select", json!([]));
     assert!(fixture.by_label("3 of 3 selected").is_none(), "one photo selected needs no count");
+}
+
+#[trial]
+fn dragging_the_filmstrip_divider_widens_the_tiles_and_the_width_is_remembered() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"orientation": "vertical"}));
+    let tile_width = |fixture: &Fixture| fixture.by_label("b.CR3").expect("a tile").rect.width();
+    let width = |host: &Rc<RefCell<DialogHost>>| fields(host)["browse"]["stripWidth"].as_f64().expect("a width");
+    let (tile_before, width_before) = (tile_width(&fixture), width(&host));
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(80.0, 0.0)).idle(6);
+    assert!(width(&host) > width_before, "the drag widens the strip");
+    assert!(tile_width(&fixture) > tile_before, "and its tiles");
+    let (tile_after, width_after) = (tile_width(&fixture), width(&host));
+
+    let cancel = fixture.by_label("Cancel").expect("Cancel");
+    fixture.click(&cancel).idle(4);
+    assert!(host.borrow_mut().take::<Hosted>().is_some());
+    open_three(&host);
+    fixture.idle(10);
+    assert_eq!(width(&host), width_after, "kept for the next opening");
+    assert_eq!(tile_width(&fixture), tile_after);
+
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(900.0, 0.0)).idle(6);
+    assert!(width(&host) > width_after, "a long drag stops at the widest");
+    let at_most = width(&host);
+    assert_eq!(at_most, 360.0);
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(200.0, 0.0)).idle(6);
+    assert_eq!(width(&host), at_most, "a further drag asks for no more");
+
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.click(&divider).idle(2);
+    fixture.click(&divider).idle(6);
+    assert_eq!(width(&host), width_before, "a double click sets the starting width back");
+
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.access(AccessActionKind::Focus, &divider).idle(4);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(6);
+    assert!(width(&host) > width_before, "an arrow key on the focused divider widens the strip");
+
+    set(&host, &mut fixture, "browse", json!({"stripWidth": 300.0}));
+    let wide_tile = tile_width(&fixture);
+    fixture.room(egui::Vec2::new(720.0, 1000.0)).idle(8);
+    assert!(fixture.by_label("b.CR3").is_none(), "a window without room for both hides the strip");
+    assert_eq!(width(&host), 300.0, "and keeps the width asked for");
+    fixture.room(egui::Vec2::new(1400.0, 1000.0)).idle(8);
+    assert_eq!(tile_width(&fixture), wide_tile, "the strip returns with the room");
+    fixture.room(egui::Vec2::new(1024.0, 1000.0)).idle(8);
+    assert!(fixture.by_label("b.CR3").is_some(), "a 1024-point window still has the strip");
+
+    // A group selected while the window hides the strip is counted in the bar, as with the strip turned off.
+    set(&host, &mut fixture, "selectAll", json!(true));
+    assert!(fixture.by_label("3 of 3 selected").is_none());
+    fixture.room(egui::Vec2::new(720.0, 1000.0)).idle(8);
+    assert!(fixture.by_label("3 of 3 selected").is_some(), "the bar counts the selection no tile shows");
+    fixture.room(egui::Vec2::new(1400.0, 1000.0)).idle(8);
+}
+
+#[trial]
+fn the_browse_field_keeps_the_strip_width_in_the_dividers_range_and_refuses_what_is_no_number() {
+    let (host, mut fixture) = opened();
+    let ctx = fixture.ctx().clone();
+    let put = |value: Value| host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", value);
+    assert!(put(json!({"stripWidth": 1e39})).is_err(), "a number past the size's range is refused");
+    assert_eq!(put(json!({"stripWidth": 9000.0})), Ok(()));
+    assert_eq!(fields(&host)["browse"]["stripWidth"], json!(360.0), "a width past the widest is the widest");
+    assert_eq!(put(json!({"stripWidth": 1.0})), Ok(()));
+    assert_eq!(fields(&host)["browse"]["stripWidth"], json!(128.0), "a width under the narrowest is the narrowest");
+    assert_eq!(put(json!({"grid": true})), Ok(()), "and the field still takes its next update");
+    fixture.idle(4);
 }
 
 #[trial]

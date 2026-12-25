@@ -32,20 +32,23 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 
+use craft_behavior::dock::SplitSize;
 use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
+use craft_behavior::{Axis, CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
+use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, SizeLimits, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
 use craft_ui::display::Text;
+use craft_ui::docking::tree::FrameRules;
+use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -55,7 +58,7 @@ use craft_ui::runtime::pending::Pending;
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use egui::{Context, Id, Ui};
+use egui::{Context, Id, Ui, Vec2};
 
 pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
@@ -431,8 +434,8 @@ pub struct RawDevelopWorkspace {
     current: usize,
     /// The filmstrip tile to scroll into view on the next pass it is drawn.
     reveal_item: Option<usize>,
-    /// The orientation the filmstrip was drawn in on the last pass; `None` while it is not drawn.
-    strip_drawn: Option<StripOrientation>,
+    /// How the filmstrip was drawn on the last pass; `None` while it is not drawn.
+    strip_drawn: Option<StripDrawn>,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -605,7 +608,9 @@ impl RawDevelopWorkspace {
     /// Fills the browse state from the saved slot on the first pass; the filter starts empty.
     fn open_browse(&mut self, ctx: &Context) {
         if self.browse.is_none() {
-            let saved: RawBrowse = saved_value(ctx, &BROWSE_KEY);
+            let mut saved: RawBrowse = saved_value(ctx, &BROWSE_KEY);
+            // A width out of the divider's range, or not a number, was not written by the divider: it is not kept.
+            saved.strip_width = saved.strip_width_in_range();
             self.browse = Some(saved.clone());
             self.browse_written = Some(saved);
         }
@@ -1179,10 +1184,14 @@ fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
 }
 
+/// How the filmstrip is drawn: its orientation and, where its tiles take their size from it, its size across them.
+type StripDrawn = (StripOrientation, f32);
+
 /// The filmstrip tile to scroll into view, now or once it can be: the one asked for, `asked`, or `current`, the
-/// photograph shown, in a strip that was not drawn on the last pass or was drawn in the other orientation (`before`,
-/// against `drawn` now; `None` is not drawn), since such a strip starts scrolled to its first tile.
-fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripOrientation>, drawn: Option<StripOrientation>) -> Option<usize> {
+/// photograph shown, in a strip drawn in another way than on the last pass (`before`, against `drawn` now; `None` is not
+/// drawn). A strip that was not drawn, or was drawn in the other orientation, starts scrolled to its first tile, and one
+/// of another size has tiles of another size, which move the photographs it showed.
+fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripDrawn>, drawn: Option<StripDrawn>) -> Option<usize> {
     asked.or((drawn.is_some() && drawn != before).then_some(current))
 }
 
@@ -1190,6 +1199,30 @@ fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripOrie
 /// filtered out of the shown order.
 fn due_reveal(pending: Option<usize>, drawn: bool, order: &[usize]) -> Option<usize> {
     pending.filter(|key| drawn && order.contains(key))
+}
+
+/// The vertical filmstrip `width` wide beside the preview, with the divider that resizes it: `body` draws pane 0, the
+/// strip, and pane 1, the preview. The width a drag, the arrow keys or a double click on the divider asks for.
+fn strip_split(ui: &mut Ui, words: &RawDevelopWords, width: f32, mut body: impl FnMut(&mut Ui, usize)) -> Option<f32> {
+    let limits = |pane: &usize| match *pane {
+        0 => SizeLimits::new(Vec2::X * grid::STRIP_WIDTHS.0, Vec2::new(grid::STRIP_WIDTHS.1, SizeLimits::BOUND)),
+        _ => SizeLimits::at_least(Vec2::X * grid::PREVIEW_MIN_WIDTH),
+    };
+    // The limits are constants, so their revision never moves.
+    let split = SplitArea::pair(words.filmstrip.clone(), Axis::X, (0usize, 1usize), SplitSize::FixedFirst(width), FrameRules::new(&limits), 0)
+        .divider_label(words.resize_filmstrip.clone())
+        .show(ui, |ui, frames| {
+            for (pane, rect) in frames.group_frames::<usize>() {
+                Stack::new().fill().show_at(ui, rect, |ui, _| body(ui, pane));
+            }
+        });
+    let mut asked = None;
+    for event in split.output.pair_size() {
+        if let Some(SplitSize::FixedFirst(points)) = event.value() {
+            asked = Some(*points);
+        }
+    }
+    if split.output.reset.is_some() { Some(grid::STRIP_WIDTH) } else { asked }
 }
 
 impl FullWindowWorkspace for RawDevelopWorkspace {
@@ -1428,8 +1461,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 };
                 // The strip's own toggle hides the tiles only: the bar, the filter row and Grid View stay.
                 let strip_on = show_strip && browse.borrow().show_strip;
-                // With no tile on screen, in the strip or the grid, the bar says how many photos are selected.
-                let unseen = Some(w.selected().len()).filter(|count| *count > 1 && show_strip && !strip_on && !grid_on);
+                // With no tile on screen, in the strip or the grid, the bar says how many photos are selected: set once
+                // the room for the strip is known.
+                let selected_count = w.selected().len();
+                let unseen = Cell::new(None::<usize>);
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
@@ -1439,15 +1474,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let mut hover = None;
                 let mut canvas_id = None;
                 // The filmstrip: its tiles in the sort's order, the filter's ones only.
-                // Every run of the strip this pass gets the reveal. A run that measures the workspace (its first pass, and
-                // the first at another size) scrolls nothing, so it leaves the reveal to the run that shows it.
-                let drawn = strip_on.then(|| browse.borrow().orientation);
-                let pending = pending_reveal(w.reveal_item, w.current, w.strip_drawn, drawn);
-                let reveal = due_reveal(pending, strip_on, &order);
-                if !craft_ui::runtime::measure::active(ui.ctx()) {
-                    w.reveal_item = pending.filter(|_| reveal.is_none());
-                    w.strip_drawn = drawn;
-                }
+                // Whether it is drawn, and the tile it scrolls to, are set once the room for the strip is known; every run of
+                // the strip this pass gets the reveal.
+                let (drawn, reveal) = (Cell::new(None::<StripDrawn>), Cell::new(None::<usize>));
+                let (asked_reveal, item_shown, drawn_before) = (w.reveal_item, w.current, w.strip_drawn);
+                let pending = |drawn| pending_reveal(asked_reveal, item_shown, drawn_before, drawn);
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
                     let mut at = current.get();
@@ -1459,7 +1490,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
                         .natural_height(false)
-                        .reveal(reveal)
+                        .reveal(reveal.get())
+                        .fill()
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {
@@ -1474,116 +1506,152 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                     }
                     Row::new().fill().show(ui, |ui, _| {
-                        if strip_on && vertical {
-                            Stack::new().show(ui, |ui, _| strip(ui));
-                        }
-                        let mut body = Stack::new().fill();
-                        if marks_on || show_strip {
-                            body = body.footer(|ui, _| {
-                                // No star rating for a photo the grid hides.
-                                let shown = current.get();
-                                let item = items.get(shown).filter(|_| marks_on && (!grid_on || order.contains(&shown)));
-                                if show_strip {
+                        // The preview's column, with `beside` under it: the strip while it is horizontal.
+                        let mut preview = |ui: &mut Ui, beside: &mut dyn FnMut(&mut Ui)| {
+                            let mut body = Stack::new().fill();
+                            if marks_on || show_strip {
+                                body = body.footer(|ui, _| {
+                                    // No star rating for a photo the grid hides.
+                                    let shown = current.get();
+                                    let item = items.get(shown).filter(|_| marks_on && (!grid_on || order.contains(&shown)));
+                                    if show_strip {
+                                        let mut held = browse.borrow_mut();
+                                        grid::browse_bar(ui, &words, &items, unseen.get(), &mut held, |ui| {
+                                            if let Some(mark) = item.and_then(|item| grid::star_items(ui, &words, item)) {
+                                                star_mark.set(Some(mark));
+                                            }
+                                        });
+                                    } else if let Some(item) = item {
+                                        Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
+                                            if let Some(mark) = grid::star_items(ui, &words, item) {
+                                                star_mark.set(Some(mark));
+                                            }
+                                        });
+                                    }
+                                    if strip_on && !vertical {
+                                        beside(ui);
+                                    }
+                                });
+                            }
+                            body.show(ui, |ui, _| {
+                                Row::new().fill_width().show(ui, |ui, _| {
+                                    let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
+                                    if let Some(note) = note.clone() {
+                                        bar = bar.note(note);
+                                    }
+                                    bar.show(ui);
+                                    ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
+                                });
+                                if show_strip && browse.borrow().filter_bar {
                                     let mut held = browse.borrow_mut();
-                                    grid::browse_bar(ui, &words, &items, unseen, &mut held, |ui| {
-                                        if let Some(mark) = item.and_then(|item| grid::star_items(ui, &words, item)) {
-                                            star_mark.set(Some(mark));
-                                        }
-                                    });
-                                } else if let Some(item) = item {
-                                    Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
-                                        if let Some(mark) = grid::star_items(ui, &words, item) {
-                                            star_mark.set(Some(mark));
+                                    grid::filter_row(ui, &words, &items, &mut held.filter);
+                                }
+                                if let Some(readouts) = &readouts {
+                                    Row::new().show(ui, |ui, _| {
+                                        for readout in readouts.iter() {
+                                            let text = match readout.lab {
+                                                Some([l, a, b]) => Label::from(words.sampler_readout_lab.fill(&[
+                                                    ("n", readout.number.to_string().as_str()),
+                                                    ("l", l.to_string().as_str()),
+                                                    ("a", a.to_string().as_str()),
+                                                    ("b", b.to_string().as_str()),
+                                                ])),
+                                                None => Label::from(words.sampler_readout.fill(&[
+                                                    ("n", readout.number.to_string().as_str()),
+                                                    ("r", readout.rgb[0].to_string().as_str()),
+                                                    ("g", readout.rgb[1].to_string().as_str()),
+                                                    ("b", readout.rgb[2].to_string().as_str()),
+                                                ])),
+                                            };
+                                            Text::new(text).role(TypeRole::Caption).show(ui);
                                         }
                                     });
                                 }
-                                if strip_on && !vertical {
+                                let samplers = &w.samplers;
+                                let clipping_label = words.clipping.clone();
+                                let samplers_label = words.samplers.clone();
+                                // The mask the source hands out is held for the pass; the overlay borrows it.
+                                let clipping = mode.and_then(|mode| preview::clipping_state(source, mode).map(|held| (held, mode)));
+                                let controls = move |ui: &mut Ui, rect: egui::Rect| {
+                                    if let Some((held, mode)) = &clipping {
+                                        preview::clipping_overlay(clipping_label.clone(), held, *mode).show_at(ui, rect);
+                                    }
+                                    let marks = ColorSamplerMarks::new(samplers_label.clone(), samplers);
+                                    let marks = match carried {
+                                        Some(carried) => marks.carried(carried),
+                                        None => marks,
+                                    };
+                                    marks.show_at(ui, rect);
+                                };
+                                let canvas = FullWindowCanvas::new(Bind::bound(&mut view), raster).navigation(navigation).controls(controls);
+                                let canvas = match checkerboard {
+                                    Some(checker) => canvas.checkerboard(checker),
+                                    None => canvas,
+                                };
+                                if grid_on {
+                                    let out =
+                                        grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
+                                    if let Some(index) = out.picked {
+                                        current.set(index);
+                                    }
+                                    if out.rated.is_some() {
+                                        *rated.borrow_mut() = out.rated;
+                                    }
+                                    return;
+                                }
+                                let out = match tool {
+                                    RawTool::Hand => canvas.show(ui),
+                                    RawTool::Zoom => {
+                                        let zoom = w.zoom_tool.get_or_insert_with(|| ZoomTool::new(navigation));
+                                        zoom.options = navigation;
+                                        canvas.tool(zoom).show(ui)
+                                    }
+                                    RawTool::Sampler => {
+                                        let mut pass = w.sampler_tool.pass(&w.samplers, size);
+                                        canvas.tool(&mut pass).show(ui)
+                                    }
+                                };
+                                canvas_id = Some(out.response.id);
+                                hover = out.hover.map(|point| [point.x, point.y]);
+                            });
+                        };
+                        // Without room for the narrowest strip beside the preview, the preview takes it all.
+                        let room = ui.available_width() - grid::PREVIEW_MIN_WIDTH;
+                        let beside_room = room >= grid::STRIP_WIDTHS.0;
+                        let strip_shows = strip_on && (!vertical || beside_room);
+                        let width = browse.borrow().strip_width_in_range();
+                        drawn.set(
+                            strip_shows
+                                .then(|| if vertical { (StripOrientation::Vertical, width.min(room)) } else { (StripOrientation::Horizontal, 0.0) }),
+                        );
+                        reveal.set(due_reveal(pending(drawn.get()), strip_shows, &order));
+                        let tiles_show = grid_on || strip_shows;
+                        unseen.set(Some(selected_count).filter(|count| *count > 1 && show_strip && !tiles_show));
+                        if strip_on && vertical && beside_room {
+                            let asked = strip_split(ui, &words, width, |ui, pane| match pane {
+                                0 => strip(ui),
+                                _ => preview(ui, &mut |_| {}),
+                            });
+                            if let Some(asked) = asked {
+                                let mut held = browse.borrow_mut();
+                                held.strip_width = asked;
+                                held.strip_width = held.strip_width_in_range();
+                            }
+                        } else {
+                            preview(ui, &mut |ui| {
+                                if !vertical {
                                     strip(ui);
                                 }
                             });
                         }
-                        body.show(ui, |ui, _| {
-                            Row::new().fill_width().show(ui, |ui, _| {
-                                let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
-                                if let Some(note) = note.clone() {
-                                    bar = bar.note(note);
-                                }
-                                bar.show(ui);
-                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
-                            });
-                            if show_strip && browse.borrow().filter_bar {
-                                let mut held = browse.borrow_mut();
-                                grid::filter_row(ui, &words, &items, &mut held.filter);
-                            }
-                            if let Some(readouts) = &readouts {
-                                Row::new().show(ui, |ui, _| {
-                                    for readout in readouts.iter() {
-                                        let text = match readout.lab {
-                                            Some([l, a, b]) => Label::from(words.sampler_readout_lab.fill(&[
-                                                ("n", readout.number.to_string().as_str()),
-                                                ("l", l.to_string().as_str()),
-                                                ("a", a.to_string().as_str()),
-                                                ("b", b.to_string().as_str()),
-                                            ])),
-                                            None => Label::from(words.sampler_readout.fill(&[
-                                                ("n", readout.number.to_string().as_str()),
-                                                ("r", readout.rgb[0].to_string().as_str()),
-                                                ("g", readout.rgb[1].to_string().as_str()),
-                                                ("b", readout.rgb[2].to_string().as_str()),
-                                            ])),
-                                        };
-                                        Text::new(text).role(TypeRole::Caption).show(ui);
-                                    }
-                                });
-                            }
-                            let samplers = &w.samplers;
-                            let clipping_label = words.clipping.clone();
-                            let samplers_label = words.samplers.clone();
-                            // The mask the source hands out is held for the pass; the overlay borrows it.
-                            let clipping = mode.and_then(|mode| preview::clipping_state(source, mode).map(|held| (held, mode)));
-                            let controls = move |ui: &mut Ui, rect: egui::Rect| {
-                                if let Some((held, mode)) = &clipping {
-                                    preview::clipping_overlay(clipping_label.clone(), held, *mode).show_at(ui, rect);
-                                }
-                                let marks = ColorSamplerMarks::new(samplers_label.clone(), samplers);
-                                let marks = match carried {
-                                    Some(carried) => marks.carried(carried),
-                                    None => marks,
-                                };
-                                marks.show_at(ui, rect);
-                            };
-                            let canvas = FullWindowCanvas::new(Bind::bound(&mut view), raster).navigation(navigation).controls(controls);
-                            let canvas = match checkerboard {
-                                Some(checker) => canvas.checkerboard(checker),
-                                None => canvas,
-                            };
-                            if grid_on {
-                                let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
-                                if let Some(index) = out.picked {
-                                    current.set(index);
-                                }
-                                if out.rated.is_some() {
-                                    *rated.borrow_mut() = out.rated;
-                                }
-                                return;
-                            }
-                            let out = match tool {
-                                RawTool::Hand => canvas.show(ui),
-                                RawTool::Zoom => {
-                                    let zoom = w.zoom_tool.get_or_insert_with(|| ZoomTool::new(navigation));
-                                    zoom.options = navigation;
-                                    canvas.tool(zoom).show(ui)
-                                }
-                                RawTool::Sampler => {
-                                    let mut pass = w.sampler_tool.pass(&w.samplers, size);
-                                    canvas.tool(&mut pass).show(ui)
-                                }
-                            };
-                            canvas_id = Some(out.response.id);
-                            hover = out.hover.map(|point| [point.x, point.y]);
-                        });
                     });
                 });
+                // A run that measures the workspace (its first pass, and the first at another size) scrolls nothing, so it
+                // leaves the reveal to the run that shows it.
+                if !craft_ui::runtime::measure::active(ui.ctx()) {
+                    w.reveal_item = pending(drawn.get()).filter(|_| reveal.get().is_none());
+                    w.strip_drawn = drawn.get();
+                }
                 w.view = view;
                 w.canvas = canvas_id;
                 w.hover = hover;
@@ -1904,9 +1972,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let mut next: RawBrowse = serde_json::from_value(merged).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 next.filter = held.filter;
                 next.filter_bar = held.filter_bar;
-                if !next.grid_size.is_finite() {
+                // A number past what the size holds reads as infinite: refused, like any size that is not a number.
+                if !next.grid_size.is_finite() || !next.strip_width.is_finite() {
                     return Err(FieldRefusal::Rejects(&value).message(field));
                 }
+                next.strip_width = next.strip_width_in_range();
                 next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
                 if let Some(filter) = value.get("filter") {
                     next.filter = serde_json::from_value(filter.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;

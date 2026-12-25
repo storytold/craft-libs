@@ -207,6 +207,7 @@ pub struct RawFilmstrip<'a> {
     save_rows: bool,
     natural_height: bool,
     reveal: Option<usize>,
+    fill: bool,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
@@ -231,6 +232,7 @@ impl<'a> RawFilmstrip<'a> {
             save_rows: false,
             natural_height: true,
             reveal: None,
+            fill: false,
         }
     }
 
@@ -278,9 +280,15 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
+    /// A column fills its container, as beside the workspace's divider: its tiles take the width and scroll in the height.
+    pub(crate) fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, natural_height, reveal } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, natural_height, reveal, fill } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -346,7 +354,11 @@ impl<'a> RawFilmstrip<'a> {
                 .column_rule(ColumnRule::Exactly(1))
                 // Under the preview, one row as wide as the strip, however many raws: the grid scrolls along it.
                 .one_row(horizontal)
-                .sizing(if horizontal { Sizing::FillWidth } else { Sizing::Content })
+                .sizing(match (horizontal, fill) {
+                    (true, _) => Sizing::FillWidth,
+                    (false, true) => Sizing::Fill,
+                    (false, false) => Sizing::Content,
+                })
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
                 .picks_beside_current(multi)

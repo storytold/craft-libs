@@ -1,4 +1,4 @@
-//! RAW Develop's filmstrip under the preview with hundreds of photos.
+//! RAW Develop's filmstrip with hundreds and thousands of photos, under the preview and down the side.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::raw_develop::{Hosted, Source, fixture};
 
-/// The counts of photos every test here runs over.
+/// The counts of photos every test of the strip under the preview runs over.
 const COUNTS: [usize; 2] = [500, 1000];
 
 /// RAW Develop open on photo `at` of `count` photos named by their place, in a small window, the filmstrip under the
@@ -229,4 +229,111 @@ fn the_wheel_the_scroll_bar_and_the_end_and_home_keys_move_along_a_filmstrip_of_
         assert!(dragged.first().is_some_and(|at| *at > count / 4), "the bar's thumb scrolled far along the row ({case}): {dragged:?}");
         assert_eq!(shown(&host, &mut fixture), was, "and showed no other photo ({case})");
     }
+}
+
+/// The strip down the side shows tiles, each as wide as the others, inside the window and the strip's own height, and
+/// builds few of them.
+fn assert_column(fixture: &Fixture, case: &str) {
+    let (view, built) = (list(fixture, STRIP), tiles(fixture, STRIP));
+    let window = Rect::from_min_size(egui::Pos2::ZERO, WIDE_ROOM);
+    assert!(view.is_positive() && window.expand(0.5).contains_rect(view), "the strip stands inside the window ({case}): {view:?}");
+    assert!(!in_view(fixture, STRIP).is_empty(), "the strip shows whole tiles ({case}): {built:?}");
+    assert!(built.len() < 30, "few of the tiles are built ({case}): {}", built.len());
+    for pair in built.windows(2) {
+        assert!(pair[1].1.top() >= pair[0].1.bottom(), "the tiles stand one under the other ({case}): {pair:?}");
+    }
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().unwrap_or_else(|| panic!("the preview ({case})")).rect;
+    assert!(view.right() <= canvas.left() && canvas.width() > 200.0, "the preview keeps its room beside the strip ({case}): {canvas:?}");
+    for label in ["Filmstrip", "Grid View", "Filter"] {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} ({case})")).rect;
+        assert!(window.expand(0.5).contains_rect(button), "the bar under the preview stays in the window ({case}): {label} {button:?}");
+    }
+}
+
+/// A window with room for the widest strip beside the settings and the preview.
+const WIDE_ROOM: Vec2 = Vec2::new(1500.0, 900.0);
+
+#[trial]
+fn a_filmstrip_of_1000_and_of_3000_photos_down_the_side_shows_and_scrolls_at_every_width() {
+    for count in [1000, 3000] {
+        let mut narrower = 0.0;
+        for width in [128.0, 176.0, 250.0, 360.0] {
+            let case = format!("{count} photos, {width} wide");
+            let (host, mut fixture) = photos(count, 0, false);
+            fixture.room(WIDE_ROOM);
+            set(&host, &mut fixture, json!({"stripWidth": width}));
+            fixture.idle(10);
+            assert_column(&fixture, &case);
+            let first = in_view(&fixture, STRIP);
+            assert_eq!(first[0].0, 0, "the strip starts at the first photo ({case})");
+            assert!(first[0].1.width() > narrower, "a wider strip has wider tiles ({case}): {:?}", first[0].1);
+            narrower = first[0].1.width();
+
+            // The wheel brings later photos in and shows none of them in the preview.
+            for _ in 0..4 {
+                fixture.frame(vec![pointer::moved(first[0].1.center())]).frame(vec![pointer::wheel(-600.0)]).idle(6);
+            }
+            let from = strip_shows(&fixture)[0];
+            assert!(from > first.len(), "the wheel scrolled past the first tiles ({case}): from {from}");
+            assert_column(&fixture, &case);
+            assert_eq!(shown(&host, &mut fixture), Some(0), "the wheel shows no other photo ({case})");
+            assert_eq!(strip_shows(&fixture)[0], from, "and the strip stays where the wheel left it ({case})");
+
+            // A click shows the photo under it; End and Home reach the column's ends.
+            let tile = in_view(&fixture, STRIP)[0].1;
+            fixture.click_at(tile.center()).idle(4);
+            assert_eq!(shown(&host, &mut fixture), Some(from), "the click shows the photo under it ({case})");
+            fixture.key(Key::End, Modifiers::NONE).idle(6);
+            assert_eq!(strip_shows(&fixture).last(), Some(&(count - 1)), "End brings the last tile into view ({case})");
+            assert_column(&fixture, &case);
+            fixture.key(Key::Home, Modifiers::NONE).idle(6);
+            assert_eq!(strip_shows(&fixture).first(), Some(&0), "Home brings the first tile into view ({case})");
+
+            // A photo the host shows, far down the column, scrolls into view.
+            show(&host, count - 300);
+            fixture.idle(10);
+            assert!(strip_shows(&fixture).contains(&(count - 300)), "the photo shown is in view ({case}): {:?}", strip_shows(&fixture));
+            assert_column(&fixture, &case);
+        }
+    }
+}
+
+#[trial]
+fn a_long_filmstrip_down_the_side_keeps_the_photo_shown_in_view_as_its_width_changes_and_as_it_comes_back() {
+    let at = 700;
+    let (host, mut fixture) = photos(1000, at, false);
+    fixture.room(WIDE_ROOM).idle(10);
+    assert!(strip_shows(&fixture).contains(&at), "the photo opened on is in view: {:?}", strip_shows(&fixture));
+    for width in [360.0, 128.0, 250.0, 176.0] {
+        set(&host, &mut fixture, json!({"stripWidth": width}));
+        fixture.idle(6);
+        assert!(strip_shows(&fixture).contains(&at), "at {width} wide: {:?}", strip_shows(&fixture));
+    }
+    // The divider, a step at a time as a drag moves it.
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider").rect.center();
+    fixture.drag_at(divider, Vec2::new(150.0, 0.0)).idle(6);
+    assert!(list(&fixture, STRIP).width() > 300.0, "the drag widens the strip");
+    assert!(strip_shows(&fixture).contains(&at), "after a drag of the divider: {:?}", strip_shows(&fixture));
+    // A window too narrow for the strip hides it, and the room gives it back at the photo shown.
+    fixture.room(Vec2::new(700.0, 900.0)).idle(8);
+    assert!(strips(&fixture).is_empty(), "no strip in a narrow window");
+    fixture.room(WIDE_ROOM).idle(10);
+    assert!(strip_shows(&fixture).contains(&at), "back with the room: {:?}", strip_shows(&fixture));
+    // Another photo shown while the strip has no room is in view once it has.
+    fixture.room(Vec2::new(700.0, 900.0)).idle(8);
+    show(&host, 200);
+    fixture.idle(8);
+    fixture.room(WIDE_ROOM).idle(10);
+    assert!(strip_shows(&fixture).contains(&200), "shown meanwhile: {:?}", strip_shows(&fixture));
+}
+
+/// The lists named as the strip is.
+fn strips(fixture: &Fixture) -> Vec<Rect> {
+    let tree = fixture.tree();
+    fixture
+        .by_role(Role::LIST_BOX)
+        .into_iter()
+        .filter(|list| tree.name_of(list.node).is_some_and(|text| text == STRIP))
+        .map(|list| list.rect)
+        .collect()
 }
