@@ -6,8 +6,8 @@
 //!
 //! The stream selects the cutter with `;:`, sets 0.025 mm steps with `ECN` and absolute addressing
 //! with `A`. Each path is `Ux,y` to its start and one `D` with the further points; after the last
-//! path `U` raises the tool and `e` ends the job and moves the media past the cut. One command per
-//! line.
+//! path `U` raises the tool and `e` ends the job and moves the media past the cut. The commands go
+//! out on one line, separated by spaces, as in the guide's examples.
 //!
 //! Unlike [`super::encode`], x is the feed axis and y the head axis, with the origin at the front
 //! right of the media: a point goes out as (down, right). Tool, force and speed are not addressed:
@@ -25,16 +25,18 @@ pub fn encode(job: &Job) -> Result<Program, Error> {
     };
     let (dm, rm) = (job.origin_down_mm, job.origin_right_mm);
     let point = |&(x, y): &(f64, f64)| format!("{},{}", units(y + dm, UNITS_PER_MM), units(x + rm, UNITS_PER_MM));
-    let mut c = vec![Command::Raw(";:".to_string()), Command::Raw("ECN".to_string()), Command::Raw("A".to_string())];
+    let mut c = vec![";:".to_string(), "ECN".to_string(), "A".to_string()];
     for path in prepared.operations.iter().flatten() {
         let Some((first, rest)) = path.split_first() else {
             continue;
         };
-        c.push(Command::Raw(format!("U{}", point(first))));
+        c.push(format!("U{}", point(first)));
         let pts: Vec<String> = rest.iter().map(point).collect();
-        c.push(Command::Raw(format!("D{}", pts.join(" "))));
+        c.push(format!("D{}", pts.join(" ")));
     }
-    c.push(Command::Raw("U".to_string()));
-    c.push(Command::Raw("e".to_string()));
-    Ok(Program { commands: c, bbox_mm: Some(prepared.bbox_mm), framing: Framing::Newline, registration_wait: None })
+    c.push("U".to_string());
+    c.push("e".to_string());
+    // One line: the guide does not say that a newline separates commands.
+    let commands = vec![Command::Raw(c.join(" "))];
+    Ok(Program { commands, bbox_mm: Some(prepared.bbox_mm), framing: Framing::Newline, registration_wait: None })
 }

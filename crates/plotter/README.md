@@ -9,7 +9,7 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 |---|---|---|
 | HP-GL (the `IN SP PU PD` subset, also valid HP-GL/2) | `hpgl` | `IN;` `SP<n>;` then `PUx,y;` / `PDx,y,…;` per path, `PU;` `SP0;`. 40 units per mm, origin bottom-left, y flipped about the design's bottom edge. One command per line. `VS`, `FS` and `AS` after `SP` when an operation sets them; with an `hpgl::Setup`, the blade offset (`FC`), media feeds (`PG`) and band tiling. |
 | DMPL | `dmpl` | `;:` `EC1` `A`, then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. Absolute coordinates in 0.001 in units, origin bottom-left. One command per line. Experimental. |
-| DMPL, Summa cutters | `dmpl::summa` | `;:` `ECN` `A`, then `Ux,y` / `Dx,y x,y …` per path, `U`, `e`. Absolute coordinates in 0.025 mm units, feed axis first (x down, y right). One command per line. Experimental. |
+| DMPL, Summa cutters | `dmpl::summa` | `;:` `ECN` `A`, then `Ux,y` / `Dx,y x,y …` per path, `U`, `e`. Absolute coordinates in 0.025 mm units, feed axis first (x down, y right). All commands on one line, separated by spaces. Experimental. |
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
 
