@@ -189,7 +189,7 @@ fn scrolling_saved_heights_can_be_resized() {
 fn a_bands_drop_line_keeps_the_part_the_column_view_shows() {
     use crate::docking::{DockSpot, DockTargets};
     use craft_behavior::DockSide;
-    let dock = egui::Id::unique("clipped band lines");
+    let dock = crate::runtime::memory::unique("clipped band lines");
     let seen: Rc<RefCell<Vec<Option<Rect>>>> = Rc::default();
     let answers = Rc::clone(&seen);
     let view = Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0));
