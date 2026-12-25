@@ -481,21 +481,25 @@ impl CropTool {
 
     /// The bar's swap button swapped the two sides of the ratio or of W x H x Resolution
     /// ([`CropRatioChange::swapped`](super::CropRatioChange::swapped)); `settings` are the swapped ones. A frame that
-    /// is the largest one of the ratio in the canvas (or in the selection's bounds) becomes the largest one of the
-    /// swapped ratio there; any other frame is turned about its centre, also past the canvas, so it never gets
-    /// smaller. A second swap gives the first frame back. One box step, and what [`refit`](Self::refit) returns.
+    /// is the largest one of the ratio in the canvas becomes the largest one of the swapped ratio there; any other
+    /// frame is turned about its centre, also past the canvas, so it never gets smaller. A second swap gives the
+    /// first frame back. One box step, and what [`refit`](Self::refit) returns.
     pub fn swap_frame(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
         self.end_nudges();
         let (Some(frame), Some(ratio), false) = (self.session.frame(), settings.ratio_value(document, units), self.dragging) else {
             return self.refit(settings, document, units, false);
         };
-        let rect = frame.rect.abs();
-        // An Undo steps the frame back but not the ratio, so the frame can already have the swapped ratio.
-        if ((rect.width() / rect.height()) / ratio - 1.0).abs() < 1e-6 {
+        let fits = |frame: &CropBox| {
+            let rect = frame.rect.abs();
+            ((rect.width() / rect.height()) / ratio - 1.0).abs() < 1e-6
+        };
+        // An Undo steps the frame back but not the ratio, so the frame can already have the swapped ratio, and the
+        // frame before the last swap can have another one.
+        if fits(&frame) {
             return self.refit(settings, document, units, false);
         }
         let next = match self.swapped {
-            Some((before, after)) if after == frame => before,
+            Some((before, after)) if after == frame && fits(&before) => before,
             _ => match untouched_swap(&frame, ratio, document) {
                 Some(next) => next,
                 None => {
@@ -680,19 +684,16 @@ impl CropTool {
     }
 }
 
-/// The largest upright frame of `ratio` where `frame` is the largest one of the ratio before the swap (`1 / ratio`):
-/// in `document`'s canvas or in its selection's bounds. `None` for a frame that was moved, drawn or turned.
+/// The largest upright frame of `ratio` in `document`'s canvas, where `frame` is the largest one of the ratio before the
+/// swap (`1 / ratio`) there. `None` for a frame that was moved, drawn or turned.
 fn untouched_swap(frame: &CropBox, ratio: f64, document: &CropDocument) -> Option<CropBox> {
-    if frame.angle != 0.0 {
+    let rect = frame.rect.abs();
+    let fitted = fitted_ratio(document.canvas(), 1.0 / ratio)?;
+    let same = (fitted.origin() - rect.origin()).hypot() < 1e-3 && (fitted.size() - rect.size()).to_vec2().hypot() < 1e-3;
+    if frame.angle != 0.0 || !same {
         return None;
     }
-    let rect = frame.rect.abs();
-    let (selection, _) = default_box(document, None)?;
-    [document.canvas(), selection.rect].into_iter().find_map(|room| {
-        let fitted = fitted_ratio(room, 1.0 / ratio)?;
-        let same = (fitted.origin() - rect.origin()).hypot() < 1e-3 && (fitted.size() - rect.size()).to_vec2().hypot() < 1e-3;
-        if same { fitted_ratio(room, ratio).map(CropBox::upright) } else { None }
-    })
+    fitted_ratio(document.canvas(), ratio).map(CropBox::upright)
 }
 
 /// The Crop tool for one pass of the host ([`CropTool::pass`]).
