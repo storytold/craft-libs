@@ -41,7 +41,6 @@ pub(crate) mod samplers;
 pub(crate) mod screen_picker;
 pub(crate) mod strip;
 pub(crate) mod swatches;
-pub(crate) mod system_panel;
 /// The stories and trials this crate registers for the integration binary.
 #[cfg(feature = "screen-testing")]
 pub mod testing;
@@ -51,6 +50,7 @@ pub(crate) mod warning;
 pub(crate) mod wheel;
 
 pub use crate::AreaMode;
+pub use crate::system_panel::{system_color_panel_shown, use_system_color_panel};
 pub use area::{AreaShape, ColorArea, ColorAreaStyle, smooth_mesh};
 pub use balance_wheel::{BalanceWheel, BalanceWheelOutput, BalanceWheelStyle};
 pub use channels::finite_values;
@@ -103,7 +103,6 @@ pub use swatches::{
     MAX_GROUPS, MAX_SWATCHES, SwatchAt, SwatchEdit, SwatchKey, SwatchLibrary, SwatchesCommand, SwatchesFileOutput, SwatchesMenu, SwatchesMenuOutput,
     SwatchesPanel, SwatchesPanelOutput, SwatchesState, SwatchesWords, swatch_rows, swatch_source,
 };
-pub use system_panel::{system_color_panel_shown, use_system_color_panel};
 #[cfg(feature = "drawingml")]
 pub use theme_menu::{ColorPick, ThemeColorMenu, ThemeColorMenuOutput};
 pub use warning::{ColorWarning, ColorWarningArrangement, ColorWarningChip, ColorWarningChipOutput, ColorWarningChipStyle};

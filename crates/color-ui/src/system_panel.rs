@@ -1,5 +1,5 @@
-//! The macOS Colors panel standing in for [`ColorPickerDialog`](super::ColorPickerDialog) once an app turns it on with
-//! [`use_system_color_panel`].
+//! The macOS Colors panel standing in for [`ColorPickerDialog`](crate::ui::ColorPickerDialog) once an app turns it on
+//! with [`use_system_color_panel`].
 //!
 //! The panel is the shared `NSColorPanel`, as other Mac apps show it for More Colors: it opens on the dialog's colour
 //! with Cancel and OK under it, and answers once, as the dialog does. OK (or Return) answers with the colour the panel
@@ -19,9 +19,9 @@ static SYSTEM: AtomicBool = AtomicBool::new(false);
 /// The token of the next session, so a `Shown` acts only on its own.
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-/// Shows every [`ColorPickerDialog`](super::ColorPickerDialog) as the system Colors panel, with Cancel and OK, instead
-/// of in the window. Only macOS has one; elsewhere this does nothing. An app calls it once at start; tests and apps
-/// that don't keep the in-window dialog.
+/// Shows every [`ColorPickerDialog`](crate::ui::ColorPickerDialog) as the system Colors panel, with Cancel and OK,
+/// instead of in the window. Only macOS has one; elsewhere this does nothing. An app calls it once at start; tests and
+/// apps that don't keep the in-window dialog.
 pub fn use_system_color_panel(on: bool) {
     SYSTEM.store(on, Ordering::Relaxed);
 }
@@ -35,15 +35,6 @@ pub fn system_color_panel_shown() -> bool {
 /// Whether the dialog shows as the system panel.
 pub(crate) fn wanted() -> bool {
     cfg!(target_os = "macos") && SYSTEM.load(Ordering::Relaxed)
-}
-
-/// Takes the window's clicks and drags while the panel is up, as a modal dialog's layer does.
-pub(crate) fn block_behind(ctx: &egui::Context) {
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("craft_color_system_panel_modal"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| ui.allocate_rect(screen, egui::Sense::CLICK | egui::Sense::DRAG));
 }
 
 /// The panel's answer.

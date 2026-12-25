@@ -45,10 +45,10 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
-use super::system_panel::{self, Answer, Shown};
 use super::{
     ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, HeldInput, PickedColor, ScreenPickGesture, SwatchPalette,
 };
+use crate::system_panel::{self, Answer, Shown};
 use crate::{AreaMode, CmykModel, not_web_safe, web_safe};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -980,7 +980,7 @@ impl ColorPickerDialog {
     /// behind it, as the modal dialog does, and answers as OK or Cancel would. `None` when the panel can't show (off the
     /// main thread, as in headless tests, or no single colour to show), so the dialog shows in the window. Below a
     /// child dialog (`top` false) the panel's answer waits: taking it would close the child with this dialog.
-    fn show_system(&mut self, ui: &Ui, top: bool) -> Option<Option<DialogResult<ColorPickerResult>>> {
+    fn show_system(&mut self, ui: &mut Ui, top: bool) -> Option<Option<DialogResult<ColorPickerResult>>> {
         if self.in_window {
             return None;
         }
@@ -998,14 +998,17 @@ impl ColorPickerDialog {
         // A panel that failed to open leaves the in-window dialog, with nothing drawn over it.
         let system = self.system.as_ref()?;
         let answer = if top {
-            system_panel::block_behind(ui.ctx());
+            // The window stays blocked while the panel is up, as under any stand-in (`external`).
+            let env = Env::of(ui);
+            let title = self.title_label(&env, &env.words::<ColorPickerDialogWords>());
+            BlockingOverlay::new(title).cursor(CursorIcon::Default).show(ui, |_, _| {});
             system.poll()
         } else {
             None
         };
         let Some(answer) = answer else {
             // The panel is another window: its clicks don't wake this one.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), 0.1);
             return Some(None);
         };
         self.system = None;
