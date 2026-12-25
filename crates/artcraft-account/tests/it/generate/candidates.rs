@@ -100,6 +100,18 @@ fn a_job_that_another_picture_has_is_no_candidate() {
     assert!(look(&studio, &id).unwrap().found.is_empty());
     assert_eq!(studio.generator.adopt(&id, &candidate, Actor::Person).unwrap_err().kind, ErrorKind::InvalidRequest);
     assert_eq!(studio.state(&id), JobState::Unsure);
+
+    // The system does not give the other record now, and that one can still have this job.
+    let file = studio.dir().join(format!("{other}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let refused = studio.generator.adopt(&id, &candidate, Actor::Person).unwrap_err();
+    assert!(refused.kind == ErrorKind::Storage && refused.message.contains(&other), "{refused:?}");
+    assert_eq!(studio.state(&id), JobState::Unsure);
+    // A damaged record holds up nothing.
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    studio.generator.adopt(&id, &candidate, Actor::Person).unwrap();
 }
 
 #[test]

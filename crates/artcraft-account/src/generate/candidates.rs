@@ -71,15 +71,20 @@ impl Generator {
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`], when there is no question, while the
     /// request is on its way, when the candidate was found for another picture, and when another picture
-    /// already has this job.
+    /// already has this job. [`ErrorKind::Storage`] when the system does not give the file of another
+    /// record, since that picture can have the job.
     pub fn adopt(&self, id: &JobId, candidate: &Candidate, actor: Actor) -> Result<Job, Error> {
         only_a_person(actor)?;
         if candidate.picture != *id {
             return Err(Error::new(ErrorKind::InvalidRequest, "this job was found for another picture"));
         }
         let records = &self.inner.records;
-        if taken(&records.disk.records()?.kept.iter().map(|kept| &kept.record).collect::<Vec<_>>()).contains(candidate.job.as_str()) {
+        let listed = records.disk.every_record()?;
+        if taken(&listed.kept.iter().map(|kept| &kept.record).collect::<Vec<_>>()).contains(candidate.job.as_str()) {
             return Err(Error::new(ErrorKind::InvalidRequest, "another picture already has this job"));
+        }
+        if let Some(error) = listed.not_read {
+            return Err(error);
         }
         let kept = records.answer(id, |record| {
             (record.stage, record.job) = (Stage::Started, Some(candidate.job.clone()));

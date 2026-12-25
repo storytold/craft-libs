@@ -163,6 +163,8 @@ match generator.submit(approval, &cancel)? {
 - `Records::forbid` takes a saved permission back. An approval with `Permission::Once` does not need one.
 - Call `Generator::unfinished` when the app starts and after signing in, and `follow` each job it lists. A picture is
   marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
+  When ArtCraft asks for a long pause before the next try to mark it, the picture is saved first and `Job::private` is
+  `NotYet`. Until it is `Private`, other people may see the picture at ArtCraft. `follow` goes on with the marking.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,
   and the first is still saved.
 - `download_again` and `make_private` cost no credits.

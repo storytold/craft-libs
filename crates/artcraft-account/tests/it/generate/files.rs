@@ -3,7 +3,7 @@ use super::*;
 use crate::fake::{busy, status};
 use craft_artcraft_account::generate::{Privacy, SaveProblem};
 use craft_artcraft_account::{Clock, ErrorKind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -226,6 +226,48 @@ fn a_mark_counts_as_failed_only_while_artcraft_can_be_reached() {
     });
     assert_eq!(studio.advance(&id).unwrap_err().kind, ErrorKind::Network);
     assert_eq!(studio.records.job(&id).unwrap().unwrap().private, Privacy::NotYet);
+}
+
+#[test]
+fn tries_that_failed_still_count_after_the_connection_was_gone() {
+    let marks = Arc::new(AtomicUsize::new(0));
+    let (studio, id) = Studio::finished(move |request| match request.path.as_str() {
+        PRIVATE if marks.fetch_add(1, Ordering::SeqCst) < 2 => Some(busy("60")),
+        // From the third mark on nothing is answered.
+        PRIVATE => Some(Reply::Raw(Vec::new())),
+        CHECK if marks.load(Ordering::SeqCst) > 2 => Some(Reply::Raw(Vec::new())),
+        _ => None,
+    });
+    for _ in 0..2 {
+        assert_eq!(studio.advance(&id).unwrap().next, Some(Duration::from_secs(60)));
+        studio.clock.pause(Duration::from_secs(60), None);
+    }
+    assert_eq!(studio.advance(&id).unwrap_err().kind, ErrorKind::Network);
+    assert_eq!(studio.records.job(&id).unwrap().unwrap().private, Privacy::NotYet, "this one is no failed try");
+
+    studio.always(PRIVATE, || busy("60"));
+    let last = studio.advance(&id).unwrap();
+    assert_eq!((last.job.private, last.next), (Privacy::Failed, None), "two tries had failed before");
+    assert_eq!(studio.asked(PRIVATE), 4);
+}
+
+#[test]
+fn a_cancel_while_the_connection_goes_leaves_no_failed_tries_behind() {
+    let cancel = CancelToken::new();
+    let (stop, marks, is_gone) = (cancel.clone(), AtomicUsize::new(0), AtomicBool::new(false));
+    let (studio, id) = Studio::finished(move |request| match request.path.as_str() {
+        PRIVATE if marks.fetch_add(1, Ordering::SeqCst) == 2 => {
+            is_gone.store(true, Ordering::SeqCst);
+            stop.cancel();
+            Some(Reply::Raw(Vec::new()))
+        }
+        PRIVATE => Some(status(500)),
+        CHECK if is_gone.swap(false, Ordering::SeqCst) => Some(Reply::Raw(Vec::new())),
+        _ => None,
+    });
+    assert_eq!(studio.generator.advance(&id, &cancel).unwrap_err().kind, ErrorKind::Cancelled);
+    assert_eq!(studio.follow(&id).private, Privacy::Failed);
+    assert_eq!(studio.asked(PRIVATE), 6, "three more");
 }
 
 #[test]

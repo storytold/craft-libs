@@ -65,24 +65,41 @@ impl Inner {
 
     /// Asks ArtCraft to show the picture to nobody else, up to three times. A computer without a
     /// connection is an error and not a failed try. A long pause that ArtCraft asks for is an error too,
-    /// and the next call goes on with the tries.
+    /// and the next call goes on with the tries. After a cancel they count from the start, unless ArtCraft
+    /// asked for a long pause.
     pub(super) fn mark(&self, id: &JobId, cancel: &CancelToken) -> Result<(), Error> {
         let record = self.records.disk.known(id)?.record;
         let media = record.media.as_deref().ok_or_else(|| Fail::unexpected().error)?;
-        let mut tries = self.run_of(id).mark.failed;
-        self.change_run(id, |run| run.mark = Tries::default());
-        let private = loop {
+        let mut tries = Tries { not_before: None, ..self.run_of(id).mark };
+        let result = self.try_to_mark(media, &mut tries, cancel);
+        // A cancel can come while a request ends with another error. A pause that ArtCraft asked for holds
+        // all the same.
+        let goes_on = result.is_err() && (tries.not_before.is_some() || !cancel.is_cancelled());
+        self.change_run(id, |run| run.mark = if goes_on { tries } else { Tries::default() });
+        let private = result?;
+        self.records.disk.change(id, |record| {
+            record.private = private;
+            Ok(())
+        })?;
+        self.change_run(id, |run| run.marked = true);
+        Ok(())
+    }
+
+    /// Goes on after `tries`, and counts the ones that fail there. They say when the next one may be sent
+    /// when ArtCraft asked for a long pause.
+    fn try_to_mark(&self, media: &str, tries: &mut Tries, cancel: &CancelToken) -> Result<Privacy, Error> {
+        loop {
             cancel.check()?;
             let Err(fail) = self.mark_once(media) else {
-                break Privacy::Private;
+                return Ok(Privacy::Private);
             };
             match (fail.status, fail.error.kind) {
                 // The answer is the same for an ended session and for a picture of somebody else.
                 (Some(401), ErrorKind::Auth) => {
                     self.is_ours(&self.signed.check()?)?;
-                    break Privacy::Failed;
+                    return Ok(Privacy::Failed);
                 }
-                (Some(404), _) => break Privacy::Failed,
+                (Some(404), _) => return Ok(Privacy::Failed),
                 (_, ErrorKind::Internal) => return Err(fail.error),
                 (_, ErrorKind::Network) if !fail.lost => return Err(fail.error),
                 // The answer was lost, or there is no connection. In the second case this has none either.
@@ -92,22 +109,16 @@ impl Inner {
                 },
                 _ => {}
             }
-            tries += 1;
-            match self.after_try(tries, &fail.error, cancel)? {
+            tries.failed += 1;
+            match self.after_try(tries.failed, &fail.error, cancel)? {
                 Next::Again => {}
-                Next::Later(tries) => {
-                    self.change_run(id, |run| run.mark = tries);
+                Next::Later(waiting) => {
+                    *tries = waiting;
                     return Err(fail.error);
                 }
-                Next::GiveUp => break Privacy::Failed,
+                Next::GiveUp => return Ok(Privacy::Failed),
             }
-        };
-        self.records.disk.change(id, |record| {
-            record.private = private;
-            Ok(())
-        })?;
-        self.change_run(id, |run| run.marked = true);
-        Ok(())
+        }
     }
 
     fn mark_once(&self, media: &str) -> Result<(), Fail> {

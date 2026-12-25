@@ -31,7 +31,8 @@ const EMPTY_ANSWERS: u32 = 5;
 const MISSING_FOR: i64 = 24 * 60 * 60;
 const MISSING_ANSWERS: u32 = 3;
 
-/// The failed tries that go on in a later call, since ArtCraft asked for a long pause.
+/// The failed tries that go on in a later call, since ArtCraft asked for a long pause or could not be
+/// reached.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Tries {
     pub failed: u32,
