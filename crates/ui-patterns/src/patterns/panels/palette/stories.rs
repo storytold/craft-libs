@@ -144,6 +144,13 @@ fn suggested_and_fallback(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     configured(ui, data, ENTRIES.as_slice(), Vec::new(), true, with_suggested_and_fallback)
 }
 
+/// Compact rows: the icon, the label and the innermost menu in bold; typing lists at most four matches.
+#[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Compact rows", commands = commands)]
+fn command_palette_compact_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<HelpEntry> = ENTRIES.iter().map(|entry| entry.clone().with_action("Open")).collect();
+    configured(ui, data, &entries, Vec::new(), true, |palette| palette.compact_rows(4))
+}
+
 /// The active row's command (Brush, the newest run) has a button in view, the rail slot: it gets the ring and a box.
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Callout", commands = commands)]
 fn command_palette_callout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

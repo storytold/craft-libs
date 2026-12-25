@@ -1232,8 +1232,13 @@ fn build_keymap(
                 def.defaults = bindings.to_vec();
             }
         }
+        // Two commands are equal when their binding keys are.
+        let mut index = HashMap::with_capacity(defs.len());
+        for (at, def) in defs.iter().enumerate() {
+            index.entry(def.command.key()).or_insert(at);
+        }
         for extra in app.defs() {
-            if let Some(def) = defs.iter_mut().find(|def| def.command == extra.command) {
+            if let Some(def) = index.get(extra.command.key_text().as_ref()).and_then(|&at| defs.get_mut(at)) {
                 // An app that runs the set's command itself says so on its def for the id: the set's def follows, so the
                 // chord shows and the key stage leaves the key alone. A def that leaves the dispatch at the keymap's adds
                 // its keys and leaves the set's dispatch alone, which a set running its own keys keeps.

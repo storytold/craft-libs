@@ -537,12 +537,14 @@ pub(crate) fn size_menu(units: &Units, unit: DocUnit) -> Vec<Entry<NumberPick>> 
     length_menu(units, unit, &SIZE_PRESETS)
 }
 
-/// The rows of a length field's presets menu: `presets` in points, shown in `unit`.
+/// The rows of a length field's presets menu: `presets` in points, shown in `unit`. In points of another size than the
+/// stored ones (`DocUnit::stored_points`) each row keeps its number and picks what typing it stores.
 pub(crate) fn length_menu(units: &Units, unit: DocUnit, presets: &[f32]) -> Vec<Entry<NumberPick>> {
+    let scale = if unit.kind == UnitKind::Points { shown(units, unit, 1.0) } else { 1.0 };
     presets
         .iter()
         .map(|&p| {
-            let points = f64::from(p);
+            let points = f64::from(p) / scale;
             Entry::new(NumberPick::Number(points), units.text(unit.kind, shown(units, unit, points), 0..=PRESET_DECIMALS))
         })
         .collect()
