@@ -14,8 +14,9 @@
 //!
 //! - One [`Approval`] sends at most one paid request. When it is not known whether ArtCraft acted on it,
 //!   the result is [`Submitted::Unsure`]. Nothing here sends it again, and no other picture can start
-//!   until the person has answered. A record that cannot be read asks no question and holds up nothing,
-//!   since nobody could answer it. [`JobList::unreadable`] counts it.
+//!   until the person has answered. A damaged record, or one of a later version, asks no question and
+//!   holds up nothing, since nobody could answer it. A record whose file the system does not give now
+//!   stops the next picture with [`NotSent::Record`]. [`JobList::unreadable`] counts both.
 //! - The record of a request is on the disk before the request goes out. When it cannot be written,
 //!   nothing is sent. A crash at any later moment leads to the job or to the question.
 //! - A changed price, account or setting, an older press and a saved permission that ended or was taken
@@ -25,8 +26,9 @@
 //! - No call sends anything while the log records whole addresses (`ureq::util` at trace level) or raw
 //!   bytes (`ureq_proto::util`). An app's logger must always drop both targets.
 //!
-//! Every call blocks unless it says that it uses no network, so an app runs them away from its interface
-//! thread.
+//! An app runs these calls away from its interface thread. Those that use no network read or write
+//! files, and a change can wait a few seconds for the disk or for another window. The exceptions are
+//! [`Quote::credits`], [`Quote::settings`] and [`crate::ArtCraftAccount::generator`].
 mod candidates;
 mod disk;
 mod follow;
@@ -80,6 +82,14 @@ struct Inner {
     runs: Mutex<HashMap<JobId, Run>>,
 }
 
+/// What a picture costs, as ArtCraft just said.
+struct Price {
+    model: Model,
+    credits: u64,
+    /// How many seconds ArtCraft's clock is ahead of this computer's, when it gave the time.
+    clock_ahead: Option<i64>,
+}
+
 impl fmt::Debug for Generator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Generator").finish_non_exhaustive()
@@ -110,7 +120,7 @@ impl Generator {
     /// request.
     pub fn quote(&self, settings: &Settings, cancel: &CancelToken) -> Result<Quote, Error> {
         let asked = settings.clone();
-        let (model, credits) = self.run(cancel, move |inner, _| inner.price(&asked))?;
+        let Price { model, credits, .. } = self.run(cancel, move |inner, _| inner.price(&asked))?;
         Ok(Quote {
             settings: settings.clone(),
             limit: model.description_limit.unwrap_or(MAX_DESCRIPTION),
@@ -143,7 +153,7 @@ impl Inner {
     }
 
     /// The model of these settings and what a picture costs now.
-    fn price(&self, settings: &Settings) -> Result<(Model, u64), Error> {
+    fn price(&self, settings: &Settings) -> Result<Price, Error> {
         let known = self.models.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let models = if known.is_empty() { self.read_models()? } else { known };
         let model = model::find(&models, settings)?.clone();
@@ -151,7 +161,7 @@ impl Inner {
         let reply = self.signed.core.http.post(COST, &Value::Object(settings.body()), None).map_err(|fail| fail.error)?;
         let unknown = || Error::new(ErrorKind::Provider, "ArtCraft gave no price");
         let credits = reply.body.get("cost_in_credits").and_then(Value::as_u64).ok_or_else(unknown)?;
-        Ok((model, credits))
+        Ok(Price { model, credits, clock_ahead: self.clock_ahead(&reply) })
     }
 
     /// Asks with the session. `path` can hold an identifier, so the log must not record addresses.

@@ -30,6 +30,7 @@ pub(crate) mod panel_memo;
 pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
+pub(crate) mod panel_row_tip;
 pub(crate) mod panel_rows;
 pub(crate) mod panel_type_thumbnail_tooltip;
 #[path = "../../src/ui/filter/smart_icon_theme_tests.rs"]

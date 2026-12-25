@@ -756,6 +756,59 @@ fn a_manifest_damaged_right_after_the_new_build_is_in_doesnt_make_it_gone() {
     }
 }
 
+/// Another program withdraws the family's copies and holds the store's lock while the new build's
+/// copies, which saw the family available to all apps, wait for it.
+#[test]
+fn copies_withdrawn_while_a_new_build_goes_in_stay_withdrawn() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+
+    let [old, new] = [500, 600].map(|width| font("My Sans", "Regular", width));
+    for replace in [false, true] {
+        let f = Fixture::new();
+        let read = f.install(&[&old]);
+        let copy = f.store.make_available(SOURCE, "My Sans").unwrap().remove(0);
+
+        let [mut store, mut other] = [(); 2].map(|()| FontStore::new(f.store.dir.clone(), Caller::User).with_os_fonts(Fixture::os_fonts(&f.root)));
+        let (begin, begun) = channel();
+        let (locked, is_locked) = channel();
+        let (contended, waiting) = channel();
+        let (is_locked, waiting) = (Mutex::new(is_locked), Mutex::new(waiting));
+        let fonts = f.root.join("system/usr/share/fonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        store = store.with_catalog(f.catalog.clone());
+        store.lock_contended = Some(contended);
+        store.own_unlocked = Some(Box::new(move || {
+            begin.send(()).unwrap();
+            is_locked.lock().unwrap().recv().unwrap();
+        }));
+        let saves = AtomicUsize::new(0);
+        other.before_write = Some(Box::new(move |path| {
+            // The ledger lists the family until its first save.
+            if path.ends_with(super::super::os_fonts::LEDGER) && saves.fetch_add(1, Ordering::Relaxed) == 0 {
+                locked.send(()).unwrap();
+                // Ends with an error when the install returned without waiting for the lock.
+                let _ = waiting.lock().unwrap().recv();
+                // Only a scan after the wait lists it.
+                std::fs::write(fonts.join("Late.ttf"), font("Late", "Regular", 500)).unwrap();
+            }
+        }));
+        let (updated, withdrawn) = std::thread::scope(|scope| {
+            let withdrawing = scope.spawn(move || {
+                begun.recv().unwrap();
+                other.withdraw(SOURCE, "My Sans")
+            });
+            let updated = if replace { store.replace_own_family(&read, &[&new], &Cancel::new()) } else { store.install_own_family(APP, &[&new]) };
+            drop(store);
+            (updated, withdrawing.join().unwrap())
+        });
+        assert!(withdrawn.unwrap().is_empty());
+        f.assert_holds(&updated.unwrap(), &[]);
+        assert!(f.store.available_files(SOURCE, "My Sans").is_empty() && !copy.exists(), "replace: {replace}");
+        assert!(f.listed("Late-Regular").is_some(), "the fonts are scanned again after the withdrawal, replace: {replace}");
+    }
+}
+
 /// Another program's removal takes the family out of the manifest, can't withdraw its copy, and is
 /// about to put the family back when the replacement looks at the manifest for the last time.
 #[test]

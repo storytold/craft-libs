@@ -23,11 +23,22 @@ const ELSEWHERE: Duration = Duration::from_secs(5);
 /// Until this age of a job, how long to wait between two questions.
 const PAUSES: [(u64, Duration); 2] = [(60, Duration::from_secs(2)), (600, Duration::from_secs(5))];
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// The longest pause ArtCraft can ask for. A finished picture is neither private nor saved until then.
+pub(super) const LONGEST_ASKED: Duration = Duration::from_secs(3600);
 /// How often a finished job without a picture is asked about.
 const EMPTY_ANSWERS: u32 = 5;
 /// A job is given up when ArtCraft has not known it for this many seconds, and for this many questions.
 const MISSING_FOR: i64 = 24 * 60 * 60;
 const MISSING_ANSWERS: u32 = 3;
+
+/// The failed tries that go on in a later call, since ArtCraft asked for a long pause or could not be
+/// reached.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Tries {
+    pub failed: u32,
+    /// When the next one may be sent. `None` when none waits.
+    pub not_before: Option<Duration>,
+}
 
 /// What a [`Generator`] tried for one job.
 #[derive(Clone, Default)]
@@ -43,8 +54,26 @@ pub(super) struct Run {
     pub marked: bool,
     /// Saving came to an end, and the record says how.
     pub saved: bool,
+    pub mark: Tries,
+    pub save: Tries,
     /// The picture that was written while its record could not be changed.
     pub file: Option<PathBuf>,
+}
+
+impl Run {
+    /// Whether marking the finished picture private is left to do.
+    fn has_to_mark(&self, record: &Record) -> bool {
+        match record.private {
+            Privacy::Private => false,
+            Privacy::NotYet => true,
+            Privacy::Failed => !self.marked,
+        }
+    }
+
+    /// Whether saving the finished picture is left to do.
+    fn has_to_save(&self, record: &Record) -> bool {
+        record.stage == Stage::Finished && !self.saved
+    }
 }
 
 /// Where a job is after one piece of work.
@@ -66,7 +95,9 @@ impl Generator {
     /// another account by now, [`ErrorKind::Gone`] and [`ErrorKind::Damaged`] when there is no usable
     /// record, and the errors of a request. The record keeps what was done before the error: a picture can
     /// be saved when marking it private gave one. [`Self::pause_after`] says when to call again. A
-    /// download or a file that failed is no error but a [`JobState::Finished`] with the reason.
+    /// download or a file that failed is no error but a [`JobState::Finished`] with the reason. When
+    /// ArtCraft asks for a long pause before the next try to mark or to download it,
+    /// [`Advanced::next`] has the pause, and the tries go on with the next call.
     pub fn advance(&self, id: &JobId, cancel: &CancelToken) -> Result<Advanced, Error> {
         let id = id.clone();
         self.run(cancel, move |inner, cancel| {
@@ -81,12 +112,13 @@ impl Generator {
     }
 
     /// How long to wait after an error of [`Self::advance`] before the next call. It gets longer with
-    /// each error, up to a minute, and is never shorter than ArtCraft asked for. `None` when another
-    /// call gives the same error.
+    /// each error, up to a minute. When ArtCraft asked for a longer pause it is that one, up to an
+    /// hour. `None` when another call gives the same error.
     pub fn pause_after(&self, id: &JobId, error: &Error) -> Option<Duration> {
         let errors = self.inner.run_of(id).errors.clamp(1, 6);
         let usual = Duration::from_secs(1 << errors).min(LONGEST_PAUSE);
-        error.may_pass().then(|| usual.max(Duration::from_secs(error.retry_after_secs.unwrap_or(0))))
+        let asked = Duration::from_secs(error.retry_after_secs.unwrap_or(0)).min(LONGEST_ASKED);
+        error.may_pass().then(|| usual.max(asked))
     }
 
     /// Calls [`Self::advance`] until nothing is left to do, and gives each change to `changed`. It waits
@@ -118,17 +150,21 @@ impl Generator {
     /// row was removed, and those ArtCraft did not find. Uses no network. Call it when the app starts and
     /// after signing in, and [`Self::follow`] each one.
     ///
+    /// While the system does not give the file of a record, it reads again for about half a second. A
+    /// record that none of these tries could read is left out, and a later call can list it.
+    ///
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read.
     pub fn unfinished(&self) -> Result<Vec<JobId>, Error> {
-        let listed = self.inner.records.disk.records()?;
+        let listed = self.inner.records.disk.every_record()?;
         Ok(listed.kept.into_iter().filter(|kept| kept.record.has_work()).map(|kept| kept.record.id).collect())
     }
 
     /// Downloads a finished picture again, into `folder` when one is given. It costs no credits.
     ///
     /// When ArtCraft had named no picture before, the job is asked again. It can come back without a
-    /// file, and its state says why.
+    /// file, and its state says why. When it comes back with [`Privacy::NotYet`], call [`Self::follow`]
+    /// to go on with marking it private.
     ///
     /// # Errors
     /// Why there is no file: [`ErrorKind::Storage`] when it could not be written, and otherwise the errors
@@ -155,6 +191,8 @@ impl Generator {
             }
             if record.private != Privacy::Private {
                 inner.same_account()?;
+                // When this ends with an error, the next `advance` goes on with the tries.
+                inner.change_run(&id, |run| (run.mark, run.marked) = (Tries::default(), false));
                 inner.mark(&id, cancel)?;
             }
             inner.job(&id)
@@ -187,11 +225,7 @@ impl Inner {
 
     fn is_done(&self, record: &Record) -> bool {
         let run = self.run_of(&record.id);
-        let marked = match record.private {
-            Privacy::Private => true,
-            Privacy::NotYet => false,
-            Privacy::Failed => run.marked,
-        };
+        let marked = !run.has_to_mark(record);
         match record.stage {
             Stage::Sending | Stage::Refused | Stage::NewTry => true,
             Stage::Started => run.empty >= EMPTY_ANSWERS,
@@ -234,6 +268,8 @@ impl Inner {
         let disk = &self.records.disk;
         let _lock = disk.lock_job_soon(id)?;
         let record = disk.known(id)?.record;
+        let before = self.run_of(id);
+        self.change_run(id, |run| run.save = Tries::default());
         match record.stage {
             // ArtCraft said that it is finished and named no picture.
             Stage::Started if record.save_problem.is_some() => {
@@ -242,9 +278,16 @@ impl Inner {
                 self.ask(&record, folder, cancel)?;
             }
             Stage::Finished | Stage::Saved => {
-                self.same_account()?;
-                if let Some(error) = self.save(id, None, folder, true, cancel)? {
-                    return Err(error);
+                let saved = self.same_account().and_then(|()| self.save(id, None, folder, true, cancel));
+                if !matches!(saved, Ok(None)) && !before.saved && before.save.not_before.is_some() {
+                    // The tries that wait for their time go on without this call.
+                    self.change_run(id, |run| {
+                        let not_before = before.save.not_before.max(run.save.not_before);
+                        (run.saved, run.save) = (false, Tries { not_before, ..before.save });
+                    });
+                }
+                if let Some(failed) = saved? {
+                    return Err(failed.error);
                 }
             }
             _ => return Err(not_finished()),
@@ -356,17 +399,27 @@ impl Inner {
         Ok((!given_up).then(|| self.pause(record)))
     }
 
-    /// Marks a finished picture private, then saves it. One goes on when the other fails.
+    /// Marks a finished picture private, then saves it. One goes on when the other fails, or when
+    /// ArtCraft asked for a long pause before the other.
     fn finish(&self, id: &JobId, address: Option<Secret>, folder: Option<&Path>, cancel: &CancelToken) -> Result<Option<Duration>, Error> {
         let record = self.records.disk.known(id)?.record;
         let run = self.run_of(id);
-        let mark = record.private == Privacy::NotYet || (record.private == Privacy::Failed && !run.marked);
-        let marked = if mark { self.mark(id, cancel) } else { Ok(()) };
+        let clock = &self.signed.core.clock;
+        let rest = |tries: Tries| Some(tries.not_before?.saturating_sub(clock.now()));
+        let may_go_on = |tries: Tries| rest(tries).is_none_or(|rest| rest.is_zero());
+        let marked = if run.has_to_mark(&record) && may_go_on(run.mark) { self.mark(id, cancel) } else { Ok(()) };
         cancel.check()?;
-        if record.stage == Stage::Finished && !run.saved {
+        // A picture that was written already needs no download.
+        if run.has_to_save(&record) && (run.file.is_some() || may_go_on(run.save)) {
             self.save(id, address, folder, false, cancel)?;
         }
-        marked.map(|()| None)
+        // Another window can have done the one that waits.
+        let (record, run) = (self.records.disk.known(id)?.record, self.run_of(id));
+        let mark_rest = rest(run.mark).filter(|_| run.has_to_mark(&record));
+        let save_rest = rest(run.save).filter(|_| run.has_to_save(&record));
+        // An asked pause is no error here. The next call comes when the first of the two may go on.
+        marked.or_else(|error| if mark_rest.is_some() { Ok(()) } else { Err(error) })?;
+        Ok(mark_rest.into_iter().chain(save_rest).min())
     }
 
     /// The pause until the next question, by the age of the job.

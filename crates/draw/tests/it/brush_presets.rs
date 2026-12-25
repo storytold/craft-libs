@@ -181,6 +181,37 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
     }
 }
 
+/// With `select_groups` a click on a group outlines it instead of the loaded brush, loads no brush, and in the grid
+/// still closes the group (storytold/photocraft#28236).
+#[trial]
+fn a_click_selects_a_group_when_the_host_asks_for_it() {
+    for view in [PresetView::Grid, PresetView::List] {
+        for enabled in [false, true] {
+            let mut state = PresetState::new();
+            state.view = view;
+            let mut diameter = 12.0;
+            let picks = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&picks);
+            let mut fixture = Fixture::new(move |ui| {
+                let source = PresetSource::new(true, PresetFns::new(panel_rows));
+                let panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+                seen.borrow_mut().extend(panel.selected(HARD).select_groups(enabled).show(ui).picks);
+            });
+            fixture.room(Vec2::new(480.0, 480.0));
+            fixture.settle();
+            let group = fixture.by_label("General Brushes").expect("the group's row");
+            fixture.click(&group).settle();
+            assert_eq!(brush_is_outlined(&fixture, "General Brushes"), enabled, "{view:?}");
+            let reported =
+                picks.borrow().iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Selection(SelectionChange::Set(keys))) if keys == &[3]));
+            assert_eq!(reported, enabled, "{view:?}: the host hears of the group");
+            let closed = fixture.by_label("Hard Round").is_none();
+            assert_eq!(closed, view == PresetView::Grid, "{view:?}: a click opens and closes only the grid's header");
+            assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))), "{view:?}: no brush is loaded");
+        }
+    }
+}
+
 struct Host {
     current: Option<u32>,
     state: BrushPickerState<u32>,

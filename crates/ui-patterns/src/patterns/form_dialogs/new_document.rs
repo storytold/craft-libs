@@ -598,10 +598,12 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// What the dialog is set up with besides the cards.
     #[prop]
     setup: S::Setup,
-    /// The resolution print presets open at, in pixels per inch, over the setup's.
+    /// The resolution print presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     print_resolution: Option<f64>,
-    /// The resolution screen presets open at, in pixels per inch, over the setup's.
+    /// The resolution screen presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
     /// The unit print presets show their resolution in, over the setup's: pixels per inch or per centimetre. The
