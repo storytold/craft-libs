@@ -469,6 +469,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
   field over a tile without a caption.
 
+### craft-ui-panels: a panel can ask for the width its flyout opens with
+
+- `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
+  while the panel is the one shown and until the user sizes the flyout, and is held to the most width of the panel's
+  limits. Such a panel's flyout is also at least the least width of those limits, both when it opens and after the user
+  sizes it: when that least width is wider, it wins over the ask. The other panels of the column keep their widths, also
+  when that least width is over the column's.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
@@ -989,6 +997,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
 
+### craft-layers, craft-ui-contract: a rename can ignore Shift+Enter and Ctrl+Enter
+
+- With `LayersPanel::rename_plain_enter(true)`, Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field: it stays open
+  and Escape still brings the old name back. `rename_plain_enter` does so for the rename editor of any collection. Without
+  the call nothing changes.
+
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
 - `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
@@ -1404,6 +1418,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
+  (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
+  `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
+  sets them.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
@@ -2503,6 +2521,17 @@ Breaking (migrate as shown):
   also keeps a `DeviceHealth` for the device calls `DeviceHealth::record_device_loss` with the loss detail from that
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
+
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. A row's check has a narrow column and the field takes the rest. The
+  dialog picks the rows of each page. An app whose `NumberEnter` is `Commits` keeps every Enter in the page's number
+  fields. Without `page` nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+- Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
+  could close the dialog with the value from before the edit.
 
 ### Windows tool windows
 

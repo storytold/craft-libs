@@ -445,7 +445,10 @@ impl RunningPopups {
 }
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
-    let viewport = pass::current_viewport(ctx);
+    with_pass_of(ctx, pass::current_viewport(ctx), f)
+}
+
+fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass) -> R) -> R {
     PerViewport::<Stamped<Pass>>::with_pass(
         ctx,
         viewport,
@@ -1355,7 +1358,14 @@ pub fn hold_for_new_modal(ctx: &Context) {
 /// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> = with_pass(ctx, |pass| {
+    end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
+}
+
+/// [`end_stack_dialog`] for a dialog whose layers showed in the window `viewport`, which is not the running one when the
+/// dialog showed in its parent's own window and closes from the host's.
+#[doc(hidden)]
+pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    let shown: Vec<Id> = with_pass_of(ctx, viewport, |pass| {
         let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
@@ -1363,7 +1373,7 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
-        crate::runtime::focus::end_scope(ctx, id);
+        crate::runtime::focus::end_scope(ctx, viewport, id);
     }
 }
 
