@@ -56,6 +56,18 @@ pub mod zip_guard;
 pub use manifest::{Encryption, FileEntry, MANIFEST_NS, MANIFEST_PATH, Manifest};
 pub use package::{Limits, Package, PackageWriter};
 
+/// An XML file of a package as UTF-8 text. One that was UTF-16 comes without its XML declaration:
+/// that names the old encoding, and `settings.xml` is written back as it was read.
+fn utf8_xml(bytes: Vec<u8>) -> Vec<u8> {
+    let std::borrow::Cow::Owned(mut text) = craft_xml::to_utf8(&bytes) else { return bytes };
+    if text.starts_with(b"<?xml")
+        && let Some(end) = text.windows(2).position(|w| w == b"?>")
+    {
+        text.drain(..end + 2);
+    }
+    text
+}
+
 /// Canonical prefixes for reading OpenDocument XML with [`craft_xml::Canonical`]: ODF 1.3's
 /// namespaces (Part 3, section 1.5) and the extension namespaces office suites write. Trees read
 /// with them name everything as [`style`] and [`number`] expect (`style:style`, `fo:color`,

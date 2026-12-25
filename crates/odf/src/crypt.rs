@@ -296,7 +296,7 @@ pub fn decrypt_with(bytes: &[u8], password: &str, limits: &Limits) -> Result<Vec
                 checked = true;
                 plain
             }
-            None if name == MANIFEST_PATH => plain_manifest(&String::from_utf8_lossy(&data)).into_bytes(),
+            None if name == MANIFEST_PATH => plain_manifest(&String::from_utf8_lossy(&crate::utf8_xml(data))).into_bytes(),
             None => data,
         };
         written = written.saturating_add(data.len() as u64);

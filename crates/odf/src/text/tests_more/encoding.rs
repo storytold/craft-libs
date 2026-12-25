@@ -1,0 +1,141 @@
+//! XML files in UTF-16, which every XML reader has to read (XML 1.0 §4.3.3): a document holds
+//! what its UTF-8 copy does (wordcraft#7266).
+
+use crate::text::tests::{NS_T, entry, paras, zip_of};
+use crate::text::{decrypt, export, export_flat, import, import_flat, parse};
+
+/// `xml`, declared as UTF-8, as UTF-16 with a byte-order mark.
+pub(super) fn utf16(xml: &str, little_endian: bool) -> Vec<u8> {
+    let xml = xml.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"");
+    std::iter::once(0xFEFF).chain(xml.encode_utf16()).flat_map(|u| if little_endian { u.to_le_bytes() } else { u.to_be_bytes() }).collect()
+}
+
+/// The XML files of a document with a style, a title, a setting, a formula and two spreadsheets,
+/// the second not listed in the manifest.
+fn files() -> [(&'static str, String); 8] {
+    const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+    let object = |n: u8| {
+        format!(
+            r#"<text:p><draw:frame text:anchor-type="as-char" svg:width="1in" svg:height="1in"><draw:object xlink:href="./Object {n}"/></draw:frame></text:p>"#
+        )
+    };
+    let objects = [1, 2, 3].map(object).concat();
+    let sheet = |name: &str| {
+        format!(
+            r#"{XML}<office:document-content {NS_T}><office:body><office:spreadsheet><table:table table:name="{name}"/></office:spreadsheet></office:body></office:document-content>"#
+        )
+    };
+    [
+        (
+            "META-INF/manifest.xml",
+            format!(
+                r#"{XML}<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="Object 2/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#
+            ),
+        ),
+        (
+            "content.xml",
+            format!(
+                r#"{XML}<office:document-content {NS_T}><office:body><office:text><text:p text:style-name="Quiet">Žluťoučký kůň 🐎</text:p>{objects}</office:text></office:body></office:document-content>"#
+            ),
+        ),
+        (
+            "styles.xml",
+            format!(
+                r#"{XML}<office:document-styles {NS_T}><office:styles><style:style style:name="Quiet" style:family="paragraph"><style:text-properties fo:font-style="italic"/></style:style></office:styles></office:document-styles>"#
+            ),
+        ),
+        (
+            "meta.xml",
+            format!(
+                r#"{XML}<office:document-meta {NS_T} xmlns:dc="http://purl.org/dc/elements/1.1/"><office:meta><dc:title>Kůň</dc:title></office:meta></office:document-meta>"#
+            ),
+        ),
+        (
+            "settings.xml",
+            format!(
+                r#"{XML}<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0"><office:settings><config:config-item-set config:name="ooo:configuration-settings"><config:config-item config:name="AddParaTableSpacing" config:type="boolean">true</config:config-item><config:config-item config:name="TabsRelativeToIndent" config:type="boolean">true</config:config-item><config:config-item config:name="OnlyInThisFile" config:type="string">kůň</config:config-item></config:config-item-set></office:settings></office:document-settings>"#
+            ),
+        ),
+        ("Object 1/content.xml", format!(r#"{XML}<math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"#)),
+        ("Object 2/content.xml", sheet("Kůň")),
+        ("Object 3/content.xml", sheet("Unlisted")),
+    ]
+}
+
+fn package_with(encode: impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
+    let files = files().map(|(name, xml)| (name, encode(&xml)));
+    let mut entries: Vec<(&str, &[u8])> = vec![("mimetype", b"application/vnd.oasis.opendocument.text")];
+    entries.extend(files.iter().map(|(name, data)| (*name, data.as_slice())));
+    zip_of(&entries)
+}
+
+#[test]
+fn a_package_in_utf16_reads_as_its_utf8_copy() {
+    let utf8 = import(&package_with(|xml| xml.as_bytes().to_vec())).unwrap();
+    let saved = export(&utf8).unwrap();
+    let text = |d: &craft_wordmodel::Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<Vec<_>>();
+    assert_eq!(text(&utf8)[0], "Žluťoučký kůň 🐎");
+    for little_endian in [true, false] {
+        let d = import(&package_with(|xml| utf16(xml, little_endian))).unwrap();
+        assert_eq!((text(&d), &d.core.title), (text(&utf8), &utf8.core.title));
+        assert_eq!(d.settings.sum_paragraph_spacing, utf8.settings.sum_paragraph_spacing);
+        let again = export(&d).unwrap();
+        for name in ["content.xml", "styles.xml", "META-INF/manifest.xml"] {
+            assert_eq!(entry(&again, name), entry(&saved, name), "{name}");
+        }
+        // The file's own settings are written back in UTF-8, and don't say they are UTF-16.
+        let settings = entry(&again, "settings.xml");
+        assert!(settings.contains("OnlyInThisFile") && !settings.contains("UTF-16"), "{settings}");
+        // An embedded object goes into a flat document as text, not as its UTF-16 bytes.
+        let flat = String::from_utf8(export_flat(&d).unwrap()).unwrap();
+        assert!(flat.contains(r#"<table:table table:name="Kůň""#), "{flat}");
+    }
+}
+
+#[test]
+fn an_object_in_utf16_keeps_its_media_type() {
+    const SHEET: &str = "application/vnd.oasis.opendocument.spreadsheet";
+    let media_types = |package: &[u8]| {
+        let flow = parse(package).unwrap();
+        let inlines = paras(&flow).into_iter().flat_map(|p| &p.inlines);
+        inlines
+            .filter_map(|i| if let craft_flow::Inline::Image(img) = i { img.object.as_ref().map(|o| o.mime.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    // The first is listed in the manifest; the second is known by its content only.
+    assert_eq!(media_types(&package_with(|xml| xml.as_bytes().to_vec())), [SHEET, SHEET]);
+    for little_endian in [true, false] {
+        assert_eq!(media_types(&package_with(|xml| utf16(xml, little_endian))), [SHEET, SHEET]);
+    }
+}
+
+#[test]
+fn an_encrypted_package_with_a_utf16_manifest_decrypts_as_its_utf8_copy() {
+    let enc = crate::crypt::encrypt_with(&package_with(|xml| xml.as_bytes().to_vec()), "pässword", 1000).unwrap();
+    let mut z = crate::Package::open(&enc, &crate::Limits::DEFAULT).unwrap();
+    let names: Vec<String> = z.names().map(str::to_string).collect();
+    let files: Vec<(String, Vec<u8>)> = names.into_iter().map(|n| (n.clone(), z.read(&n).unwrap().unwrap())).collect();
+    let decrypted_manifest = |encode: &dyn Fn(&str) -> Vec<u8>| {
+        let files: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .map(|(n, d)| (n.as_str(), if n == "META-INF/manifest.xml" { encode(std::str::from_utf8(d).unwrap()) } else { d.clone() }))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+        let plain = decrypt(&zip_of(&entries), "pässword").unwrap();
+        crate::Package::open(&plain, &crate::Limits::DEFAULT).unwrap().manifest()
+    };
+    let utf8 = decrypted_manifest(&|xml| xml.as_bytes().to_vec());
+    assert!(utf8.media_type("Object 2/").is_some());
+    for little_endian in [true, false] {
+        assert_eq!(decrypted_manifest(&|xml| utf16(xml, little_endian)), utf8);
+    }
+}
+
+#[test]
+fn a_flat_document_in_utf16_reads_as_its_utf8_copy() {
+    let flat = super::flat::flat();
+    let utf8 = super::flat::summary(&import_flat(flat.as_bytes()).unwrap());
+    for little_endian in [true, false] {
+        assert_eq!(super::flat::summary(&import_flat(&utf16(&flat, little_endian)).unwrap()), utf8);
+    }
+}
