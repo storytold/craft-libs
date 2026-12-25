@@ -649,6 +649,10 @@ impl Walker<'_> {
             return Err(Error(format!("SVG: more than {MAX_SHAPES} elements")));
         }
         let matrix = self.matrix(e);
+        if !self.drawing.is_empty() && !matrix.iter().all(|v| v.is_finite()) {
+            self.note(Skipped::Use);
+            return Ok(());
+        }
         self.shapes += 1;
         (self.sink)(Event::Shape(Shape { primitive, transform: matrix, layer: self.layer.clone() }))
     }
@@ -906,6 +910,16 @@ mod tests {
             assert!(doc.shapes.is_empty(), "{view_box}");
             assert_eq!(doc.skipped, BTreeMap::from([(Skipped::Use, 1)]), "{view_box}");
         }
+    }
+
+    #[test]
+    fn a_shape_whose_own_transform_overflows_in_a_copy_is_counted_not_drawn() {
+        let doc = import(
+            r##"<svg><defs><g id="g"><circle r="1"/><circle r="1" transform="scale(1e200)"/></g></defs><use href="#g" transform="scale(1e200)"/></svg>"##,
+        )
+        .unwrap();
+        assert_eq!(doc.shapes.len(), 1);
+        assert_eq!(doc.skipped, BTreeMap::from([(Skipped::Use, 1)]));
     }
 
     #[test]
