@@ -118,7 +118,7 @@ pub enum TabStopsParts {
 ///   leader, selected. Clear moves the selected stop to "to be cleared"; Clear All clears every stop.
 /// - Positions are clamped to ±[`MAX_POSITION`]; at most [`MAX_STOPS`] stops are read from a paragraph.
 /// - Keys: a number field (Default tab stops, Tab stop position, a row's position) holds Enter and Escape from when the
-///   user moves focus into it, clicks it or types in it until it takes one of them ([`FieldKeys`]). Enter in the Tab stop
+///   user moves focus into it, clicks it or types in it until it takes one of them (`FieldKeys`). Enter in the Tab stop
 ///   position box is Set; in another field it takes the value. Otherwise Enter is OK and Escape is Cancel.
 #[derive(craft_ui::contract::Pattern)]
 pub struct TabStopsDialog {
