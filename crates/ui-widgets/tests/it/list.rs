@@ -3913,7 +3913,15 @@ fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() 
     let all = fixture.by_label("Select All").expect("the edit menu opens again");
     fixture.click(&all).settle();
     fixture.type_text("Back").key(Key::Enter, Modifiers::NONE).settle();
-    assert_eq!(renamed(&seen), ["Back"], "Select All selected the typed name, which the typing replaced");
+    let committed: Vec<String> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, ["Back"], "Select All selected the typed name, which the typing replaced");
 }
 
 /// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
