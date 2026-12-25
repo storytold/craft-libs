@@ -30,6 +30,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
+use craft_ui::runtime::pointer;
 use craft_ui::style::DataColor;
 use craft_ui::style::{Flags, StyleCx};
 use egui::{Pos2, Rect, Response};
@@ -83,7 +84,9 @@ pub enum BezierTool {
     /// Convert Point (also the Pen with ⌥): a click on an anchor makes a corner, a drag from it pulls out smooth
     /// handles; with ⌥ held at a press on a corner anchor a drag pulls out only the dragged handle and leaves the
     /// other where it is ([`PathEdit::Convert`] with `alone`, PhotoCraft #12740); a handle drag moves that handle
-    /// alone; a drag on a straight segment bends it, or moves the whole path when every anchor is selected.
+    /// alone; a drag on a straight segment bends it, or moves the whole path when every anchor is selected. With
+    /// [`alt_takes_subpath`](BezierOverlay::alt_takes_subpath) on, ⌥ alone on any segment of a path that takes
+    /// copies takes its subpath instead.
     Convert,
     /// Direct Selection whose anchors and handles are Convert Point's: what ⌘⌥ makes of the pen and anchor tools and of
     /// Direct Selection ([`PathMode::resolve`](super::PathMode::resolve)). A press on an anchor or a shown handle is
@@ -359,6 +362,8 @@ struct Item {
     interior: bool,
     /// A segment with both handles retracted.
     straight: bool,
+    /// A segment of a path that takes copies of its subpaths.
+    copies: bool,
     /// An anchor or handle the selection shows ([`PathSelection::shows`]). A hidden anchor is not drawn and not in
     /// the keyboard order, and still takes a press (a Delete Anchor click on it shows its subpath).
     shown: bool,
@@ -648,6 +653,16 @@ pub struct BezierOverlay<'a> {
     /// segment or path behind does not get it. Shown handles and segments keep the theme's reach. `None` to start.
     #[prop(quantity = "device pixels")]
     anchor_reach_px: Option<f32>,
+    /// Under [`BezierTool::Convert`], a click on a segment, straight or curved, with only ⌥ held selects its subpath and
+    /// shows only that subpath's anchors, and a drag moves a copy of it ([`PathEdit::DuplicateSubpath`]), which is then
+    /// the one selected and shown. A path that takes no copies ([`EditPath::copies`] off) keeps ⌥ on a segment doing
+    /// nothing. Off by default; a host sets it for its Convert Point tool and not for the Pen, whose ⌥ gives the same
+    /// overlay tool.
+    #[prop]
+    alt_takes_subpath: bool,
+    /// Whether ⌥ on a segment takes its subpath in this pass ([`alt_takes_subpath`](Self::alt_takes_subpath)), set
+    /// where a step begins.
+    subpath_pass: bool,
     /// The display scale of this pass, set where a step begins.
     pixels_per_point: f32,
     report: Report,
@@ -657,6 +672,12 @@ pub struct BezierOverlay<'a> {
     laid: Option<Laid>,
     /// The shapes kept for this pass's revision, when `update` could rely on it.
     kept: Option<Arc<KeptShapes>>,
+}
+
+/// The modifiers a press of this pass went down with, else the held ones: a key can change in the pass of the press.
+fn press_mods(ctx: &egui::Context) -> Mods {
+    let frame = pointer::frame(ctx);
+    frame.press_mods.unwrap_or(frame.mods)
 }
 
 impl<'a> BezierOverlay<'a> {
@@ -690,6 +711,8 @@ impl<'a> BezierOverlay<'a> {
             constrain_path_dragging: false,
             revision: None,
             anchor_reach_px: None,
+            alt_takes_subpath: false,
+            subpath_pass: false,
             pixels_per_point: 1.0,
             report: Report::default(),
             marquee: None,
@@ -714,13 +737,21 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// An open press keeps the tool it began under: the parts and the handling of every pass of the press follow it.
-    /// An overlay that only displays its paths stays under [`BezierTool::Anchors`].
-    fn press_tool(&mut self, held: Option<&Held>) {
+    /// An overlay that only displays its paths stays under [`BezierTool::Anchors`]. A Convert press that took a subpath
+    /// keeps it when ⌥ is let go.
+    fn press_tool(&mut self, held: Option<&Held>, mods: Mods) {
         if self.shown().is_some() {
             self.tool = BezierTool::Anchors;
         } else if let Some(held) = held {
             self.tool = held.tool;
         }
+        self.subpath_pass =
+            self.tool == BezierTool::Convert && held.map_or_else(|| self.alt_alone(mods), |held| matches!(held.target, Target::Duplicate { .. }));
+    }
+
+    /// Whether `mods` are the ⌥ alone that takes a segment's subpath under Convert.
+    fn alt_alone(&self, mods: Mods) -> bool {
+        self.alt_takes_subpath && mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
     }
 
     /// Whether `kept` was made for this pass's paths of `revision` under `view`, `rect`, `reach` and `handle_reach`.
@@ -793,6 +824,7 @@ impl<'a> BezierOverlay<'a> {
                         shape: HitShape::circle(anchor, anchor_reach),
                         interior,
                         straight: false,
+                        copies: false,
                         shown: anchor_shown,
                         ordinal: (n + 1, count),
                         anchor: first + n,
@@ -809,6 +841,7 @@ impl<'a> BezierOverlay<'a> {
                             shape: HitShape::circle(end, reach),
                             interior,
                             straight: false,
+                            copies: false,
                             shown: anchor_shown,
                             ordinal: (n + 1, count),
                             anchor: first + n,
@@ -846,6 +879,7 @@ impl<'a> BezierOverlay<'a> {
                             shape,
                             interior: true,
                             straight: sub.is_straight(i),
+                            copies: path.copies,
                             shown: true,
                             ordinal: (0, 0),
                             anchor: 0,
@@ -912,7 +946,8 @@ impl<'a> BezierOverlay<'a> {
 
     /// Whether the press on `item` is the tool's.
     fn takes(&self, item: &Item) -> bool {
-        self.tool.takes(&item.proxy(), item.interior, item.straight)
+        let subpath = self.subpath_pass && item.kind == Kind::Segment && item.copies;
+        subpath || self.tool.takes(&item.proxy(), item.interior, item.straight)
     }
 
     fn path(paths: &[EditPath], key: u64) -> Option<&EditPath> {
@@ -946,7 +981,8 @@ impl<'a> BezierOverlay<'a> {
     fn copied(&self, start: &[EditPath], path: u64, subpath: usize) -> PathSelection {
         let copy = Self::path(start, path).map_or(0, |p| p.subpaths.len());
         let count = Self::path(start, path).and_then(|p| p.subpaths.get(subpath)).map_or(0, |s| s.knots.len());
-        self.selecting(path, (0..count).map(|knot| KnotRef::new(copy, knot)).collect(), None)
+        let copied = self.selecting(path, (0..count).map(|knot| KnotRef::new(copy, knot)).collect(), None);
+        if self.tool == BezierTool::Convert { copied.shown(Some(vec![copy])) } else { copied }
     }
 
     /// The selection of `anchors` and `segment` of `path`. On the selection's path it keeps the subpaths shown and
@@ -1029,8 +1065,10 @@ impl<'a> BezierOverlay<'a> {
                 Target::CurvatureInsert { path, segment, t, from: Self::segment_point(paths, path, segment, t) }
             }
             // A straight segment: with nothing of the path selected a drag bends it, with every anchor selected it
-            // moves the path; ⇧, ⌥ or a partial selection do nothing.
-            (BezierTool::Convert, BezierHit::Segment { path, segment, t }) => {
+            // moves the path; ⇧, ⌥ or a partial selection do nothing. ⌥ alone may take the subpath instead, below.
+            (BezierTool::Convert, BezierHit::Segment { path, segment, t })
+                if !(self.alt_alone(mods) && Self::path(paths, path).is_some_and(|p| p.copies)) =>
+            {
                 let Some(shown) = Self::path(paths, path) else { return Target::Nothing };
                 if mods.alt || mods.shift {
                     return Target::Nothing;
@@ -1084,12 +1122,15 @@ impl<'a> BezierOverlay<'a> {
                 let from = Self::segment_point(paths, path, segment, t);
                 if mods.alt || self.tool == BezierTool::DirectConvert {
                     let anchors = Self::subpath_anchors(paths, path, segment.subpath);
-                    self.report.select = Some(self.selecting(path, anchors.clone(), None));
+                    let picked = self.selecting(path, anchors.clone(), None);
+                    // Convert Point then shows the anchors of that subpath only (PhotoCraft #12742).
+                    let picked = if self.tool == BezierTool::Convert { picked.shown(Some(vec![segment.subpath])) } else { picked };
+                    self.report.select = Some(picked);
                     // pc: crates/ui-egui/src/tools/direct_select.rs `alt_duplicates` (#13211): Photoshop was not
                     // measured with ⌘, Ctrl or ⇧ held too; those move the subpath. Under DirectConvert the ⌘ is the
                     // one that made the pointer Direct Selection, and Photoshop's shortcut tables have ⌘⌥ drags of the
                     // Pen, Path Selection and Direct Selection on a path copy it.
-                    let copies = matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert)
+                    let copies = matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert | BezierTool::Convert)
                         && (!mods.cmd || self.tool == BezierTool::DirectConvert)
                         && !mods.ctrl
                         && !mods.shift
@@ -1793,7 +1834,7 @@ impl Component for BezierOverlay<'_> {
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
         self.pixels_per_point = cx.env.scale().0;
         let held = cx.press_slot::<Held>();
-        self.press_tool(held.as_ref());
+        self.press_tool(held.as_ref(), press_mods(cx.ui.ctx()));
         // Anchors draws the anchors and handles without parts: nothing of them takes a press or the keyboard.
         if self.tool == BezierTool::Anchors {
             return;
@@ -1874,7 +1915,7 @@ impl Component for BezierOverlay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         // An open press keeps the paths it began on, as `parts` declared them.
         let held = cx.press_slot::<Held>().clone();
-        self.press_tool(held.as_ref());
+        self.press_tool(held.as_ref(), press_mods(&cx.response.ctx));
         let bound;
         let paths: &[EditPath] = match (&held, self.shown()) {
             (Some(held), _) => &held.start,

@@ -278,6 +278,8 @@ struct State {
     reset: Option<Vec<EditPath>>,
     /// The overlay's Convert anchor reach in device pixels, if set.
     anchor_reach_px: Option<f32>,
+    /// The overlay's Convert ⌥ on a segment takes its subpath.
+    alt_takes_subpath: bool,
 }
 
 struct Harness {
@@ -357,6 +359,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         display: false,
         reset: None,
         anchor_reach_px: None,
+        alt_takes_subpath: false,
     }));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -418,7 +421,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .segment_mark(st.segment_mark)
                 .path_options(&st.options)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain);
+                .constrain_path_dragging(st.constrain)
+                .alt_takes_subpath(st.alt_takes_subpath);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
                 None => overlay,
@@ -1393,6 +1397,58 @@ fn convert_bends_a_straight_segment_and_moves_a_fully_selected_path() {
     });
     h.drag(straight, vec2(0.0, FAR));
     assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { path: 1, .. })), "{:?}", h.last_change());
+}
+
+// Convert Point with ⌥ on a segment (PhotoCraft #12742), here a curved one of an open subpath, which a plain press leaves
+// alone: a click selects the subpath and shows only its anchors, a drag moves a copy of it, also when ⌥ is let go during
+// the drag, and the copy ends selected and shown. ⌥⇧, a path that takes no copies and a host that does not turn it on
+// (the Pen's ⌥) change nothing.
+#[trial]
+fn alt_under_convert_selects_or_copies_the_subpath_of_a_segment() {
+    let alt = egui::Modifiers::ALT;
+    let convert = |path: EditPath, on: bool| {
+        let mut h = harness(vec![path]);
+        h.update(|st| (st.tool, st.alt_takes_subpath) = (BezierTool::Convert, on));
+        let at = h.screen(path_a().subpaths[0].segment(1).expect("segment").eval(0.5));
+        (h, at)
+    };
+    let whole = |subpath: usize| sel(1, &[0, 1, 2, 3].map(|knot| (subpath, knot))).shown(Some(vec![subpath]));
+
+    let (mut h, at) = convert(path_a(), true);
+    h.fixture.hold(alt);
+    h.press_at(at);
+    h.release_at(at);
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, whole(0));
+        assert!(st.changes.is_empty() && st.seen.is_empty() && !st.pressed_empty, "{:?} {:?}", st.changes, st.seen);
+    }
+
+    // The subpath is selected now: ⌥ copies it all the same.
+    h.press_at(at);
+    h.move_to(at + vec2(0.0, 25.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    h.move_to(at + vec2(0.0, 50.0));
+    h.release_at(at + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        let subs = &st.paths[0].subpaths;
+        assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+        assert!(subs[1].knots.iter().zip(&subs[0].knots).all(|(copy, source)| near(copy.anchor, source.anchor + Vec2::new(0.0, 50.0))));
+        assert_eq!(st.selection, whole(1));
+        assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)), "{:?}", st.seen);
+    }
+
+    for (path, on, mods) in [(path_a(), true, alt | egui::Modifiers::SHIFT), (path_a().copies(false), true, alt), (path_a(), false, alt)] {
+        let (mut h, curved) = convert(path, on);
+        let straight = h.screen(p(110.0, 60.0));
+        for at in [curved, straight] {
+            h.fixture.hold(mods);
+            h.drag(at, vec2(0.0, 50.0));
+            let st = h.state.borrow();
+            assert!(st.changes.is_empty() && st.selection == PathSelection::default(), "on {on}, {mods:?}: {:?}", st.changes);
+        }
+    }
 }
 
 /// PhotoCraft's Convert Point reach (storytold/photocraft#12748, #13174): an anchor 5 device pixels from the press is

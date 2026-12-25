@@ -127,10 +127,11 @@ pub struct EditPath {
     /// The layer colour its outline, anchors and handles are drawn in (DesignCraft, VectorCraft);
     /// the overlay's line colour without one.
     pub color: Option<Srgba>,
-    /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment drags a copy of the
-    /// subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
-    /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
-    /// subpath).
+    /// Whether the path takes copies of its subpaths: an ⌥ drag on a segment (Direct Selection's, and Convert Point's
+    /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)) drags a copy of the subpath
+    /// ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
+    /// are not copied that way (PhotoCraft: the pen draft and Type Paths, where Direct Selection's drag moves the
+    /// subpath and Convert Point's does nothing).
     pub copies: bool,
     /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
     /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
