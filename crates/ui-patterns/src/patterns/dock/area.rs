@@ -14,10 +14,10 @@ use crate::docking::tree::FrameRules;
 use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, native, open_requests};
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
-    DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
-    FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
-    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions, dock_states, fit_widths,
-    frame, move_actions, stacked_height,
+    DockEvent, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords,
+    DragUnit, FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag,
+    PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions,
+    dock_states, fit_widths, frame, move_actions, stacked_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -33,7 +33,8 @@ use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at, tree_panels,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Target, Workspace, node_at,
+    tree_panels,
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
@@ -737,6 +738,29 @@ struct Scene<'s, P> {
     column_runs: u64,
 }
 
+/// What leaves the group of `anchor`, which shows `shown`, in this pass by a drag that starts, a tab torn off, a Float
+/// command or a press of the flyout's Float button, which counts while `floats_out`.
+fn leaving<P: Clone + Eq + Hash + Send + Sync + 'static>(
+    scene: &Scene<'_, P>,
+    output: &DockGroupOutput,
+    (anchor, shown): (&P, &P),
+    floats_out: bool,
+) -> Option<DragUnit<P>> {
+    let panel = |key: PanelKey| scene.panel(key).cloned().map(DragUnit::Panel);
+    if output.drag_started {
+        let tab = drag::active::<PanelDrag>(&output.response.ctx).and_then(|drag| panel(drag.panel));
+        return Some(tab.unwrap_or_else(|| DragUnit::Group(anchor.clone())));
+    }
+    if let Some(torn) = &output.torn_off {
+        return panel(torn.grabbed);
+    }
+    let runs = |command| output.commands.contains(&command);
+    if runs(DockCommands::FloatGroup) {
+        return Some(DragUnit::Group(anchor.clone()));
+    }
+    (runs(DockCommands::FloatPanel) || output.float && floats_out).then(|| DragUnit::Panel(shown.clone()))
+}
+
 /// The spec of `panel` in `specs`, or `unnamed`.
 fn spec_in<'s, P: Eq + Hash>(specs: &'s HashMap<P, PanelSpec>, unnamed: &'s PanelSpec, panel: &P) -> &'s PanelSpec {
     specs.get(panel).unwrap_or(unnamed)
@@ -1306,7 +1330,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                     }
                 };
                 let proposed = std::mem::take(&mut result.actions);
-                let applied = apply_actions(body, workspace, before, specs, locked, (&label, id, &ctx), proposed);
+                let applied = apply_actions(body, workspace, before, (specs, &sizes), locked, (&label, id, &ctx), proposed);
                 // Repaint when the measured window holds its proposed rect after the binding's checks and the pass's other actions.
                 if applied.installed.as_ref().is_some_and(|installed| {
                     result
@@ -1376,16 +1400,33 @@ struct Applied<P> {
     installed: Option<Arc<Workspace<P>>>,
 }
 
+/// The panel that `action` moves to another place, alone or with its group, column or window; `None` for an action that
+/// moves none.
+fn moved_panel<P>(action: &Action<P>) -> Option<&P> {
+    match action {
+        Action::Move { panel, .. }
+        | Action::Float { panel, .. }
+        | Action::MoveGroup { panel, .. }
+        | Action::StepGroup { panel, .. }
+        | Action::MoveColumn { panel, .. }
+        | Action::MoveWindow { panel, .. }
+        | Action::MovePanel { panel, .. }
+        | Action::Restore { panel, .. } => Some(panel),
+        _ => None,
+    }
+}
+
 /// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
 /// A refused action and its follow-ups are left out of the result. The accepted actions form one edit, which a
-/// given workspace leaves for the host to apply.
+/// given workspace leaves for the host to apply. The column a move makes for a toolbar gets its steps with it
+/// ([`DockSizes::missing_steps`], at `sizes`).
 /// New windows take ids above every id the area has shown (`AreaMemory::window_floor`). A write through a live binding
 /// acknowledges the native reports of the area `dock` only.
 fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
     mut workspace: BindMut<'_, Arc<Workspace<P>>>,
     before: Arc<Workspace<P>>,
-    specs: &dyn SpecSource<P>,
+    (specs, sizes): (&dyn SpecSource<P>, &DockSizes),
     locked: bool,
     (label, dock, ctx): (&Label, Id, &Context),
     proposed: Vec<Proposed<P>>,
@@ -1395,9 +1436,11 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     next.raise_window_floor(body.memory::<AreaMemory<P>>().window_floor);
     let mut actions = Vec::new();
     for Proposed { action, then, on_root } in proposed {
+        let held = next.layout().clone();
         if next.apply(action.clone(), locked, permissions).is_err() {
             continue;
         }
+        let steps = moved_panel(&action).and_then(|panel| sizes.missing_steps(&held, next.layout(), panel, &|panel| specs.spec(panel)));
         // A drop that moves a native window records the marked position and keeps the window's reported size.
         let placed = match &action {
             Action::MoveFloating { panel, rect, .. } if on_root => {
@@ -1406,7 +1449,7 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             _ => None,
         };
         actions.push(action);
-        for follow_up in placed.into_iter().chain(then) {
+        for follow_up in steps.into_iter().chain(placed).chain(then) {
             if next.apply(follow_up.clone(), locked, permissions).is_ok() {
                 actions.push(follow_up);
             }
@@ -1729,6 +1772,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         }
         edit.push(EditEvent::cancel(removed.id, CancelReason::Removed, restored));
     }
+    pass.fit_icon_drag(ui, body);
     let mut report = pass.report;
     if report.column_ran {
         memory.column_runs = memory.column_runs.wrapping_add(1);
@@ -2196,10 +2240,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// Runs a panel command on `panel`: the event of a command the host carries out, else its actions. `source` is
     /// the size of the group the command runs from, which a float of it takes.
     fn run(&mut self, panel: &P, command: DockCommands, source: Option<Vec2>) {
+        self.run_in(panel, command, source, self.scene.space);
+    }
+
+    /// [`Self::run`] with floats going in `space`.
+    fn run_in(&mut self, panel: &P, command: DockCommands, source: Option<Vec2>, space: &FloatSpace<P>) {
         let scene = self.scene;
         let permissions = |panel: &P| scene.permissions(panel);
         // The area's permissions are narrowed for a locked workspace already.
-        let mut commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated);
+        let mut commands = DockScene::new(scene.layout, space, false, &permissions).floated(scene.floated);
         if let Some(size) = source {
             commands = commands.source(size);
         }
@@ -2219,24 +2268,34 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         !self.panels.borrow().dock_command_enabled(panel, command)
     }
 
-    /// Runs the `commands` of the floating window whose active panel is `active`, `body` the size below its title row.
-    fn run_window(&mut self, active: &P, commands: Vec<DockCommands>, body: Vec2) {
+    /// Runs the `commands` of the floating window whose active panel is `active`, `size` the size below its title row. A
+    /// toolbar a Float command takes out of the window opens at its steps ([`Self::stepped_out`]).
+    fn run_window(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, active: &P, commands: Vec<DockCommands>, size: Vec2) {
         for command in commands {
-            if !self.held(active, command) {
-                self.run(active, command, Some(body));
+            if self.held(active, command) {
+                continue;
             }
+            let unit = match command {
+                DockCommands::FloatPanel => Some(DragUnit::Panel(active.clone())),
+                DockCommands::FloatGroup => Some(DragUnit::Group(active.clone())),
+                _ => None,
+            };
+            // The measure takes ids of a `Ui` of its own: what shows after the window keeps its ids.
+            let stepped = unit.and_then(|unit| ui.scope(|ui| self.stepped_out(ui, body, &unit)).inner);
+            let space = self.scene.space.clone().fitted(stepped);
+            self.run_in(active, command, Some(size), &space);
         }
     }
 
-    /// Runs the `commands` of the group that shows `shown` open, `source` its size. The Float rows of an open flyout's
-    /// menu float the panel as it shows, not its column's icons.
-    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2) {
+    /// Runs the `commands` of the group that shows `shown` open, `source` its size and `space` where they float it. The
+    /// Float rows of an open flyout's menu float the panel as it shows, not its column's icons.
+    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2, space: &FloatSpace<P>) {
         for command in commands {
             if self.held(shown, command) {
                 continue;
             }
             let planned = self.report.actions.len();
-            self.run(shown, command, Some(source));
+            self.run_in(shown, command, Some(source), space);
             if matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup) {
                 for float in self.report.actions.split_off(planned) {
                     self.float_open(shown, float.action);
@@ -2301,10 +2360,62 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// The size under its chrome of the window `unit` floats in when it is a toolbar that takes up its steps as it leaves
+    /// ([`DockSizes::missing_steps`]): its column's width in steps and its content's height there, not the size of the
+    /// frame it leaves. In the app window it takes the fewest steps whose content fits the float area's height (the most
+    /// steps when none fits), as far as the area is wide; an OS window opens at one and wraps to its monitor ([`Self::wrap_to_room`]). `None` for any other
+    /// unit. The measure takes ids of `ui`.
+    fn stepped_out(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, unit: &DragUnit<P>) -> Option<Vec2> {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        // Any rect does: only the column the float makes is read.
+        let rect = scene.space.place(scene.space.size_of(unit, None));
+        let float = match unit {
+            DragUnit::Panel(panel) => Action::float(panel.clone(), rect),
+            _ => Action::move_group(unit.lead().clone(), Target::float(rect)),
+        };
+        let mut after = scene.unpruned.clone();
+        after.apply(float).ok()?;
+        let steps = scene.sizes.missing_steps(scene.unpruned, &after, unit.lead(), &spec)?;
+        after.apply(steps).ok()?;
+        let column = after.place(unit.lead()).and_then(|place| after.column(&place))?;
+        let (grid, _) = scene.sizes.stepped(column, &spec)?;
+        let native = native::opens_os_windows(ui.ctx(), scene.config) && column.panels().all(|panel| scene.spec(panel).allow_native);
+        let steps = if native {
+            1
+        } else {
+            let room = scene.space.area.size() - Vec2::new(0.0, scene.sizes.window_chrome(true));
+            let steps = grid.steps_for_height(room.y, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
+            // A window wider than the area is cut to it, which leaves a width of no whole steps.
+            steps.min(grid.steps_within(room.x))
+        };
+        let width = grid.width(steps);
+        self.stepped_height(ui, body, column, width, true).map(|height| Vec2::new(width, height))
+    }
+
+    /// Gives a drag that started this frame on an icon of a collapsed column of this area the size its toolbar's window
+    /// opens at ([`Self::stepped_out`]). The column starts the drag in a view that measures no group, so the area
+    /// measures it after its columns and windows have shown.
+    fn fit_icon_drag(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) {
+        let (ctx, dock) = (ui.ctx().clone(), self.scene.dock);
+        let mut unit = None;
+        // An icon's drag is the one that starts without a size of any kind. Another area may hold a panel of the same
+        // key, so only the area the drag started in measures it.
+        drag::amend::<GroupDrag<P>>(&ctx, |drag| {
+            let icon = drag.source.is_none() && drag.strip.is_none() && drag.fitted.is_none();
+            unit = (icon && drag.started_in(dock)).then(|| drag.unit.clone());
+        });
+        if let Some(fitted) = unit.and_then(|unit| self.stepped_out(ui, body, &unit)) {
+            drag::amend::<GroupDrag<P>>(&ctx, |drag| drag.fitted = Some(fitted));
+        }
+    }
+
     /// The grip strip on top of a tool rail the host shows itself: the dock's grip marks over a band that drags the
-    /// group, which floats at `size`, the group's size. A memoized view ([`rail_grip`]) held to the strip, so a frame
-    /// whose input is elsewhere replays it, as the column bars and the groups' tab rows replay. Returns the grip's id.
-    fn rail_grip(&mut self, ui: &mut Ui, anchor: &P, shown: &P, strip: Rect, size: Vec2) -> Option<Id> {
+    /// group. A memoized view ([`rail_grip`]) held to the strip, so a frame whose input is elsewhere replays it, as the
+    /// column bars and the groups' tab rows replay. A drag of it carries `size`, the group's size, which the group floats
+    /// at, and the size its window opens at when the group takes up its steps ([`Self::stepped_out`]). Returns the
+    /// grip's id.
+    fn rail_grip(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, (anchor, shown): (&P, &P), strip: Rect, size: Vec2) -> Option<Id> {
         let scene = self.scene;
         let label = Label::from(scene.spec(shown).label.as_str().to_owned());
         // The grip is the group's bar source (`SourceKind::GroupBar`): it carries the host's key for it.
@@ -2320,8 +2431,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 sent: Outbox::new(&mut sent),
             };
             // Keyed by the rail's group: unique among the rails a dock area shows.
-            MemoView::new(("rail grip", PanelKey::of(anchor)), props, rail_grip::<P>).show(ui)
+            let id = MemoView::new(("rail grip", PanelKey::of(anchor)), props, rail_grip::<P>).show(ui);
+            let started = !sent.is_empty();
+            (id, started.then(|| self.stepped_out(ui, body, &DragUnit::Group(anchor.clone()))).flatten())
         });
+        let (id, fitted) = grip.inner;
         // The group's size goes on the drag here, outside the view, whose measuring runs see no size; so does the
         // press, which a floating rail's window keeps under the pointer when it is dropped on empty room.
         if let Some(&press) = sent.first() {
@@ -2340,10 +2454,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             };
             drag::amend::<GroupDrag<P>>(ctx, |drag| {
                 drag.source = Some(size);
+                drag.fitted = fitted;
                 drag.press = Some(press);
             });
         }
-        grip.inner
+        id
     }
 
     /// A click wins over the host's focus request, even on the front tab.
@@ -2455,6 +2570,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
+        let dock = self.dock;
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
@@ -2480,7 +2596,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .menu_rows_key(menu_rows_key)
                 .members(members)
                 .source_key(&source_key)
-                .dock(self.dock)
+                .dock(dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
@@ -2627,28 +2743,33 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         // text entry; a body with none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
                         let into_body = focus.is_some();
-                        Some(
-                            group
-                                .show_at(ui, rect, |ui, body| {
-                                    pressed.set(pressed.get() || body.pressed_within(ui));
-                                    pane_windows(ui.ctx(), scene, members, shown);
-                                    if into_body {
-                                        let ctx = ui.ctx().clone();
-                                        crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
-                                    } else {
-                                        panel_body(scene, panels, shown, ui, body);
-                                    }
-                                })
-                                .output,
-                        )
+                        let mut output = group
+                            .show_at(ui, rect, |ui, body| {
+                                pressed.set(pressed.get() || body.pressed_within(ui));
+                                pane_windows(ui.ctx(), scene, members, shown);
+                                if into_body {
+                                    let ctx = ui.ctx().clone();
+                                    crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
+                                } else {
+                                    panel_body(scene, panels, shown, ui, body);
+                                }
+                            })
+                            .output;
+                        if output.title_double_pressed && scene.title_floats(shown, look) {
+                            output.commands.push(DockCommands::FloatPanel);
+                        }
+                        // Measured in the group's own `Ui`: a measure takes ids of the `Ui` it runs in, and what the
+                        // parent shows after the group keeps its ids in the pass something leaves the group.
+                        let stepped = leaving(scene, &output, (anchor, shown), floats_out).and_then(|unit| self.stepped_out(ui, body, &unit));
+                        Some((output, stepped))
                     }
                 }
             })
             .inner;
         // A host view took the group: a rail's grip drags the group, as the band of a group's header does.
-        let Some(mut output) = output else {
+        let Some((output, stepped)) = output else {
             if strip.is_positive()
-                && let Some(node) = self.rail_grip(ui, anchor, shown, strip, rect.size())
+                && let Some(node) = self.rail_grip(ui, body, (anchor, shown), strip, rect.size())
                 && reports
             {
                 self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), strip, node));
@@ -2683,17 +2804,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             Vec2::new(rect.width(), measured.y)
         };
-        if output.title_double_pressed && scene.title_floats(shown, look) {
-            output.commands.push(DockCommands::FloatPanel);
-        }
+        // The space a float of what leaves the group in this pass goes in.
+        let space = scene.space.clone().fitted(stepped);
         let floats = output.commands.iter().any(|command| matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup));
         let source = if floats { fitted(ui, shown) } else { rect.size() };
         if output.drag_started {
             let ctx = ui.ctx().clone();
             let tab = drag::active::<PanelDrag>(&ctx).and_then(|drag| scene.panel(drag.panel).cloned());
             let size = fitted(ui, tab.as_ref().unwrap_or(shown));
-            drag::amend::<PanelDrag>(&ctx, |drag| drag.source = Some(size));
-            drag::amend::<GroupDrag<P>>(&ctx, |drag| drag.source = Some(size));
+            drag::amend::<PanelDrag>(&ctx, |drag| (drag.source, drag.fitted) = (Some(size), stepped));
+            drag::amend::<GroupDrag<P>>(&ctx, |drag| (drag.source, drag.fitted) = (Some(size), stepped));
         }
         // A tear-off inside the window is a release no spot took: it floats only with `float_on_empty_drop`.
         let torn =
@@ -2713,13 +2833,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let action = match os_window {
                 Some((own, main)) => {
                     let at = pointer + (own.inner.min - main.inner.min);
-                    let size = scene.space.panel(panel).unwrap_or_else(|| {
+                    let framed = |size: Vec2| size + Vec2::new(0.0, scene.space.chrome);
+                    let size = stepped.map(framed).or_else(|| scene.space.panel(panel)).unwrap_or_else(|| {
                         let body = if look.minimized { fitted(ui, panel).y } else { rect.height() };
-                        Vec2::new(rect.width(), body + scene.space.chrome)
+                        framed(Vec2::new(rect.width(), body))
                     });
                     Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, scene.space.chrome * 0.5), size))
                 }
-                None => float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
+                None => float_drop(&DragUnit::Panel(panel.clone()), &space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
             };
             (panel, action)
         });
@@ -2759,7 +2880,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(item) = output.item {
             self.pick(shown, item);
         }
-        self.run_shown(shown, output.commands, source);
+        self.run_shown(shown, output.commands, source, &space);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
             self.report.actions.push(
@@ -2770,9 +2891,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .into(),
             );
         }
-        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes once
-        // the panel is out of its collapsed column ([`AreaMemory::in_flyout`]).
-        let button = (output.float && floats_out).then(|| (shown, Action::float(shown.clone(), rect)));
+        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, a toolbar at its steps' size
+        // from the flyout's corner as far as the float area has room, and the flyout closes once the panel is out of its
+        // collapsed column ([`AreaMemory::in_flyout`]).
+        let button = (output.float && floats_out).then(|| {
+            let rect = stepped.map_or(rect, |size| {
+                let (size, area) = (size + Vec2::new(0.0, scene.space.chrome), scene.space.area);
+                Rect::from_min_size(rect.min.min(area.max - size).max(area.min), size)
+            });
+            (shown, Action::float(shown.clone(), rect))
+        });
         for (panel, action) in torn.into_iter().chain(button) {
             self.float_open(panel, action);
         }
@@ -4121,11 +4249,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.pick(&active, item);
             }
             // The window's commands run from its body, below the title row.
-            let body = opening.rect.size() - Vec2::new(0.0, chrome);
-            self.run_window(&active, commands, body);
+            let size = opening.rect.size() - Vec2::new(0.0, chrome);
+            self.run_window(ui, body, &active, commands, size);
             // The title row is the column's bar: its double arrow collapses or expands the column.
             if title_docks && output.title_double_pressed {
-                self.run(&active, DockCommands::DockPanel, Some(body));
+                self.run(&active, DockCommands::DockPanel, Some(size));
             } else if let Some(iconic) = output.iconic {
                 let action = self.arrow(&window.column, &anchor, iconic);
                 self.report.actions.extend(action.into_iter().map(Proposed::from));

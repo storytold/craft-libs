@@ -101,6 +101,8 @@ pub struct FloatSpace<P> {
     pub default_size: Vec2,
     /// The float size of each panel that has one of its own (`PanelSpec::float_size`).
     panels: Vec<(P, Vec2)>,
+    /// The size under its chrome that the floated unit's window opens at ([`Self::fitted`]).
+    fitted: Option<Vec2>,
     /// The area draws with `DockConfig::side_edge_zones`: an outer edge drop wraps the part between the docks.
     side_edge_zones: bool,
 }
@@ -115,6 +117,7 @@ impl<P: PartialEq> FloatSpace<P> {
             chrome: sizes.window_chrome(true),
             default_size: sizes.float_size,
             panels: Vec::new(),
+            fitted: None,
             side_edge_zones: false,
         }
     }
@@ -145,6 +148,14 @@ impl<P: PartialEq> FloatSpace<P> {
         self
     }
 
+    /// The space for a float of a unit whose window sizes itself, a toolbar's: it opens `size` large under its chrome,
+    /// whatever size the unit has of its own or had where it came from. `None` changes nothing.
+    #[must_use]
+    pub fn fitted(mut self, size: Option<Vec2>) -> Self {
+        self.fitted = size.or(self.fitted);
+        self
+    }
+
     /// The float size of `panel` of its own, when it has one.
     pub fn panel(&self, panel: &P) -> Option<Vec2> {
         Self::find(&self.panels, panel)
@@ -153,8 +164,12 @@ impl<P: PartialEq> FloatSpace<P> {
     /// The size `unit` floats at: a panel's own float size, else the size it had where it came from (`source`), else
     /// the default. A window keeps its own size. A panel, group or column takes the source's width and its height
     /// with the window's chrome above it, at most the default height: the dock passes the height its content
-    /// measures at in that room, so content that fills floats at the default height.
+    /// measures at in that room, so content that fills floats at the default height. A [`fitted`](Self::fitted) size
+    /// comes before all of these.
     pub fn size_of(&self, unit: &DragUnit<P>, source: Option<Vec2>) -> Vec2 {
+        if let Some(fitted) = self.fitted {
+            return fitted + Vec2::new(0.0, self.chrome);
+        }
         let own = match unit {
             DragUnit::Panel(panel) => self.panel(panel),
             _ => None,
