@@ -10,7 +10,7 @@ use craft_imaging::ui::raw_develop::{
 };
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
@@ -85,6 +85,236 @@ fn g_turns_the_grid_view_on_in_place_of_the_preview_and_it_stays_on_for_the_next
 
     fixture.key(Key::G, Modifiers::NONE).idle(4);
     assert!(!fixture.by_role(Role::CANVAS).is_empty(), "G again brings the preview back");
+}
+
+/// The tile of the photo `name`: the grid's when `in_grid`, else the one of the filmstrip beside it.
+fn tile_beside(fixture: &Fixture, name: &str, in_grid: bool) -> Target {
+    let tree = fixture.tree();
+    let grid = fixture.by_role(Role::LIST_BOX).into_iter().find(|target| tree.name_of(target.node) == Some("Grid View")).expect("the grid");
+    let named = |target: &Target| tree.name_of(target.node).is_some_and(|text| text.starts_with(name));
+    fixture.by_role(Role::LIST_ITEM).into_iter().find(|target| named(target) && grid.rect.contains_rect(target.rect) == in_grid).expect("a tile")
+}
+
+/// Where the grid's tile of the photo `name` is.
+fn tile_rect(fixture: &Fixture, name: &str) -> egui::Rect {
+    tile_beside(fixture, name, true).rect
+}
+
+/// The name the grid's tile of the photo `name` reports.
+fn tile_name(fixture: &Fixture, name: &str) -> String {
+    fixture.tree().name_of(tile_beside(fixture, name, true).node).unwrap_or_default().to_owned()
+}
+
+/// Each photo's value of the field `mark`.
+fn marks_of(host: &Rc<RefCell<DialogHost>>, mark: &str) -> Vec<Value> {
+    let photos = fields(host)["photos"].clone();
+    (0..3).map(|index| photos[index][mark].clone()).collect()
+}
+
+/// In Grid View, drags across the second and third tiles alone, from the space past the last one: the shown raw, the
+/// first, is not swept.
+fn sweep_past_the_shown_raw(fixture: &mut Fixture) {
+    let (second, third) = (tile_rect(fixture, "a.NEF"), tile_rect(fixture, "c.CR3"));
+    let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+    fixture.drag_at(from, second.center() - from).idle(4);
+}
+
+#[trial]
+fn a_drag_from_empty_space_in_the_grid_selects_the_tiles_it_sweeps() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let (first, second, third) = (tile_rect(&fixture, "b.CR3"), tile_rect(&fixture, "a.NEF"), tile_rect(&fixture, "c.CR3"));
+    assert_eq!(fields(&host)["photos"][1]["selected"], json!(false));
+    assert_eq!(fields(&host)["photos"][2]["selected"], json!(false));
+    // From the empty space just outside the first tile's corner to far enough to reach the other two.
+    let from = first.left_top() - egui::Vec2::splat(2.0);
+    let to = second.center().max(third.center());
+    fixture.drag_at(from, to - from).idle(4);
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!(photos[1]["selected"], json!(true));
+    assert_eq!(photos[2]["selected"], json!(true));
+    assert_eq!(photos[0]["shown"], json!(true), "the shown raw does not change");
+
+    // A drag across the other two tiles alone: the shown raw is not swept, so it is out of the selection and a mark
+    // leaves it alone.
+    sweep_past_the_shown_raw(&mut fixture);
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!([&photos[0]["selected"], &photos[1]["selected"], &photos[2]["selected"]], [&json!(false), &json!(true), &json!(true)]);
+    assert_eq!(photos[0]["shown"], json!(true), "it is still the raw shown");
+    fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    let photos = fields(&host)["photos"].clone();
+    assert_eq!([&photos[0]["rejected"], &photos[1]["rejected"], &photos[2]["rejected"]], [&json!(false), &json!(true), &json!(true)]);
+}
+
+#[trial]
+fn leaving_grid_view_after_a_drag_left_the_shown_raw_out_selects_it_with_the_tiles_swept() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let selected = |host: &Rc<RefCell<DialogHost>>| marks_of(host, "selected");
+    // The badge's words are part of its tile's name.
+    let badged = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let tiles = fixture.by_role(Role::LIST_ITEM);
+        tiles.iter().filter(|tile| tree.name_of(tile.node).is_some_and(|name| name.contains("Shown in the preview, not selected"))).count()
+    };
+    assert_eq!(badged(&fixture), 0, "no badge while the shown raw is selected");
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(selected(&host), [json!(false), json!(true), json!(true)]);
+    assert_eq!(badged(&fixture), 1, "the shown raw's grid tile says it is not selected");
+    assert!(tile_name(&fixture, "b.CR3").contains("not selected"), "and no other tile does");
+
+    // G brings the preview back. It shows the first raw, so that raw is selected again: a mark made now reaches no
+    // photo but the one in the preview and the ones the strip shows selected beside it.
+    fixture.key(Key::G, Modifiers::NONE).idle(4);
+    assert_eq!(fields(&host)["browse"]["grid"], json!(false));
+    assert!(!fixture.by_role(Role::CANVAS).is_empty(), "the preview is back");
+    assert_eq!(fields(&host)["photos"][0]["shown"], json!(true), "with the raw it showed before");
+    assert_eq!(selected(&host), [json!(true), json!(true), json!(true)], "the raw in the preview is among the photos selected");
+    fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(marks_of(&host, "rejected"), selected(&host), "the mark is on the photos selected, the one in the preview among them");
+
+    // Grid View again: the raw stays selected, and its tile has no badge.
+    fixture.key(Key::G, Modifiers::NONE).idle(4);
+    assert_eq!(selected(&host), [json!(true), json!(true), json!(true)]);
+    assert_eq!(badged(&fixture), 0);
+}
+
+#[trial]
+fn a_grid_view_turned_off_from_outside_after_a_drag_selects_the_shown_raw_at_once() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    // Before the next pass draws the preview, the photos selected already hold the raw it will show.
+    let ctx = fixture.ctx().clone();
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", json!({"grid": false})), Ok(()));
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)]);
+
+    // A pick is another matter: the raw picked is alone selected until the app shows it, in Grid View or not.
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3").center();
+    fixture.click_at(third).idle(4);
+    set(&host, &mut fixture, "browse", json!({"grid": false}));
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+    assert_eq!(marks_of(&host, "shown"), [json!(true), json!(false), json!(false)]);
+}
+
+#[trial]
+fn a_pick_after_a_drag_left_the_shown_raw_out_does_not_put_it_back() {
+    for orientation in ["vertical", "horizontal"] {
+        for in_grid in [false, true] {
+            let case = format!("{orientation} strip, picked in the grid: {in_grid}");
+            let (host, mut fixture) = opened();
+            set(&host, &mut fixture, "browse", json!({"grid": true, "orientation": orientation}));
+            sweep_past_the_shown_raw(&mut fixture);
+            assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)], "{case}");
+            let third = tile_beside(&fixture, "c.CR3", in_grid);
+            fixture.click(&third).idle(4);
+            // The app has not shown the raw picked yet.
+            assert_eq!(marks_of(&host, "shown"), [json!(true), json!(false), json!(false)], "{case}");
+            assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)], "the raw picked alone: {case}");
+            fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+            assert_eq!(marks_of(&host, "rejected"), [json!(false), json!(false), json!(true)], "{case}");
+        }
+    }
+}
+
+/// Escape leaves the selection as the drag found it: a raw picked that the app has not shown yet is still selected alone,
+/// in Grid View and out of it, so a delete mark reaches no other photo.
+#[trial]
+fn a_drag_cancelled_with_escape_keeps_an_unanswered_pick_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3");
+    fixture.click_at(third.center()).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+    let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.drag_hold_at(from, second - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)], "the drag sweeps two tiles");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(second).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+    set(&host, &mut fixture, "browse", json!({"grid": false}));
+    assert_eq!(marks_of(&host, "shown"), [json!(true), json!(false), json!(false)], "the app has not answered");
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)], "the pick is still alone");
+}
+
+/// Only a plain drag selects the tiles it sweeps and no other: one that takes the shown raw out leaves it in, as a
+/// Cmd/Ctrl-click on it does.
+#[trial]
+fn a_modified_drag_does_not_leave_the_shown_raw_out() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.hold(Modifiers::COMMAND).click_at(second).idle(2);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)]);
+    let first = tile_rect(&fixture, "b.CR3");
+    let from = first.left_top() - egui::Vec2::splat(2.0);
+    fixture.drag_at(from, first.center() - from).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)]);
+}
+
+/// Grid View turned off and on again before a pass draws the preview: the raw a drag left out is selected again, as it is
+/// when the preview was drawn between.
+#[trial]
+fn grid_view_turned_off_and_on_at_once_selects_the_shown_raw() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    sweep_past_the_shown_raw(&mut fixture);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+    let ctx = fixture.ctx().clone();
+    for grid in [false, true] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", json!({"grid": grid})), Ok(()));
+    }
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)]);
+}
+
+/// A photo selected and then hidden by the filter stays selected when a Shift-drag adds others, and when a drag is
+/// cancelled.
+#[trial]
+fn a_drag_that_adds_or_is_cancelled_keeps_the_selected_photos_the_filter_hides() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let second = tile_rect(&fixture, "a.NEF").center();
+    fixture.hold(Modifiers::COMMAND).click_at(second).hold(Modifiers::NONE).idle(4);
+    set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "cr3"}}));
+    assert_eq!(order(&host), json!([0, 2]));
+    let hidden = [json!(true), json!(true), json!(false)];
+    assert_eq!(marks_of(&host, "selected"), hidden);
+    let third = tile_rect(&fixture, "c.CR3");
+    let from = third.right_top() + egui::Vec2::new(2.0, -2.0);
+    fixture.hold(Modifiers::SHIFT).drag_hold_at(from, third.center() - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "the drag adds a tile");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(third.center()).idle(4);
+    assert_eq!(marks_of(&host, "selected"), hidden, "cancelled");
+    fixture.drag_at(from, third.center() - from).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "dropped");
+}
+
+/// A plain drag cancelled gives back the selected photos the filter hides, also when it hides them all: the drag then
+/// found no selected tile. The raw a pick left out stays out.
+#[trial]
+fn a_plain_drag_cancelled_gives_back_a_selection_the_filter_hides_whole() {
+    for (picked, swept) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("picked: {picked}, swept: {swept}");
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": true}));
+        let third = tile_rect(&fixture, "c.CR3").center();
+        // A pick the app has not answered is selected alone; a Cmd/Ctrl-click adds to the shown raw.
+        fixture.hold(if picked { Modifiers::NONE } else { Modifiers::COMMAND }).click_at(third).hold(Modifiers::NONE).idle(4);
+        set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "nef"}}));
+        assert_eq!(order(&host), json!([1]), "{case}");
+        let before = marks_of(&host, "selected");
+        assert_eq!(before, [json!(!picked), json!(false), json!(true)], "{case}");
+        let tile = tile_rect(&fixture, "a.NEF");
+        let from = tile.right_top() + egui::Vec2::new(2.0, -2.0);
+        let by = if swept { tile.center() - from } else { egui::Vec2::new(40.0, 0.0) };
+        fixture.drag_hold_at(from, by);
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).idle(4);
+        assert_eq!(marks_of(&host, "selected"), before, "{case}: cancelled");
+        set(&host, &mut fixture, "browse", json!({"grid": false}));
+        assert_eq!(marks_of(&host, "selected"), before, "{case}: out of Grid View");
+    }
 }
 
 #[trial]
