@@ -934,6 +934,12 @@ impl<'a> TransformBox<'a> {
         if matches!(self.reach, TransformReach::RotateOnly { .. }) { BoxPart::Outside } else { BoxPart::Inside }
     }
 
+    /// Whether a press on the outside at `at`, on the screen, rotates the box whose corners are `quad`. A rotate-only
+    /// reach turns the box from every point of its strips, whatever the rotate zone says; else the zone decides.
+    fn outside_rotates_at(&self, quad: &[Point; 4], at: Pos2) -> bool {
+        self.move_only().is_some() || self.rotate_zone.rotates_at(quad, at)
+    }
+
     /// The width of the strips outside the frame, when they are parts.
     fn ring_reach(&self) -> Option<f32> {
         self.move_only().filter(|&points| points > 0.0 && self.rules.allows(self.ring_part()))
@@ -1131,9 +1137,11 @@ impl<'a> TransformBox<'a> {
         // runs or Alt is held, which keep the pointer as without a reach.
         let within_reach = self
             .rotate_pointer_reach
-            .filter(|_| !dragging && !mods.alt && self.rotate_zone == RotateZone::Outside)
+            .filter(|_| !dragging && !mods.alt && self.rotate_zone == RotateZone::Outside && self.move_only().is_none())
             .map(|reach| reach.reaches_with(&screen.quad, pointer, mods));
         match (kind, part) {
+            // The strips of a rotate-only reach turn the box throughout, whatever the rotate zone is.
+            (BoxDrag::Rotate, BoxPart::Outside) if self.move_only().is_some() => turn(),
             // The knob is a handle the pointer takes hold of and swings, not a stretch of the outside.
             (BoxDrag::Rotate, BoxPart::Outside) if self.rotate_zone == RotateZone::Knob => {
                 if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab }.into()
@@ -1275,8 +1283,9 @@ impl<'a> TransformBox<'a> {
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {
-                // Past a border zone's reach the outside keeps the press and does nothing with it.
-                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
+                // Past a border zone's reach the outside keeps the press and does nothing with it; a rotate-only
+                // reach has no such limit inside its strips.
+                PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.outside_rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
                     *cx.press_slot::<AtPress>() = Some(at_press.clone());

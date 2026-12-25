@@ -967,6 +967,14 @@ fn a_rotate_only_reach_turns_the_box_from_beside_it() {
     for from in [Point::new(centre.x + 20.0, centre.y), Point::new(RECT.x1 - 3.0, RECT.y1 - 3.0), Point::new(RECT.x1 + 60.0, centre.y)] {
         assert_eq!(turned(from), start, "from {from:?}: not the box's");
     }
+    // A rotate zone narrower than the strips does not cut them short: the strips are the reach.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.reach = TransformReach::rotate_only(38.0);
+        config.zone = RotateZone::border(5.0);
+    });
+    let from = Point::new(RECT.x1 + 20.0, centre.y);
+    drag(&mut h, from, Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x)));
+    assert_ne!(h.state().quad, start, "a press beyond a narrow rotate zone still turns the box");
     let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::rotate_only(38.0), true);
     assert!(turns(&overlay_cursor(&mut fixture, &view, NEAR, egui::Modifiers::NONE)));
 }
