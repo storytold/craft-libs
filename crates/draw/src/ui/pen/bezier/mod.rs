@@ -263,8 +263,8 @@ enum Target {
     Convert {
         path: u64,
         knot: KnotRef,
-        /// ⌥ was held at a press on a corner anchor: the drag converts one handle and leaves the
-        /// other where it is (PhotoCraft #12740).
+        /// ⌥ was held at a press on a corner anchor: the drag converts one handle and does not
+        /// mirror the other (PhotoCraft #12740).
         alone: bool,
         /// Space moves the anchor with its handles, as in Add Anchor's drag.
         carried: Carried,
@@ -1240,7 +1240,8 @@ impl<'a> BezierOverlay<'a> {
                     carried.carry(view, pos, mods);
                     true
                 } else {
-                    carried.rests(pos, mods)
+                    // No modifier constrains this drag (⌥ latched at the press), so only the pointer ends the rest.
+                    carried.rests(pos, carried.translated_mods.unwrap_or(mods))
                 }
             }
             _ => false,

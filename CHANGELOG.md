@@ -6,9 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-draw: Space moves the anchor during a Convert Point drag
 
-- Holding Space while `BezierTool::Convert` drags handles out of an anchor moves the anchor with its handles, as Add
-  Anchor's drag does. The move is `PathEdit::Convert`'s new field `by` (`PathEdit::convert_moved`). A host that applies
-  the edit itself must move the anchor by `by` as well; `out` includes that move.
+- Holding Space while `BezierTool::Convert` or `DirectConvert` drags handles out of an anchor moves the anchor with its
+  handles, as Add Anchor's drag does. The move is `PathEdit::Convert`'s new field `by` (`PathEdit::convert_moved`). A
+  host that applies the edit itself must first move the anchor and both handles by `by`; `out` includes that move.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 

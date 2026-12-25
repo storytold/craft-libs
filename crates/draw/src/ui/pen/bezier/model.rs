@@ -431,8 +431,8 @@ pub enum PathEdit {
     /// Convert Point: `None` makes a corner with retracted handles; `Some(out)` a smooth point
     /// whose out handle is at `out` and whose in handle mirrors it; `Some(out)` with `alone` moves
     /// only the out handle, the in handle stays where it is and the knot is not smooth (the ⌥
-    /// press of Convert Point on a corner anchor, PhotoCraft #12740). `by` moves the anchor first (Space held during
-    /// the drag); `out` is an absolute position, including that move.
+    /// press of Convert Point on a corner anchor, PhotoCraft #12740). `by` moves the anchor and both handles first (Space
+    /// held during the drag); `out` is an absolute position, including that move.
     #[non_exhaustive]
     Convert {
         /// The path's host key.
@@ -443,7 +443,7 @@ pub enum PathEdit {
         by: Vec2,
         /// The out handle of the converted point, or `None` for a corner.
         out: Option<Point>,
-        /// Whether the in handle stays where it is instead of mirroring `out` (⌥ held at the press).
+        /// Whether the in handle only moves by `by` instead of mirroring `out` (⌥ held at the press).
         alone: bool,
     },
     /// The Curvature tool's drag of anchors: move them with their handles by `by` (the whole move
