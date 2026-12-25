@@ -458,17 +458,19 @@ mod icc_profile_cache {
     }
 }
 
-/// Whether rendering a page that draws `/Big` by `content` with `settings` reports its decode failure.
+/// Whether rendering a page that draws `/Big` by `content` with `settings` reports it left out. Past
+/// the pixel limit, it is content left out at a limit whenever it is reached (hayro-interpret patch
+/// 113), not a failed decode.
 fn decoded_with(content: &str, settings: &craft_pdf::interpret::InterpreterSettings) -> bool {
     let page = "/MediaBox [0 0 100 100] /Resources << /XObject << /Big 5 0 R >> >>";
     let big = b"5 0 obj << /Type /XObject /Subtype /Image /Width 20000 /Height 20000 /ColorSpace /DeviceRGB \
                 /BitsPerComponent 8 /Length 3 >> stream\n\0\0\x01\nendstream endobj\n";
     let pdf = open_slice(&one_page(page, content.as_bytes(), big), None).unwrap();
-    raster::render(&pdf.pages()[0], &RenderCache::new(), settings, &Options::default()).unwrap().diagnostics.image_decode_failed
+    raster::render(&pdf.pages()[0], &RenderCache::new(), settings, &Options::default()).unwrap().diagnostics.content_truncated
 }
 
 /// Raster diagnostics describe what was drawn, so a culled image reports nothing; while inks are
-/// reported nothing is culled, and that render reports every image's decode failure.
+/// reported nothing is culled, and that render reports every image it leaves out.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_render_that_reports_inks_decodes_an_image_outside_the_clip() {
@@ -478,7 +480,7 @@ fn a_render_that_reports_inks_decodes_an_image_outside_the_clip() {
 
 /// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): an image the page shows none
 /// of, here outside the clip in force, is skipped before it is decoded. `/Big`, a 20000 × 20000
-/// image, fails to decode whenever it is reached, which the raster's diagnostics report.
+/// image, is left out at the pixel limit whenever it is reached, which the raster's diagnostics report.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn an_image_outside_the_clip_is_not_decoded() {
