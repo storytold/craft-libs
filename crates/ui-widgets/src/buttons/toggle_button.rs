@@ -245,7 +245,10 @@ impl Component for ToggleButton<'_> {
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
-        surface.border = surface.border.zip(off.edge.as_ref()).map(|(border, edge)| border.when(Flags::MIXED, edge.off.rest));
+        surface.border = surface.border.map(|border| {
+            let rest = border.off.rest;
+            border.when(Flags::MIXED, rest)
+        });
         let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
         text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);

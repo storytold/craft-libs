@@ -11,7 +11,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Contrast, Flags, Rgba, Stateful, States, Variant,
+    Contrast, Flags, Rgba, Stateful, States, Variant, contrast_ratio, identifiable_outline, non_text_contrast_min,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -371,9 +371,53 @@ fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> egui::CornerRadius {
 /// The variant's parts for a face of `arrangement`. A stacked face takes the tile corners: a capsule's round ends would
 /// cut into the icon and the label lines stacked between them.
 pub(super) fn arranged_look(cx: &StyleCx<'_>, arrangement: Arrangement) -> VariantParts {
-    let mut parts = cx.variant_look();
+    let mut parts = off_parts(cx);
     if arrangement == Arrangement::Stacked {
         parts.radius = tile_corners(cx, &parts);
+    }
+    parts
+}
+
+/// The variant's parts for a button that is off, with the edge `edged` gives them.
+pub(super) fn off_parts(cx: &StyleCx<'_>) -> VariantParts {
+    edged(cx, cx.variant_look())
+}
+
+/// Whether a face of `parts` has no edge at rest and an opaque fill that does not show on a panel at high contrast. A
+/// translucent fill lies over what the button stands on, and a plate in the ink of its host's fill reads on that fill.
+pub(super) fn needs_edge(cx: &StyleCx<'_>, parts: &VariantParts) -> bool {
+    let fill = Rgba::from(parts.fill.off.rest.egui());
+    let bare = parts.edge.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0);
+    let least = non_text_contrast_min(Contrast::High);
+    shows_bounds(cx) && bare && fill.a() == u8::MAX && grounds(cx).iter().any(|&ground| contrast_ratio(fill, ground) < least)
+}
+
+/// Whether high contrast sees to it that a button shows its bounds: on a panel. A row of a side menu shows bands in its
+/// ink over the menu's own surface, and a button on its host's fill reads on that fill.
+fn shows_bounds(cx: &StyleCx<'_>) -> bool {
+    cx.contrast() == Contrast::High && !cx.on_fill() && cx.env::<ControlPlace>() != ControlPlace::SideMenu
+}
+
+/// The surfaces a button stands on.
+fn grounds(cx: &StyleCx<'_>) -> [Rgba; 2] {
+    let surface = &cx.tokens.color.surface;
+    [surface.panel, surface.raised]
+}
+
+/// `parts` with an edge where they need one (`needs_edge`): the neutral outline button's, moved in lightness where the
+/// theme's own color for it is too faint on a panel. A disabled button keeps its own edge, or none.
+fn edged(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
+    if needs_edge(cx, &parts)
+        && let Some(mut edge) = cx.with_variant(Variant::SECONDARY).variant_look().edge
+    {
+        let grounds = grounds(cx);
+        let shown = |line: StyleColor| {
+            let line = Rgba::from(line.egui());
+            cx.color(identifiable_outline(line, line, &grounds, true))
+        };
+        edge.off = States::new(shown(edge.off.rest), shown(edge.off.hover), shown(edge.off.pressed), edge.off.disabled);
+        edge.off.disabled = parts.edge.map_or(cx.color(Rgba::TRANSPARENT), |own| own.off.disabled);
+        parts.edge = Some(edge);
     }
     parts
 }
@@ -400,9 +444,11 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
     // A variant without an edge draws none in any state: the kind's own edge would frame a disabled solid button, and
     // a border in a clear colour would still leave an anti-aliased trace at the corners.
-    // A neutral outline or a filled tile takes the raised kind's edge (its bevel under a bevel theme); a toned outline
-    // keeps its tone ring, which is the variant's identity, and so does every other variant.
-    let kind_edge = matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
+    // A neutral outline, a filled tile or a variant whose only edge is the one high contrast adds (`edged`) takes the
+    // raised kind's edge (its bevel under a bevel theme); a toned outline keeps its tone ring, which is the variant's
+    // identity, and so does every other variant.
+    let kind_edge = variant.edge.is_none()
+        || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
         || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Outline, tone: Tone::Neutral, .. });
     match parts.edge.clone() {
         Some(edge) if kind_edge && !flat => look.border(cx.kind_edge(SurfaceKind::Raised, edge), cx.tokens.stroke.thin).border_replaces_edge(),
@@ -436,7 +482,18 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
         look = look.kind_on(SurfaceKind::Pressed);
     }
     look.fill = off.fill.clone().on(on.fill.off);
-    look.border = off.edge.clone().map(|edge| edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off)));
+    // At high contrast the on look's edge shows on a button whose bare fill stands out by itself while off: until it is
+    // on, its edge is in its fill's color.
+    let bare = off.edge.is_none() && shows_bounds(cx) && off.fill.off.rest.egui().a() == u8::MAX;
+    let own = off.edge.clone().or_else(|| (bare && on.edge.is_some()).then(|| off.fill.clone()));
+    if own.is_some() {
+        look.border_width = cx.tokens.stroke.thin;
+    }
+    look.border = own.map(|edge| {
+        let edge = edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off));
+        // A bevel already shows the bounds, so the edge high contrast adds gives way to it.
+        if bare || needs_edge(cx, &cx.variant_look()) { cx.kind_edge(SurfaceKind::Raised, edge) } else { edge }
+    });
     if cx.contrast() == Contrast::High {
         let clear = cx.color(Rgba::TRANSPARENT);
         look.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, on.text.off.disabled)));
@@ -509,12 +566,12 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
     };
-    quiet_while_disabled(cx, parts)
+    edged(cx, quiet_while_disabled(cx, parts))
 }
 
 /// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
 pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
-    let off = cx.variant_look();
+    let off = off_parts(cx);
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
         GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
@@ -566,7 +623,7 @@ pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
     let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
     let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
     let text = Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled));
-    quiet_while_disabled(cx, VariantParts { fill: Stateful::new(fill), text, edge: None, ..soft })
+    edged(cx, quiet_while_disabled(cx, VariantParts { fill: Stateful::new(fill), text, edge: None, ..soft }))
 }
 
 /// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high
