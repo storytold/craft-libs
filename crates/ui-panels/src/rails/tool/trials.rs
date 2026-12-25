@@ -21,7 +21,7 @@ use crate::testing::pointer::{moved, wheel};
 use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
 use craft_behavior::IconId;
-use craft_theme::Size;
+use craft_theme::{ControlSize, Size};
 use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -378,9 +378,9 @@ fn with_footer_scrolls_the_footer_scrolls_with_the_rows() {
 /// The buttons a toolbar of commands draws in its footer: three commands and the button that adds one.
 const COMMANDS: [&str; 4] = ["Align", "Group", "Lock", "Add"];
 
-/// The grid of the dock column around a rail with `own` buttons and a footer of [`COMMANDS`].
+/// The grid of the dock column around a [`command_rail`] with `own` buttons and a footer of [`COMMANDS`].
 fn commands_grid(own: usize) -> DockGrid {
-    DockGrid::rail(own + COMMANDS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()))
+    DockGrid::rail(own + COMMANDS.len()).density(RailDensity::Dense).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()))
 }
 
 /// What a rail of commands showed: whether its footer stood in its row, the size `measure_rail` gave it, and the tools
@@ -393,7 +393,8 @@ struct CommandRail {
 }
 
 /// A rail `width` wide over `slots`, set up by `with`, whose footer lays the buttons of [`COMMANDS`] out in lines of
-/// the rail's columns.
+/// the rail's columns. The rail is dense, so the footer's icon buttons are the size of the rail's own, as
+/// [`ToolRail::footer_cells`] asks.
 fn command_rail(
     width: f32,
     slots: Vec<ToolSlot<u8>>,
@@ -414,7 +415,7 @@ fn command_rail(
                 });
             }
         };
-        let rail = || with(ToolRail::new("Tools", &slots, &0, &last));
+        let rail = || with(ToolRail::new("Tools", &slots, &0, &last).density(RailDensity::Dense));
         let measured = rail().measure_rail(ui, width, footer);
         let out = rail().show_rail(ui, footer);
         let mut seen = shared.borrow_mut();
@@ -548,6 +549,31 @@ fn a_command_keeps_the_focus_when_the_footer_leaves_the_row() {
         assert_eq!(seen.borrow().in_row, in_row, "{steps} steps: whether the footer stands in the row");
         assert!(focused(&fixture, COMMANDS[0]), "{steps} steps: the command keeps the focus");
     }
+}
+
+/// Controls the host shows straight in the footer are the row's own: a small one stands on the center line of a larger
+/// one, not at the top of the line. Under the buttons each has a line to itself.
+#[trial]
+fn footer_controls_of_two_heights_share_the_rows_center_line() {
+    let grid = commands_grid(1);
+    let shown = |steps: u16| {
+        let width = grid.width(steps);
+        let mut fixture = Fixture::new(move |ui| {
+            let (slots, last) = (Tracked::new(Vec::<ToolSlot<u8>>::new()), Tracked::new(LastUsed::default()));
+            let rail = ToolRail::new("Tools", &slots, &0, &last).density(RailDensity::Dense).edit_toolbar("Edit Toolbar");
+            rail.footer_cells(COMMANDS.len()).footer_in_row().show_rail(ui, |ui, _| {
+                IconButton::new(IconId::new("plus")).label("Align").size(ControlSize::Md).show(ui);
+                IconButton::new(IconId::new("plus")).label("Lock").size(ControlSize::Sm).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(width, 800.0)).settle();
+        fixture
+    };
+    let (wide, narrow) = (shown(grid.most), shown(1));
+    let (large, small) = (rect(&wide, "Align"), rect(&wide, "Lock"));
+    assert!(small.height() < large.height(), "the controls have two heights: {large:?} and {small:?}");
+    assert!(one_line(&wide, &["Align", "Lock"]), "the small control {small:?} is centered on the large one {large:?}");
+    assert!(above(rect(&narrow, "Align"), rect(&narrow, "Lock")), "under the buttons the controls stand one under the other");
 }
 
 /// Counted cells that scroll with the slots stand where cells that stay in view do in a tall room, and the arrow keys
