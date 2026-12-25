@@ -242,4 +242,7 @@ fn star_ratings_and_colour_labels_show_and_hide_apart_and_the_older_switch_still
     let newer = read(json!({"showRatings": false}));
     assert!(!newer.show_marks && newer.show_labels);
     assert_eq!(read(json!({})), RawBrowse::default());
+    for name in ["showMarks", "showRatings"] {
+        assert!(serde_json::from_value::<RawBrowse>(json!({ name: null })).is_err(), "`{name}` is on or off");
+    }
 }

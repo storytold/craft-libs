@@ -389,7 +389,13 @@ struct SavedBrowse {
     show_names: bool,
     show_ratings: bool,
     show_labels: bool,
+    #[serde(deserialize_with = "given")]
     show_marks: Option<bool>,
+}
+
+/// A switch that is there is on or off: `null` is an error, as for the others.
+fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    <bool as serde::Deserialize>::deserialize(value).map(Some)
 }
 
 impl Default for SavedBrowse {
