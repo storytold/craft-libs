@@ -742,46 +742,282 @@ pub enum PressKind {
     Hold,
 }
 
-/// What starts a command: a chord, pressed once, twice in a row, or held.
+/// A pointer button a binding can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Trigger {
-    /// The chord to press.
-    pub chord: Chord,
-    /// How the chord is pressed.
-    pub press: PressKind,
+#[non_exhaustive]
+pub enum Button {
+    /// The primary (usually left) button.
+    Primary,
+    /// The secondary (usually right) button.
+    Secondary,
+    /// The middle button, often the wheel.
+    Middle,
+    /// The first extra button, Back in browsers.
+    Extra1,
+    /// The second extra button, Forward in browsers.
+    Extra2,
+}
+
+impl Button {
+    /// Every button, in declaration order.
+    pub const ALL: &'static [Button] = &[Button::Primary, Button::Secondary, Button::Middle, Button::Extra1, Button::Extra2];
+
+    /// The canonical name, which settings store and every platform shows: `LMB`, `RMB`, `MMB`, `Mouse4`, `Mouse5`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Button::Primary => "LMB",
+            Button::Secondary => "RMB",
+            Button::Middle => "MMB",
+            Button::Extra1 => "Mouse4",
+            Button::Extra2 => "Mouse5",
+        }
+    }
+
+    /// Reads a canonical name, without regard to ASCII case.
+    pub fn parse(name: &str) -> Option<Button> {
+        Button::ALL.iter().copied().find(|b| b.name().eq_ignore_ascii_case(name.trim()))
+    }
+}
+
+impl fmt::Display for Button {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A pointer button pressed with modifiers and, optionally, one key held down: `Shift+K+MMB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Click {
+    /// The modifiers held with the button.
+    pub mods: Mods,
+    /// A key held with the button, when there is one.
+    pub key: Option<Key>,
+    /// The button pressed.
+    pub button: Button,
+}
+
+impl Click {
+    /// The most inputs a click a recorder takes may combine: the button, a held key and the modifiers together.
+    pub const MAX_INPUTS: usize = 3;
+
+    /// `button` pressed with `mods` and no key held.
+    pub const fn new(mods: Mods, button: Button) -> Click {
+        Click { mods, key: None, button }
+    }
+
+    /// The same click with `key` held.
+    #[must_use]
+    pub const fn with_key(self, key: Key) -> Click {
+        Click { key: Some(key), ..self }
+    }
+
+    /// The button with no modifier and no key: a plain click, which a recorder leaves to the control under the pointer.
+    pub const fn is_plain(&self) -> bool {
+        self.mods.is_none() && self.key.is_none()
+    }
+
+    /// How many inputs the click combines: the button, the held key and each modifier.
+    pub fn inputs(&self) -> usize {
+        let mods = [self.mods.cmd, self.mods.ctrl, self.mods.alt, self.mods.shift].into_iter().filter(|on| *on).count();
+        1 + usize::from(self.key.is_some()) + mods
+    }
+
+    /// Whether a recorder takes the click: at most [`MAX_INPUTS`](Self::MAX_INPUTS) inputs.
+    pub fn fits(&self) -> bool {
+        self.inputs() <= Self::MAX_INPUTS
+    }
+
+    /// The click as `platform` sees it: off macOS `ctrl` folds into `cmd`.
+    pub const fn effective(self, platform: Platform) -> Click {
+        Click { mods: self.mods.effective(platform), ..self }
+    }
+
+    /// The click with its held key read through `layout`: Shift used to type a symbol is part of the symbol, as in a
+    /// key chord (`Shift+/` held is `?`).
+    #[must_use]
+    pub fn normalized(self, layout: &Layout) -> Click {
+        let Some(key) = self.key else { return self };
+        match layout.resolve(&crate::layout::KeyInput::new(self.mods).with_typed(key)) {
+            Some(chord) => Click { mods: chord.mods, key: Some(chord.key), button: self.button },
+            None => self,
+        }
+    }
+
+    /// Reads canonical text (`Cmd+Shift+K+MMB`): modifiers as [`Chord::parse`] names them, at most one key, and the
+    /// button last.
+    pub fn parse(text: &str) -> Result<Click, ParseError> {
+        if text.len() > MAX_CHORD_TEXT {
+            return Err(ParseError::TooLong);
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ParseError::Empty);
+        }
+        let (rest, last) = text.rsplit_once('+').unwrap_or(("", text));
+        let button = Button::parse(last).ok_or_else(|| ParseError::UnknownKey(last.trim().to_owned()))?;
+        if rest.trim().is_empty() {
+            return Ok(Click::new(Mods::NONE, button));
+        }
+        // The part before the button is a chord (`Shift+K`, `Cmd++`), or modifiers alone (`Cmd+Shift`).
+        match Chord::parse(rest) {
+            Ok(chord) => Ok(Click { mods: chord.mods, key: Some(chord.key), button }),
+            Err(ParseError::MissingKey) => {
+                let mut mods = Mods::NONE;
+                for part in rest.split('+').map(str::trim) {
+                    let m = modifier_named(part).ok_or_else(|| ParseError::UnknownModifier(part.to_owned()))?;
+                    add_modifier(&mut mods, m, part)?;
+                }
+                Ok(Click::new(mods, button))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Text for menus and settings: the modifiers' names, the key and the button with ` + ` between them,
+    /// `Shift + K + MMB`, or `Option + RMB` on macOS.
+    pub fn display(&self, platform: Platform) -> String {
+        self.display_for(platform, &Layout::new())
+    }
+
+    /// [`display`](Self::display) with the held key as `layout` labels it ([`Chord::display_for`]).
+    pub fn display_for(&self, platform: Platform, layout: &Layout) -> String {
+        self.parts_for(platform, layout).join(" + ")
+    }
+
+    /// The click as one text per input, modifiers first: `["Shift", "K", "MMB"]`.
+    pub fn parts_for(&self, platform: Platform, layout: &Layout) -> Vec<String> {
+        let mut parts: Vec<String> = self.mods.spoken(platform).into_iter().map(str::to_owned).collect();
+        if let Some(key) = self.key {
+            parts.push(layout.key_label(key).unwrap_or_else(|| key.text_name().to_owned()));
+        }
+        parts.push(self.button.name().to_owned());
+        parts
+    }
+
+    /// The click as names for a screen reader, in the platform's order: `Ctrl+Shift+K+MMB`.
+    pub fn spoken(&self, platform: Platform) -> String {
+        let mut names: Vec<&str> = self.mods.spoken(platform);
+        if let Some(key) = self.key {
+            names.push(key.text_name());
+        }
+        names.push(self.button.name());
+        names.join("+")
+    }
+}
+
+impl fmt::Display for Click {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (on, name) in [(self.mods.cmd, "Cmd+"), (self.mods.ctrl, "Ctrl+"), (self.mods.alt, "Alt+"), (self.mods.shift, "Shift+")] {
+            if on {
+                f.write_str(name)?;
+            }
+        }
+        if let Some(key) = self.key {
+            write!(f, "{}+", key.name())?;
+        }
+        f.write_str(self.button.name())
+    }
+}
+
+/// What starts a command: a chord, pressed once, twice in a row, or held; or a pointer button clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Trigger {
+    /// A key chord.
+    Keys {
+        /// The chord to press.
+        chord: Chord,
+        /// How the chord is pressed.
+        press: PressKind,
+    },
+    /// A pointer button with its modifiers and held key.
+    Click(Click),
 }
 
 impl Trigger {
     /// A trigger that fires on one press of `chord`.
     pub const fn single(chord: Chord) -> Trigger {
-        Trigger { chord, press: PressKind::Single }
+        Trigger::Keys { chord, press: PressKind::Single }
     }
 
     /// A trigger that fires on two presses of `chord` in a row.
     pub const fn double(chord: Chord) -> Trigger {
-        Trigger { chord, press: PressKind::Double }
+        Trigger::Keys { chord, press: PressKind::Double }
     }
 
     /// A trigger that fires while `chord` is held.
     pub const fn hold(chord: Chord) -> Trigger {
-        Trigger { chord, press: PressKind::Hold }
+        Trigger::Keys { chord, press: PressKind::Hold }
+    }
+
+    /// A trigger that fires on `click`.
+    pub const fn click(click: Click) -> Trigger {
+        Trigger::Click(click)
+    }
+
+    /// The key chord, `None` for a click.
+    pub const fn chord(&self) -> Option<Chord> {
+        match self {
+            Trigger::Keys { chord, .. } => Some(*chord),
+            Trigger::Click(_) => None,
+        }
+    }
+
+    /// How the key chord is pressed, `None` for a click.
+    pub const fn press(&self) -> Option<PressKind> {
+        match self {
+            Trigger::Keys { press, .. } => Some(*press),
+            Trigger::Click(_) => None,
+        }
+    }
+
+    /// The chord of a single press, `None` for a double press, a hold or a click.
+    pub const fn single_chord(&self) -> Option<Chord> {
+        match self {
+            Trigger::Keys { chord, press: PressKind::Single } => Some(*chord),
+            _ => None,
+        }
+    }
+
+    /// The click, `None` for a key chord.
+    pub const fn as_click(&self) -> Option<Click> {
+        match self {
+            Trigger::Click(click) => Some(*click),
+            Trigger::Keys { .. } => None,
+        }
+    }
+
+    /// The modifiers held with the chord or the button.
+    pub const fn mods(&self) -> Mods {
+        match self {
+            Trigger::Keys { chord, .. } => chord.mods,
+            Trigger::Click(click) => click.mods,
+        }
     }
 
     /// Whether this is a double press.
     pub const fn is_double(&self) -> bool {
-        matches!(self.press, PressKind::Double)
+        matches!(self, Trigger::Keys { press: PressKind::Double, .. })
     }
 
     /// Whether this is a hold.
     pub const fn is_hold(&self) -> bool {
-        matches!(self.press, PressKind::Hold)
+        matches!(self, Trigger::Keys { press: PressKind::Hold, .. })
     }
 
-    /// Reads a chord as [`Chord::parse`] does, `Hold ` and a chord as a hold (`Hold H`), or the same chord twice
-    /// separated by whitespace (`A A`) as a double press. Two different chords are [`ParseError::Sequence`].
+    /// Whether this is a pointer button.
+    pub const fn is_click(&self) -> bool {
+        matches!(self, Trigger::Click(_))
+    }
+
+    /// Reads a chord as [`Chord::parse`] does, `Hold ` and a chord as a hold (`Hold H`), the same chord twice
+    /// separated by whitespace (`A A`) as a double press, or a click as [`Click::parse`] does when the last part names
+    /// a button (`Shift+MMB`). Two different chords are [`ParseError::Sequence`].
     pub fn parse(text: &str) -> Result<Trigger, ParseError> {
         if text.len() > MAX_CHORD_TEXT {
             return Err(ParseError::TooLong);
+        }
+        if text.rsplit('+').next().is_some_and(|last| Button::parse(last).is_some()) {
+            return Click::parse(text).map(Trigger::Click);
         }
         if let Some(rest) = text.strip_prefix("Hold ") {
             return Chord::parse(rest.trim()).map(Trigger::hold);
@@ -805,28 +1041,39 @@ impl Trigger {
         self.to_string()
     }
 
-    /// The trigger with its chord's modifiers as `platform` sees them ([`Mods::effective`]).
+    /// The trigger with its modifiers as `platform` sees them ([`Mods::effective`]).
     pub const fn effective(self, platform: Platform) -> Trigger {
-        Trigger { chord: self.chord.effective(platform), press: self.press }
-    }
-
-    /// [`Chord::display`], twice with a space between for a double press, after `Hold ` for a hold.
-    pub fn display(&self, platform: Platform) -> String {
-        self.written(self.chord.display(platform))
-    }
-
-    /// [`Chord::display_for`], twice with a space between for a double press, after `Hold ` for a hold.
-    pub fn display_for(&self, platform: Platform, layout: &Layout) -> String {
-        self.written(self.chord.display_for(platform, layout))
-    }
-
-    /// `one`, the chord's text, as this kind of press writes it.
-    fn written(&self, one: String) -> String {
-        match self.press {
-            PressKind::Single => one,
-            PressKind::Double => format!("{one} {one}"),
-            PressKind::Hold => format!("Hold {one}"),
+        match self {
+            Trigger::Keys { chord, press } => Trigger::Keys { chord: chord.effective(platform), press },
+            Trigger::Click(click) => Trigger::Click(click.effective(platform)),
         }
+    }
+
+    /// [`Chord::display`], twice with a space between for a double press, after `Hold ` for a hold; [`Click::display`]
+    /// for a click.
+    pub fn display(&self, platform: Platform) -> String {
+        match self {
+            Trigger::Keys { chord, press } => written(*press, chord.display(platform)),
+            Trigger::Click(click) => click.display(platform),
+        }
+    }
+
+    /// [`Chord::display_for`], twice with a space between for a double press, after `Hold ` for a hold;
+    /// [`Click::display_for`] for a click.
+    pub fn display_for(&self, platform: Platform, layout: &Layout) -> String {
+        match self {
+            Trigger::Keys { chord, press } => written(*press, chord.display_for(platform, layout)),
+            Trigger::Click(click) => click.display_for(platform, layout),
+        }
+    }
+}
+
+/// `one`, a chord's text, as `press` writes it.
+pub(crate) fn written(press: PressKind, one: String) -> String {
+    match press {
+        PressKind::Single => one,
+        PressKind::Double => format!("{one} {one}"),
+        PressKind::Hold => format!("Hold {one}"),
     }
 }
 
@@ -836,9 +1083,18 @@ impl From<Chord> for Trigger {
     }
 }
 
+impl From<Click> for Trigger {
+    fn from(click: Click) -> Trigger {
+        Trigger::Click(click)
+    }
+}
+
 impl fmt::Display for Trigger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.written(self.chord.to_string()))
+        match self {
+            Trigger::Keys { chord, press } => f.write_str(&written(*press, chord.to_string())),
+            Trigger::Click(click) => click.fmt(f),
+        }
     }
 }
 

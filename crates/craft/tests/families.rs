@@ -8,6 +8,7 @@ use common::{Member, members};
 /// Kernel and non-UI data crates (craft-ui, craft-theme, craft-i18n, the layer-0 crates craft-host,
 /// craft-platform, craft-keymap, craft-quit and craft-window, and the engines) are not listed: any family may use them.
 const FAMILIES: &[&str] = &[
+    "artcraft-ui",
     "audio",
     "automation",
     "browse",
@@ -42,6 +43,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("dialogs", "browse", "the file chooser lists browse's places"),
     ("pages", "text", "the page rulers are text's ruler over a page"),
     ("review", "pages", "comment balloons sit beside placed pages"),
+    ("audio", "timeline", "the piano roll is a timeline view's body, as the docs plan (LoopCraft port q42)"),
 ];
 
 /// Family crates `m`'s `ui` depends on: through its `ui` feature, and through dependencies that turn `ui` on.

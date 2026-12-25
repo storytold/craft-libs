@@ -8,8 +8,8 @@ pub(crate) mod stories;
 
 use super::words::PickerWords;
 use crate::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, NoValue, Outcome, Pattern, Props, Remember as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _,
+    ActivateOn, Bind, BodyCx, CollectionEvent, LeadOnOpen, NoValue, Outcome, Pattern, Props, Remember as _, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Tooltip,
 };
 use crate::layout_components::Stack;
 use crate::primitives::IconSpec;
@@ -19,6 +19,7 @@ use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, PictureEdge, Tile, TileGrid, TileGroup};
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange, keyed};
 use craft_i18n::matcher::Matcher;
+use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -45,12 +46,32 @@ pub struct IconPickerItem<K> {
     /// The glyph cell's layout; square unless a wider text face is requested.
     #[prop]
     pub glyph_layout: GlyphLayout,
+    /// A lit lamp in this tone at the cell's start before a wide glyph (`GlyphLayout::Wide`): the kind of thing the
+    /// cell adds, as an instrument or an effect. The cell widens for it, so the text stays clear.
+    #[prop(into)]
+    pub lamp: Option<Tone>,
+    /// The automation key of the item's tile, so cells keep the host's keys; unset, the tile keeps its collection key.
+    #[prop(into)]
+    pub automation_key: Option<Arc<str>>,
+    /// What picking the cell does ("Add Sampler as a channel"), shown as its tile's tooltip; unset, the tile's own.
+    #[prop(into)]
+    pub tooltip: Option<Tooltip>,
 }
 
 impl<K> IconPickerItem<K> {
     /// A cell that picks `key`, named `label`, found by no other words.
     pub fn new(key: K, label: impl Into<String>) -> Self {
-        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: None, glyph_layout: GlyphLayout::default() }
+        Self {
+            key,
+            label: label.into(),
+            keywords: Vec::new(),
+            icon: None,
+            glyph: None,
+            glyph_layout: GlyphLayout::default(),
+            lamp: None,
+            automation_key: None,
+            tooltip: None,
+        }
     }
 
     /// Whether the name, glyph or a keyword matches `matcher`.
@@ -129,6 +150,9 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Whether the picker draws a search field.
     #[prop]
     search: IconPickerSearch,
+    /// The search field's name and placeholder when the tiles represent something other than icons.
+    #[prop(into)]
+    search_label: Option<Label>,
     /// The grid takes its full content height and owns no scroll: for a picker shown in a body that scrolls.
     #[prop]
     natural_height: bool,
@@ -140,10 +164,25 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// rows): its width holds this many cells. 0 asks for one cell, and the room offered decides the rest.
     #[prop]
     columns: usize,
+    /// In a content-sized picker, ask for no more columns than the number of matching cells.
+    /// A lone wide result then takes its own width, without empty copies beside it.
+    #[prop(flag)]
+    fit_columns: bool,
     /// How the chosen cell shows: a ring round its picture (the default), or the selection fill across the cell
     /// ([`PictureEdge::Fill`]).
     #[prop]
     picture_edge: PictureEdge,
+    /// Binds the search field to the host's string, so the host can set and read the filter. Without a search field
+    /// the string still filters the cells.
+    #[prop]
+    query: Bind<'a, String>,
+    /// Names the picker's grid for automation: the cells' collection key, and `<key>.empty` for its empty line. A cell
+    /// keyed by its item (`IconPickerItem::automation_key`) keeps its own key.
+    #[prop(into, name = "automation_key")]
+    key: Option<Arc<str>>,
+    /// The grid's tooltip: the picker's hint, shown over the cells' gaps and reported to assistive technology.
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
 }
 
 /// Whether the icon picker draws its search field.
@@ -203,6 +242,20 @@ impl<K> DisplayOrder<usize> for Cells<'_, K> {
 
 impl<K> ItemSource<usize> for Cells<'_, K> {}
 
+type PickerBodyOptions<'a> = (
+    IconPickerGroups,
+    Option<&'a Label>,
+    IconPickerSearch,
+    Option<&'a Label>,
+    bool,
+    Option<u16>,
+    bool,
+    (usize, bool),
+    PictureEdge,
+    Option<&'a Arc<str>>,
+    Option<&'a Tooltip>,
+);
+
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Option<K>>, groups: &'a [IconPickerGroup<K>]) -> Self {
@@ -213,26 +266,60 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             group_display: IconPickerGroups::default(),
             empty: None,
             search: IconPickerSearch::default(),
+            search_label: None,
             natural_height: false,
             max_rows: None,
             large_previews: false,
             columns: 0,
+            fit_columns: false,
             picture_edge: PictureEdge::default(),
+            query: Bind::kept(),
+            key: None,
+            tooltip: None,
         }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge } =
-            self;
+        let IconPicker {
+            label,
+            mut value,
+            groups,
+            group_display,
+            empty,
+            search,
+            search_label,
+            natural_height,
+            max_rows,
+            large_previews,
+            columns,
+            fit_columns,
+            picture_edge,
+            mut query,
+            key,
+            tooltip,
+        } = self;
         let shown = Stack::new().show(ui, |ui, cx| {
             Self::body(
                 ui,
                 cx,
                 &label,
                 &mut value,
+                &mut query,
                 groups,
-                (group_display, empty.as_ref(), search, natural_height, max_rows, large_previews, columns, picture_edge),
+                (
+                    group_display,
+                    empty.as_ref(),
+                    search,
+                    search_label.as_ref(),
+                    natural_height,
+                    max_rows,
+                    large_previews,
+                    (columns, fit_columns),
+                    picture_edge,
+                    key.as_ref(),
+                    tooltip.as_ref(),
+                ),
             )
         });
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
@@ -245,24 +332,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         cx: &mut BodyCx<'_>,
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
+        query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge): (
-            IconPickerGroups,
-            Option<&Label>,
-            IconPickerSearch,
-            bool,
-            Option<u16>,
-            bool,
-            usize,
-            PictureEdge,
-        ),
+        (group_display, empty, search, search_label, natural_height, max_rows, large_previews, (columns, fit_columns), picture_edge, key, tooltip): PickerBodyOptions<'_>,
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
             IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
-                let field = TextField::search(words.icon_search.clone(), Bind::kept()).placeholder(words.icon_search.clone()).drives(grid_id);
+                let name = search_label.cloned().unwrap_or_else(|| words.icon_search.clone());
+                let field = TextField::search(name.clone(), query.reborrowed()).placeholder(name).drives(grid_id);
                 let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
                 let field = field.show(ui);
                 let query = match &field.shown {
@@ -271,7 +351,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 };
                 (query, !field.events.is_empty())
             }
-            IconPickerSearch::None => (String::new(), false),
+            IconPickerSearch::None => (query.value().map(|text| text.trim().to_owned()).unwrap_or_default(), false),
         };
         let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
 
@@ -334,6 +414,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         };
         let selection =
             held.as_ref().and_then(|held| items.iter().position(|item| item.key == *held)).map_or_else(Selection::default, Selection::single);
+        let columns = if fit_columns { columns.min(items.len()) } else { columns };
         let source = Cells { items };
         // The grid keeps the height of the tallest set it has shown at this width, so a category with fewer icons, or a
         // search, does not shrink the picker and the dialog around it. Not where `max_rows` caps the grid: that picker
@@ -347,8 +428,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         if let Some(rows) = max_rows {
             grid = grid.max_rows(rows);
         }
+        if let Some(key) = key {
+            grid = grid.automation_key(key.clone());
+        }
+        if let Some(tooltip) = tooltip {
+            grid = grid.tooltip(tooltip.clone());
+        }
+        // While a query narrows the cells the first match is active, so Enter in the field picks it; the stamp the query
+        // gives the rows starts the lead afresh at each change.
+        let lead = if matcher.is_some() { LeadOnOpen::First } else { LeadOnOpen::Selected };
         let grid = grid
             .id(grid_id)
+            .lead_on_open(lead)
             .select(SelectMode::Single)
             .activate(ActivateOn::Click)
             .caption(CaptionPlace::None)
@@ -365,6 +456,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 let item = source.items[*at];
                 let tile = Tile::new(item.label.clone()).glyph_layout(item.glyph_layout);
                 let tile = if large_previews { tile.large_icon() } else { tile };
+                let tile = match item.lamp {
+                    Some(tone) => tile.lamp(tone),
+                    None => tile,
+                };
+                let tile = match &item.automation_key {
+                    Some(key) => tile.automation_key(key.clone()),
+                    None => tile,
+                };
+                let tile = match &item.tooltip {
+                    Some(tooltip) => tile.tooltip(tooltip.clone()),
+                    None => tile,
+                };
                 match (&item.glyph, &item.icon) {
                     (Some(glyph), _) => tile.glyph(glyph.clone()),
                     (None, Some(icon)) => tile.icon(icon.clone()),

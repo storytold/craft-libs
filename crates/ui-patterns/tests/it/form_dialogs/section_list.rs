@@ -1,9 +1,10 @@
 //! `SectionList`: a pick is reported once, the list stays where it is while the body scrolls, and another section
-//! opens at the top.
+//! opens at the top, and a list longer than the room scrolls on its own.
 
 use craft_behavior::{DisplayOrder, ItemSource};
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
 use craft_ui::list::ListRow;
 use craft_ui::patterns::form_dialogs::SectionList;
 use craft_ui::runtime::env::Label;
@@ -155,6 +156,124 @@ fn another_section_opens_at_the_top() {
     shown.set(0);
     fixture.frame(Vec::new());
     assert!(in_view(&fixture, "General line 1", room), "a section shown again opens at the top, not where it was left");
+}
+
+/// The rows of a list longer than the room shows, keyed by position: "Section 1" to "Section 40".
+struct Many;
+
+/// The number of rows in [`Many`].
+const MANY: usize = 40;
+
+impl DisplayOrder<usize> for Many {
+    fn len(&self) -> usize {
+        MANY
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        (at < MANY).then(|| Cow::Owned(format!("Section {}", at + 1)))
+    }
+}
+
+impl ItemSource<usize> for Many {}
+
+/// Whether a row lies inside the section list's own bounds.
+fn in_section_list(fixture: &Fixture, label: &str) -> bool {
+    let list = rect_of(fixture, "Sections").expect("the section list has bounds");
+    rect_of(fixture, label).is_some_and(|row| list.contains_rect(row))
+}
+
+/// An unframed list with more rows than the room holds scrolls on its own: the wheel over the list brings the last
+/// row into view and into reach of a click, while the body stays where it was; a section the caller shows next brings
+/// its row back into view.
+#[trial]
+fn an_unframed_list_longer_than_the_room_scrolls_to_its_last_section() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let at = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let section = at.get();
+        let key = SectionList::new("Sections", &Many, section).show(
+            ui,
+            |key| ListRow::new(Label::from(format!("Section {}", key + 1))),
+            |ui| {
+                Text::new(format!("Body of section {}", section + 1)).show(ui);
+            },
+        );
+        if let Some(key) = key {
+            at.set(key);
+        }
+    });
+    let room = Vec2::new(600.0, 300.0);
+    fixture.room(room).settle();
+
+    let last = format!("Section {MANY}");
+    let body = rect_of(&fixture, "Body of section 1").expect("the first section's body");
+    assert!(!in_section_list(&fixture, &last), "the last row starts outside the list's view");
+    let over_list = fixture.by_label("Section 2").expect("an upper row is shown").rect.center();
+    for _ in 0..30 {
+        fixture.frame(vec![pointer::moved(over_list), pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+
+    assert!(in_section_list(&fixture, &last), "the wheel over the list brings the last row into view");
+    assert_eq!(rect_of(&fixture, "Body of section 1"), Some(body), "scrolling the list leaves the body where it was");
+    let row = fixture.by_label(&last).expect("the last row");
+    fixture.click(&row).settle();
+    assert_eq!(shown.get(), MANY - 1, "a click on the last row picks it");
+
+    assert!(!in_section_list(&fixture, "Section 1"), "the first row is outside the list's view before the caller shows it");
+    shown.set(0);
+    fixture.settle();
+    assert!(in_section_list(&fixture, "Section 1"), "a section the caller shows scrolls its row back into the list's view");
+}
+
+/// Inside a body that scrolls the rows, the list takes the full height of its rows. Changing the shown section
+/// leaves the body at the same scroll position.
+#[trial]
+fn a_list_inside_a_scrolling_body_does_not_scroll_the_body_when_the_shown_section_changes() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let at = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let section = at.get();
+        // As the print dialog lays it out: a content-sized stack in the scrolling body holds the controls above the
+        // list and the list, with a foot under the list for the preview.
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                for line in 1..=LINES {
+                    Text::new(format!("Header line {line}")).show(ui);
+                }
+                let _ = SectionList::new("Sections", &Many, section)
+                    .foot(|ui| {
+                        Text::new("Preview").show(ui);
+                    })
+                    .show(
+                        ui,
+                        |key| ListRow::new(Label::from(format!("Section {}", key + 1))),
+                        |ui| {
+                            Text::new(format!("Body of section {}", section + 1)).show(ui);
+                        },
+                    );
+            });
+        });
+    });
+    let room = Vec2::new(600.0, 300.0);
+    fixture.room(room).settle();
+
+    let header = rect_of(&fixture, "Header line 1").expect("the first header line");
+    shown.set(MANY - 1);
+    fixture.settle();
+    assert_eq!(rect_of(&fixture, "Header line 1"), Some(header), "showing another section leaves the scrolling body where it was");
+
+    let over_body = header.center();
+    for _ in 0..30 {
+        fixture.frame(vec![pointer::moved(over_body), pointer::wheel(-240.0)]);
+    }
+    fixture.settle();
+    let last = format!("Section {MANY}");
+    assert!(in_view(&fixture, &last, room), "the wheel over the body brings the last section into view");
 }
 
 /// The height of a section row under app sizes `sizes`.

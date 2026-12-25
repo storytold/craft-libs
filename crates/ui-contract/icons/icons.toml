@@ -37,7 +37,7 @@ stroke_drawings = [
     "adjustment-color-balance", "adjustment-color-lookup", "adjustment-curves", "adjustment-exposure",
     "adjustment-gradient-map", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
     "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
-    "adjustment-vibrance", "ambience", "automate", "bandage-sparkle", "brush-replace", "bug", "clip-below",
+    "adjustment-vibrance", "ambience", "angle", "automate", "bandage-sparkle", "brush-replace", "bug", "clip-below",
     "clip-release", "convert-point", "crop-overlay-diagonal", "crop-overlay-golden-ratio",
     "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle", "curve-smooth",
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
@@ -53,7 +53,8 @@ stroke_drawings = [
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
     "proxy", "question-mark", "quick-selection", "rate-stretch", "razor", "remix", "ripple-edit", "rolling-edit",
-    "route-curved", "route-elbow", "route-straight", "save-to-preset", "sequence", "skew-horizontal",
+    "route-curved", "route-elbow", "route-straight", "save-to-preset", "screen-focus", "screen-immersive", "screen-menu-bar",
+    "sequence", "skew-horizontal",
     "skew-vertical", "slide", "slip", "sort-bars", "sound-effect", "stroke-align-center",
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
     "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
@@ -997,6 +998,21 @@ carbon = "application--web"  # near: browser window with address bar
 tabler = "app-window"
 
 [[icon]]
+name = "screen_menu_bar"
+directional = false
+phosphor = "screen-menu-bar"
+
+[[icon]]
+name = "screen_focus"
+directional = false
+phosphor = "screen-focus"
+
+[[icon]]
+name = "screen_immersive"
+directional = false
+phosphor = "screen-immersive"
+
+[[icon]]
 name = "swap_horizontal"
 directional = false
 lucide = "arrow-left-right"
@@ -1494,6 +1510,8 @@ lucide = "crosshair"
 phosphor = "crosshair"
 carbon = "target"  # near: rings without ticks
 tabler = "crosshair"
+# Every set draws a target centred in the box, and a sampler reads the colour under that centre.
+tip = { lucide = [12.0, 12.0], phosphor = [12.0, 12.0], carbon = [12.0, 12.0], tabler = [12.0, 12.0] }
 
 [[icon]]
 name = "scan"
@@ -2639,3 +2657,190 @@ lucide = "keyboard"
 phosphor = "keyboard"
 carbon = "keyboard"
 tabler = "keyboard"
+
+[[icon]]
+name = "backspace"
+directional = false
+phosphor = "backspace"
+
+[[icon]]
+name = "parallelogram"
+directional = false
+phosphor = "parallelogram"
+
+[[icon]]
+name = "checkerboard"
+directional = false
+phosphor = "checkerboard"
+
+[[icon]]
+name = "selection_foreground"
+directional = false
+phosphor = "selection-foreground"
+
+[[icon]]
+name = "angle"
+directional = false
+phosphor = "angle"
+
+[[icon]]
+name = "scribble"
+directional = false
+phosphor = "scribble"
+
+[[icon]]
+name = "cube_focus"
+directional = false
+phosphor = "cube-focus"
+
+[[icon]]
+name = "fingerprint"
+directional = false
+phosphor = "fingerprint"
+
+[[icon]]
+name = "pen_nib_straight"
+directional = false
+phosphor = "pen-nib-straight"
+
+[[icon]]
+name = "selection_slash"
+directional = false
+phosphor = "selection-slash"
+
+[[icon]]
+name = "hourglass"
+directional = false
+phosphor = "hourglass"
+
+[[icon]]
+name = "aperture"
+directional = false
+phosphor = "aperture"
+
+[[icon]]
+name = "atom"
+directional = false
+phosphor = "atom"
+
+[[icon]]
+name = "sphere"
+directional = false
+phosphor = "sphere"
+
+[[icon]]
+name = "arrows_horizontal"
+directional = false
+phosphor = "arrows-horizontal"
+
+[[icon]]
+name = "robot"
+directional = false
+phosphor = "robot"
+
+[[icon]]
+name = "square_half"
+directional = false
+phosphor = "square-half"
+
+[[icon]]
+name = "bounding_box"
+directional = false
+phosphor = "bounding-box"
+
+[[icon]]
+name = "corners_out"
+directional = false
+phosphor = "corners-out"
+
+[[icon]]
+name = "arrow_line_down"
+directional = false
+phosphor = "arrow-line-down"
+
+[[icon]]
+name = "mountains"
+directional = false
+phosphor = "mountains"
+
+[[icon]]
+name = "video_camera"
+directional = false
+phosphor = "video-camera"
+
+[[icon]]
+name = "function"
+directional = false
+phosphor = "function"
+
+[[icon]]
+name = "list_plus"
+directional = false
+phosphor = "list-plus"
+
+[[icon]]
+name = "random"
+directional = false
+lucide = "dice-5"
+phosphor = "dice-five"
+tabler = "dice-5"
+
+[[icon]]
+name = "anchor"
+directional = false
+phosphor = "anchor"
+
+[[icon]]
+name = "chart_bar"
+directional = false
+phosphor = "chart-bar"
+
+[[icon]]
+name = "scales"
+directional = false
+phosphor = "scales"
+
+[[icon]]
+name = "cube"
+directional = false
+phosphor = "cube"
+
+[[icon]]
+name = "frame_corners"
+directional = false
+phosphor = "frame-corners"
+
+[[icon]]
+name = "list_checks"
+directional = false
+phosphor = "list-checks"
+
+[[icon]]
+name = "globe_hemisphere_west"
+directional = false
+phosphor = "globe-hemisphere-west"
+
+[[icon]]
+name = "file_text"
+directional = false
+phosphor = "file-text"
+
+[[icon]]
+name = "file_lock"
+directional = false
+phosphor = "file-lock"
+
+[[icon]]
+name = "cylinder"
+directional = false
+phosphor = "cylinder"
+
+[[icon]]
+name = "pen"
+directional = false
+phosphor = "pen"
+
+[[icon]]
+name = "graph"
+directional = false
+phosphor = "graph"

@@ -5,7 +5,7 @@
 use super::common;
 
 use common::{store, zip};
-use craft_doc::{LayerPixels, Limits, Samples, pcraft_layer_rgba};
+use craft_doc::{Error, LayerPixels, Limits, Samples, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel};
 
 const TILE: usize = 256;
 
@@ -75,6 +75,31 @@ fn solid(pixel: &[u8]) -> Vec<u8> {
 
 fn read(bytes: &[u8], path: &[usize]) -> LayerPixels {
     pcraft_layer_rgba(bytes, path, &Limits::default()).unwrap().unwrap()
+}
+
+#[test]
+fn layer_pixels_can_cancel_during_canvas_assembly() {
+    use std::cell::Cell;
+
+    let surface = surface("Rgb", "U8", false, &[12, 34, 56], &[]);
+    let layer = layer(&raster(&surface), None);
+    let small = bundle(1, 1, "Rgb", std::slice::from_ref(&layer), &[]);
+    let large = bundle(1024, 1024, "Rgb", &[layer], &[]);
+    let limits = Limits::default();
+    let polls = Cell::new(0);
+    let small_result = pcraft_layer_rgba_with_cancel(&small, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        false
+    });
+    assert_eq!(small_result, pcraft_layer_rgba(&small, &[0], &limits));
+
+    let stop_after = polls.get() + 4;
+    polls.set(0);
+    let canceled = pcraft_layer_rgba_with_cancel(&large, &[0], &limits, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_after
+    });
+    assert_eq!(canceled, Err(Error::Cancelled));
 }
 
 fn u8s(s: &Samples) -> &[u8] {
