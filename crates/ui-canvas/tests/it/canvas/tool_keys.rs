@@ -609,7 +609,8 @@ enum SideKeys {
 #[trial]
 fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
     let mut canvas = ToolFixture::with_body("Document", Taker::default(), |ui, _| {
-        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, _| {
+        Stack::new().command_scope(SideKeys::SCOPE).show(ui, |ui, panel| {
+            while panel.take_command::<SideKeys>().is_some() {}
             Text::new("Rows").show(ui);
         });
     });
@@ -629,7 +630,8 @@ fn a_modified_arrow_nudges_unless_a_binding_applies_to_the_canvas() {
         take_output(canvas.fixture().ctx());
         canvas.fixture().key(key, mods).settle();
         let nudged = canvas.tool().seen.iter().any(|key| matches!(key, ToolKey::Nudge { .. }));
-        (nudged, take_output(canvas.fixture().ctx()).fired.len())
+        let output = take_output(canvas.fixture().ctx());
+        (nudged, output.fired.len() + output.delivered.len())
     };
     let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
     assert_eq!(press(Key::P, shift_alt), (false, 1), "the panel's other key runs from the canvas");
