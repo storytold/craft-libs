@@ -755,6 +755,31 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
 }
 
+/// storytold/photocraft#28397: the Brush's Flow and Smoothing, emptied and committed, keep their value and report the
+/// field's range once. Its Opacity and the other tools' fields keep their value and report nothing.
+#[trial]
+fn an_emptied_brush_flow_or_smoothing_keeps_its_value_and_reports_the_range() {
+    let cases = [
+        (PaintTool::Brush, "Flow", Some(1.0..=100.0)),
+        (PaintTool::Brush, "Smoothing", Some(0.0..=100.0)),
+        (PaintTool::Brush, "Opacity", None),
+        (PaintTool::Eraser, "Flow", None),
+        (PaintTool::Pencil, "Smoothing", None),
+    ];
+    for (tool, label, range) in cases {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_into(&mut fixture, label, "");
+        let host = host.borrow();
+        assert_eq!(value_of(&host.values, label), 0.5, "{tool:?} {label}: keeps its value");
+        let reported: Vec<_> = host.alerts.iter().map(|alert| alert.range.clone()).collect();
+        assert_eq!(reported, Vec::from_iter(range), "{tool:?} {label}: what it reports");
+    }
+}
+
 /// storytold/photocraft#16807 and #16814: with `bar_fields` Opacity steps from 53 % by ten to 63 % on Shift+Up, takes
 /// no step from Page Up, and a drag on the field leaves it; without, Shift+Up goes to the next multiple of ten.
 #[trial]
@@ -1414,5 +1439,32 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
         for alert in host.alerts.iter().chain(&host.invalid) {
             assert_eq!(alert.range, -180.0..=180.0, "Angle: {typed:?}: the alert names -180 to 180");
         }
+    }
+}
+
+/// photocraft#27463: while the host's smoothing is off, the Smoothing field is greyed on every bar and neither typing
+/// nor a drag on its handle edits it; switched on again it holds the same amount. The options gear stays usable.
+#[trial]
+fn smoothing_switched_off_greys_only_its_field() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil, PaintTool::Eraser, PaintTool::MixerBrush] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.smoothing.enabled = false;
+            v.smoothing.amount = 0.4;
+        });
+        if tool == PaintTool::MixerBrush {
+            page_to_end(&mut fixture);
+        }
+        assert!(disabled(&fixture, "Smoothing"), "{tool:?}: greyed while off");
+        assert!(!disabled(&fixture, "Smoothing options"), "{tool:?}: the gear stays usable");
+        type_into(&mut fixture, "Smoothing", "80");
+        fixture.drag_at(handle_of(&fixture, "Smoothing"), egui::Vec2::new(60.0, 0.0)).settle();
+        assert!(host.borrow().edits.is_empty(), "{tool:?}: a greyed field takes no input");
+
+        host.borrow_mut().values.smoothing.enabled = true;
+        fixture.idle(3);
+        assert!(!disabled(&fixture, "Smoothing"), "{tool:?}: usable again once on");
+        assert_eq!(host.borrow().values.smoothing.amount, 0.4, "{tool:?}: with the same amount");
+        type_into(&mut fixture, "Smoothing", "80");
+        assert!(host.borrow().values.smoothing.amount > 0.4, "{tool:?}: and it takes input");
     }
 }

@@ -664,6 +664,48 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
 }
 
+/// Over an empty document area a bar that F10 focused from nothing lets go of the keyboard on Escape and on F10, so the
+/// next Tab is the window's again. In a window that declares none the title keeps it.
+#[trial]
+fn a_bar_over_an_empty_document_area_lets_go_of_the_keyboard() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    for (empty, key) in [(true, Key::Escape), (true, Key::F10), (false, Key::Escape)] {
+        let mut fixture = Fixture::new(move |ui| {
+            main_menu(&mut MainMenu {}, ui);
+            if empty {
+                host_empty_canvas(ui.ctx());
+            }
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.focused_stop().is_some(), "F10 takes the focus to the bar");
+        fixture.key(key, Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().is_none(), empty, "empty {empty}, {key:?}");
+    }
+}
+
+/// A bar the focus reached by Tab keeps it on Escape over an empty document area: only a bar that took the keyboard
+/// from nothing lets go of it.
+#[trial]
+fn a_bar_reached_by_tab_keeps_the_keyboard_over_an_empty_document_area() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    let mut fixture = Fixture::new(|ui| {
+        main_menu(&mut MainMenu {}, ui);
+        host_empty_canvas(ui.ctx());
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Tab takes the focus to the bar");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Escape leaves the title focused");
+}
+
 /// An Alt+letter the keymap binds to an enabled command runs that command and opens no menu, as a shortcut comes before
 /// a mnemonic; without the binding the same chord opens the menu.
 #[trial]

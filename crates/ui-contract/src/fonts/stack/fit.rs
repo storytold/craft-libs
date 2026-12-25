@@ -99,7 +99,7 @@ impl VerticalMetrics {
         let font = FontRef::from_index(data.bytes(), data.index).ok()?;
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let em = f32::from(metrics.units_per_em);
-        (em > 0.0).then(|| Self { ascent: metrics.ascent / em, descent: -metrics.descent / em, line_gap: metrics.leading / em })
+        (em > 0.0).then_some(Self { ascent: metrics.ascent / em, descent: -metrics.descent / em, line_gap: metrics.leading / em })
     }
 
     fn height(&self) -> f32 {

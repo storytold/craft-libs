@@ -66,14 +66,20 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 /// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
 /// An error when the fork can't be read now, is gone, or was opened outside `confinement`.
 pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<Vec<Vec<u8>>> {
-    Ok(fonts_of(&read_fork(path, MAX_FORK, confinement)?))
+    Ok(scan_fonts(path, confinement)?.0)
+}
+
+/// [`read_fonts`], and the metadata of the opened resource fork: its size, and the times and number of the file it is in.
+pub(crate) fn scan_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<(Vec<Vec<u8>>, Option<std::fs::Metadata>)> {
+    let (fork, opened) = read_fork(path, MAX_FORK, confinement)?;
+    Ok((fonts_of(&fork), opened))
 }
 
 /// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
 /// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
 pub(crate) fn read_fonts_within(path: &Path, max: u64, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
     let (max, limit) = fork_limits(max);
-    fonts_within(&read_fork(path, limit, confinement)?, max)
+    fonts_within(&read_fork(path, limit, confinement)?.0, max)
 }
 
 fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
@@ -91,6 +97,12 @@ fn fonts_of(fork: &[u8]) -> Vec<Vec<u8>> {
 fn fork_limits(requested: u64) -> (u64, u64) {
     let max = requested.min(MAX_FORK);
     (max, max + 1)
+}
+
+/// The bytes reading the file at `path` holds in memory at most: for a suitcase font its resource fork and the fonts
+/// copied out of it, at most [`MAX_FORK`] each; 0 for any other file, which is read in parts.
+pub(crate) fn read_cost(path: &Path) -> u64 {
+    if is_suitcase(path) { fork_len(path).min(MAX_FORK).saturating_mul(2) } else { 0 }
 }
 
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
@@ -132,31 +144,33 @@ fn fork_path(path: &Path) -> std::path::PathBuf {
     path.join("..namedfork/rsrc")
 }
 
+/// [`fork_len`], with an error when there is no resource fork or it can't be looked at.
 #[cfg(target_os = "macos")]
-fn fork_size(path: &Path) -> io::Result<u64> {
+pub(crate) fn fork_size(path: &Path) -> io::Result<u64> {
     std::fs::metadata(fork_path(path)).map(|m| m.len())
 }
 
+/// The first `limit` bytes of the file's resource fork, and the opened fork's metadata after they were read.
 #[cfg(target_os = "macos")]
-fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<Vec<u8>> {
+fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
     use std::io::Read;
     let file = std::fs::File::open(fork_path(path))?;
     if let Some(confinement) = confinement {
         confinement.check(&file, path)?;
     }
     let mut fork = Vec::new();
-    file.take(limit).read_to_end(&mut fork)?;
-    Ok(fork)
+    (&file).take(limit).read_to_end(&mut fork)?;
+    Ok((fork, file.metadata().ok()))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn fork_size(_: &Path) -> io::Result<u64> {
+pub(crate) fn fork_size(_: &Path) -> io::Result<u64> {
     Ok(0)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<Vec<u8>> {
-    Ok(Vec::new())
+fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+    Ok((Vec::new(), None))
 }
 
 #[cfg(test)]

@@ -22,6 +22,10 @@ pub use craft_ai_core as ai_core;
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
 pub use craft_anicraft_format as anicraft_format;
+#[cfg(feature = "artcraft-account")]
+pub use craft_artcraft_account as artcraft_account;
+#[cfg(feature = "artcraft-ui")]
+pub use craft_artcraft_ui as artcraft_ui;
 #[cfg(feature = "asr")]
 pub use craft_asr as asr;
 #[cfg(feature = "assuan")]
@@ -36,6 +40,8 @@ pub use craft_audio_dsp as audio_dsp;
 pub use craft_automation as automation;
 #[cfg(feature = "avid-media-composer")]
 pub use craft_avid_media_composer as avid_media_composer;
+#[cfg(feature = "barcode")]
+pub use craft_barcode as barcode;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;
@@ -207,6 +213,8 @@ pub use craft_gpu_yuv as gpu_yuv;
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
+#[cfg(feature = "haptics")]
+pub use craft_haptics as haptics;
 #[cfg(feature = "har")]
 pub use craft_har as har;
 #[cfg(feature = "hdr")]

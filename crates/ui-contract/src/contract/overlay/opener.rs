@@ -1,6 +1,7 @@
 //! What opens a free-standing layer: triggers, openers, and the anchor and least width an opener gives.
 
 use super::place::{Anchor, Place};
+use super::placement::stored_opening;
 use super::popups::with_popups;
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
@@ -59,9 +60,18 @@ pub struct Opener {
     /// ([`Dismiss::opener_out_of_view`](crate::contract::overlay::Dismiss::opener_out_of_view)). An opener with no area (no pass laid it
     /// out yet) counts as shown.
     pub(crate) shown: bool,
+    /// The part of `rect` the opener's clip shows; past a scrolled view's edge another component shows. Not positive for
+    /// an opener with no area or out of its view.
+    pub(crate) visible: Rect,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
     pub anchor: Option<Anchor>,
+    /// `anchor` is the rect of the panel the opener is in (`Anchor::Panel`, found by the container step): the layer
+    /// stands beside the panel, so the opener stays the one part of the panel whose presses are not outside the layer,
+    /// and a scroll that hides the opener leaves the layer open while the panel shows.
+    pub(crate) on_panel: bool,
+    /// Whether any of that panel lay inside its clip when it was placed.
+    pub(crate) panel_shown: bool,
     /// The other openers of the same layer.
     pub others: Vec<Opener>,
     /// Whether the opener's response fired `trigger` in the pass that recorded it. A container with no `open`
@@ -145,7 +155,10 @@ impl Opener {
             trigger,
             enabled: anchor.enabled(),
             shown: !anchor.rect.is_positive() || anchor.interact_rect.is_positive(),
+            visible: anchor.rect.intersect(anchor.interact_rect),
             anchor: None,
+            on_panel: false,
+            panel_shown: true,
             others: Vec::new(),
             fired,
             opening,
@@ -159,9 +172,16 @@ impl Opener {
         std::iter::once(self).chain(&self.others)
     }
 
+    /// Whether a right-click on a context opener among these came in this pass: it hangs the layer at the new pointer,
+    /// also while the layer is open.
+    pub(super) fn repoints(&self) -> bool {
+        self.all()
+            .any(|opener| opener.fired && opener.trigger == Trigger::Context && matches!(opener.opening, Opening::Pointer | Opening::PointerAt(_)))
+    }
+
     /// The opener the layer's open slot says opened it, else the first.
     /// A layer decides its opening in the pass it opens and keeps it (`stored`, from its `LayerMemory`) while it stays open.
-    pub(super) fn active(&self, ctx: &Context, stored: Option<Opening>) -> (&Opener, Opening) {
+    pub(crate) fn active(&self, ctx: &Context, stored: Option<Opening>) -> (&Opener, Opening) {
         let by = with_popups(ctx, |popups| popups.opened_by.get(&self.id).copied());
         let found = by.and_then(|(id, trigger, opening)| {
             self.all().find(|opener| opener.id == id && opener.trigger == trigger).map(|opener| (opener, opening))
@@ -222,18 +242,27 @@ pub(crate) enum Opening {
     At(Rect),
 }
 
-/// The least width a layer asks of its content: its `min_width` rule applied to the width of the opener it hangs
-/// from, else of the rect its place hangs it from; 0 for an anchor that is not a rect.
-pub(crate) fn anchor_floor(overlay: &Overlay) -> f32 {
+/// The least width the layer `id` of `overlay` asks of its content: its `min_width` rule applied to the width on screen
+/// of the anchor of the opener that opened it, which the host places it from, else of the rect its place hangs it from.
+/// An anchor that is not a rect, such as the pointer a context request opened it at, has no width: only a rule in points
+/// asks for any there. A layer that fills its bounds asks for their width from any anchor. `exiting`: the layer fades out.
+pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> f32 {
+    if let Some(width) = overlay.fill_width {
+        return width;
+    }
     let width = match &overlay.opener {
-        Some(opener) => match &opener.anchor {
-            Some(Anchor::Rect(rect)) => rect.width(),
-            Some(Anchor::Response) | None => opener.rect.width(),
-            Some(_) => return 0.0,
-        },
+        Some(first) => {
+            let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+            let width = match (&opener.anchor, &opening) {
+                (Some(Anchor::Rect(rect)), _) | (None, Opening::At(rect)) => rect.width(),
+                (Some(Anchor::Response), _) | (None, Opening::Plain) => opener.rect.width(),
+                (Some(_), _) | (None, Opening::Pointer | Opening::PointerAt(_)) => 0.0,
+            };
+            areas::layer_to_screen(ctx, opener.layer).scaling * width
+        }
         None => match &overlay.place {
             Place::Anchored { anchor: Anchor::Rect(rect), .. } => rect.width(),
-            _ => return 0.0,
+            _ => 0.0,
         },
     };
     overlay.least_width(width)
