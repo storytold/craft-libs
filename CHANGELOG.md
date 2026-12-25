@@ -11,8 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about, and `p521` 0.14.0 (RUSTSEC-2026-0662).
 - `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
   binds. Before, that part was left out, and the key could be reported as protected.
-- A Public key with a subkey that can't be read is now always read without that subkey. Before, some faults in a subkey
-  left out the whole key.
+- A Public key is read without a subkey that can't be read, and a version 4 key without a subkey of another version.
+  Before, some faults in a subkey left out the whole key, and a version 6 subkey of a version 4 key was kept.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly

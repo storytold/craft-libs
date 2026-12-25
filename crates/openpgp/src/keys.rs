@@ -3,6 +3,9 @@
 //! address. A key's addresses are those of the User IDs it signed itself (RFC 9580 §5.2.1,
 //! §10.1); nothing here is a web of trust: whether a key is Verified is the caller's to say.
 
+use std::borrow::Cow;
+use std::ops::Range;
+
 use pgp::composed::{Deserializable, SignedKeyDetails, SignedPublicKey, SignedPublicSubKey};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::public_key::PublicKeyAlgorithm;
@@ -308,7 +311,8 @@ impl PublicKey {
         if room == 0 || count_packets(bytes) > MAX_PACKETS {
             return Vec::new();
         }
-        let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
+        let bytes = without_foreign_subkeys(bytes);
+        let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(&*bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
             return Vec::new();
         };
         keys.into_iter().filter_map(Result::ok).filter_map(|key| crate::guard(|| PublicKey::checked(key, total)).flatten()).collect()
@@ -325,6 +329,14 @@ impl PublicKey {
             || key.details.users.len() > MAX_USERS
             || key.public_subkeys.len() > MAX_SUBKEYS
         {
+            return None;
+        }
+        // A malformed signature may be a revocation, which is never passed over: no key at all.
+        let signatures = (key.details.revocation_signatures.iter().chain(&key.details.direct_signatures))
+            .chain(key.details.users.iter().flat_map(|u| &u.signatures))
+            .chain(key.details.user_attributes.iter().flat_map(|a| &a.signatures))
+            .chain(key.public_subkeys.iter().flat_map(|s| &s.signatures));
+        if signatures.into_iter().any(malformed) {
             return None;
         }
         let primary = &key.primary_key;
@@ -568,6 +580,12 @@ fn usable(sig: &Signature) -> bool {
     sig.hash_alg().is_some_and(|h| h != HashAlgorithm::Md5) && matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6)
 }
 
+/// Whether `sig` is of a version that is read and still has no fields: rPGP gives one with bytes
+/// left over after its value so (malformed: RFC 9580 §5.2.5).
+pub(crate) fn malformed(sig: &Signature) -> bool {
+    sig.config().is_none() && matches!(sig.version(), SignatureVersion::V2 | SignatureVersion::V3 | SignatureVersion::V4 | SignatureVersion::V6)
+}
+
 /// Whether `sig` names `key` as its issuer, or names nobody (a hint only: the check decides).
 fn is_self(sig: &Signature, key: &impl KeyDetails) -> bool {
     let (ids, fps) = (sig.issuer_key_id(), sig.issuer_fingerprint());
@@ -604,13 +622,58 @@ pub(crate) fn packet_tags(bytes: &[u8], max: usize) -> Vec<u8> {
 /// there is, short of it when something follows that isn't a packet (or a packet of partial or
 /// indeterminate length, or more than `max`), past it when the last says more than is there.
 pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
-    let mut at = 0usize;
     let mut tags = Vec::new();
+    let end = each_packet(bytes, max, |tag, _, _| tags.push(tag));
+    (tags, end)
+}
+
+/// `bytes` without the subkeys of another version than 4 on a version 4 key, and their
+/// signatures: such a key must have none (RFC 9580 §10.1.3), and rPGP refuses it whole for one
+/// that anybody could have put there.
+fn without_foreign_subkeys(bytes: &[u8]) -> Cow<'_, [u8]> {
+    const KEY: u8 = 6;
+    const SUBKEY: u8 = 14;
+    const SIGNATURE: u8 = 2;
+    let (mut on_v4, mut leaving_out) = (false, false);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    each_packet(bytes, usize::MAX, |tag, packet, version| {
+        if tag == KEY {
+            on_v4 = version == Some(4);
+        }
+        leaving_out = match tag {
+            SUBKEY => on_v4 && version.is_some_and(|v| v != 4),
+            SIGNATURE => leaving_out,
+            _ => false,
+        };
+        if leaving_out {
+            out.push(packet);
+        }
+    });
+    if out.is_empty() {
+        return Cow::Borrowed(bytes);
+    }
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut from = 0;
+    for packet in out {
+        kept.extend_from_slice(bytes.get(from..packet.start).unwrap_or_default());
+        from = packet.end;
+    }
+    kept.extend_from_slice(bytes.get(from..).unwrap_or_default());
+    Cow::Owned(kept)
+}
+
+/// Gives `found` each of the first `max` packets of `bytes`: its tag, where it is, and the first
+/// byte of its body (a key's or a signature's version), `None` when there is none or its length
+/// is partial or indeterminate. Returns the end [`packets`] tells of.
+fn each_packet(bytes: &[u8], max: usize, mut found: impl FnMut(u8, Range<usize>, Option<u8>)) -> usize {
+    let mut at = 0usize;
+    let mut count = 0usize;
     while let Some(&tag) = bytes.get(at) {
-        if tag & 0x80 == 0 || tags.len() >= max {
+        if tag & 0x80 == 0 || count >= max {
             break;
         }
-        tags.push(if tag & 0x40 != 0 { tag & 0x3f } else { (tag >> 2) & 0x0f });
+        count += 1;
+        let name = if tag & 0x40 != 0 { tag & 0x3f } else { (tag >> 2) & 0x0f };
         let len = |o: usize| bytes.get(at.saturating_add(o)).copied().map_or(0usize, usize::from);
         let (header, body) = if tag & 0x40 != 0 {
             match len(1) {
@@ -618,19 +681,28 @@ pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
                 192..=223 => (3, ((len(1) - 192) << 8) + len(2) + 192),
                 255 => (6, (len(2) << 24) | (len(3) << 16) | (len(4) << 8) | len(5)),
                 // A partial length: the rest is one stream, counted as one.
-                _ => break,
+                _ => {
+                    found(name, at..bytes.len(), None);
+                    break;
+                }
             }
         } else {
             match tag & 0x03 {
                 0 => (2, len(1)),
                 1 => (3, (len(1) << 8) | len(2)),
                 2 => (5, (len(1) << 24) | (len(2) << 16) | (len(3) << 8) | len(4)),
-                _ => break,
+                _ => {
+                    found(name, at..bytes.len(), None);
+                    break;
+                }
             }
         };
-        at = at.saturating_add(header).saturating_add(body);
+        let start = at.saturating_add(header);
+        let end = start.saturating_add(body);
+        found(name, at..end, if body == 0 { None } else { bytes.get(start).copied() });
+        at = end;
     }
-    (tags, at)
+    at
 }
 
 /// Of two revocations of one thing, the one that counts for more: a hard one (it undoes

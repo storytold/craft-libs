@@ -111,6 +111,10 @@ fn a_signature_with_bytes_left_over_is_unreadable() {
     body.push(0);
     let outcome = verify(&message_with(&packet(2, &body)), "hand@example.org", &keys, LATER, yes).unwrap().outcome;
     assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::Unreadable, .. }), "{outcome:?}");
+    // Before a good signature whose key isn't here, it doesn't hide who signed.
+    let both = [packet(2, &body), sig.clone()].concat();
+    let outcome = verify(&message_with(&both), "hand@example.org", &KeyRing::new(), LATER, yes).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::NoPublicKey, .. }), "{outcome:?}");
     // One of a version nobody knows is still that.
     let outcome = verify(&message_with(&packet(2, &[9, 0, 0, 0])), "hand@example.org", &keys, LATER, yes).unwrap().outcome;
     assert!(matches!(outcome, Outcome::CantCheck { why: CantCheck::UnknownAlgorithm, .. }), "{outcome:?}");

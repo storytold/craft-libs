@@ -233,7 +233,10 @@ pub fn verify_hashed(
                         Hash::Sha384 => rsa::Pkcs1v15Sign::new::<sha2::Sha384>(),
                         Hash::Sha512 => rsa::Pkcs1v15Sign::new::<sha2::Sha512>(),
                     };
-                    public.verify(padding, &hashed, signature)
+                    // Some signers drop the leading zero bytes, which the library wants.
+                    let mut whole = vec![0; rsa::traits::PublicKeyParts::size(&public).saturating_sub(signature.len())];
+                    whole.extend_from_slice(signature);
+                    public.verify(padding, &hashed, &whole)
                 }
             };
             checked.map_err(|_| Fault::Invalid)

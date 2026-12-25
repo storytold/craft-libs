@@ -219,7 +219,8 @@ pub(crate) fn check(packets: &[u8], data: &[u8], cx: &Context<'_>) -> Outcome {
     let Some(Ok(signatures)) = parsed else { return Outcome::cant(CantCheck::Unreadable) };
     let mut bases: Bases = Vec::new();
     let mut best: Option<Outcome> = None;
-    for signature in signatures.into_iter().filter_map(Result::ok) {
+    // A malformed signature says nothing, so it doesn't stand before what another one says.
+    for signature in signatures.into_iter().filter_map(Result::ok).filter(|s| !keys::malformed(&s.signature)) {
         let outcome = crate::guard(|| one(&signature.signature, data, cx, &mut bases)).unwrap_or_else(|| Outcome::cant(CantCheck::Unreadable));
         if best.as_ref().is_none_or(|b| outcome.rank() > b.rank()) {
             best = Some(outcome);
@@ -287,12 +288,7 @@ fn digest(config: &SignatureConfig, data: &[u8], cx: &Context<'_>, bases: &mut B
 }
 
 fn one(sig: &Signature, data: &[u8], cx: &Context<'_>, bases: &mut Bases) -> Outcome {
-    let Some(config) = sig.config() else {
-        // A signature of a version that is read has no fields only when it is malformed (bytes
-        // left over after its value: RFC 9580 §5.2.5); one of any other version isn't known.
-        let malformed = matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6);
-        return Outcome::cant(if malformed { CantCheck::Unreadable } else { CantCheck::UnknownAlgorithm });
-    };
+    let Some(config) = sig.config() else { return Outcome::cant(CantCheck::UnknownAlgorithm) };
     let (fps, ids) = issuers(&config.hashed_subpackets);
     let (hint_fps, hint_ids) = issuers(&config.unhashed_subpackets);
     let issuer = Issuer { fingerprint: fps.first().cloned(), key_id: ids.first().copied() };

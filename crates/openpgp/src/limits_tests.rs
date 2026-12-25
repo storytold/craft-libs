@@ -81,6 +81,48 @@ fn subkeys_that_cant_be_read_add_nothing_and_are_capped_as_packets() {
     assert_eq!(PublicKey::parse(&bytes).err(), Some(Error::Unreadable), "one packet too many");
 }
 
+/// A version 4 key has version 4 subkeys only (RFC 9580 §10.1.3). Anybody can put another after
+/// it: that one is left out with its signatures, and what follows it is still read.
+#[test]
+fn a_subkey_of_another_version_is_left_out_of_a_key() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let bytes = public_bytes(&alice);
+    let whole = public(&alice).to_bytes();
+    // Where Alice's own subkey starts: a foreign one goes before it, and one after everything.
+    let mut own = Vec::new();
+    alice.secret_subkeys[0].key.public_key().to_writer_with_header(&mut own).unwrap();
+    let at = bytes.windows(own.len()).position(|w| w == own).unwrap();
+    // Version 3: a time, no expiry, RSA and two small numbers. Version 6: a time, X25519, its length.
+    let v3 = [&[3u8, 0, 0, 0, 1, 0, 0, 1, 0, 16, 0x80, 1, 0, 2, 3][..]].concat();
+    let v6 = [&[6u8, 0, 0, 0, 1, 25, 0, 0, 0, 32][..], &[9; 32]].concat();
+    for (body, what) in [(v3, "version 3"), (v6, "version 6")] {
+        let foreign = [packet(14, &body), signature(&alice, 1)].concat();
+        let made = [&bytes[..at], &foreign, &bytes[at..], &foreign].concat();
+        let keys = PublicKey::parse(&made).unwrap_or_default();
+        assert_eq!(keys.len(), 1, "{what}");
+        assert_eq!(keys[0].to_bytes(), whole, "{what}: its own subkey is kept, and nothing of the other");
+    }
+}
+
+/// A malformed signature on a key may be its revocation: the key isn't read without it.
+#[test]
+fn a_key_with_a_malformed_signature_is_refused() {
+    let alice = secret(ALICE, Make::default());
+    let bytes = public_bytes(&alice);
+    let mut key = Vec::new();
+    alice.primary_key.public_key().to_writer_with_header(&mut key).unwrap();
+    assert!(bytes.starts_with(&key));
+    let revocation = config(&alice.primary_key, pgp::packet::SignatureType::KeyRevocation, made(&alice) + 1, vec![])
+        .sign_key(&alice.primary_key, &Password::empty(), alice.primary_key.public_key())
+        .unwrap();
+    let mut body = revocation.to_bytes().unwrap();
+    let with = |body: &[u8]| [&key, &packet(2, body), &bytes[key.len()..]].concat();
+    let keys = PublicKey::parse(&with(&body)).unwrap();
+    assert_ne!(keys[0].to_bytes(), public(&alice).to_bytes(), "the revocation is kept");
+    body.push(0);
+    assert_eq!(PublicKey::parse(&with(&body)).err(), Some(Error::Unreadable), "a byte more in it");
+}
+
 /// A packet that says it is four gigabytes long, with a few bytes there: read as cut short.
 #[test]
 fn a_packet_longer_than_what_is_there_is_refused() {
