@@ -332,6 +332,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     renaming_at_read: Option<C::Key>,
     renaming: Renaming<C::Key>,
     ended_rename: bool,
+    /// How many events the pass held once the lead followed its source: a `LeadMoved` after them is the user's move, not
+    /// the lead settling on the rows the host changed.
+    user_events_from: usize,
     /// The rename that ended was left by Tab from row `.0`, forward when `.1`: the rename continues on the next shown
     /// renamable row once the rows are drawn.
     tab_rename: Option<(usize, bool)>,
@@ -434,6 +437,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: Lead::default(),
             renaming: Renaming::default(),
             ended_rename: false,
+            user_events_from: 0,
             tab_rename: None,
             refocus: false,
             xf: None,

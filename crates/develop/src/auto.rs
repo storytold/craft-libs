@@ -74,7 +74,7 @@ pub fn scene_log_mean(src: &Rgb32f, info: &WbSource, s: &DevelopSettings) -> Opt
             n += 1;
         }
     }
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 /// Auto settings for `src` under the current white balance (ignores current tone values), aiming at
