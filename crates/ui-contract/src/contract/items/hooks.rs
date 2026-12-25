@@ -1666,7 +1666,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let in_edit_menu = || {
                 let id = editor.response.id;
                 let menu = crate::contract::overlay::PopupHandle::new(id, crate::contract::EDIT_MENU).id();
-                crate::contract::overlay::popup_shown(ctx, id) || crate::runtime::overlay::is_open(ctx, menu)
+                crate::contract::overlay::popups_shown(ctx, id).iter().any(|popup| popup.id == menu && popup.open)
+                    || crate::runtime::overlay::is_open(ctx, menu)
             };
             let blurred = real && self.renaming.held && !has_focus && !in_edit_menu();
             self.renaming.held |= real && has_focus;
