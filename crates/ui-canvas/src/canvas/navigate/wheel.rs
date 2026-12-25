@@ -139,8 +139,11 @@ pub struct WheelNavigation {
     /// Separate from the broad sideways option: raw scroll carriers can contain fine motion too.
     fine_page_wheel: bool,
     last_page_wheel: Option<f64>,
-    /// The latest rotation gesture.
+    /// The trackpad's latest rotation gesture.
     turn: Option<TurnGesture>,
+    /// The running twist of touch fingers, apart from the trackpad's: fingers that rest on a touch screen report small
+    /// twists between the trackpad's rotations.
+    twist: Option<TurnGesture>,
     /// The frame of the last [`follow_touch_turn`](Self::follow_touch_turn).
     followed_in: u64,
 }
@@ -152,8 +155,6 @@ struct TurnGesture {
     total: f64,
     /// When its last rotation came, in seconds.
     last: f64,
-    /// Fingers on a touch screen made it.
-    touch: bool,
     /// It has left the dead zone.
     turning: bool,
     /// The document's nearest point where the gesture first turned the view from off the document, about which the rest
@@ -262,8 +263,9 @@ impl WheelNavigation {
     /// ([`follow_touch_turn`](Self::follow_touch_turn)).
     pub(crate) fn turn(&mut self, input: &WheelInput, touch: bool, options: &NavigationOptions, now: f64) -> Option<f64> {
         let degrees = Self::rotation(input, options)?;
-        let runs = |turn: &TurnGesture| turn.touch == touch && (touch || (0.0..=GESTURE_GAP).contains(&(now - turn.last)));
-        let mut turn = self.turn.filter(runs).unwrap_or(TurnGesture { total: 0.0, last: now, touch, turning: false, about: None });
+        let runs = |turn: &TurnGesture| touch || (0.0..=GESTURE_GAP).contains(&(now - turn.last));
+        let gesture = self.turn_of(touch);
+        let mut turn = gesture.filter(runs).unwrap_or(TurnGesture { total: 0.0, last: now, turning: false, about: None });
         turn.total += degrees;
         turn.last = now;
         let by = if turn.turning {
@@ -272,16 +274,21 @@ impl WheelNavigation {
             turn.turning = turn.total.abs() >= Self::TURN_DEAD_ZONE;
             turn.turning.then_some(turn.total)
         };
-        self.turn = Some(turn);
+        *gesture = Some(turn);
         by
     }
 
-    /// The screen point the running gesture turns `view` about with the pointer, or the middle of the fingers, at `at`:
-    /// `at` where a factor zoom would anchor there, else the document's point nearest it as the gesture first turned
-    /// the view.
-    pub(crate) fn turn_anchor(&mut self, view: &CanvasView, at: Pos2, document: DocRect, options: &NavigationOptions) -> Pos2 {
+    /// The rotation gesture of `touch` fingers, or the trackpad's.
+    const fn turn_of(&mut self, touch: bool) -> &mut Option<TurnGesture> {
+        if touch { &mut self.twist } else { &mut self.turn }
+    }
+
+    /// The screen point the running gesture turns `view` about, with the middle of its `touch` fingers, or the pointer
+    /// for a trackpad, at `at`: `at` where a factor zoom would anchor there, else the document's point nearest it as the
+    /// gesture first turned the view.
+    pub(crate) fn turn_anchor(&mut self, view: &CanvasView, at: Pos2, touch: bool, document: DocRect, options: &NavigationOptions) -> Pos2 {
         let nearest = Self::factor_anchor(view, at, document, options);
-        match &mut self.turn {
+        match self.turn_of(touch) {
             Some(turn) if nearest != at => view.to_screen(*turn.about.get_or_insert_with(|| view.to_doc(nearest))),
             _ => nearest,
         }
@@ -293,7 +300,7 @@ impl WheelNavigation {
         let missed = frame_nr > self.followed_in.saturating_add(1);
         self.followed_in = frame_nr;
         if missed || !down {
-            self.turn = self.turn.filter(|turn| !turn.touch);
+            self.twist = None;
         }
     }
 

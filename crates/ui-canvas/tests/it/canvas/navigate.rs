@@ -1809,6 +1809,20 @@ fn a_trackpad_rotation_ignores_fingers_resting_on_a_touch_screen() {
 }
 
 #[trial]
+fn a_trackpad_rotation_goes_on_while_resting_fingers_twist_a_little() {
+    let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle + Vec2::new(90.0, 60.0))]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    // (the trackpad's degrees, the fingers' twist after them, the view's rotation after both)
+    for (degrees, twist, turned) in [(3.0, 0.2, 0.0), (3.0, 0.0, 6.0), (1.0, 0.2, 7.0), (1.0, 0.0, 8.0)] {
+        fixture.frame(vec![rotated(degrees)]);
+        fixture.frame(twisted(TouchPhase::Move, middle, twist));
+        assert!((view.get().rotation - turned).abs() < 1e-3, "after {degrees}° more, {turned}°: {}", view.get().rotation);
+    }
+}
+
+#[trial]
 fn a_trackpad_rotation_turns_the_view_once_it_reaches_five_degrees() {
     let (mut fixture, view) = turned_rig(navigation(true, true, true), 0.0, false);
     fixture.frame(vec![pointer::moved(view.get().rect.center() + Vec2::new(60.0, 40.0))]);

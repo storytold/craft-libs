@@ -980,7 +980,7 @@ impl<'a> Canvas<'a> {
         let fingers = wheel.touch_center.filter(|_| wheel.rotation == 0.0);
         if let Some(degrees) = motion.wheel.turn(&WheelInput::of(wheel, line, os), fingers.is_some(), &self.navigation, now) {
             let at = fingers.or(wheel.at).unwrap_or_else(|| view.rect.center());
-            let anchor = motion.wheel.turn_anchor(view, at, document, &self.navigation);
+            let anchor = motion.wheel.turn_anchor(view, at, fingers.is_some(), document, &self.navigation);
             turn_about(view, anchor, degrees);
             read.jumped = true;
             read.zoomed = true;
