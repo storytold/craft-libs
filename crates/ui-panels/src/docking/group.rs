@@ -446,6 +446,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The grip drags the group.
     #[prop]
     movable: bool,
+    /// Allow reordering documents within a panel, independently of moving the panel itself.
+    #[prop]
+    reorder_documents: bool,
     /// Tabs of panels that are closable show a close button and close on a middle click.
     #[prop(flag)]
     closable: bool,
@@ -560,6 +563,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             open: Bind::given(true),
             movable: true,
             closable: false,
+            reorder_documents: true,
             wheel_selects_tabs: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
@@ -1441,6 +1445,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     keys,
                     active: self.active,
                     closable: self.closable,
+                    reorder_documents: self.reorder_documents,
                     wheel_selects: self.wheel_selects_tabs,
                     look: self.tab_look,
                     take_focus: self.take_focus,
@@ -1592,6 +1597,7 @@ struct TabRow<'a, P> {
     keys: Vec<(PanelKey, Arc<str>)>,
     active: PanelKey,
     closable: bool,
+    reorder_documents: bool,
     wheel_selects: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
@@ -1849,7 +1855,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         });
     // A panel's document tabs reorder within that panel's documents; the dock reports the move and the host reorders its
     // spec. Panel tabs keep moving through the dock's tab spots.
-    if tabs.iter().any(|tab| tab.document) {
+    if row.reorder_documents && tabs.iter().any(|tab| tab.document) {
         strip = strip
             .reorder(crate::contract::ReorderRule::new())
             .accepts(move |drag: &ListDrag<PanelKey>, _, insert| document_spot(panels, tabs, &drag.keys, insert).is_some());

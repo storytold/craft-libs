@@ -696,6 +696,7 @@ fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
 
 /// What every part of one pass reads.
 struct Scene<'s, P> {
+    locked: bool,
     dock: Id,
     /// The key the pruned layout was derived under: what every group's derived values follow.
     view: u128,
@@ -1571,6 +1572,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let space = float_space(ctx, bounds, &sizes, config, specs);
     let last_focused = memory.focused.clone();
     let scene = Scene {
+        locked: model.locked,
         dock: id,
         view: MemoKey::of(&prune),
         sizes,
@@ -2483,6 +2485,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .dock(self.dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
+                .reorder_documents(!scene.locked)
                 .tab_menu(tab.clone())
                 .panel_menu_shown(*hosted || scene.config.panel_menu_always || panels.borrow().panel_menu_button(&members[at]))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
@@ -2742,7 +2745,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .moved_documents
             .into_iter()
             .filter_map(|(key, document, index)| Some((scene.panel(key)?, document, index)))
-            .filter(|(panel, _, _)| scene.permissions(panel).movable)
+            .filter(|_| !scene.locked)
         {
             self.report.events.push(DockEvent::DocumentMoved { panel: panel.clone(), document, index });
         }
