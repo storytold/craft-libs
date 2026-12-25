@@ -4,14 +4,15 @@
 
 use super::super::FlyoutButton;
 use super::stories::tools;
-use super::{DropAt, LastUsed, RailDensity, ToolRail, ToolSlot};
-use crate::buttons::Button;
+use super::{DropAt, LastUsed, RailDensity, RailFooter, ToolRail, ToolSlot};
+use crate::buttons::{Button, IconButton};
+use crate::contract::Gap;
 use crate::contract::Props as _;
 use crate::contract::Show as _;
 use crate::contract::ShowContainer as _;
 use crate::contract::Tracked;
 use crate::docking::{DockGrid, DockSizes};
-use crate::layout_components::Stack;
+use crate::layout_components::{Row, Stack};
 use crate::menu::MenuIconScale;
 use crate::runtime::env::ThemeScope;
 use crate::style::StyleCx;
@@ -19,8 +20,9 @@ use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
 use crate::testing::relations::{above, equals_token, grows_with};
 use crate::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_key_bytes, trial};
+use craft_behavior::IconId;
 use craft_theme::Size;
-use egui::{Rect, Vec2};
+use egui::{Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -371,6 +373,210 @@ fn with_footer_scrolls_the_footer_scrolls_with_the_rows() {
     let (last, foot) = (rect(&scrolled, "Clone Stamp"), rect(&scrolled, "Foot"));
     assert!(grows_with(foot.bottom(), rail.bottom()), "the footer is in view after scrolling: {foot:?} in {rail:?}");
     assert!(above(last, foot), "the last button is above the footer: {last:?} over {foot:?}");
+}
+
+/// The buttons a toolbar of commands draws in its footer: three commands and the button that adds one.
+const COMMANDS: [&str; 4] = ["Align", "Group", "Lock", "Add"];
+
+/// The grid of the dock column around a rail with `own` buttons and a footer of [`COMMANDS`].
+fn commands_grid(own: usize) -> DockGrid {
+    DockGrid::rail(own + COMMANDS.len()).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx()))
+}
+
+/// What a rail of commands showed: whether its footer stood in its row, the size `measure_rail` gave it, and the tools
+/// it selected.
+#[derive(Default)]
+struct CommandRail {
+    in_row: bool,
+    measured: Vec2,
+    selected: Vec<u8>,
+}
+
+/// A rail `width` wide over `slots`, set up by `with`, whose footer lays the buttons of [`COMMANDS`] out in lines of
+/// the rail's columns.
+fn command_rail(
+    width: f32,
+    slots: Vec<ToolSlot<u8>>,
+    with: impl for<'a> Fn(ToolRail<'a, u8>) -> ToolRail<'a, u8> + 'static,
+) -> (Fixture, Rc<RefCell<CommandRail>>) {
+    let seen = Rc::new(RefCell::new(CommandRail::default()));
+    let shared = Rc::clone(&seen);
+    let (slots, last) = (Tracked::new(slots), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        let in_row = Cell::new(false);
+        let footer = |ui: &mut Ui, footer: RailFooter| {
+            in_row.set(footer.in_row);
+            for (at, line) in COMMANDS.chunks(footer.columns).enumerate() {
+                Row::new().gap(Gap::Tight).id_salt(at).show(ui, |ui, _| {
+                    for command in line {
+                        IconButton::new(IconId::new("plus")).label(*command).show(ui);
+                    }
+                });
+            }
+        };
+        let rail = || with(ToolRail::new("Tools", &slots, &0, &last));
+        let measured = rail().measure_rail(ui, width, footer);
+        let out = rail().show_rail(ui, footer);
+        let mut seen = shared.borrow_mut();
+        seen.selected.extend(out.select);
+        (seen.in_row, seen.measured) = (in_row.get(), measured);
+    });
+    fixture.room(Vec2::new(width, 800.0)).settle();
+    (fixture, seen)
+}
+
+/// Whether `labels` stand on one line, in that order from left to right.
+fn one_line(fixture: &Fixture, labels: &[&str]) -> bool {
+    let rects: Vec<Rect> = labels.iter().map(|label| rect(fixture, label)).collect();
+    rects.windows(2).all(|pair| pair[0].right() < pair[1].left() && near(pair[0].center().y, pair[1].center().y))
+}
+
+/// A toolbar of commands alone has the Edit Toolbar button and its footer's buttons. At its widest step they all stand
+/// in one row inside the rail; at two steps the commands stand two to a line under the Edit Toolbar button. The rail is
+/// as tall as it measures at both.
+#[trial]
+fn a_rail_of_commands_is_one_row_at_its_widest_step() {
+    let grid = commands_grid(1);
+    let shown = |steps: u16| {
+        command_rail(grid.width(steps), Vec::new(), |rail| rail.edit_toolbar("Edit Toolbar").footer_cells(COMMANDS.len()).footer_in_row())
+    };
+    let ((wide, wide_seen), (narrow, narrow_seen)) = (shown(grid.most), shown(2));
+    let all: Vec<&str> = std::iter::once("Edit Toolbar").chain(COMMANDS).collect();
+    assert!(one_line(&wide, &all), "every button is on one line");
+    let rail = rect(&wide, "Tools");
+    assert!(all.iter().all(|label| rail.contains_rect(rect(&wide, label))), "every button is inside the rail {rail:?}");
+    assert!(wide_seen.borrow().in_row, "the footer is told it stands in the row");
+
+    assert!(!narrow_seen.borrow().in_row, "at two steps the footer stands under the buttons");
+    assert!(one_line(&narrow, &COMMANDS[..2]) && one_line(&narrow, &COMMANDS[2..]), "two commands stand on each line");
+    assert!(above(rect(&narrow, "Edit Toolbar"), rect(&narrow, COMMANDS[0])), "the commands are under the Edit Toolbar button");
+    assert!(above(rect(&narrow, COMMANDS[0]), rect(&narrow, COMMANDS[2])), "the second line is under the first");
+    let left = |label: &str| rect(&narrow, label).left();
+    assert!(near(left("Edit Toolbar"), left(COMMANDS[0])), "the Edit Toolbar button stands in the commands' first column");
+    for (fixture, seen) in [(&wide, &wide_seen), (&narrow, &narrow_seen)] {
+        let (rail, measured) = (rect(fixture, "Tools"), seen.borrow().measured);
+        assert!(near(rail.height(), measured.y), "the rail {rail:?} is as tall as it measures: {measured:?}");
+    }
+}
+
+/// Footer cells give a rail columns of their own; only a rail that asks for it, at the width of every button, takes the
+/// footer into its row.
+#[trial]
+fn a_footer_stays_under_the_buttons_unless_the_row_holds_it() {
+    let grid = commands_grid(LABELS.len());
+    let (under, seen) = command_rail(grid.width(grid.most), slots(), |rail| rail.footer_cells(COMMANDS.len()));
+    assert!(!seen.borrow().in_row && above(rect(&under, LABELS[0]), rect(&under, COMMANDS[0])), "the footer is under a rail that did not ask");
+    assert!(one_line(&under, &COMMANDS), "and has the rail's columns");
+    let joined = |steps: u16| command_rail(grid.width(steps), slots(), |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    let (short, seen) = joined(grid.most - 1);
+    assert!(!seen.borrow().in_row && above(rect(&short, LABELS[0]), rect(&short, COMMANDS[0])), "one step short the footer is under the tools");
+    let (whole, _) = joined(grid.most);
+    let all: Vec<&str> = LABELS.into_iter().chain(COMMANDS).collect();
+    assert!(one_line(&whole, &all), "the tools and then the commands stand in one row");
+}
+
+/// A caption makes the tools' rows taller than a button, so a rail that shows one keeps its footer under them; the
+/// same rail without its captions is one row.
+#[trial]
+fn a_rail_that_shows_a_caption_keeps_its_footer_under_it() {
+    let grid = commands_grid(1);
+    let shown = |captions: bool| {
+        let slots = vec![ToolSlot::new(0, tools(&[0])).captioned("Select")];
+        let (fixture, seen) = command_rail(grid.width(grid.most), slots, move |rail| {
+            let rail = rail.footer_cells(COMMANDS.len()).footer_in_row();
+            if captions { rail.captions() } else { rail }
+        });
+        let under = above(rect(&fixture, "Move"), rect(&fixture, COMMANDS[0]));
+        (seen.borrow().in_row, under)
+    };
+    assert_eq!(shown(true), (false, true), "with captions the footer is under the tool");
+    assert_eq!(shown(false), (true, false), "without them it is beside the tool");
+}
+
+/// A rail with no buttons of its own leaves no gap for them: the footer's row stands at the centre of the rail.
+#[trial]
+fn a_rail_of_footer_cells_alone_centers_them() {
+    let grid = commands_grid(0);
+    let (fixture, _) = command_rail(grid.width(grid.most), Vec::new(), |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    assert!(one_line(&fixture, &COMMANDS), "the commands stand in one row");
+    let (rail, first, last) = (rect(&fixture, "Tools"), rect(&fixture, COMMANDS[0]), rect(&fixture, COMMANDS[3]));
+    let (before, after) = (first.left() - rail.left(), rail.right() - last.right());
+    assert!(near(before, after), "the row has equal room on both sides: {before} and {after}");
+}
+
+/// Whether the button `label` holds the keyboard focus.
+fn focused(fixture: &Fixture, label: &str) -> bool {
+    fixture.by_label(label).is_some_and(|button| button.node == fixture.tree().focused_key())
+}
+
+/// A tool beside the footer still selects once from a click, Tab goes on from the tool to the commands, and a command
+/// keeps the focus when the rail narrows and widens and its footer leaves the row and comes back.
+#[trial]
+fn a_command_keeps_the_focus_when_the_footer_leaves_the_row() {
+    let grid = commands_grid(1);
+    let (mut fixture, seen) =
+        command_rail(grid.width(grid.most), vec![ToolSlot::new(0, tools(&[1]))], |rail| rail.footer_cells(COMMANDS.len()).footer_in_row());
+    let tool = rect(&fixture, "Brush").center();
+    fixture.click_at(tool).settle();
+    assert_eq!(seen.borrow().selected, [1], "the click selected the tool once");
+    for _ in 0..3 {
+        if !focused(&fixture, "Brush") {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+    }
+    assert!(focused(&fixture, "Brush"), "Tab reaches the tool");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(focused(&fixture, COMMANDS[0]), "Tab goes on to the first command");
+    for (steps, in_row) in [(grid.most - 1, false), (grid.most, true)] {
+        fixture.room(Vec2::new(grid.width(steps), 800.0)).settle();
+        assert_eq!(seen.borrow().in_row, in_row, "{steps} steps: whether the footer stands in the row");
+        assert!(focused(&fixture, COMMANDS[0]), "{steps} steps: the command keeps the focus");
+    }
+}
+
+/// Counted cells that scroll with the slots stand where cells that stay in view do in a tall room, and the arrow keys
+/// of the tools' grid stay in it: Down from a lone tool over four commands goes to none of them.
+#[trial]
+fn counted_cells_that_scroll_stay_out_of_the_tools_grid() {
+    let grid = commands_grid(1);
+    let shown = |scrolls: bool| {
+        command_rail(grid.width(grid.most), vec![ToolSlot::new(0, tools(&[1]))], move |rail| {
+            let rail = rail.footer_cells(COMMANDS.len());
+            if scrolls { rail.footer_scrolls() } else { rail }
+        })
+    };
+    let ((pinned, pinned_seen), (mut scrolled, scrolled_seen)) = (shown(false), shown(true));
+    for label in COMMANDS {
+        let (at, pinned_at) = (rect(&scrolled, label), rect(&pinned, label));
+        assert!(
+            near(at.top(), pinned_at.top()) && near(at.left(), pinned_at.left()),
+            "{label} stands at {at:?}, where it does pinned: {pinned_at:?}"
+        );
+    }
+    let (pinned_size, scrolled_size) = (pinned_seen.borrow().measured, scrolled_seen.borrow().measured);
+    assert!(near(scrolled_size.y, pinned_size.y), "the measures match: {scrolled_size:?} against {pinned_size:?}");
+    scrolled.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(focused(&scrolled, "Brush"), "Tab enters the rail at its tool");
+    scrolled.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(focused(&scrolled, "Brush"), "Down stays at the tool");
+}
+
+/// In a room too short for the rail, a counted command that takes the focus out of view is scrolled into view.
+#[trial]
+fn a_counted_command_scrolls_into_view_with_the_focus() {
+    let grid = commands_grid(LABELS.len());
+    let (mut fixture, _) = command_rail(grid.width(1), slots(), |rail| rail.footer_cells(COMMANDS.len()).footer_scrolls());
+    fixture.room(Vec2::new(grid.width(1), 120.0)).settle();
+    let last = COMMANDS[COMMANDS.len() - 1];
+    assert!(rect(&fixture, last).top() >= rect(&fixture, "Tools").bottom(), "the last command starts out of view");
+    for _ in 0..LABELS.len() + COMMANDS.len() {
+        if !focused(&fixture, last) {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+    }
+    assert!(focused(&fixture, last), "Tab reaches the last command");
+    let (rail, at) = (rect(&fixture, "Tools"), rect(&fixture, last));
+    assert!(at.top() >= rail.top() && at.bottom() <= rail.bottom(), "the focused command {at:?} is in view in {rail:?}");
 }
 
 /// A rail too short for its rows shows its bar in the end padding beside the buttons while the pointer is away only
