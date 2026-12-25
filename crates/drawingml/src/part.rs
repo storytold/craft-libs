@@ -186,13 +186,14 @@ mod tests {
             let xml = format!(r#"<a:hlinkClick xmlns:a="A" xmlns:r="R" xmlns:h="H" r:id="rId2">{children}</a:hlinkClick>"#);
             crate::read::hyperlink(&mut Part::new(), &parse(xml.as_bytes()).unwrap()).unwrap()
         };
-        let other = r#"<a:ext uri="{0}"><h:other val="tx"/></a:ext>"#;
+        let other = |val: &str| format!(r#"<a:ext uri="{{0}}"><h:hlinkClr val="{val}"/></a:ext>"#);
         let color = |val: &str| format!(r#"<a:ext uri="{{A12FA001-AC4F-418D-AE19-62706E023703}}"><h:hlinkClr val="{val}"/></a:ext>"#);
         for (exts, keeps) in [
             (color("tx"), true),
-            (format!("{other}{}", color("tx")), true),
+            (format!("{}{}", other("hlink"), color("tx")), true),
+            (format!("{}{}", other("tx"), color("hlink")), false),
             (color("hlink"), false),
-            (other.to_string(), false),
+            (other("tx"), false),
             (String::new(), false),
         ] {
             let read = link(&format!(r#"<a:snd r:embed="rId1" name="ding.wav"/><a:extLst>{exts}</a:extLst>"#));

@@ -481,7 +481,7 @@ pub fn hyperlink(w: &mut Writer, out: &mut dyn Sink, tag: &str, h: &Hyperlink) {
     }
     if h.keep_text_color {
         w.open("a:extLst", &[]);
-        w.tag("a:ext").attr("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}").open();
+        w.tag("a:ext").attr("uri", crate::text::EXT_HYPERLINK_COLOR).open();
         w.tag("ahyp:hlinkClr").attr("xmlns:ahyp", "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor").attr("val", "tx").empty();
         w.close();
         w.close();

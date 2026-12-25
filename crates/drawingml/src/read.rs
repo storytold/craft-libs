@@ -565,7 +565,11 @@ pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
 
 /// Does the link's extension list say `ahyp:hlinkClr val="tx"`? The other value, `hlink`, is the default.
 fn keeps_text_color(h: &El) -> bool {
-    h.child(Local("extLst")).and_then(|x| x.find(Local("hlinkClr"))).and_then(|c| c.attr_local("val")) == Some("tx")
+    h.child(Local("extLst"))
+        .and_then(|list| list.children(Local("ext")).find(|ext| ext.attr_local("uri") == Some(crate::text::EXT_HYPERLINK_COLOR)))
+        .and_then(|ext| ext.child(Local("hlinkClr")))
+        .and_then(|color| color.attr_local("val"))
+        == Some("tx")
 }
 
 fn typeface(e: &El) -> Option<String> {

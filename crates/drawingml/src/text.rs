@@ -482,6 +482,9 @@ pub struct Hyperlink {
     pub keep_text_color: bool,
 }
 
+/// The URI of the extension that says whether a link keeps its text's colour ([`Hyperlink::keep_text_color`]).
+pub(crate) const EXT_HYPERLINK_COLOR: &str = "{A12FA001-AC4F-418D-AE19-62706E023703}";
+
 impl Hyperlink {
     /// A link that only runs `action`. Set the other fields on it, so a new field breaks no caller.
     pub fn new(action: Action) -> Self {
