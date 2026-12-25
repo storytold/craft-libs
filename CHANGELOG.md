@@ -9,7 +9,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `report::PrintReport` records where a job went (`Route`), each picture it drew with the resolution asked and used and the
   limit that lowered it (`Lowered`), the sheets that kept their vectors (`KeptVectors`) and how much of each limit the job
   used (`LimitUse`; `charge` adds up a limit on the job's total and keeps the largest of a per-picture one). `lowered_by`
-  names the limit that set a resolution and `snapped` absorbs an `f32` scale's round-off. Every enum has a stable
+  names the limit that set a resolution and `snapped` absorbs an `f32` scale's round-off. `Picture`, `KeptVectors`, `LimitUse` and `PrintReport` are `#[non_exhaustive]`; `Picture::new`, `KeptVectors::sheet` and `KeptVectors::all`, and `PrintReport::on` build them. Every enum has a stable
   `keyword`. Nothing in the crate fills it yet; an app that draws pictures for a job does.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges

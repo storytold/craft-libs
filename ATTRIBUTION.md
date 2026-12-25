@@ -131,6 +131,20 @@ The generated craft-print acceptance PDFs are original work by craft-libs contri
 MIT OR Apache-2.0. [The generator](crates/print/examples/print_acceptance/fixture.rs) draws
 numbered sheets and a synthetic checkerboard without bundling an image or font.
 
+## Print job report
+
+`crates/print/src/report.rs` is adapted from my own PR, [PdfCraft](https://github.com/storytold/pdfcraft)
+`crates/print/src/report.rs` at `65807cf62d2f6a2bd84316e8c62ee2c45d9228d0` (storytold/pdfcraft#10196),
+licensed MIT OR Apache-2.0, which is itself adapted from two of Ken Mantle's (@KenM76) MIT projects:
+[pdfcer](https://github.com/KenM76/pdfcer) at commit `0362afa0bd935a56d5963e635152d8787140ce31`, the
+asked, used and capped resolution record (`JobResolution` and `job_resolution` in
+[`crates/pdfcer-print/src/lib.rs`](https://github.com/KenM76/pdfcer/blob/0362afa0bd935a56d5963e635152d8787140ce31/crates/pdfcer-print/src/lib.rs))
+and the shape of the stable `keyword` accessor (`FallbackReason::keyword` in
+[`crates/pdfcer-print/src/pdf_direct.rs`](https://github.com/KenM76/pdfcer/blob/0362afa0bd935a56d5963e635152d8787140ce31/crates/pdfcer-print/src/pdf_direct.rs));
+and [pdfcer-gui](https://github.com/KenM76/pdfcer-gui) at commit `a0b86ba3c1461f74a8d5ae2fca3e33c25f3ba78a`, the
+"resolution used, then the cause" wording (`dpi_capped` in `crates/pdfcer-gui-print/src/text/print/mod.rs`).
+The reason and limit names, the report type and the tests are new. The MIT notice is in `NOTICE`.
+
 ## Assets embedded by the optional PDF writer
 
 Krilla 0.8.2 bundles the following Compact ICC Profiles by Clinton Ingram, under CC0-1.0.

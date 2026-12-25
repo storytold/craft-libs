@@ -26,6 +26,7 @@ mod mac_custom_papers;
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
+/// What a print job did to the resolution it was asked for: pictures drawn, reasons lower, limits used.
 pub mod report;
 pub mod spool;
 pub mod submission;

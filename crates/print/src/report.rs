@@ -1,12 +1,13 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer): the `keyword` accessor of
+// `FallbackReason` (crates/pdfcer-print/src/pdf_direct.rs), and the resolution record and wording.
 // Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a print job did to the resolution it was asked for: every picture drawn for it, at what
 //! resolution and why lower, the sheets that kept their vectors, and how much of each limit the
 //! job used. Platform-neutral data, filled by whatever draws pictures for the job (Print as
 //! image, a document that allows only low-resolution printing, the spooler copy's flattening, a
-//! browser print), so the Print dialog, `doc_print` and tests can all say what happened.
+//! browser print), so an app's dialog, its automation and its tests can say what happened.
 //!
-//! Each enum has a stable [`keyword`](Lowered::keyword) for machine output; the wording a person
+//! Each enum has a stable `keyword` for machine output; the wording a person
 //! reads is the caller's.
 
 /// Where a job went.
@@ -87,8 +88,9 @@ impl Lowered {
     }
 }
 
-/// One picture drawn for the job.
+/// One picture drawn for the job. Build it with [`Picture::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Picture {
     /// What drew it.
     pub step: Step,
@@ -105,6 +107,29 @@ pub struct Picture {
     pub width: u32,
     /// The picture's height in pixels.
     pub height: u32,
+}
+
+impl Picture {
+    /// A picture drawn by `step` for the page or sheet at `index`, `pixels` (width, height) in
+    /// size, at `used` dpi. It starts with no resolution asked and not lowered; say otherwise with
+    /// [`with_asked`](Self::with_asked) and [`with_lowered`](Self::with_lowered).
+    pub fn new(step: Step, index: usize, pixels: (u32, u32), used: f64) -> Self {
+        Picture { step, index, asked: None, used, lowered: None, width: pixels.0, height: pixels.1 }
+    }
+
+    /// Set the resolution asked for, in dpi; `None` when the page would have printed as vectors.
+    #[must_use]
+    pub fn with_asked(mut self, asked: Option<f64>) -> Self {
+        self.asked = asked;
+        self
+    }
+
+    /// Set why the picture is below the resolution asked for; `None` when it isn't.
+    #[must_use]
+    pub fn with_lowered(mut self, lowered: Option<Lowered>) -> Self {
+        self.lowered = lowered;
+        self
+    }
 }
 
 /// Why a sheet that uses transparency kept its vectors instead of being flattened.
@@ -132,11 +157,24 @@ impl Unflattened {
 
 /// A sheet left as vectors; `sheet` is `None` when the reason covers every sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeptVectors {
     /// The sheet's index (0-based), or `None` for all of them.
     pub sheet: Option<usize>,
     /// Why it kept them.
     pub reason: Unflattened,
+}
+
+impl KeptVectors {
+    /// The sheet at `index` (0-based) kept its vectors for `reason`.
+    pub fn sheet(index: usize, reason: Unflattened) -> Self {
+        KeptVectors { sheet: Some(index), reason }
+    }
+
+    /// Every sheet kept its vectors for `reason`.
+    pub fn all(reason: Unflattened) -> Self {
+        KeptVectors { sheet: None, reason }
+    }
 }
 
 /// A limit the job is held to.
@@ -180,8 +218,9 @@ impl LimitKind {
 }
 
 /// How much of a limit the job used: the total for a running budget, the largest for a
-/// per-picture one.
+/// per-picture one. Made by [`PrintReport::charge`]; read it from [`PrintReport::limits`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LimitUse {
     /// The limit.
     pub kind: LimitKind,
@@ -193,6 +232,7 @@ pub struct LimitUse {
 
 /// What a print job did to its resolution.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct PrintReport {
     /// Where the job went; `None` until it has gone somewhere.
     pub route: Option<Route>,
@@ -205,6 +245,11 @@ pub struct PrintReport {
 }
 
 impl PrintReport {
+    /// An empty report for a job that went to `route`. [`Default`] is the one with no route yet.
+    pub fn on(route: Route) -> Self {
+        PrintReport { route: Some(route), ..Default::default() }
+    }
+
     /// The pictures drawn at less than asked.
     pub fn lowered(&self) -> impl Iterator<Item = &Picture> {
         self.pictures.iter().filter(|p| p.lowered.is_some())
@@ -244,8 +289,11 @@ impl PrintReport {
     }
 }
 
-/// The limit that lowered a picture asked for at `asked` dpi to `used` dpi, when `capped` is the
-/// resolution before `limit` applied: `None` when it was drawn as asked. Half a dpi is noise.
+/// The limit that lowered a picture asked for at `asked` dpi to `used` dpi: `None` when it was
+/// drawn as asked (within half a dpi). `capped` is the resolution after `cap` applied and before
+/// `limit` did. A `used` below `capped` was lowered further by `limit` (the picture's own limit,
+/// such as the renderer's), so the result is `Some(limit)`; otherwise `cap` (an outer limit, such
+/// as the document's permission) set it, and the result is `Some(cap)`.
 pub fn lowered_by(asked: f64, used: f64, capped: f64, limit: Lowered, cap: Lowered) -> Option<Lowered> {
     if used >= asked - 0.5 {
         None
@@ -267,7 +315,7 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     fn picture(lowered: Option<Lowered>, used: f64) -> Picture {
-        Picture { step: Step::AsImage, index: 0, asked: Some(300.0), used, lowered, width: 1, height: 1 }
+        Picture::new(Step::AsImage, 0, (1, 1), used).with_asked(Some(300.0)).with_lowered(lowered)
     }
 
     #[trial]
@@ -296,6 +344,17 @@ pub(crate) mod tests {
             merged.limits,
             [LimitUse { kind: LimitKind::FlattenedBytes, used: 30, limit: 100 }, LimitUse { kind: LimitKind::RendererPixels, used: 7, limit: 64 }]
         );
+    }
+
+    #[trial]
+    fn constructors_fill_the_fields_they_name() {
+        let p = Picture::new(Step::Flatten, 2, (30, 40), 150.0).with_asked(Some(300.0)).with_lowered(Some(Lowered::SheetSide));
+        assert_eq!((p.step, p.index, p.width, p.height), (Step::Flatten, 2, 30, 40));
+        assert_eq!((p.asked, p.used, p.lowered), (Some(300.0), 150.0, Some(Lowered::SheetSide)));
+        assert_eq!(Picture::new(Step::Browser, 0, (1, 1), 72.0).asked, None);
+        assert_eq!(KeptVectors::sheet(1, Unflattened::Budget), KeptVectors { sheet: Some(1), reason: Unflattened::Budget });
+        assert_eq!(KeptVectors::all(Unflattened::CopyFailed).sheet, None);
+        assert_eq!(PrintReport::on(Route::Spooler).route, Some(Route::Spooler));
     }
 
     #[trial]
