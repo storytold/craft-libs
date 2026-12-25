@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a moved clip keeps a start that has already snapped
+
+- A moved clip whose start is on a snap target is no longer pulled to a target near its end. With a snap grid and no
+  target in reach, a start on a grid line stays there too, though the clip's end falls between two lines.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
