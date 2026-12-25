@@ -42,6 +42,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
 
+### craft-ui-contract: the rows of a disabled list look disabled
+
+- `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it
+  does in a container. Rows and column headers show the disabled ink, tiles fade, and at high contrast each row has the
+  broken outline. Before this the rows looked enabled.
+- A control inside a row, a header cell, the empty state or the body below the rows takes no press while the collection
+  is disabled. A row's own button still ran before.
+- A disabled collection drops a `request_rename`, and disabling one ends its open rename with
+  `CancelReason::HostChanged`. Call `commit_rename` in the frame that disables it to keep the typed name.
+- A disabled `CellGrid` or `NodeGraph` still shows what is selected.
+- A table inside a disabled container also shows its column headers in the disabled ink.
+
 ### craft-ui-patterns and craft-menu: a shared What's New list
 
 - `patterns::whats_new` shows a version's main new features: a picture, a name, one line and Show Me for each, and a
