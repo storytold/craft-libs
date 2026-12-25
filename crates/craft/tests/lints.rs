@@ -10,12 +10,10 @@ const NO_PANIC: [&str; 6] =
 
 /// The crates, by directory, that need not deny [`NO_PANIC`]: they draw an interface, call the system, make data or put
 /// other crates together, and parse no file format themselves.
-const MAY_PANIC: [&str; 29] = [
+const MAY_PANIC: [&str; 18] = [
     "appkit",
     "barcode",
-    "behavior",
     "browse",
-    "color-ui",
     "craft",
     "design-lint",
     "draw",
@@ -24,22 +22,13 @@ const MAY_PANIC: [&str; 29] = [
     "host",
     "imaging",
     "layers",
-    "machine",
-    "naming",
     "pages",
     "preview-policy",
-    "review",
     "table",
-    "theme-automation",
-    "theme-cli",
-    "theme-editor",
-    "timeline",
     "ui-bench",
     "ui-gallery",
     "ui-macros",
     "ui-test-kit",
-    "wayland",
-    "win32",
 ];
 
 /// Every crate under `crates/` as its directory's name and path, sorted by name.
@@ -53,10 +42,33 @@ fn crates() -> Vec<(String, PathBuf)> {
     crates
 }
 
+/// The attributes of the crate root `source`, without their brackets and white space: the `#![...]` before its first
+/// item, past any comments.
+fn root_attributes(source: &str) -> Vec<String> {
+    let mut attributes = Vec::new();
+    let mut rest = source.trim_start();
+    loop {
+        let (attribute, end) = if rest.starts_with("//") {
+            (None, "\n")
+        } else if rest.starts_with("/*") {
+            (None, "*/")
+        } else if let Some(attribute) = rest.strip_prefix("#![") {
+            (Some(attribute), "]\n")
+        } else {
+            return attributes;
+        };
+        let Some((text, after)) = attribute.unwrap_or(rest).split_once(end) else { return attributes };
+        if attribute.is_some() {
+            attributes.push(text.split_whitespace().collect());
+        }
+        rest = after.trim_start();
+    }
+}
+
 /// Whether the crate root `source` denies every lint of [`NO_PANIC`], outside its tests at least.
 fn denies_panics(source: &str) -> bool {
-    let source: String = source.lines().filter(|line| !line.trim_start().starts_with("//")).flat_map(str::split_whitespace).collect();
-    source.split("#![").skip(1).filter_map(|rest| rest.split_once(")]")).any(|(attribute, _)| {
+    // A checkout on Windows can end the lines of a Rust source with CR LF.
+    root_attributes(&source.replace("\r\n", "\n")).iter().any(|attribute| {
         attribute
             .strip_prefix("deny(")
             .or_else(|| attribute.strip_prefix("cfg_attr(not(test),deny("))
@@ -82,8 +94,12 @@ fn a_crate_root_denies_panics_only_with_every_lint() {
     let all = NO_PANIC.join(", ");
     assert!(denies_panics(&format!("//! Doc.\n#![deny({all})]\n#![forbid(unsafe_code)]\n")));
     assert!(denies_panics(&format!("#![cfg_attr(\n    not(test),\n    deny({all})\n)]\n")));
-    assert!(!denies_panics(&format!("#![deny({})]", NO_PANIC[1..].join(", "))), "one lint is missing");
+    assert!(denies_panics(&format!("#![doc = include_str!(\"../README.md\")]\n/* A note. */\n#![deny({all})]\n")));
+    assert!(denies_panics(&format!("//! Doc.\r\n#![deny({all})]\r\n")), "a checkout with CR LF");
+    assert!(!denies_panics(&format!("#![deny({})]\n", NO_PANIC[1..].join(", "))), "one lint is missing");
     assert!(!denies_panics(&format!("// #![deny({all})]\n")), "a comment denies nothing");
+    assert!(!denies_panics(&format!("/*\n#![deny({all})]\n*/\n")), "a block comment denies nothing");
+    assert!(!denies_panics(&format!("#[cfg(test)]\nmod tests {{\n    #![deny({all})]\n}}\n")), "a module's attribute is its own");
     assert!(!denies_panics(&format!("#![warn({all})]\n")), "a warning denies nothing");
 }
 
