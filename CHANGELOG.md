@@ -176,9 +176,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - With `pcraft-pixels`, `PcraftLayers::open` opens a bundle and reads its manifest once, and `layer_rgba` then reads one
   layer at a time. One set of `Limits` covers the manifest and every layer read, so an app that combines layers can cap
-  the work for the whole document with `max_total`. `pcraft_layer_rgba` opens the bundle again on every call.
+  the bytes read for the whole document with `max_total`. `pcraft_layer_rgba` opens the bundle again on every call.
 - `Masks::Enabled` leaves out a layer mask that is turned off without reading its pixels.
 - `PcraftLayers::open_with_cancel` takes one cancellation callback for the opening and every read.
+- Every call that reads a `.pcraft` bundle opens its ZIP archive once. It opened the archive twice before.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 

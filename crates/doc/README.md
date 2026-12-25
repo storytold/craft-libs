@@ -174,10 +174,13 @@ for i in visible {
 ```
 
 - `PcraftLayers::open` reads the ZIP directory and the manifest. `layer_rgba` then reads only the
-  tiles of the layer it is given, and returns what `pcraft_layer_rgba` returns.
+  tiles of the layer it is given and of that layer's mask. With `Masks::All`, and while `max_total`
+  allows it, it returns what `pcraft_layer_rgba` returns.
+- The reader indexes the archive's entries by name when it looks up the first tile, and keeps the
+  index for later reads.
 - One set of limits covers the reader: the manifest is counted once against `max_total`, and
-  every layer read adds to it. Set `max_total` to what the whole document may use. A read that
-  fails keeps what it used counted.
+  every layer read adds to it. Set `max_total` to the bytes that reading the whole document may
+  use. A read that fails keeps what it used counted.
 - `Masks::Enabled` skips a mask that is turned off: its pixels are neither read nor counted, and
   `LayerPixels::mask` is `None`. `Masks::All` reads every mask, as `pcraft_layer_rgba` does.
 - Tiles are not kept from one `layer_rgba` call to the next.
@@ -185,10 +188,10 @@ for i in visible {
   read. After a read has given `Error::Cancelled`, the later ones give it too.
 
 `tests/pixels.rs` builds bundles with tiles compressed by `ruzstd` and runs with
-`cargo test -p craft-doc --all-features`: 8, 16 and 32-bit tiles, the default pixel, negative
-tile coordinates, a mask, layers in groups and layers without pixels, text, shape and smart
-object copies, bitmap and indexed documents, a CMYK document, a zstd bomb, a tile shared by many
-references, the limits, and several layers read through one `PcraftLayers`.
+`cargo test -p craft-doc --all-features`: 8-bit tiles, the default pixel, a tile outside the
+canvas, a tile that decodes to one byte too many, masks, layers in groups and layers without
+pixels, a CMYK layer, the limits, cancellation, truncated and damaged bundles, and several layers
+read through one `PcraftLayers`.
 
 ## PhotoCraft ICC payload
 

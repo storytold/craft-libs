@@ -184,6 +184,8 @@ fn one_reader_gives_each_layer_what_its_own_call_gives() {
     let limits = Limits::default();
     let mut layers = PcraftLayers::open(&file, &limits).unwrap();
     // A group and a path past the last layer have no pixels, and do not end the reader.
+    assert_eq!(layers.layer_rgba(&[1], Masks::All), Ok(None));
+    assert_eq!(layers.layer_rgba(&[3], Masks::All), Ok(None));
     for path in [&[0][..], &[1], &[1, 0], &[3], &[2], &[0]] {
         assert_eq!(layers.layer_rgba(path, Masks::All), pcraft_layer_rgba(&file, path, &limits), "layer {path:?}");
     }
@@ -195,13 +197,17 @@ fn one_reader_counts_the_manifest_once_and_every_layer_against_one_total() {
     let file = three_layers();
     let open = counted(|limits| PcraftLayers::open(&file, limits).map(|_| ()));
     let one = |path: &[usize]| counted(|limits| pcraft_layer_rgba(&file, path, limits).map(|_| ()));
-    let paths: [&[usize]; 3] = [&[0], &[2], &[2]];
-    let all = counted(|limits| {
-        let mut layers = PcraftLayers::open(&file, limits)?;
-        paths.iter().try_for_each(|path| layers.layer_rgba(path, Masks::All).map(|_| ()))
-    });
+    // The tiled layer is read twice: its tiles count each time.
+    let paths: [&[usize]; 3] = [&[0], &[2], &[0]];
+    let each = |mut layers: PcraftLayers| paths.iter().try_for_each(|path| layers.layer_rgba(path, Masks::All).map(|_| ()));
+    let all = open + paths.iter().map(|path| one(path) - open).sum::<u64>();
     assert!(open > 0);
-    assert_eq!(all, open + paths.iter().map(|path| one(path) - open).sum::<u64>());
+    let enough = Limits { max_total: all, ..Limits::default() };
+    let short = Limits { max_total: all - 1, ..Limits::default() };
+    assert_eq!(each(PcraftLayers::open(&file, &enough).unwrap()), Ok(()));
+    assert!(matches!(each(PcraftLayers::open(&file, &short).unwrap()), Err(Error::LimitExceeded(_))));
+    assert_eq!(each(PcraftLayers::open_with_cancel(&file, &enough, &|| false).unwrap()), Ok(()));
+    assert!(matches!(each(PcraftLayers::open_with_cancel(&file, &short, &|| false).unwrap()), Err(Error::LimitExceeded(_))));
 }
 
 #[test]
@@ -273,6 +279,55 @@ fn canceling_one_layer_read_cancels_the_later_ones() {
 
     stop.set(true);
     assert_eq!(PcraftLayers::open_with_cancel(&file, &limits, &cancelled).err(), Some(Error::Cancelled));
+}
+
+#[test]
+fn a_reader_indexes_the_archive_at_the_first_tile_and_keeps_the_index() {
+    use std::cell::Cell;
+
+    const OTHERS: usize = 1000;
+    let tile = solid(&[1, 2, 3, 4]);
+    let tiled = layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(0, 0, &hash(&tile))])), None);
+    let plain = layer(&raster(&surface("Rgb", "U8", false, &[60; 3], &[])), None);
+    let cmyk = layer(&raster(&surface("Cmyk", "U8", false, &[0; 4], &[])), None);
+    let outside = layer(&raster(&surface("Rgb", "U8", true, &[0; 4], &[(1, 0, &hash(&tile))])), None);
+    let group = layer(r#"{"kind":"group","expanded":true,"children":[]}"#, None);
+    let mut tiles = vec![(hash(&tile), tile)];
+    tiles.extend((0..OTHERS).map(|i| (format!("other-{i}"), vec![])));
+    let file = bundle_with(4, 2, "Rgb", &[tiled, plain, cmyk, outside, group], &tiles);
+
+    let limits = Limits::default();
+    let (polls, stop_at) = (Cell::new(0), Cell::new(usize::MAX));
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_at.get()
+    };
+    // The polls of one read, which indexing raises by one for each entry of the archive.
+    let read = |layers: &mut PcraftLayers, i: usize| {
+        polls.set(0);
+        let pixels = layers.layer_rgba(&[i], Masks::All);
+        (pixels, polls.get())
+    };
+
+    let mut layers = PcraftLayers::open_with_cancel(&file, &limits, &cancelled).unwrap();
+    // A layer without tiles, one in a color mode that is not read, one whose tile is outside the
+    // canvas, a group and a missing layer.
+    for i in 1..6 {
+        let (pixels, polled) = read(&mut layers, i);
+        assert_eq!(pixels, pcraft_layer_rgba(&file, &[i], &limits), "layer {i}");
+        assert!(polled < OTHERS, "layer {i} polled {polled} times");
+    }
+    let (first, indexing) = read(&mut layers, 0);
+    assert!(first.as_ref().unwrap().is_some());
+    assert!(indexing > OTHERS, "the first tile polled {indexing} times");
+    let (second, indexed) = read(&mut layers, 0);
+    assert_eq!(second, first);
+    assert!(indexed < OTHERS, "the second read polled {indexed} times");
+
+    // Indexing stops when the callback asks for it.
+    let mut layers = PcraftLayers::open_with_cancel(&file, &limits, &cancelled).unwrap();
+    stop_at.set(OTHERS / 2);
+    assert_eq!(read(&mut layers, 0), (Err(Error::Cancelled), OTHERS / 2));
 }
 
 #[test]

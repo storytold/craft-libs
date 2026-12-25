@@ -17,8 +17,8 @@ use craft_pcraft_format::TileRef;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::zip::{Entry, Zip};
-use crate::{Budget, Error, Kind, Limits, cancel, counted, malformed, pcraft, read_kind};
+use crate::zip::Zip;
+use crate::{Budget, Document, Error, Limits, cancel, counted, malformed, pcraft, recognize};
 
 /// The side of a tile, in pixels.
 const TILE: usize = 256;
@@ -150,9 +150,9 @@ pub enum Masks {
 /// The layers of one opened `.pcraft` bundle. The bundle is opened and its manifest is read once,
 /// and one set of [`Limits`] covers the manifest and every layer read from it.
 ///
-/// [`Limits::max_total`] is what all reads together may use, so a caller that combines many layers
-/// sets it to the work it allows for the whole document. A read that fails keeps what it used
-/// counted. The other limits apply as in [`pcraft_layer_rgba`].
+/// [`Limits::max_total`] is the bytes that all reads together may use, so a caller that combines
+/// many layers sets it to what it allows for the whole document. A read that fails keeps what it
+/// used counted. The other limits apply as in [`pcraft_layer_rgba`].
 ///
 /// ```
 /// # fn read(bytes: &[u8]) -> Result<(), craft_doc::Error> {
@@ -214,45 +214,59 @@ impl<'a> PcraftLayers<'a> {
     }
 }
 
-/// An opened bundle: its archive, its entries by name and the parts of its manifest that place
-/// layer pixels.
-struct Bundle<'a> {
+/// An archive whose entries are looked up by name many times.
+struct Archive<'a> {
     zip: Zip<'a>,
-    entries: HashMap<&'a [u8], usize>,
+    /// [`Zip::index`], built by the first [`Archive::read`] and kept.
+    index: Option<HashMap<&'a [u8], usize>>,
+}
+
+impl Archive<'_> {
+    /// The bytes of the entry named `name`, as [`Zip::read`] gives them.
+    fn read(&mut self, name: &str, max: u64, budget: &mut Budget) -> Result<Vec<u8>, Error> {
+        let index = match &mut self.index {
+            Some(index) => index,
+            none => none.insert(self.zip.index(budget.control)?),
+        };
+        let entry = index.get(name.as_bytes()).and_then(|&place| self.zip.entry(place));
+        let entry = entry.ok_or_else(|| malformed(format!("the manifest names `{name}`, which the bundle does not have")))?;
+        self.zip.read(entry, max, budget, name)
+    }
+}
+
+/// An opened bundle: its archive and the parts of its manifest that place layer pixels.
+struct Bundle<'a> {
+    archive: Archive<'a>,
     layers: Vec<LayerP>,
     canvas: Canvas,
 }
 
 impl<'a> Bundle<'a> {
     fn open(bytes: &'a [u8], budget: &mut Budget) -> Result<Self, Error> {
-        match read_kind(bytes, budget)? {
-            Kind::PhotoCraft => {}
-            kind => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", kind.extension()))),
-        }
-        let (zip, doc) = pcraft::document::<DocP>(bytes, budget)?;
+        let zip = match recognize(bytes, budget)? {
+            Document::PhotoCraft(zip) => zip,
+            other => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", other.kind().extension()))),
+        };
+        let doc = pcraft::document::<DocP>(&zip, budget)?;
         if doc.size.width == 0 || doc.size.height == 0 {
             return Err(malformed(format!("canvas size {}x{} is empty", doc.size.width, doc.size.height)));
         }
-        let entries = zip.index(budget.control)?;
-        Ok(Bundle { zip, entries, layers: doc.layers, canvas: Canvas { width: doc.size.width, height: doc.size.height } })
-    }
-
-    /// The entry named `name`.
-    fn entry(&self, name: &str) -> Option<&Entry> {
-        self.zip.entry(*self.entries.get(name.as_bytes())?)
+        let canvas = Canvas { width: doc.size.width, height: doc.size.height };
+        Ok(Bundle { archive: Archive { zip, index: None }, layers: doc.layers, canvas })
     }
 
     /// [`Bundle::layer_rgba`] with `budget` holding only the `left` bytes that earlier reads have
     /// not used, and `left` updated with what this one used, whether or not it succeeded.
-    fn next_layer(&self, layer: &[usize], masks: Masks, budget: Budget, left: &mut u64) -> Result<Option<LayerPixels>, Error> {
+    fn next_layer(&mut self, layer: &[usize], masks: Masks, budget: Budget, left: &mut u64) -> Result<Option<LayerPixels>, Error> {
         let mut budget = budget.resumed(*left);
         let pixels = self.layer_rgba(layer, masks, &mut budget);
         *left = budget.left();
         pixels
     }
 
-    fn layer_rgba(&self, layer: &[usize], masks: Masks, budget: &mut Budget) -> Result<Option<LayerPixels>, Error> {
-        let Some(found) = find(&self.layers, layer) else { return Ok(None) };
+    fn layer_rgba(&mut self, layer: &[usize], masks: Masks, budget: &mut Budget) -> Result<Option<LayerPixels>, Error> {
+        let Bundle { archive, layers, canvas } = self;
+        let Some(found) = find(layers, layer) else { return Ok(None) };
         let surface = match found.content.kind.as_str() {
             "raster" => found.content.surface.as_ref(),
             "text" | "shape" | "smart" => found.content.cache.as_ref(),
@@ -264,8 +278,8 @@ impl<'a> Bundle<'a> {
         if let Some(m) = mask {
             check_mode(&m.surface)?;
         }
-        let canvas = self.canvas;
-        let mut tiles = Tiles { bundle: self, decoded: HashMap::new() };
+        let canvas = *canvas;
+        let mut tiles = Tiles { archive, decoded: HashMap::new() };
         let rgba = decode(&mut tiles, surface, canvas, Out::Rgba, budget)?;
         let mask = match mask {
             Some(m) => {
@@ -302,11 +316,11 @@ pub fn pcraft_icc_profile_with_cancel(bytes: &[u8], limits: &Limits, cancelled: 
 }
 
 fn read_icc_profile(bytes: &[u8], budget: &mut Budget) -> Result<Option<Vec<u8>>, Error> {
-    match read_kind(bytes, budget)? {
-        Kind::PhotoCraft => {}
-        kind => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", kind.extension()))),
-    }
-    let (zip, head) = pcraft::document_with_items::<ProfileHead>(bytes, budget)?;
+    let zip = match recognize(bytes, budget)? {
+        Document::PhotoCraft(zip) => zip,
+        other => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", other.kind().extension()))),
+    };
+    let head = pcraft::document_with_items::<ProfileHead>(&zip, budget)?;
     let Some(ProfileHash(hash)) = head.profile else { return Ok(None) };
     let path = craft_pcraft_format::blob_path(&hash).ok_or_else(|| malformed("invalid ICC blob hash"))?;
     let entry = zip.find(&path, budget.control)?.ok_or_else(|| malformed(format!("the manifest names `{path}`, which the bundle does not have")))?;
@@ -399,7 +413,7 @@ fn check_mode(surface: &SurfaceP) -> Result<(), Error> {
 
 /// The bundle's tiles for one layer: each tile decoded so far by its hash.
 struct Tiles<'b, 'a> {
-    bundle: &'b Bundle<'a>,
+    archive: &'b mut Archive<'a>,
     decoded: HashMap<String, Vec<u8>>,
 }
 
@@ -409,10 +423,9 @@ impl Tiles<'_, '_> {
     fn get(&mut self, t: &TileRef, len: usize, budget: &mut Budget) -> Result<&[u8], Error> {
         if !self.decoded.contains_key(&t.hash) {
             let path = t.path().ok_or_else(|| malformed(format!("tile ({}, {}) has an invalid hash", t.tx, t.ty)))?;
-            let entry = self.bundle.entry(&path).ok_or_else(|| malformed(format!("the manifest names `{path}`, which the bundle does not have")))?;
             // A frame larger than its tile plus an eighth and 4 KiB is refused, as PhotoCraft reads it.
             let max_frame = (len + len / 8 + 4096) as u64;
-            let frame = self.bundle.zip.read(entry, max_frame.min(budget.limits.max_entry), budget, &path)?;
+            let frame = self.archive.read(&path, max_frame.min(budget.limits.max_entry), budget)?;
             budget.take_entry(len as u64, &path)?;
             let samples = unzstd_bounded(&frame, DecodedSize::Exact(len), &path, budget)?;
             if payload_hash(&samples, budget)?.to_hex().as_str() != t.hash {
