@@ -25,8 +25,8 @@ use crate::style::auto_scroll_mark_look;
 use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_look_at, surface_style};
 use crate::style::{ScrollBarKind, ScrollBarLook, ScrollBarRest, ScrollBarSize, ZoomEnds};
 use craft_behavior::{
-    Axis, Buttons, CancelReason, EditEvent, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton, PressPhase,
-    Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
+    Axis, Buttons, CancelReason, EditEvent, GestureId, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton,
+    PressPhase, Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
 };
 use craft_keymap::Chord;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -525,7 +525,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let node = matches!(C::ROLE, Role::Node(_));
         // The rows sit on the surface the collection paints, else on the one the collection sits on.
         let own = surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)));
-        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| scoped.extend_values(values));
+        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| {
+            scoped.extend_values(values);
+            // The rows see the panel around the collection through the transform they are shown through.
+            if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
+                let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
+            }
+        });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
         let declared = self.offset;
@@ -854,8 +862,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 );
                 self.press_label(&key, out.name_rect());
                 self.keep_name(comp, &key, out.name_rect());
+                self.slow_click_label(&key, out.label_rect());
                 let label = out.label_rect().unwrap_or(leaf);
-                self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(item_hash));
                 // The collection reports a menu request for the row, so its node offers the context menu; the row's
                 // own shapes leave a secondary press to the collection, which selects the row and asks for its menu.
@@ -938,13 +946,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.ended_rename = true;
         }
         self.continue_tab_rename(comp, (&ctx, id), &layout);
-        if self.ended_rename {
-            self.renaming = Renaming::default();
-            if self.refocus {
-                focus::request_now(&ctx, focus::FocusTarget::Id(id));
-            }
-            self.refocus = false;
-        }
+        self.settle_rename(&ctx, id);
         if (focused || lead_child.is_some())
             && let Some(at) = lead.as_ref().and_then(|key| self.index_of(key))
         {
@@ -1543,9 +1545,10 @@ fn middle_scroll(core: &mut CxCore<'_>, props: &CollectionProps, offset: &mut f6
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    /// Goes on renaming after a Shift+Enter commit: the field holds the applied name `name`, selected whole when focus
-    /// is requested again, and the next commit is its own undo step.
-    fn continue_rename(&mut self, ctx: &Context, name: String) {
+    /// Goes on renaming after a Shift+Enter commit: the field `field` keeps the focus and holds the applied name `name`,
+    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step.
+    fn continue_rename(&mut self, ctx: &Context, field: Id, name: String) {
+        crate::contract::text::arrive_again(ctx, field);
         self.renaming.original = Some(name.clone());
         self.renaming.draft = name;
         self.renaming.focused = false;
@@ -1605,7 +1608,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let gesture = self.renaming.gesture;
             let shifted = editor.submitted && editor.submit_mods.shift;
             let before = Mixed::Same(Rename { key: key.clone(), name: self.renaming.original.clone().unwrap_or_default() });
-            let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
+            let (end, escaped) = rename_input(ctx, &editor, (gesture, rtl), &mut self.renaming.focused, &mut self.refocus);
             if !escaped
                 && focus::is_focused(ctx, editor.response.id)
                 && (self.renaming.proposed || self.renaming.original.as_deref() != Some(self.renaming.draft.as_str()))
@@ -1635,7 +1638,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     let applied = after.name.clone();
                     self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
                     if shifted {
-                        self.continue_rename(ctx, applied);
+                        self.continue_rename(ctx, editor.response.id, applied);
                     } else {
                         self.ended_rename = true;
                     }
@@ -1653,7 +1656,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
                     }
                     if shifted {
-                        self.continue_rename(ctx, applied);
+                        self.continue_rename(ctx, editor.response.id, applied);
                     } else {
                         self.ended_rename = true;
                         self.refocus = true;
@@ -1813,11 +1816,11 @@ fn note_scroll_regions(ui: &Ui, rect: Rect, content_size: Vec2, offset: ScrollPo
     }
 }
 
-/// Focus and Escape belong to the editor until the rename ends, independent of the row's key type.
+/// Focus and Escape belong to the editor until the rename `gesture` ends, independent of the row's key type.
 fn rename_input(
     ctx: &Context,
     editor: &crate::contract::EditResponse<String>,
-    rtl: bool,
+    (gesture, rtl): (GestureId, bool),
     focused: &mut bool,
     refocus: &mut bool,
 ) -> (Option<EditEvent<String>>, bool) {
@@ -1826,11 +1829,14 @@ fn rename_input(
         focus::request_now(ctx, focus::FocusTarget::Id(id));
         *focused = true;
     }
+    // A host that ended an earlier rename of the item took its field away with the typing still open. The field reports
+    // that typing as removed the first time it shows again, which is no end of the rename that opened it now.
+    let left_over = |event: &EditEvent<String>| matches!(event, EditEvent::Cancel { id, reason: CancelReason::Removed, .. } if *id < gesture);
     let end = editor
         .events
         .iter()
         .rev()
-        .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }))
+        .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) && !left_over(event))
         .cloned();
     if end.is_some() {
         *refocus = focus::is_focused(ctx, id);

@@ -8,7 +8,7 @@ use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, 
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{Axis, Flow, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, wheel_step};
-use craft_theme::{KnobShape, Rgba, Stateful, States};
+use craft_theme::{Contrast, KnobShape, Rgba, Stateful, States};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Stroke, Vec2};
 use std::ops::{Range, RangeInclusive};
 
@@ -47,7 +47,8 @@ pub(crate) fn cap_size(cx: &StyleCx<'_>, axis: Axis) -> Vec2 {
 /// A slider's thumb of `shape`: a round knob is the knob's face rounded by the pill radius (round unless the theme
 /// squares pills); a tab is a rectangular cap with the small radius, a control's face ringed in the knob's colour (the
 /// centre line `paint_knob` draws across it takes that colour too), as a fader's cap. Disabled it lies flat, its face
-/// moved toward the panel, as a switch's knob does.
+/// moved toward the panel, as a switch's knob does; at high contrast it is hollow, as every thumb here is
+/// ([`hollow_when_disabled`]).
 pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle> {
     let knob = match shape {
         KnobShape::Round => SurfaceStyle { radius: UiTokens::corner(cx.tokens.shape.radius.pill), ..cx.surface(SurfaceKind::Knob) },
@@ -65,8 +66,13 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
         KnobShape::Round => colors.line.divider,
         KnobShape::Tab => colors.text.disabled,
     };
-    let disabled = knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(edge).egui());
-    Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
+    Stateful::new(knob).off(States::new(knob, knob, knob, cx.disabled_surface(&knob, edge)))
+}
+
+/// The disabled face of a thumb: `disabled` as it is, and hollow at high contrast ([`StyleCx::disabled_surface`]), where
+/// a dimmed solid thumb is taken for an enabled one.
+fn hollow_when_disabled(cx: &StyleCx<'_>, disabled: SurfaceStyle) -> SurfaceStyle {
+    if cx.contrast() == Contrast::High { cx.disabled_surface(&disabled, cx.tokens.color.text.disabled) } else { disabled }
 }
 
 /// The three grip lines across a ridged fader cap.
@@ -104,7 +110,8 @@ pub(crate) fn ridged_cap(cx: &StyleCx<'_>, accent: bool) -> (Stateful<SurfaceSty
     let rest = raised(if accent { colors.accent.indicator } else { colors.surface.knob });
     let hover = raised(if accent { colors.line.focus } else { colors.line.mark });
     let pressed = raised(colors.accent.indicator);
-    let cap = Stateful::new(face(rest)).off(States::new(face(rest), face(hover), face(pressed), face(colors.state.disabled_fill)));
+    let disabled = hollow_when_disabled(cx, face(colors.state.disabled_fill));
+    let cap = Stateful::new(face(rest)).off(States::new(face(rest), face(hover), face(pressed), disabled));
     let line = ink(rest);
     let ink = Stateful::new(line).off(States::new(line, ink(hover), ink(pressed), cx.color(colors.text.disabled)));
     (cap, CapGrip { ink, gap: cx.tokens.space.gap.item })
@@ -119,7 +126,7 @@ pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
         edge: SurfaceEdge::None,
         shadow: None,
     };
-    let (dot, disabled) = (face(cx.tokens.color.text.on_picture), face(cx.tokens.color.text.disabled));
+    let (dot, disabled) = (face(cx.tokens.color.text.on_picture), hollow_when_disabled(cx, face(cx.tokens.color.text.disabled)));
     Stateful::new(dot).off(States::new(dot, dot, dot, disabled))
 }
 
@@ -135,7 +142,7 @@ pub(crate) fn handle(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
         shadow: None,
     };
     let on = face(text.normal, text.muted);
-    Stateful::new(on).off(States::new(on, on, on, face(text.disabled, text.disabled)))
+    Stateful::new(on).off(States::new(on, on, on, hollow_when_disabled(cx, face(text.disabled, text.disabled))))
 }
 
 /// Paints a knob of `shape` with `face` over `rect` on a track along `axis`: a tab carries a line across its middle,

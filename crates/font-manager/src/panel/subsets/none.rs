@@ -42,6 +42,8 @@ impl Subsets {
         None
     }
 
+    pub(crate) fn retry(&mut self) {}
+
     pub(crate) fn begin(&mut self, _: f64, _: &Wake) {}
 
     pub(crate) fn next_wake(&self) -> Option<f64> {

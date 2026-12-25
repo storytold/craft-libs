@@ -214,7 +214,10 @@ pub(crate) fn is_app_type(mime: &str) -> bool {
 
 /// The name the app type `mime` goes under where the platform's name comes from `name`: the registered format's.
 /// `None` for a type that isn't registered.
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
+#[cfg(any(
+    all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)),
+    all(feature = "drag-out-system", target_os = "macos")
+))]
 pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> Option<&'static str> {
     ClipFormat::named(mime).map(name)
 }
@@ -231,10 +234,20 @@ pub struct Flavor {
 
 impl Flavor {
     /// A [`URI_LIST`] flavor (RFC 2483) of the files `paths`, which a write puts on the system
-    /// clipboard as copied files, the way a file manager's Copy does.
-    #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+    /// clipboard as copied files, the way a file manager's Copy does, and a drag to another app offers as files.
+    /// A relative path is read from the current directory of this call. One that can't be made absolute, such as an
+    /// empty path, is left out.
+    #[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
     pub fn files(paths: &[std::path::PathBuf]) -> Flavor {
-        Self::new(URI_LIST, super::convert::uri_list(paths, cfg!(windows)).into_bytes())
+        // A `file:` URI can't hold a relative path: its first folder would be read as a host.
+        let absolute = |path: &std::path::PathBuf| {
+            if path.is_absolute() {
+                return Some(path.clone());
+            }
+            std::path::absolute(path).inspect_err(|error| log::warn!("clipboard: a relative path is left out of a file list: {error}")).ok()
+        };
+        let paths: Vec<_> = paths.iter().filter_map(absolute).collect();
+        Self::new(URI_LIST, super::convert::uri_list(&paths, cfg!(windows)).into_bytes())
     }
 
     /// A flavor of `data` with the given MIME type.
@@ -256,7 +269,7 @@ impl Flavor {
         Self::new(TEXT, text.as_bytes().to_vec())
     }
 
-    /// The image of an [`RGBA8`] flavor's bytes; `None` when they are not a whole image (pf.C-P3, S-L190).
+    /// The image of an [`RGBA8`] flavor's bytes, or `None` without a complete header.
     pub fn rgba8_image(&self) -> Option<ClipboardImage> {
         super::convert::rgba8_image(&self.data)
     }
@@ -356,8 +369,7 @@ impl ClipboardImage {
     /// `import_os_clipboard`'s filter).
     // pc: crates/ui-egui/src/app/clipboard.rs:60 image.filter
     pub fn is_whole(&self) -> bool {
-        let bytes = u64::from(self.width) * u64::from(self.height) * 4;
-        bytes != 0 && self.rgba.len() as u64 == bytes
+        super::convert::whole_pixels(self.width, self.height, self.rgba.len())
     }
 }
 
@@ -407,6 +419,8 @@ pub enum ClipboardError {
     Unavailable,
     /// Another read or write holds the clipboard handle (a re-entrant call).
     Busy,
+    /// The offer captured for this paste was replaced before it could be read.
+    Changed,
     /// The clipboard owner didn't answer in time (an X11 client that never replies), or an earlier read that
     /// timed out is still waiting for it. The read gives up instead of freezing the app.
     TimedOut,
@@ -442,6 +456,7 @@ impl ClipboardError {
         match self {
             Self::Unavailable => Some(CLIPBOARD_UNREACHABLE),
             Self::Busy => Some(CLIPBOARD_BUSY),
+            Self::Changed => Some(CLIPBOARD_CHANGED),
             Self::TimedOut => Some(CLIPBOARD_TIMED_OUT),
             Self::TooLarge { .. } | Self::TooManyFiles { .. } => Some(CLIPBOARD_TOO_LARGE),
             Self::NoFormat => Some(CLIPBOARD_NO_FORMAT),
@@ -475,6 +490,8 @@ pub const CLIPBOARD_TOO_LARGE: PlatformText =
 pub const CLIPBOARD_UNREACHABLE: PlatformText = PlatformText { id: "clipboard.unreachable", english: "the system clipboard can't be reached" };
 /// [`ClipboardError::Busy`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_BUSY: PlatformText = PlatformText { id: "clipboard.busy", english: "the clipboard is busy" };
+/// [`ClipboardError::Changed`] as the `{error}` of [`CLIPBOARD_FAILED`].
+pub const CLIPBOARD_CHANGED: PlatformText = PlatformText { id: "clipboard.changed", english: "the clipboard changed before the paste could finish" };
 /// [`ClipboardError::TimedOut`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_TIMED_OUT: PlatformText = PlatformText { id: "clipboard.timedOut", english: "the app that copied it didn't answer in time" };
 /// [`ClipboardError::NoFormat`] as the `{error}` of [`CLIPBOARD_FAILED`].
@@ -492,6 +509,7 @@ pub const TEXTS: &[PlatformText] = &[
     CLIPBOARD_TOO_LARGE,
     CLIPBOARD_UNREACHABLE,
     CLIPBOARD_BUSY,
+    CLIPBOARD_CHANGED,
     CLIPBOARD_TIMED_OUT,
     CLIPBOARD_NO_FORMAT,
     CLIPBOARD_BAD_IMAGE,

@@ -89,6 +89,8 @@ struct SlotPlace {
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
     /// a title bar's menu drops over the slots below it. `None` keeps the body's region.
     popups: Option<Rect>,
+    /// The shell lies over the desktop, where a bar keeps no room for frame buttons.
+    over_desktop: bool,
 }
 
 /// A versioned slot as a memoized view: its pane and its content replay while the host's version holds and no input
@@ -116,7 +118,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups, over_desktop: _ } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
@@ -299,7 +301,8 @@ impl ShellRegion {
 
     /// The whole content of the window: its edges resize the window where the app draws the frame. It paints the
     /// background surface under everything the shell places, so a gap between parts (a dock's gutter, the room beside
-    /// the document tabs) shows the background, never the platform's clear colour.
+    /// the document tabs) shows the background, never the platform's clear colour. An [`AppShell`] whose window lies
+    /// over the desktop ([`WindowHost::set_root_over_desktop`]) leaves it out.
     pub fn window() -> Self {
         Self::with_props(
             ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
@@ -526,7 +529,8 @@ pub enum PageKind {
     Window,
     /// Keeps the title slot above the page and skips the page band.
     BelowTitle,
-    /// Holds the window in full screen while the page shows.
+    /// Holds the window in full screen while the page shows. A presentation that replaces another without a pass
+    /// between them continues its hold, so one the OS or the app took out of full screen stays out of it.
     Presentation,
 }
 
@@ -996,6 +1000,11 @@ impl<'a, S> AppShell<'a, S> {
         if !embedded {
             root = root.takes_window_files();
         }
+        let over_desktop = !embedded && WindowHost::of(ui.ctx()).over_desktop();
+        // A page takes the whole window, so it keeps the window's background under it.
+        if over_desktop && page.is_none() {
+            root.props.surface = None;
+        }
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
@@ -1237,6 +1246,7 @@ impl<'a, S> AppShell<'a, S> {
                                 rect_of(key)
                             },
                             by_content,
+                            over_desktop,
                             mirrored: placed.title && mirror_title,
                             floating: corner,
                             fixed_float,
@@ -1293,7 +1303,8 @@ impl<'a, S> AppShell<'a, S> {
                     center.props = center.props.fixed_extent();
                 }
                 let surround = if only && !host_only { Some(SurfaceKind::Scrim) } else { mode.surround() };
-                if let Some(surface) = surround {
+                // Over the desktop nothing stands behind the body, whatever the mode is.
+                if let Some(surface) = surround.filter(|_| !over_desktop) {
                     center = center.surface(surface);
                 }
                 let shown = center.show(ui, |ui, bcx| {
