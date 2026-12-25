@@ -53,7 +53,12 @@ impl PanelSpecs<usize> for Specs {
     }
 
     fn permissions(&self, panel: &usize) -> Permissions {
-        if *panel == RAIL { Permissions::ALL.collapses(false) } else { Permissions::ALL }
+        match *panel {
+            // A drop on the canvas takes no place there, so it floats.
+            CANVAS => Permissions::PROTECTED.accepts_splits(false),
+            RAIL => Permissions::ALL.collapses(false),
+            _ => Permissions::ALL,
+        }
     }
 }
 
