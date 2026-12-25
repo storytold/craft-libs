@@ -3017,6 +3017,17 @@ Breaking (migrate as shown):
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
 
+### craft-text: the style options can check typed values as a character style's options do
+
+- `TextStyleOptions::checked_entries()`: size and leading shown in points go down to 0.01 pt, automatic leading reads
+  "(Auto)" and takes a typed `Auto`, a typed tracking is rounded to a whole number, and Shift+Up and Shift+Down add ten to
+  a size as it is. `TextStyleOptionsOutput::out_of_range` and `invalid_size` report a clamped number and refused text for
+  the host's alerts. Without the call the editor is unchanged.
+- `NumberField::shift_adds_ten()`: Shift+Up and Shift+Down add ten steps without going to a multiple of ten first; every
+  other key steps as before.
+- An options bar's number field (`NumberField::bar_steps`) reads Ctrl from the arrow's own press, not from the modifiers
+  held when the pass ends. `Intents::take_pressed_move` (hidden from the docs) gives a move with its press's modifiers.
+
 ### craft-text: the style options editor can set kerning, case, position and Roman alignment
 
 - `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
