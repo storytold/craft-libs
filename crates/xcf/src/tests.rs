@@ -640,6 +640,8 @@ fn precision_codes_depend_on_the_version() {
     assert_eq!(Precision::from_header(5, 500), Ok(p(4, true, true)));
     assert_eq!(Precision::from_header(6, 450), Ok(p(2, true, false)));
     assert_eq!(Precision::from_header(7, 500), Ok(p(2, true, true)));
+    assert_eq!(Precision::from_header(12, 650), Ok(p(4, true, false)));
+    assert!(Precision::from_header(12, 675).is_err(), "legacy precision cannot represent perceptual transfer");
     assert_eq!(Precision::from_header(12, 750), Ok(p(8, true, false)));
     for (version, code) in [(4, 5), (5, 600), (7, 400), (12, 0)] {
         assert!(Precision::from_header(version, code).is_err(), "{version} {code}");
