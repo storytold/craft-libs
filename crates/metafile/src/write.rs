@@ -18,9 +18,10 @@
 //!   color in 32-bit pixels. The caller flattens and fills its own drawing into these.
 //!
 //! The reader reads back what the writers write: the tests round-trip EMF and WMF through
-//! [`crate::parse`], and PICT through [`crate::parse_pict`]. An inverted path is the exception:
-//! [`crate::parse`] gives it as a white path, and only [`crate::parse_pict_blended`] reads the
-//! inversion back.
+//! [`crate::parse`], and PICT through [`crate::parse_pict`]. Inversions are the exception:
+//! [`crate::parse`] gives an inverted path of an EMF or a WMF as a white path, and leaves an
+//! inverted polygon of a PICT out, as [`crate::parse_pict`] does. [`crate::parse_pict_blended`]
+//! reads that polygon back.
 
 mod dib;
 mod emf;
@@ -145,6 +146,9 @@ pub struct Wmf {
     pub clips_ignored: bool,
     /// Images with a side over 32,767 pixels were left out.
     pub oversized_images: bool,
+    /// Inverted paths were left out: one record holds 65,535 polygons and 2,000,000 points, and a
+    /// second record would invert back what it shares with the first.
+    pub oversized_inversions: bool,
 }
 
 /// Writes `ops` over `region` as an EMF. The header's description names the application and the

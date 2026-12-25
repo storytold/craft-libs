@@ -144,7 +144,10 @@ in both formats, so a reader that plays no mix modes paints it white.
   `STRETCHDIBITS` and translucent ones as `ALPHABLEND`, each under a world transform.
 - WMF flattens curves, writes 16-bit coordinates behind a placeable header (at most 1440 units an
   inch, fewer for large pictures), and returns what it could not hold in `write::Wmf`
-  (`translucent_images`, `turned_images`, `clips_ignored`, `oversized_images`).
+  (`translucent_images`, `turned_images`, `clips_ignored`, `oversized_images`,
+  `oversized_inversions`). An inverted path is written as one record of at most 65,535 polygons and
+  2,000,000 points. Figures past that count are joined to others, and a path that still does not
+  fit is left out.
 
 `write::PictWriter` writes a QuickDraw version 2 picture (PICT) record by record, in device units
 of 1 to 16 a point. `PictWriter::new(width, height, units)` starts a picture of `width` × `height`
@@ -159,8 +162,9 @@ the file with its 512 bytes of application data. Flattening curves, filling non-
 outlining strokes and compositing transparency are the caller's.
 
 The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
-PICT through `parse_pict`. `parse` gives an inverted path as a white one, and `parse_pict_blended`
-gives an inverted polygon as white with `Difference`.
+PICT through `parse_pict`. `parse` gives an inverted path of an EMF or a WMF as a white one. `parse`
+and `parse_pict` leave an inverted polygon of a PICT out and count it in `skipped_records`;
+`parse_pict_blended` gives it as white with `Difference`.
 
 ## QuickDraw pictures
 

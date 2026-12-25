@@ -404,20 +404,52 @@ fn only_an_inverted_path_is_painted_under_r2_not() {
 
 #[test]
 fn a_wmf_inverts_a_path_of_many_figures_once() {
-    // One more figure than a POLYPOLYGON record counts: a square, and small squares inside it.
+    // More figures than a POLYPOLYGON record counts: a square, and small squares inside it.
     let mut path = rect(0.0, 0.0, 50.0, 50.0);
-    for _ in 0..u16::MAX {
+    for _ in 0..70_000 {
         path.extend(rect(10.0, 10.0, 11.0, 11.0));
     }
-    let w = wmf(&[Op::Invert { path, even_odd: false }], page(100.0, 100.0)).unwrap().bytes;
-    let recs = wmf_records(&w);
+    let w = wmf(&[Op::Invert { path, even_odd: false }], page(100.0, 100.0)).unwrap();
+    assert!(!w.oversized_inversions);
+    let recs = wmf_records(&w.bytes);
     assert_eq!(recs.iter().filter(|r| r.0 == 0x0538).count(), 1);
-    let p = parse(&w).unwrap();
+    let p = parse(&w.bytes).unwrap();
     let [Item::Path { segs, even_odd: false, .. }] = p.items.as_slice() else { panic!("one path") };
     let poly = bez(segs);
     for (x, y, inside) in [(10.5, 10.5, true), (40.0, 40.0, true), (2.0, 45.0, true), (60.0, 60.0, false), (55.0, 5.0, false)] {
         assert_eq!(poly.winding(Point::new(x, y)) != 0, inside, "({x}, {y})");
     }
+}
+
+#[test]
+fn a_wmf_reports_an_inversion_past_one_record() {
+    // The most polygons and the most points of one record, and one more of each.
+    for (polygons, points, fits) in [(65_535, 3, true), (65_536, 3, false), (100, 20_000, true), (101, 20_000, false)] {
+        assert_eq!(super::wmf::fits_one_record(std::iter::repeat_n(points, polygons)), fits, "{polygons} polygons of {points} points");
+    }
+    // 65,536 figures, one more than a record counts, and a fill after them.
+    let written = |points: i32| {
+        let mut figure = line((10.0, 10.0), (11.0, 11.0));
+        for n in 2..points {
+            figure.line_to((10.0 + f64::from(n), 10.0 + f64::from(n % 2)));
+        }
+        figure.close_path();
+        let mut path = BezPath::new();
+        for _ in 0..=u16::MAX {
+            path.extend(&figure);
+        }
+        wmf(&[Op::Invert { path, even_odd: false }, fill(rect(60.0, 60.0, 90.0, 90.0), RED)], page(100.0, 100.0)).unwrap()
+    };
+    // Of 29 points each: with two joined, one record holds them. Joining more would pass its points.
+    let w = written(29);
+    assert!(!w.oversized_inversions);
+    assert_eq!(parse(&w.bytes).unwrap().items.len(), 2);
+    // Of 31 points each: 2,031,616 points.
+    let w = written(31);
+    assert_eq!(w, Wmf { bytes: w.bytes.clone(), oversized_inversions: true, ..Wmf::default() });
+    let p = parse(&w.bytes).unwrap();
+    let [Item::Path { fill: Some([255, 0, 0, 255]), .. }] = p.items.as_slice() else { panic!("only the fill") };
+    assert!(wmf_records(&w.bytes).iter().all(|r| r.0 != 0x0104), "no mix mode without its shape");
 }
 
 #[test]

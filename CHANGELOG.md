@@ -814,7 +814,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-metafile: the writers can invert what is below a shape
 
 - `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`
-  mix mode. A reader that plays no mix modes paints the path white.
+  mix mode. A reader that plays no mix modes paints the path white. `write::Wmf::oversized_inversions` says that a WMF
+  left out an inverted path that one record cannot hold.
 - `write::PictWriter::invert_poly` writes a QuickDraw `InvertPoly`.
 - An app that matches every `write::Op` variant gets a new one to handle.
 

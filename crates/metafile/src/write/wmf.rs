@@ -13,7 +13,7 @@ use kurbo::{Affine, BezPath, Point, Rect};
 
 use super::emf::{INVERT_BRUSH, PS_ENDCAP_FLAT, PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, PS_JOIN_MITER, R2_COPYPEN, R2_NOT, SRCCOPY, colorref};
 use super::{Image, Op, Out, Pen, Wmf, dib};
-use crate::{Cap, Join};
+use crate::{Cap, Join, MAX_PATH_OPS};
 
 /// The key a placeable header starts with.
 pub(crate) const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
@@ -60,14 +60,16 @@ pub(crate) fn checksum(header: &[u8]) -> u16 {
     header.as_chunks::<2>().0.iter().take(10).fold(0, |acc, w| acc ^ u16::from_le_bytes(*w))
 }
 
-/// `polys` joined into as few polygons of at most [`MAX_POINTS`] points as their order allows, with
-/// the same interior under both fill rules: the line out to each polygon is also the line back.
-/// Every polygon has a point.
+/// `polys` with neighbors joined until one record counts them ([`u16::MAX`]), as each join adds
+/// points, or until no more fit in [`MAX_POINTS`] points. The interior stays the same under both
+/// fill rules: the line out to each polygon is also the line back. Every polygon has a point.
 fn joined(polys: Vec<Vec<[i16; 2]>>) -> Vec<Vec<[i16; 2]>> {
+    let mut excess = polys.len().saturating_sub(usize::from(u16::MAX));
     let mut out: Vec<Vec<[i16; 2]>> = vec![];
     for p in polys {
         match out.last_mut() {
-            Some(q) if q.len() + p.len() + 3 <= MAX_POINTS => {
+            Some(q) if excess > 0 && q.len() + p.len() + 3 <= MAX_POINTS => {
+                excess -= 1;
                 let start = q[0];
                 if q.last() != Some(&start) {
                     q.push(start);
@@ -79,6 +81,12 @@ fn joined(polys: Vec<Vec<[i16; 2]>>) -> Vec<Vec<[i16; 2]>> {
         }
     }
     out
+}
+
+/// Whether one POLYPOLYGON record holds polygons of `lens` points: it counts them in 16 bits, and the
+/// reader leaves out a record of more than [`MAX_PATH_OPS`] points.
+pub(super) fn fits_one_record(lens: impl ExactSizeIterator<Item = usize>) -> bool {
+    lens.len() <= usize::from(u16::MAX) && lens.sum::<usize>() <= MAX_PATH_OPS
 }
 
 /// What a pen object is made of.
@@ -153,8 +161,8 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
     let mut lost = Wmf::default();
     for op in ops {
         match op {
-            Op::Fill { path, even_odd, rgb } => wr.fill(path, *even_odd, *rgb, false),
-            Op::Invert { path, even_odd } => wr.fill(path, *even_odd, INVERT_BRUSH, true),
+            Op::Fill { path, even_odd, rgb } => wr.fill(&wr.polygons(path), *even_odd, *rgb),
+            Op::Invert { path, even_odd } => lost.oversized_inversions |= !wr.invert(path, *even_odd),
             Op::Stroke { path, pen } => wr.stroke(path, pen),
             Op::Image { image, xf, opacity } => {
                 // The record's sizes are 16-bit.
@@ -338,14 +346,32 @@ impl Writer {
         self.select_pen(slot);
     }
 
-    /// Fill `bp` with `rgb`, or with the inverse of what is below when `invert` is set.
-    fn fill(&mut self, bp: &BezPath, even_odd: bool, rgb: [u8; 3], invert: bool) {
-        let polys: Vec<Vec<[i16; 2]>> = super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect();
+    /// The polygons of `bp`, curves flattened.
+    fn polygons(&self, bp: &BezPath) -> Vec<Vec<[i16; 2]>> {
+        super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect()
+    }
+
+    /// Invert what is below `bp`, in one record: a second one would invert back what it shares with
+    /// the first. False, with nothing written, when one record cannot hold the path.
+    fn invert(&mut self, bp: &BezPath, even_odd: bool) -> bool {
+        let polys = joined(self.polygons(bp));
+        if polys.is_empty() {
+            return true;
+        }
+        if !fits_one_record(polys.iter().map(Vec::len)) {
+            return false;
+        }
+        self.record(SETROP2, |o| o.u16(R2_NOT));
+        self.fill(&polys, even_odd, INVERT_BRUSH);
+        self.record(SETROP2, |o| o.u16(R2_COPYPEN));
+        true
+    }
+
+    /// Fill `polys` with `rgb`.
+    fn fill(&mut self, polys: &[Vec<[i16; 2]>], even_odd: bool, rgb: [u8; 3]) {
         if polys.is_empty() {
             return;
         }
-        // A second record would invert back what it shares with the first.
-        let polys = if invert && polys.len() > usize::from(u16::MAX) { joined(polys) } else { polys };
         // ALTERNATE (even-odd) or WINDING (non-zero).
         let mode = if even_odd { 1 } else { 2 };
         if self.fill_mode != Some(mode) {
@@ -354,9 +380,6 @@ impl Writer {
         }
         self.use_brush(rgb);
         self.select_pen(NULL_PEN);
-        if invert {
-            self.record(SETROP2, |o| o.u16(R2_NOT));
-        }
         for chunk in polys.chunks(usize::from(u16::MAX)) {
             self.record(POLYPOLYGON, |o| {
                 o.u16(chunk.len() as u16);
@@ -366,9 +389,6 @@ impl Writer {
                     o.i16(p[1]);
                 }
             });
-        }
-        if invert {
-            self.record(SETROP2, |o| o.u16(R2_COPYPEN));
         }
     }
 
