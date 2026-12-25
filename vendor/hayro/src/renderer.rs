@@ -1002,6 +1002,10 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// PdfCraft patch (#7097): inside a soft mask that a Type 3 glyph set, directly or through
+    /// another mask. Its strokes are the glyph's, neither widened nor snapped; its images do not
+    /// follow the glyph's image rules, so this is apart from `in_type3_glyph`.
+    in_type3_mask: bool,
     pub(crate) scaler: Scaler,
     /// PdfCraft patch: low-detail preview render (see `InterpreterSettings::preview`).
     pub(crate) preview: bool,
@@ -1155,6 +1159,7 @@ impl Renderer {
             outline_cache: cache.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            in_type3_mask: false,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview,
             image_transparency_stack: Vec::new(),
@@ -1173,24 +1178,15 @@ impl Renderer {
     /// The drawing of `mask`, from `soft_mask_cache` when it was drawn before.
     fn soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
         let (width, height) = (self.ctx.width(), self.ctx.height());
-        // PdfCraft patch (#7097): the mask's hairlines keep to the clip the mask was set in. That
-        // box is part of the cache key, so the drawing can depend on it; a clip added after the
-        // mask was set is not, and does not count. A side on the canvas's edge may be a tile seam.
-        let set_in = mask.bbox();
-        let clip = Rect::new(
-            if set_in.x0 > 0.0 { set_in.x0 } else { f64::NEG_INFINITY },
-            if set_in.y0 > 0.0 { set_in.y0 } else { f64::NEG_INFINITY },
-            if set_in.x1 < f64::from(width) { set_in.x1 } else { f64::INFINITY },
-            if set_in.y1 < f64::from(height) { set_in.y1 } else { f64::INFINITY },
-        );
         let new_renderer = || {
             let mut renderer =
                 soft_mask_renderer(self.ctx.render_settings(), width, height, self.preview, self.snap_bounds);
-            renderer.clip_boxes.push(clip);
-            // As in a pattern cell, the strokes of a mask a Type 3 glyph sets keep their width and
-            // place. `in_type3_glyph` would also apply the glyph's image rules to the mask's images.
+            // PdfCraft patch (#7097): the mask's hairlines keep to the clip the mask was set in. That
+            // box is part of the cache key, so the drawing can depend on it; a clip added after the
+            // mask was set is not, and does not count.
+            renderer.clip_boxes.push(mask.clip_box());
             // A mask set before the text is drawn before the glyph, so it is in the cache by now.
-            renderer.inside_pattern = self.in_type3_glyph;
+            renderer.in_type3_mask = self.in_type3_glyph || self.in_type3_mask;
             renderer
         };
         self.soft_mask_cache
@@ -1217,7 +1213,10 @@ impl Renderer {
         let transformed_width = line_width * min_factor;
 
         // Only enforce line width if not inside of pattern or type 3 glyph.
-        let widened = transformed_width < threshold && !self.inside_pattern && !self.in_type3_glyph;
+        let widened = transformed_width < threshold
+            && !self.inside_pattern
+            && !self.in_type3_glyph
+            && !self.in_type3_mask;
         if widened {
             line_width /= transformed_width;
             line_width *= threshold;
@@ -1301,6 +1300,7 @@ impl Renderer {
                 outline_cache: self.outline_cache.clone(),
                 cur_mask: None,
                 in_type3_glyph: false,
+                in_type3_mask: false,
                 scaler: self.scaler,
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
@@ -1857,6 +1857,7 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             in_type3_glyph: false,
+            in_type3_mask: false,
             scaler: self.scaler,
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -1928,6 +1929,7 @@ impl Renderer {
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: self.in_type3_glyph,
+            in_type3_mask: self.in_type3_mask,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -2682,6 +2684,14 @@ impl<'a> Device<'a> for Renderer {
         self.ctx.set_aliasing_threshold(None);
     }
 
+    fn push_covering_clip(&mut self, clip_box: Rect) {
+        self.clip_boxes.push(self.clip_box().intersect(clip_box));
+    }
+
+    fn pop_covering_clip(&mut self) {
+        self.clip_boxes.pop();
+    }
+
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.clip_boxes.push(self.clip_box().intersect(clip_path.path.bounding_box()));
         self.push_clip_path_inner(&clip_path.path, clip_path.fill);
@@ -3111,6 +3121,7 @@ fn soft_mask_renderer(
         tiling_cells: TilingCells::default(),
         outline_cache: Rc::new(std::cell::RefCell::new(HashMap::new())),
         in_type3_glyph: false,
+        in_type3_mask: false,
         scaler: Scaler::new(ResamplingFunction::CatmullRom),
         preview,
         image_transparency_stack: Vec::new(),

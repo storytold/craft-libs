@@ -364,6 +364,14 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
             .draw_path(path, transform, &self.paint, draw_mode);
     }
 
+    fn push_covering_clip(&mut self, clip_box: Rect) {
+        self.inner.push_covering_clip(clip_box);
+    }
+
+    fn pop_covering_clip(&mut self) {
+        self.inner.pop_covering_clip();
+    }
+
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.inner.push_clip_path(clip_path);
     }

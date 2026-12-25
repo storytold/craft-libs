@@ -206,24 +206,14 @@ fn draw_form_xobject_once<'a, 'b>(
     if knockout_element {
         context.save_state();
         device.begin_knockout_erase();
-        device.push_clip_path(&ClipPath {
-            path: context.get().ctm
-                * Rect::new(
-                    x_object.bbox[0] as f64,
-                    x_object.bbox[1] as f64,
-                    x_object.bbox[2] as f64,
-                    x_object.bbox[3] as f64,
-                )
-                .to_path(0.1),
-            fill: FillRule::NonZero,
-        });
+        push_form_clip(x_object, context, device);
         interpret(
             TypedIter::new(x_object.decoded.as_ref()),
             &Resources::from_scope(x_object.resources.clone(), resources.clone()),
             context,
             device,
         );
-        device.pop_clip_path();
+        pop_form_clip(context, device);
         device.end_knockout_erase();
         context.restore_state(device);
         context.path_mut().truncate(0);
@@ -323,17 +313,7 @@ pub(crate) fn interpret_form_contents<'a>(
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
 
-    device.push_clip_path(&ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    });
+    push_form_clip(x_object, context, device);
 
     interpret(
         TypedIter::new(x_object.decoded.as_ref()),
@@ -342,7 +322,24 @@ pub(crate) fn interpret_form_contents<'a>(
         device,
     );
 
+    pop_form_clip(context, device);
+}
+
+/// Clips to the `/BBox` of `x_object` in the current transform.
+fn push_form_clip<'a>(x_object: &FormXObject<'a>, context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    let [x0, y0, x1, y1] = x_object.bbox.map(f64::from);
+    let path = context.get().ctm * Rect::new(x0, y0, x1, y1).to_path(0.1);
+    // PdfCraft patch (#7097): a soft mask set in the form knows its clip.
+    context.push_clip_box(path.bounding_box());
+    device.push_clip_path(&ClipPath {
+        path,
+        fill: FillRule::NonZero,
+    });
+}
+
+fn pop_form_clip<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
     device.pop_clip_path();
+    context.pop_clip_box();
 }
 
 /// Knockout patch (pdfcraft #4898): draws a non-isolated knockout group entered at full opacity,
@@ -354,17 +351,6 @@ fn draw_knockout_passes<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
-    let clip = ClipPath {
-        path: context.get().ctm
-            * Rect::new(
-                x_object.bbox[0] as f64,
-                x_object.bbox[1] as f64,
-                x_object.bbox[2] as f64,
-                x_object.bbox[3] as f64,
-            )
-            .to_path(0.1),
-        fill: FillRule::NonZero,
-    };
     // Each pass starts from the same marked-content state, also after a stream that leaves a
     // `BDC` open.
     let visibility = context.ocg_state.visibility();
@@ -378,14 +364,14 @@ fn draw_knockout_passes<'a>(
         device.begin_knockout_pass(mode);
         device.set_soft_mask(None);
         device.set_blend_mode(BlendMode::Normal);
-        device.push_clip_path(&clip);
+        push_form_clip(x_object, context, device);
         interpret(
             TypedIter::new(x_object.decoded.as_ref()),
             &Resources::from_scope(x_object.resources.clone(), resources.clone()),
             context,
             device,
         );
-        device.pop_clip_path();
+        pop_form_clip(context, device);
         let others = device.end_knockout_pass();
         device.pop_transparency_group();
         context.restore_state(device);

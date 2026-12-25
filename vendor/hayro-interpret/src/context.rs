@@ -300,6 +300,8 @@ pub struct Context<'a> {
     clip: Option<FillRule>,
     root_transforms: Vec<Affine>,
     bbox: Vec<Rect>,
+    /// PdfCraft patch (#7097): see [`Self::clip_box`].
+    clip_boxes: Vec<Rect>,
     pub(crate) settings: InterpreterSettings,
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) xref: &'a XRef,
@@ -361,7 +363,9 @@ impl<'a> Context<'a> {
         crate::color::take_color_fallback();
         crate::encode::reset_mesh_budget();
 
-        Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0)
+        let mut context = Self::new_with(initial_transform, bbox, cache, xref, settings, state, 0);
+        context.set_clip_box(bbox.inflate(2.0, 2.0));
+        context
     }
 
     pub(crate) fn new_with(
@@ -393,6 +397,7 @@ impl<'a> Context<'a> {
             sub_path_start: Point::default(),
             clip: None,
             bbox: vec![bbox],
+            clip_boxes: vec![bbox],
             text_clip: TextClip::default(),
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
@@ -498,12 +503,36 @@ impl<'a> Context<'a> {
         self.bbox.push(new);
     }
 
+    /// PdfCraft patch (#7097): the device box of the clips in force, for the hairlines of a soft
+    /// mask set here. Unlike [`Self::bbox`] it holds the `/BBox` of the forms being drawn, and on a
+    /// page it reaches two pixels past the canvas, so a clip's edge on a tile seam is told from the
+    /// seam. Edges further out reach no pixel of the canvas, and the box keys the mask's drawing.
+    pub(crate) fn clip_box(&self) -> Rect {
+        self.clip_boxes.last().copied().unwrap_or_else(|| self.bbox())
+    }
+
+    /// PdfCraft patch (#7097): starts [`Self::clip_box`] at `clip_box`, for content drawn apart from
+    /// the content it is clipped with.
+    pub(crate) fn set_clip_box(&mut self, clip_box: Rect) {
+        self.clip_boxes = vec![clip_box];
+    }
+
+    pub(crate) fn push_clip_box(&mut self, clip_box: Rect) {
+        self.clip_boxes.push(self.clip_box().intersect(clip_box));
+    }
+
+    pub(crate) fn pop_clip_box(&mut self) {
+        self.clip_boxes.pop();
+    }
+
     pub(crate) fn push_clip_path(
         &mut self,
         clip_path: BezPath,
         fill: FillRule,
         device: &mut impl Device<'a>,
     ) {
+        let bbox = clip_path.bounding_box();
+        self.push_clip_box(bbox);
         if let Some(clip_rect) = path_as_rect(&clip_path) {
             let cur_bbox = self.bbox();
 
@@ -517,12 +546,12 @@ impl<'a> Context<'a> {
                 && cur_bbox.max_x().is_nearly_less_or_equal(clip_rect.max_x())
                 && cur_bbox.max_y().is_nearly_less_or_equal(clip_rect.max_y())
             {
+                device.push_covering_clip(bbox);
                 self.get_mut().clips.push(ClipType::Dummy);
                 return;
             }
         }
 
-        let bbox = clip_path.bounding_box();
         device.push_clip_path(&ClipPath {
             path: clip_path,
             fill,
@@ -532,10 +561,15 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn pop_clip_path(&mut self, device: &mut impl Device<'a>) {
-        if let Some(ClipType::Real) = self.get_mut().clips.pop() {
-            device.pop_clip_path();
-            self.pop_bbox();
+        match self.get_mut().clips.pop() {
+            Some(ClipType::Real) => {
+                device.pop_clip_path();
+                self.pop_bbox();
+            }
+            Some(ClipType::Dummy) => device.pop_covering_clip(),
+            None => return,
         }
+        self.pop_clip_box();
     }
 
     fn pop_bbox(&mut self) {

@@ -22,6 +22,12 @@ pub trait Device<'a> {
     );
     /// Push a new clip path to the clip stack.
     fn push_clip_path(&mut self, clip_path: &ClipPath);
+    /// PdfCraft patch (#7097): a clip with the device box `clip_box` begins, which is not pushed
+    /// with [`Self::push_clip_path`] because it covers all that is drawn. A device that places
+    /// lines by the clip's edges needs those just outside. Ended by [`Self::pop_covering_clip`].
+    fn push_covering_clip(&mut self, _clip_box: Rect) {}
+    /// PdfCraft patch (#7097): the last [`Self::push_covering_clip`] ends.
+    fn pop_covering_clip(&mut self) {}
     /// Push a new transparency group to the blend stack.
     fn push_transparency_group(
         &mut self,

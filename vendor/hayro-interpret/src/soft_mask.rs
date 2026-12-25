@@ -70,6 +70,8 @@ struct Repr<'a> {
     parent_resources: Resources<'a>,
     root_transform: Affine,
     bbox: kurbo::Rect,
+    /// PdfCraft patch (#7097): see [`SoftMask::clip_box`].
+    clip_box: kurbo::Rect,
     interpreter_cache: InterpreterCache<'a>,
     transfer_function: Option<TransferFunction>,
     settings: InterpreterSettings,
@@ -181,6 +183,7 @@ impl<'a> SoftMask<'a> {
         let nesting_depth = context.nesting_depth() + 1;
         let root_transform = context.get().ctm;
         let bbox = context.bbox();
+        let clip_box = context.clip_box();
         let resources_key = resources_cache_key(&parent_resources);
         let forms_drawing = crate::context::forms_drawing();
         let simulation = context
@@ -193,6 +196,7 @@ impl<'a> SoftMask<'a> {
             dict.cache_key(),
             root_transform.cache_key(),
             [bbox.x0.to_bits(), bbox.y0.to_bits(), bbox.x1.to_bits(), bbox.y1.to_bits()],
+            [clip_box.x0.to_bits(), clip_box.y0.to_bits(), clip_box.x1.to_bits(), clip_box.y1.to_bits()],
             resources_key,
             nesting_depth,
             &forms_drawing,
@@ -206,6 +210,7 @@ impl<'a> SoftMask<'a> {
             root_transform,
             transfer_function,
             bbox: context.bbox(),
+            clip_box,
             interpreter_cache: context.interpreter_cache.clone(),
             // PdfCraft patch (35): a mask's luminosity comes from its group's colours, never
             // from the page's plate, and the inks it uses are never printed.
@@ -262,6 +267,7 @@ impl<'a> SoftMask<'a> {
             state,
             self.0.nesting_depth,
         );
+        ctx.set_clip_box(self.0.clip_box);
         crate::context::drawing_within(&self.0.forms_drawing, || {
             draw_form_xobject(&self.0.parent_resources, &self.0.group, &mut ctx, device);
         });
@@ -279,6 +285,7 @@ impl<'a> SoftMask<'a> {
             state,
             self.0.nesting_depth,
         );
+        ctx.set_clip_box(self.0.clip_box);
         ctx.luminosity_in_device_cmyk = self.0.luminosity_in_device_cmyk;
         crate::context::drawing_within(&self.0.forms_drawing, || {
             draw_form_xobject(&self.0.parent_resources, &self.0.group, &mut ctx, device);
@@ -292,10 +299,10 @@ impl<'a> SoftMask<'a> {
         self.0.obj_id
     }
 
-    /// PdfCraft patch (#7097): the device box that the clips in force where the mask was set leave
-    /// of the canvas. It is part of the mask's cache key.
-    pub fn bbox(&self) -> kurbo::Rect {
-        self.0.bbox
+    /// PdfCraft patch (#7097): the device box of the clips in force where the mask was set, which
+    /// may reach past the canvas. It is part of the mask's cache key.
+    pub fn clip_box(&self) -> kurbo::Rect {
+        self.0.clip_box
     }
 
     /// Return the underlying mask type.

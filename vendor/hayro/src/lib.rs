@@ -1215,15 +1215,88 @@ mod hairline_viewport_tests {
         }
     }
 
+    /// The clip around a mask is also the `/BBox` of the form that sets it, and the clip around the
+    /// isolated `DeviceCMYK` group that sets it, whose canvas ends there.
+    #[test]
+    fn a_soft_mask_hairline_on_the_edge_of_the_form_or_cmyk_group_around_it_stays_visible() {
+        let resources = "/Resources << /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>";
+        let mask = (MASK_GROUP, "1 G 0.1 w 10 0 m 10 40 l S");
+        let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 40] {resources}");
+        let group = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 40 40] {resources} \
+             /Group << /S /Transparency /I true /CS /DeviceCMYK >>"
+        );
+        for (body, form) in [("/F0 Do", form), ("0 0 10 40 re W n /F0 Do", group)] {
+            let streams = [(form.as_str(), "/G0 gs 0 0 0 1 k 0 0 40 40 re f"), mask];
+            let row = middle_row(page_pdf("40", body, "/XObject << /F0 5 0 R >>", &streams));
+            assert!(row[9] < 140, "{body}: {row:?}");
+        }
+    }
+
+    /// Tiles whose seam lies on the edge of the clip around a mask draw the mask's hairlines as the
+    /// full render does, on either side of the seam.
+    #[test]
+    fn a_soft_mask_hairline_on_a_clip_edge_at_a_tile_seam_matches_the_full_render() {
+        let resources = "/ExtGState << /G0 << /SMask << /S /Luminosity /G 5 0 R >> >> >>";
+        for (clip, x) in [
+            ("0 0 20 40", "20"),
+            ("0 0 20 40", "20.3"),
+            ("20 0 20 40", "20"),
+            ("20 0 20 40", "19.7"),
+            // No clip edge at the seam: the seam must not count as one.
+            ("0 0 40 40", "20"),
+        ] {
+            let body = format!("{clip} re W n /G0 gs 0 0 40 40 re f");
+            let mask = format!("1 G 0.1 w {x} 0 m {x} 40 l S");
+            let (tiles, full) = seam_rows(page_pdf("40", &body, resources, &[(MASK_GROUP, &mask)]));
+            assert!(full.iter().any(|v| *v < 255), "clip {clip}, line at {x}: {full:?}");
+            assert_eq!(tiles, full, "clip {clip}, line at {x}");
+        }
+    }
+
+    /// So does a hairline drawn through such a clip itself. It covers a whole tile, which is thus
+    /// not clipped by it, but the line still has to keep to its edge.
+    #[test]
+    fn a_hairline_on_a_clip_edge_at_a_tile_seam_matches_the_full_render() {
+        for (clip, x) in [("0 0 20 40", "20"), ("20 0 20 40", "19.7")] {
+            let line = format!("0.1 w {x} 0 m {x} 40 l S");
+            let (tiles, full) = seam_rows(page_pdf("40", &format!("{clip} re W n {line}"), "", &[]));
+            assert!(full.iter().any(|v| *v < 255), "clip {clip}, line at {x}: {full:?}");
+            assert_eq!(tiles, full, "clip {clip}, line at {x}");
+            // The clip ends with its `Q`.
+            let (tiles, full) = seam_rows(page_pdf("40", &format!("q {clip} re W n Q {line}"), "", &[]));
+            assert_eq!(tiles, full, "after clip {clip}, line at {x}");
+        }
+    }
+
+    /// Row 20 of the 40 px wide page `pdf` draws, from two tiles that meet at x = 20 and in full.
+    fn seam_rows(pdf: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+        let pdf = Pdf::new(pdf).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let row = |x_offset: f32, width: u16| -> Vec<u8> {
+            let settings = RenderSettings {
+                width: Some(width),
+                height: Some(40),
+                x_offset,
+                bg_color: WHITE,
+                ..RenderSettings::default()
+            };
+            let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+            (0..width).map(|x| pixmap.sample(x, 20).r).collect()
+        };
+        ([row(0.0, 20), row(20.0, 20)].concat(), row(0.0, 40))
+    }
+
     /// The middle row of a page that shows one Type 3 glyph, which draws `content` with `resources`.
-    fn type3_glyph_row(content: &str, resources: &str, form: (&str, &str)) -> Vec<u8> {
+    fn type3_glyph_row(content: &str, resources: &str, forms: &[(&str, &str)]) -> Vec<u8> {
         let font = format!(
             "/Font << /T0 << /Type /Font /Subtype /Type3 /FontBBox [0 0 40 40] /FontMatrix [1 0 0 1 0 0] \
              /FirstChar 65 /LastChar 65 /Widths [40] /Encoding << /Type /Encoding /Differences [65 /a] >> \
              /CharProcs << /a 5 0 R >> /Resources << {resources} >> >> >>"
         );
         let content = format!("40 0 d0 {content}");
-        middle_row(page_pdf("40", "BT /T0 1 Tf (A) Tj ET", &font, &[("", &content), form]))
+        let streams = [&[("", content.as_str())], forms].concat();
+        middle_row(page_pdf("40", "BT /T0 1 Tf (A) Tj ET", &font, &streams))
     }
 
     /// A thin stroke of a Type 3 glyph stays where the glyph put it, across the pixel edge at
@@ -1232,15 +1305,19 @@ mod hairline_viewport_tests {
     fn a_thin_stroke_in_a_cmyk_group_of_a_type3_glyph_is_not_snapped() {
         let group = "/Type /XObject /Subtype /Form /BBox [0 0 40 40] \
                      /Group << /S /Transparency /I true /CS /DeviceCMYK >>";
-        let row = type3_glyph_row("/F0 Do", "/XObject << /F0 6 0 R >>", (group, "0 0 0 1 K 0.5 w 10 0 m 10 40 l S"));
+        let row = type3_glyph_row("/F0 Do", "/XObject << /F0 6 0 R >>", &[(group, "0 0 0 1 K 0.5 w 10 0 m 10 40 l S")]);
         assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
     }
 
-    /// Nor is one in a soft mask the glyph sets.
+    /// Nor is one in a soft mask the glyph sets, or in a mask that mask sets.
     #[test]
     fn a_thin_stroke_in_a_soft_mask_of_a_type3_glyph_is_not_snapped() {
         let resources = "/ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >>";
-        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, (MASK_GROUP, "1 G 0.5 w 10 0 m 10 40 l S"));
+        let line = (MASK_GROUP, "1 G 0.5 w 10 0 m 10 40 l S");
+        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, &[line]);
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+        let outer = format!("{MASK_GROUP} /Resources << {} >>", resources.replace("6 0 R", "7 0 R"));
+        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, &[(&outer, "/G0 gs 1 g 0 0 40 40 re f"), line]);
         assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
     }
 
