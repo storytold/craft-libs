@@ -763,6 +763,7 @@ fn opening_rows(hole: Rect, corner: f32, pixel: f32) -> Vec<Rect> {
     let straight = hole.height() / 2.0 - radius;
     let mut rows: Vec<Rect> = Vec::new();
     let mut top = hole.min.y;
+    #[expect(clippy::while_float, reason = "one turn for each hairline of a swatch's height")]
     while top < hole.max.y - 0.5 * pixel {
         let off = ((top + pixel / 2.0 - hole.center().y).abs() - straight).clamp(0.0, radius);
         let inset = radius - (radius * radius - off * off).max(0.0).sqrt();

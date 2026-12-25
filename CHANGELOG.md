@@ -18,6 +18,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
+- `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
@@ -31,6 +32,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
+
+### craft-ui-patterns and craft-menu: a shared What's New list
+
+- `patterns::whats_new` shows a version's main new features: a picture, a name, one line and Show Me for each, and a
+  Turn On switch for a feature with a setting. The app supplies the entries and does what the buttons ask for.
+- `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
+  The user can turn the dot off in the list.
+- `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
 ### craft-ui-widgets: large document tabs are only taller
 
@@ -143,6 +152,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `KeyRing::insert` takes a subkey's revocation from a copy of the key that lacks the signature binding the subkey.
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
+
+### craft-svg: a drawing with many gradients opens in time that grows with their number
+
+- `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
+  without comparing each with every one before it, and reads the content of a shared one once. The lists and their order
+  are the same. An app gets it with
+  `usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
 
 ### craft-svg: long styles are read in time that grows with their length
 
