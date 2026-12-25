@@ -644,7 +644,8 @@ pub(crate) fn grid_view(
         let before = selection.clone();
         let ctx = ui.ctx().clone();
         let held = craft_ui::runtime::pointer::mods(&ctx);
-        if ui.input(|input| input.pointer.primary_pressed()) {
+        let pressed = ui.input(|input| input.pointer.primary_pressed());
+        if pressed {
             let modified = held.shift || held.cmd || held.ctrl || held.alt;
             set_run_value(&ctx, &DRAG_START_KEY, Some(DragStart { selection: selection.clone(), apart: *apart, swept, modified }));
         }
@@ -721,12 +722,19 @@ pub(crate) fn grid_view(
                         _ => {}
                     }
                 }
-                // A Shift-, Cmd/Ctrl- or Alt-drag that leaves none of the tiles selected.
-                CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, .. } => {
-                    if let Some(start) = start.as_ref().filter(|start| start.modified) {
+                // A drag that leaves none of the tiles selected. One the press itself reports is a click's.
+                CollectionEvent::Selection { change: SelectionChange::Clear, by: LeadSource::Pointer, .. } if !pressed => match &start {
+                    // Cancelled, or back where it started: with no tile selected, and perhaps photos the filter hides.
+                    Some(start) if !order.iter().any(|index| start.selection.contains(index)) => {
+                        selection.clone_from(&start.selection);
+                        *apart = start.apart;
+                        out.swept = Some(start.swept);
+                    }
+                    Some(start) if start.modified => {
                         selection.items.extend(start.selection.items.iter().filter(|index| !order.contains(index)));
                     }
-                }
+                    _ => {}
+                },
                 CollectionEvent::ContextMenu(request) => {
                     let group = kept.as_ref().unwrap_or(&*selection);
                     photo_menu.tile = (!group.contains(&request.key)).then_some(request.key);
