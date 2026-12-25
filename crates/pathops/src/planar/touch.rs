@@ -21,10 +21,10 @@ pub(super) fn touch_tolerance(eps: f64) -> f64 {
 }
 
 /// The distance within which the gap search leaves outlines that touch to the map's shared
-/// anchors: a step less than [`touch_tolerance`], as distances are up to 1/62 longer in the
-/// sweep's frame.
+/// anchors: two steps less than [`touch_tolerance`], as distances are up to 1/62 longer in the
+/// sweep's frame, and [`snap_horizontals`] can add almost a step there.
 pub(super) fn gap_contact(eps: f64) -> f64 {
-    (TOUCH_STEPS - 1.0) * eps
+    (TOUCH_STEPS - 2.0) * eps
 }
 
 /// The work [`contacts`] may do for paths of `segments` segments. It bounds art whose curves run
@@ -40,20 +40,21 @@ pub(crate) fn outlines_touch(shapes: &[Shape]) -> bool {
     for sp in shapes.iter().flat_map(|s| &s.path.subpaths).filter(|sp| sp.anchors.len() >= 2) {
         sp.to_bezpath_into(&mut paths);
     }
+    // The map searches the paths in the sweep's frame, with nearly equal heights made equal, and
+    // takes its tolerance from every control point there. It has no map of paths that have none.
+    paths.apply_affine(SHEAR);
+    let Ok(eps) = eps_for([&paths]) else { return false };
+    snap_horizontals(&mut [&mut paths], eps);
     let mut segs = Distinct::default();
     for s in paths.segments() {
         segs.add(s);
     }
-    // The map takes its tolerance from every control point, in the sweep's frame. It has no map of
-    // paths that have none.
-    paths.apply_affine(SHEAR);
-    let Ok(eps) = eps_for([&paths]) else { return false };
-    // Distances are up to 1/62 longer in the sweep's frame, or shorter.
-    let reach = Reach::of(1.02 * eps);
-    contacts(&segs.segs, reach, &mut touch_work(segs.segs.len())).map_or(true, |c| !c.is_empty())
+    contacts(&segs.segs, Reach::of(eps), &mut touch_work(segs.segs.len())).map_or(true, |c| !c.is_empty())
 }
 
-/// The most pairs of pieces [`Search::smooth`] looks at for one pair of segments.
+/// The most pairs of pieces [`Search::smooth`] looks at for one pair of segments. The contacts
+/// found up to there count, and the search goes on with the next pair: two curves that run along
+/// each other must not leave the rest of the art without its shared anchors.
 const PIECE_PAIRS: usize = 1024;
 
 /// The directions a segment runs in: an angle, and how far to either side of it they turn.
@@ -138,7 +139,8 @@ pub(super) struct Contact {
 /// each other for a stretch, such as two copies of one edge, touch only at their ends. Anchors
 /// nearer another path than the reach starts are listed too, as `held`, unless they are an anchor
 /// of it as well. Segments less than 8 times as long as the farthest reach only give those. Each
-/// pair of segments compared costs `left`, as does the search along curves.
+/// pair of segments compared costs `left`, as does the search along curves, which stops after
+/// [`PIECE_PAIRS`] pairs of pieces of two segments.
 pub(super) fn contacts(segs: &[PathSeg], reach: Reach, left: &mut usize) -> Result<Vec<Contact>, TooManyPieces> {
     let far = reach.smooth.1.max(reach.corner.1);
     let items: Vec<(kurbo::Rect, usize)> = segs.iter().enumerate().map(|(i, s)| (s.bounding_box(), i)).filter(|(b, _)| b.is_finite()).collect();
@@ -254,8 +256,10 @@ impl Search<'_> {
                 if let Some((s, t)) = side_by_side(a, b, ra, rb) {
                     self.settle((i, a, s), (j, b, t));
                 }
-                // A piece that bends both ways can run beside the other in two places.
-                if turn < 0.05 && !(bends_both_ways(&pa) || bends_both_ways(&pb)) || extent(&pa).max(extent(&pb)) < 8.0 * far {
+                // A piece that bends both ways can run beside the other in two places. A straight
+                // one can seem to by a rounding error, far less than the reach.
+                let bends = |s: &PathSeg, t: Option<Turning>| half(t) * extent(s) > 1e-3 * far && bends_both_ways(s);
+                if turn < 0.05 && !(bends(&pa, ta) || bends(&pb, tb)) || extent(&pa).max(extent(&pb)) < 8.0 * far {
                     continue;
                 }
             }

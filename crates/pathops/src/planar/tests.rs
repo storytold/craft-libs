@@ -2423,6 +2423,69 @@ fn far_out_outlines_touch_where_the_map_joins_them() {
 }
 
 #[test]
+fn outlines_touch_where_leveled_heights_bring_them_together() {
+    use super::index::SHEAR;
+    use super::touch::{join_touches, outlines_touch};
+    // The tip is 1.65e-5 from the bar. The corner of a rectangle far off lies 9e-7 nearer to the
+    // bar's height in the sweep's frame, and the tip goes to that height there.
+    let tip = Shape::new(PathData::single(poly(&[(3.0, 1.65e-5), (80.0, 30.0), (-40.0, 60.0)], true)), FillRule::NonZero, 2);
+    let mut s = vec![rect(-300.0, -300.0, 300.0, 300.0, 0), rect(-100.0, -50.0, 100.0, 0.0, 1), tip, rect(60.0, -10.0, 70.0, 40.0, 3)];
+    let joined = |s: &[Shape]| {
+        let mut paths: Vec<BezPath> = s.iter().map(|s| SHEAR * s.path.to_bezpath()).collect();
+        let eps = eps_for(&paths).unwrap();
+        snap_horizontals(&mut paths.iter_mut().collect::<Vec<_>>(), eps);
+        join_touches(&mut paths, eps)
+    };
+    assert_eq!((joined(&s), outlines_touch(&s)), (false, false));
+    s.push(rect(1000.0, 3.0 / 32.0 + 1.56e-5 - 1000.0 / 32.0, 1001.0, 10.0, 4));
+    assert_eq!((joined(&s), outlines_touch(&s)), (true, true));
+    // The pocket the tip closes merges as itself.
+    let regions = shape_builder(&s, false).regions;
+    let pocket = at(&regions, 50.0, 5.0);
+    assert_eq!(pocket.len(), 1);
+    let merged = crate::FaceMerger::new(&s).merge(&pocket).to_bezpath().area().abs();
+    let want = area(pocket[0]).abs();
+    assert!(want < 1000.0 && (merged - want).abs() < 0.1, "{merged} vs {want}");
+}
+
+#[test]
+fn the_gap_search_leaves_the_map_only_contacts_it_joins() {
+    use super::index::SHEAR;
+    use super::touch::{gap_contact, touch_tolerance};
+    // The sweep's frame lengthens a distance, and leveling heights there adds up to a step.
+    for degrees in 0..360 {
+        let apart = kurbo::Vec2::from_angle(f64::from(degrees).to_radians()) * gap_contact(1.0);
+        let there = (SHEAR * apart.to_point()).to_vec2();
+        for step in [-1.0, 1.0] {
+            let far = (there + kurbo::Vec2::new(0.0, step)).hypot();
+            assert!(far <= touch_tolerance(1.0), "{far} at {degrees} degrees");
+        }
+    }
+}
+
+#[test]
+fn straight_curves_along_each_other_cost_the_touch_search_little() {
+    use super::touch::{Reach, contacts};
+    let straight = |p: Point, q: Point| PathSeg::Cubic(CubicBez::new(p, p.lerp(q, 1.0 / 3.0), p.lerp(q, 2.0 / 3.0), q));
+    let whole = straight(Point::ZERO, Point::new(100.0, 37.0));
+    let part = straight(Point::new(10.0, 3.7), Point::new(90.0, 33.3));
+    let search = |a: PathSeg, b: PathSeg| {
+        let mut left = 1 << 20;
+        let found = contacts(&[a, b], Reach { smooth: (-4e-6, 1.6e-5), corner: (1e-8, 1.6e-5) }, &mut left).unwrap();
+        (found.iter().map(|c| c.held).collect::<Vec<_>>(), (1 << 20) - left)
+    };
+    let (held, work) = search(whole, part);
+    assert_eq!(held, [true, true], "the ends of the short one");
+    assert!(work <= 100, "{work}");
+    // So does one beside a curve that touches it in the middle.
+    let beside = |x: f64, off: f64| Point::new(x, x * 0.41 + off);
+    let bow = PathSeg::Cubic(CubicBez::new(beside(20.0, 8.0), beside(40.0, -8.0 / 3.0), beside(60.0, -8.0 / 3.0), beside(80.0, 8.0)));
+    let (held, work) = search(straight(Point::ZERO, Point::new(100.0, 41.0)), bow);
+    assert_eq!(held, [false], "the place in the middle");
+    assert!(work <= 400, "{work}");
+}
+
+#[test]
 fn shared_anchors_leave_the_sweep_its_budget() {
     use super::touch::join_within;
     use crate::budget::sweep_fits_within;
