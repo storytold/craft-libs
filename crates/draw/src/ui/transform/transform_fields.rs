@@ -253,7 +253,9 @@ impl OpenRow {
         let largest = points.flat_map(|at| [at.x, at.y]).fold(0.0f64, |most, at| most.max(at.abs()));
         let rounding = largest * 16.0 * f64::EPSILON;
         let same = from.quad.iter().zip(&to.quad).all(|(from, to)| (*to - (*from + by)).hypot() <= rounding);
-        let open = TransformRow { state: self.open.state.moved(by), ..self.open };
+        // The geometry is the cached one, but what the reading was set by is the app's: an undo can bring back a row of the
+        // same corners that was not typed, or the reverse.
+        let open = TransformRow { state: self.open.state.moved(by), typed: held.typed, ..self.open };
         same.then(|| Self { open, fold: self.fold.moved(by), held: *to, ..*self })
     }
 }
