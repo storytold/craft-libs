@@ -107,6 +107,574 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
 }
 
+/// Owned snapshot of the window's baseline `ICON_SMALL` before custom icons were applied.
+enum BaselineIcon {
+    /// The window had no `ICON_SMALL` (`0`).
+    None,
+    /// An independent `CopyIcon` duplicate kept alive while saved and while restored onto the window.
+    Owned(craft_win32::OwnedIcon),
+}
+
+impl BaselineIcon {
+    /// Captures an owned baseline snapshot from `raw`. Returns `Some(BaselineIcon::None)` for `0`,
+    /// `Some(BaselineIcon::Owned(_))` when `CopyIcon` succeeds on a non-zero handle, and `None`
+    /// when `CopyIcon` fails on a non-zero handle.
+    fn try_from_raw(raw: isize) -> Option<Self> {
+        if raw == 0 { Some(Self::None) } else { craft_win32::OwnedIcon::clone_hicon(raw).map(Self::Owned) }
+    }
+}
+
+/// Per-window ownership state for custom title-bar icons.
+#[derive(Default)]
+struct TitleBarIconState {
+    /// The window's baseline `ICON_SMALL` before this crate replaced it (independently owned via
+    /// `CopyIcon` when non-zero so it stays valid even if the windowing framework destroys its copy).
+    baseline: Option<BaselineIcon>,
+    /// The custom `HICON` currently assigned to `ICON_SMALL`, destroyed when replaced or on `WM_NCDESTROY`.
+    custom_icon: Option<craft_win32::OwnedIcon>,
+    /// Owned baseline copy currently assigned to `ICON_SMALL` after `TitleBarIcon::Default` restored
+    /// it, kept alive until replaced or `WM_NCDESTROY`.
+    restored_baseline: Option<craft_win32::OwnedIcon>,
+    /// Custom `HICON` handles whose rollback was not confirmed on a live window, kept alive until
+    /// a later confirmed `WM_SETICON` switches away from them or `WM_NCDESTROY` runs.
+    retained_icons: Vec<craft_win32::OwnedIcon>,
+}
+
+static TITLE_BAR_ICONS: LazyLock<Mutex<HashMap<isize, TitleBarIconState>>> = LazyLock::new(Default::default);
+static ACTIVE_ICON_OPS: LazyLock<Mutex<HashSet<isize>>> = LazyLock::new(Default::default);
+
+/// Serializes icon operations per window across synchronous `SendMessageW(WM_SETICON)` dispatch so
+/// a reentrant window procedure cannot mutate baseline or handle ownership under an outer call.
+struct IconOpGuard(isize);
+
+impl IconOpGuard {
+    fn acquire(key: isize) -> Option<Self> {
+        let inserted = ACTIVE_ICON_OPS.lock().unwrap_or_else(PoisonError::into_inner).insert(key);
+        inserted.then(|| Self(key))
+    }
+}
+
+impl Drop for IconOpGuard {
+    fn drop(&mut self) {
+        ACTIVE_ICON_OPS.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// Upper bound on per-window unconfirmed custom `HICON` handles retained until a confirmed switch
+/// or `WM_NCDESTROY`, preventing unbounded USER-object growth if a window consumes `WM_SETICON`.
+const MAX_RETAINED_ICONS: usize = 8;
+
+fn title_bar_icons<R>(f: impl FnOnce(&mut HashMap<isize, TitleBarIconState>) -> R) -> R {
+    f(&mut TITLE_BAR_ICONS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Releases any `HICON` handles owned for `key` when the window receives `WM_NCDESTROY`.
+fn forget_title_bar_icon(key: isize) {
+    let removed = title_bar_icons(|icons| icons.remove(&key));
+    drop(removed);
+}
+
+fn notify_frame_changed(window: &w::HWND) {
+    let _ = window.SetWindowPos(
+        w::HwndPlace::None,
+        w::POINT::new(),
+        w::SIZE::new(),
+        co::SWP::FRAMECHANGED | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+    );
+}
+
+enum RestoreAction {
+    AlreadyDefault,
+    /// Restore a saved owned (non-zero) baseline handle.
+    RestoreOwned(isize),
+    /// Saved baseline was empty (`0`); keep any late non-zero host icon if one replaced `active_custom`.
+    RestoreEmpty {
+        active_custom: isize,
+    },
+    /// No active custom icon, but previously unconfirmed custom handles are still retained.
+    ReclaimRetained,
+    CannotRestore,
+}
+
+fn finish_restore_state(key: isize, keep_restored_if: Option<isize>) {
+    let old_handles = title_bar_icons(|icons| {
+        icons.get_mut(&key).map(|state| {
+            let old_custom = state.custom_icon.take();
+            let old_restored = match state.baseline.take() {
+                Some(BaselineIcon::Owned(copy)) => state.restored_baseline.replace(copy),
+                _ => {
+                    if keep_restored_if.is_some_and(|h| state.restored_baseline.as_ref().is_some_and(|r| r.as_lparam() == h)) {
+                        None
+                    } else {
+                        state.restored_baseline.take()
+                    }
+                }
+            };
+            let old_retained = std::mem::take(&mut state.retained_icons);
+            (old_custom, old_restored, old_retained)
+        })
+    });
+    // Destroy previous handles strictly after `WM_SETICON`/`WM_GETICON` confirmed the window switched away from them.
+    drop(old_handles);
+}
+
+fn save_recoverable_baseline(key: isize, handle: isize) {
+    let recoverable = BaselineIcon::try_from_raw(handle);
+    let old_baseline = title_bar_icons(|icons| {
+        icons.get_mut(&key).and_then(|state| match recoverable {
+            Some(copy) => state.baseline.replace(copy),
+            None => state.baseline.take(),
+        })
+    });
+    drop(old_baseline);
+}
+
+/// Attempts an allocation-free confirmation that no handle in `retained_icons` is still installed
+/// in the window's native `ICON_SMALL` slot, releasing `retained_icons` only after `WM_SETICON`
+/// and `WM_GETICON` confirm a non-retained handle occupies the slot.
+fn try_reclaim_retained_icons(window: &w::HWND, key: isize) -> bool {
+    let probe = title_bar_icons(|icons| icons.get(&key).and_then(|s| s.retained_icons.first().map(craft_win32::OwnedIcon::as_lparam)));
+    let Some(probe) = probe else {
+        return true;
+    };
+    let current = craft_win32::get_small_icon(window);
+    if !window.IsWindow() {
+        return false;
+    }
+    if current != 0 && !is_retained_icon(key, current) {
+        let replaced = craft_win32::set_small_icon(window, current);
+        let confirmed = craft_win32::get_small_icon(window) == current;
+        if !window.IsWindow() {
+            return false;
+        }
+        if replaced != 0 && replaced != current && !is_retained_icon(key, replaced) {
+            // A newer non-retained host icon occupied the slot between `WM_GETICON` and
+            // `WM_SETICON`; restore it before releasing retained handles.
+            let _ = craft_win32::set_small_icon(window, replaced);
+            let restored = craft_win32::get_small_icon(window) == replaced;
+            if !window.IsWindow() || !restored {
+                return false;
+            }
+            let old_retained = title_bar_icons(|icons| icons.get_mut(&key).map(|s| std::mem::take(&mut s.retained_icons)));
+            drop(old_retained);
+            return true;
+        }
+        if confirmed && (replaced == current || is_retained_icon(key, replaced)) {
+            let old_retained = title_bar_icons(|icons| icons.get_mut(&key).map(|s| std::mem::take(&mut s.retained_icons)));
+            drop(old_retained);
+            return true;
+        }
+        return false;
+    }
+    if current == 0 {
+        // Probe `WM_SETICON` forwarding without allocating a new `HICON` by temporarily setting an
+        // already-retained handle and immediately restoring the displaced non-retained slot.
+        let prev = craft_win32::set_small_icon(window, probe);
+        let installed = craft_win32::get_small_icon(window) == probe;
+        if !window.IsWindow() {
+            return false;
+        }
+        if !installed {
+            let _ = craft_win32::set_small_icon(window, prev);
+            return false;
+        }
+        let target = if is_retained_icon(key, prev) { 0 } else { prev };
+        let displaced = craft_win32::set_small_icon(window, target);
+        let restored = craft_win32::get_small_icon(window) == target;
+        if !window.IsWindow() || !restored || displaced != probe {
+            return false;
+        }
+        let old_retained = title_bar_icons(|icons| icons.get_mut(&key).map(|s| std::mem::take(&mut s.retained_icons)));
+        drop(old_retained);
+        return true;
+    }
+    false
+}
+
+fn restore_original_small_icon(window: &w::HWND, key: isize) -> bool {
+    let action = title_bar_icons(|icons| {
+        let Some(state) = icons.get(&key) else {
+            return RestoreAction::AlreadyDefault;
+        };
+        let Some(active_custom) = state.custom_icon.as_ref().map(craft_win32::OwnedIcon::as_lparam) else {
+            // Already at Default unless an unconfirmed custom rollback handle is still retained.
+            return if state.retained_icons.is_empty() { RestoreAction::AlreadyDefault } else { RestoreAction::ReclaimRetained };
+        };
+        match state.baseline.as_ref() {
+            Some(BaselineIcon::Owned(copy)) => RestoreAction::RestoreOwned(copy.as_lparam()),
+            Some(BaselineIcon::None) => RestoreAction::RestoreEmpty { active_custom },
+            None => RestoreAction::CannotRestore,
+        }
+    });
+    match action {
+        RestoreAction::AlreadyDefault => true,
+        RestoreAction::CannotRestore => false,
+        RestoreAction::ReclaimRetained => {
+            if !try_reclaim_retained_icons(window, key) {
+                return false;
+            }
+            // Clear any baseline saved from an earlier rejected `Custom` call now that no custom
+            // or retained handle remains active, so future `Custom` calls capture the live host icon.
+            let old_baseline =
+                title_bar_icons(|icons| icons.get_mut(&key).and_then(|state| if state.custom_icon.is_none() { state.baseline.take() } else { None }));
+            drop(old_baseline);
+            true
+        }
+        RestoreAction::RestoreOwned(orig) => {
+            let replaced = craft_win32::set_small_icon(window, orig);
+            let confirmed = craft_win32::get_small_icon(window) == orig;
+            if !window.IsWindow() || !confirmed {
+                return false;
+            }
+            // A consuming `WM_SETICON` handler typically returns `0` without updating the native slot;
+            // re-probe once when `replaced == 0` so a legitimate empty-slot restore still confirms
+            // via `WM_SETICON(orig)` returning `orig`, while a consuming handler stays unconfirmed.
+            let slot_confirmed = if replaced != 0 {
+                true
+            } else {
+                let probe = craft_win32::set_small_icon(window, orig);
+                let still_ok = craft_win32::get_small_icon(window) == orig;
+                if !window.IsWindow() {
+                    return false;
+                }
+                still_ok && probe == orig
+            };
+            if !slot_confirmed {
+                return false;
+            }
+            finish_restore_state(key, None);
+            true
+        }
+        RestoreAction::RestoreEmpty { active_custom } => restore_empty_baseline_small_icon(window, key, active_custom),
+    }
+}
+
+fn restore_empty_baseline_small_icon(window: &w::HWND, key: isize, active_custom: isize) -> bool {
+    let current = craft_win32::get_small_icon(window);
+    if !window.IsWindow() {
+        return false;
+    }
+    if current != 0 && current != active_custom {
+        if is_retained_icon(key, current) {
+            return false;
+        }
+        // Confirm `active_custom` is no longer in the native `ICON_SMALL` slot while keeping `current`:
+        // a custom `WM_GETICON` handler can return `current` even if the native slot still holds `active_custom`.
+        let replaced = craft_win32::set_small_icon(window, current);
+        let confirmed = craft_win32::get_small_icon(window) == current;
+        if !window.IsWindow() {
+            return false;
+        }
+        if replaced != 0 && replaced != current && replaced != active_custom && !is_retained_icon(key, replaced) {
+            // Race: a newer host icon was installed between `WM_GETICON` and `WM_SETICON`; restore it.
+            let _ = craft_win32::set_small_icon(window, replaced);
+            let reinstalled = craft_win32::get_small_icon(window) == replaced;
+            if !window.IsWindow() {
+                return false;
+            }
+            if !reinstalled {
+                save_recoverable_baseline(key, replaced);
+                return false;
+            }
+            finish_restore_state(key, Some(replaced));
+            return true;
+        }
+        if !confirmed || (replaced != current && replaced != active_custom) {
+            return false;
+        }
+        finish_restore_state(key, Some(current));
+        return true;
+    }
+    let prev = craft_win32::set_small_icon(window, 0);
+    if craft_win32::get_small_icon(window) != 0 || !window.IsWindow() {
+        return false;
+    }
+    if prev != 0 && prev != active_custom && !is_retained_icon(key, prev) {
+        // Race: the host installed a non-zero icon between `WM_GETICON` and `WM_SETICON`; restore it.
+        let _ = craft_win32::set_small_icon(window, prev);
+        let reinstalled = craft_win32::get_small_icon(window) == prev;
+        if !window.IsWindow() {
+            return false;
+        }
+        if !reinstalled {
+            // Reinstalling `prev` did not confirm; preserve an owned copy of `prev` when possible
+            // so a subsequent `Default` retries restoring it instead of discarding the target.
+            save_recoverable_baseline(key, prev);
+            return false;
+        }
+        finish_restore_state(key, Some(prev));
+        return true;
+    }
+    finish_restore_state(key, None);
+    true
+}
+
+fn build_custom_icon(window: &w::HWND, rgba: crate::title_bar_icon::RgbaIcon<'_>) -> Option<craft_win32::OwnedIcon> {
+    let metrics = craft_win32::small_icon_metrics(window)?;
+    let (cx, cy) = match metrics {
+        craft_win32::SmallIconMetrics::Exact { width, height } => (width, height),
+        craft_win32::SmallIconMetrics::Scaled { base_width, base_height, base_dpi, window_dpi } => (
+            crate::title_bar_icon::scale_icon_metric(base_width, base_dpi, window_dpi),
+            crate::title_bar_icon::scale_icon_metric(base_height, base_dpi, window_dpi),
+        ),
+    };
+    let bgra = rgba.resize_to_top_down_bgra(cx, cy)?;
+    let mask = crate::title_bar_icon::monochrome_mask_bytes(&bgra, cx, cy)?;
+    craft_win32::OwnedIcon::from_top_down_bgra(&bgra, cx, cy, &mask)
+}
+
+fn matches_restored_baseline(key: isize, handle: isize) -> bool {
+    title_bar_icons(|icons| icons.get(&key).and_then(|state| state.restored_baseline.as_ref()).is_some_and(|r| r.as_lparam() == handle))
+}
+
+fn is_retained_icon(key: isize, handle: isize) -> bool {
+    handle != 0 && title_bar_icons(|icons| icons.get(&key).is_some_and(|state| state.retained_icons.iter().any(|r| r.as_lparam() == handle)))
+}
+
+#[derive(Clone, Copy)]
+struct CustomPreflight {
+    needs_initial_baseline: bool,
+    can_upgrade_baseline: bool,
+    active_custom: Option<isize>,
+}
+
+fn capture_candidate_baseline(key: isize, handle: isize, preflight: CustomPreflight) -> Result<Option<BaselineIcon>, ()> {
+    if preflight.needs_initial_baseline {
+        if matches_restored_baseline(key, handle) || Some(handle) == preflight.active_custom || is_retained_icon(key, handle) {
+            return Ok(None);
+        }
+        return BaselineIcon::try_from_raw(handle).map(Some).ok_or(());
+    }
+    if preflight.can_upgrade_baseline {
+        if handle == 0 || Some(handle) == preflight.active_custom || matches_restored_baseline(key, handle) || is_retained_icon(key, handle) {
+            return Ok(None);
+        }
+        return BaselineIcon::try_from_raw(handle).map(Some).ok_or(());
+    }
+    Ok(None)
+}
+
+fn rollback_unconfirmed_custom(window: &w::HWND, key: isize, prev: isize, owned: craft_win32::OwnedIcon) {
+    let replaced = craft_win32::set_small_icon(window, prev);
+    let confirmed_removed = replaced == owned.as_lparam() && craft_win32::get_small_icon(window) == prev;
+    if !confirmed_removed && window.IsWindow() {
+        // Removal of `owned` was not confirmed on this live window; retain it until replaced or `WM_NCDESTROY`.
+        title_bar_icons(|icons| icons.entry(key).or_default().retained_icons.push(owned));
+    } else {
+        drop(owned);
+    }
+}
+
+fn set_custom_title_bar_icon(window: &w::HWND, key: isize, rgba: crate::title_bar_icon::RgbaIcon<'_>) -> bool {
+    if title_bar_icons(|icons| icons.get(&key).is_some_and(|s| s.retained_icons.len() >= MAX_RETAINED_ICONS))
+        && !try_reclaim_retained_icons(window, key)
+    {
+        return false;
+    }
+    let Some(owned) = build_custom_icon(window, rgba) else {
+        return false;
+    };
+    let preflight = title_bar_icons(|icons| {
+        let state = icons.get(&key);
+        CustomPreflight {
+            needs_initial_baseline: state.is_none_or(|s| s.baseline.is_none()),
+            can_upgrade_baseline: state.is_none_or(|s| matches!(s.baseline, None | Some(BaselineIcon::None))),
+            active_custom: state.and_then(|s| s.custom_icon.as_ref()).map(craft_win32::OwnedIcon::as_lparam),
+        }
+    });
+    let pre_current = craft_win32::get_small_icon(window);
+    if !window.IsWindow() {
+        drop(owned);
+        return false;
+    }
+    let Ok(mut pre_baseline) = capture_candidate_baseline(key, pre_current, preflight) else {
+        drop(owned);
+        return false;
+    };
+
+    let prev = craft_win32::set_small_icon(window, owned.as_lparam());
+    let post_current = craft_win32::get_small_icon(window);
+    if !window.IsWindow() {
+        drop(pre_baseline);
+        drop(owned);
+        return false;
+    }
+    if post_current != owned.as_lparam() {
+        if let Some(captured) = pre_baseline {
+            let old = title_bar_icons(|icons| {
+                let state = icons.entry(key).or_default();
+                if matches!(state.baseline, None | Some(BaselineIcon::None)) { state.baseline.replace(captured) } else { Some(captured) }
+            });
+            drop(old);
+        }
+        if post_current == 0 || post_current == prev {
+            rollback_unconfirmed_custom(window, key, prev, owned);
+        } else {
+            // `WM_GETICON` returned a different non-zero handle; avoid overwriting a newer host
+            // choice with `prev`, and retain `owned` in case `WM_GETICON` bypassed the native slot.
+            title_bar_icons(|icons| icons.entry(key).or_default().retained_icons.push(owned));
+        }
+        return false;
+    }
+    if preflight.can_upgrade_baseline && prev != pre_current {
+        match capture_candidate_baseline(key, prev, preflight) {
+            Ok(captured) => pre_baseline = captured,
+            Err(()) => {
+                // Roll back: we cannot guarantee baseline restoration for this handle.
+                drop(pre_baseline);
+                rollback_unconfirmed_custom(window, key, prev, owned);
+                return false;
+            }
+        }
+    }
+    let old_handles = title_bar_icons(|icons| {
+        let state = icons.entry(key).or_default();
+        let old_restored = match state.restored_baseline.take() {
+            Some(restored) if matches!(state.baseline, None | Some(BaselineIcon::None)) && restored.as_lparam() == prev => {
+                // Reuse the owned baseline copy we restored earlier without re-copying.
+                state.baseline = Some(BaselineIcon::Owned(restored));
+                None
+            }
+            other => {
+                if matches!(state.baseline, None | Some(BaselineIcon::None))
+                    && let Some(captured) = pre_baseline.take()
+                {
+                    state.baseline = Some(captured);
+                }
+                other
+            }
+        };
+        let old_custom = state.custom_icon.replace(owned);
+        let old_retained = std::mem::take(&mut state.retained_icons);
+        (old_custom, old_restored, pre_baseline, old_retained)
+    });
+    // Destroy replaced handles strictly after `WM_SETICON` confirmed the new icon is active.
+    drop(old_handles);
+    notify_frame_changed(window);
+    true
+}
+
+/// Configures `hwnd`'s native title-bar icon across `Default` and `Custom` (DPI-aware `ICON_SMALL`),
+/// leaving `ICON_BIG` (taskbar and Alt-Tab icons) and `WS_SYSMENU` untouched.
+pub(crate) fn set_title_bar_icon(hwnd: Hwnd, icon: crate::native::TitleBarIcon<'_>) -> bool {
+    let window = hwnd.handle();
+    if window.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return false;
+    }
+    let Some(_op_guard) = IconOpGuard::acquire(hwnd.0) else {
+        return false;
+    };
+    if !craft_win32::on_window_destroy(hwnd.0, "craft-window/title-bar-icon", forget_title_bar_icon) {
+        return false;
+    }
+    match icon {
+        crate::native::TitleBarIcon::Default => {
+            if !restore_original_small_icon(&window, hwnd.0) {
+                return false;
+            }
+            notify_frame_changed(&window);
+            true
+        }
+        crate::native::TitleBarIcon::Custom(rgba) => set_custom_title_bar_icon(&window, hwnd.0, rgba),
+    }
+}
+
+fn rollback_unconfirmed_refresh(window: &w::HWND, key: isize, prev: isize, expected: isize) {
+    let replaced = craft_win32::set_small_icon(window, prev);
+    let confirmed_removed = replaced == expected && craft_win32::get_small_icon(window) == prev;
+    if !confirmed_removed && window.IsWindow() {
+        // Removal of `expected` was not confirmed; retain the active custom handle and mark the baseline
+        // unresolved so `Default` reports failure instead of restoring an empty baseline over `prev`.
+        title_bar_icons(|icons| {
+            if let Some(state) = icons.get_mut(&key)
+                && let Some(active) = state.custom_icon.take()
+            {
+                state.retained_icons.push(active);
+                if !matches!(state.baseline, Some(BaselineIcon::Owned(_))) {
+                    state.baseline = None;
+                }
+            }
+        });
+    }
+}
+
+/// Re-applies the active custom `ICON_SMALL` handle if another layer (such as `eframe`'s lazy
+/// startup `AppTitleIconSetter`) overwrote `ICON_SMALL` after [`set_title_bar_icon`] ran.
+///
+/// If the initial baseline captured before `Custom` was empty (`0`) and the interrupting layer
+/// installed the window's first non-zero `ICON_SMALL`, an owned `CopyIcon` snapshot of that icon
+/// becomes the baseline so a later [`crate::native::TitleBarIcon::Default`] restores it cleanly;
+/// an already captured non-zero baseline is never overwritten.
+pub(crate) fn refresh_title_bar_icon(hwnd: Hwnd) -> bool {
+    let window = hwnd.handle();
+    if window.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return false;
+    }
+    let Some(_op_guard) = IconOpGuard::acquire(hwnd.0) else {
+        return false;
+    };
+    let (expected, can_upgrade_baseline, baseline_unresolved) = title_bar_icons(|icons| {
+        icons
+            .get(&hwnd.0)
+            .and_then(|state| {
+                let handle = state.custom_icon.as_ref()?.as_lparam();
+                let upgrade = matches!(state.baseline, None | Some(BaselineIcon::None));
+                Some((Some(handle), upgrade, state.baseline.is_none()))
+            })
+            .unwrap_or((None, false, false))
+    });
+    let Some(expected) = expected else {
+        return false;
+    };
+    let current = craft_win32::get_small_icon(&window);
+    if !window.IsWindow() || current == expected || (baseline_unresolved && current == 0) {
+        return false;
+    }
+    let still_owned = title_bar_icons(|icons| icons.get(&hwnd.0).and_then(|s| s.custom_icon.as_ref()).is_some_and(|c| c.as_lparam() == expected));
+    if !still_owned {
+        return false;
+    }
+    let mut upgraded_baseline = if can_upgrade_baseline && current != 0 {
+        if is_retained_icon(hwnd.0, current) {
+            return false;
+        }
+        let Some(captured) = BaselineIcon::try_from_raw(current) else {
+            return false;
+        };
+        Some(captured)
+    } else {
+        None
+    };
+    let prev = craft_win32::set_small_icon(&window, expected);
+    if craft_win32::get_small_icon(&window) != expected || !window.IsWindow() {
+        drop(upgraded_baseline);
+        return false;
+    }
+    if can_upgrade_baseline && prev != current {
+        if prev == 0 || prev == expected {
+            upgraded_baseline = None;
+        } else if !is_retained_icon(hwnd.0, prev)
+            && let Some(captured) = BaselineIcon::try_from_raw(prev)
+        {
+            upgraded_baseline = Some(captured);
+        } else {
+            drop(upgraded_baseline);
+            rollback_unconfirmed_refresh(&window, hwnd.0, prev, expected);
+            return false;
+        }
+    }
+    if let Some(captured) = upgraded_baseline {
+        let old = title_bar_icons(|icons| {
+            icons.get_mut(&hwnd.0).and_then(|state| {
+                if matches!(state.baseline, None | Some(BaselineIcon::None)) { state.baseline.replace(captured) } else { Some(captured) }
+            })
+        });
+        drop(old);
+    }
+    notify_frame_changed(&window);
+    true
+}
+
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
 /// border that winit put back unless the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`]
 /// and the window's device context has no pixel format, in which case it puts back a caption an earlier pass took off.
@@ -412,4 +980,20 @@ fn track_leave(window: &w::HWND) {
     track.hwndTrack = Hwnd::of(window).handle();
     // A failed request only means the leave is noticed at the next move over another zone.
     let _ = w::TrackMouseEvent(&mut track);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IconOpGuard;
+
+    #[test]
+    fn icon_op_guard_rejects_consecutive_reentry_until_dropped() {
+        const KEY: isize = 0x51A7_1C0E;
+        let outer = IconOpGuard::acquire(KEY);
+        assert!(outer.is_some(), "initial acquisition should succeed");
+        assert!(IconOpGuard::acquire(KEY).is_none(), "first reentrant acquisition must be rejected");
+        assert!(IconOpGuard::acquire(KEY).is_none(), "second reentrant acquisition must still be rejected");
+        drop(outer);
+        assert!(IconOpGuard::acquire(KEY).is_some(), "acquisition must succeed again after outer guard drops");
+    }
 }

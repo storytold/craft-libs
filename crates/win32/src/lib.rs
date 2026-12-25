@@ -250,6 +250,245 @@ static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
     Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
 });
 
+/// `GetSystemMetricsForDpi` (user32, Windows 10 1607 and later).
+type SystemMetricsForDpi = unsafe extern "system" fn(index: i32, dpi: u32) -> i32;
+
+static SYSTEM_METRICS_FOR_DPI: LazyLock<Option<SystemMetricsForDpi>> = LazyLock::new(|| {
+    let user32 = w::HINSTANCE::GetModuleHandle(Some("user32.dll")).ok()?;
+    let found = user32.GetProcAddress("GetSystemMetricsForDpi").ok()?;
+    // SAFETY: the address is user32's `GetSystemMetricsForDpi`, whose signature is `SystemMetricsForDpi`;
+    // user32 is linked into the exe, so it stays loaded for the life of the process.
+    Some(unsafe { transmute::<*const c_void, SystemMetricsForDpi>(found) })
+});
+
+/// A GDI object handle deleted via `DeleteObject` on drop.
+struct OwnedGdiObject(*mut c_void);
+
+impl Drop for OwnedGdiObject {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+        // SAFETY: `self.0` is a live GDI object handle owned exclusively by this guard.
+        unsafe {
+            DeleteObject(self.0);
+        }
+    }
+}
+
+/// A native Win32 `HICON` created by this crate; calls `DestroyIcon` when dropped.
+#[derive(Debug)]
+pub struct OwnedIcon(*mut c_void);
+
+// SAFETY: Win32 `HICON` handles are process-global USER objects; `OwnedIcon` holds exclusive
+// ownership and calls `DestroyIcon` once on drop.
+unsafe impl Send for OwnedIcon {}
+
+/// Validated byte dimensions for [`OwnedIcon::from_top_down_bgra`].
+fn validate_icon_buffers(bgra: &[u8], width: u32, height: u32, mask_bits: &[u8]) -> Option<(i32, i32, usize)> {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    let w_usize = usize::try_from(width).ok()?;
+    let h_usize = usize::try_from(height).ok()?;
+    let expected = w_usize.checked_mul(h_usize)?.checked_mul(4)?;
+    if bgra.len() != expected {
+        return None;
+    }
+    let expected_mask = w_usize.div_ceil(16).checked_mul(2)?.checked_mul(h_usize)?;
+    if mask_bits.len() < expected_mask {
+        return None;
+    }
+    Some((i32::try_from(width).ok()?, i32::try_from(height).ok()?, expected))
+}
+
+/// Premultiplies straight-alpha BGRA color channels by alpha as pixels are copied into a Win32
+/// 32-bpp DIB buffer (`AC_SRC_OVER` format expected by `CreateIconIndirect`).
+fn premultiply_bgra_into(src: &[u8], dst: &mut [u8]) {
+    for (&in_px, out_px) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0.iter_mut()) {
+        let a = u16::from(in_px[3]);
+        if a == 0 {
+            *out_px = [0, 0, 0, 0];
+        } else if a == 255 {
+            *out_px = in_px;
+        } else {
+            *out_px = [
+                ((u16::from(in_px[0]) * a + 127) / 255) as u8,
+                ((u16::from(in_px[1]) * a + 127) / 255) as u8,
+                ((u16::from(in_px[2]) * a + 127) / 255) as u8,
+                in_px[3],
+            ];
+        }
+    }
+}
+
+impl OwnedIcon {
+    /// Creates an icon from top-down straight-alpha BGRA bytes (`width * height * 4` bytes) and a
+    /// WORD-aligned 1-bpp monochrome AND-mask buffer.
+    ///
+    /// Color channels are premultiplied by alpha as they are written into the 32-bpp DIB so
+    /// Win32's alpha-blended icon compositor receives premultiplied BGRA pixels. Temporary
+    /// `hbmColor` and `hbmMask` bitmaps are deleted with `DeleteObject` immediately after
+    /// `CreateIconIndirect` copies them into the returned `HICON`.
+    pub fn from_top_down_bgra(bgra: &[u8], width: u32, height: u32, mask_bits: &[u8]) -> Option<Self> {
+        use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, RGBQUAD};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+        let (w_i32, h_i32, expected) = validate_icon_buffers(bgra, width, height, mask_bits)?;
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).ok()?,
+                biWidth: w_i32,
+                // Negative height defines a top-down DIB matching row-major top-down pixel order.
+                biHeight: -h_i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }],
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `bmi` is a valid `BITMAPINFO` describing a 32-bpp top-down DIB; null HDC is valid
+        // for `DIB_RGB_COLORS`. On success GDI allocates a buffer of `expected` bytes at `bits`.
+        let hbm_color_raw = unsafe { CreateDIBSection(std::ptr::null_mut(), &raw const bmi, DIB_RGB_COLORS, &raw mut bits, std::ptr::null_mut(), 0) };
+        if hbm_color_raw.is_null() {
+            return None;
+        }
+        let hbm_color = OwnedGdiObject(hbm_color_raw);
+        if bits.is_null() {
+            return None;
+        }
+        // SAFETY: `bits` points to GDI's writable `expected`-byte DIB buffer and does not overlap `bgra`.
+        let dst = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), expected) };
+        premultiply_bgra_into(bgra, dst);
+        // SAFETY: `mask_bits` holds at least `expected_mask` bytes of WORD-aligned 1-bpp rows for `w_i32 × h_i32`.
+        let hbm_mask_raw = unsafe { CreateBitmap(w_i32, h_i32, 1, 1, mask_bits.as_ptr().cast()) };
+        if hbm_mask_raw.is_null() {
+            return None;
+        }
+        let hbm_mask = OwnedGdiObject(hbm_mask_raw);
+
+        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: hbm_mask.0, hbmColor: hbm_color.0 };
+        // SAFETY: `info` holds live GDI bitmap handles; `CreateIconIndirect` copies both bitmaps into the new `HICON`.
+        let hicon = unsafe { CreateIconIndirect(&raw const info) };
+        // Delete both temporary bitmaps immediately after `CreateIconIndirect` copies them.
+        drop(hbm_mask);
+        drop(hbm_color);
+        if hicon.is_null() { None } else { Some(Self(hicon)) }
+    }
+
+    /// Duplicates an existing Win32 `HICON` via `CopyIcon` so the caller owns an independent copy
+    /// that stays valid even if the original owner destroys its handle. Returns `None` for `0` or
+    /// if `CopyIcon` fails.
+    pub fn clone_hicon(raw: isize) -> Option<Self> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::CopyIcon;
+        if raw == 0 {
+            return None;
+        }
+        // SAFETY: `raw` is a non-null `HICON` handle returned by `WM_SETICON`/`WM_GETICON`;
+        // `CopyIcon` validates the handle and returns a new owned `HICON` or null on failure.
+        let copy = unsafe { CopyIcon(raw as *mut c_void) };
+        if copy.is_null() { None } else { Some(Self(copy)) }
+    }
+
+    /// Raw handle value suitable for the `lParam` of `WM_SETICON`.
+    pub fn as_lparam(&self) -> isize {
+        self.0 as isize
+    }
+}
+
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+        // SAFETY: `self.0` is a live `HICON` owned exclusively by this value, destroyed once here.
+        unsafe {
+            DestroyIcon(self.0);
+        }
+    }
+}
+
+/// System small-icon metric measurement for a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmallIconMetrics {
+    /// Exact per-monitor DPI metrics returned directly by `GetSystemMetricsForDpi`.
+    Exact {
+        /// Small icon width in physical pixels.
+        width: u32,
+        /// Small icon height in physical pixels.
+        height: u32,
+    },
+    /// Base `GetSystemMetrics` values with the system DPI and window DPI needed for explicit scaling.
+    Scaled {
+        /// Base `SM_CXSMICON` metric at `base_dpi`.
+        base_width: u32,
+        /// Base `SM_CYSMICON` metric at `base_dpi`.
+        base_height: u32,
+        /// System DPI at which `base_width`/`base_height` were measured.
+        base_dpi: u32,
+        /// Target per-monitor DPI of the window.
+        window_dpi: u32,
+    },
+}
+
+/// Reads the small title-bar icon metrics (`SM_CXSMICON`, `SM_CYSMICON`) for `window`'s current
+/// per-monitor DPI.
+///
+/// Uses `GetSystemMetricsForDpi` on Windows 10 1607 and later; on older versions returns the base
+/// system metrics alongside `system_dpi` and `window_dpi` for explicit DPI scaling. Returns `None`
+/// for an invalid window.
+pub fn small_icon_metrics(window: &w::HWND) -> Option<SmallIconMetrics> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SM_CYSMICON};
+    if !window.IsWindow() {
+        return None;
+    }
+    let dpi = window_dpi(window);
+    if dpi == 0 {
+        return None;
+    }
+    if let Some(get_metrics_for_dpi) = *SYSTEM_METRICS_FOR_DPI {
+        // SAFETY: `SM_CXSMICON` and `SM_CYSMICON` are valid system metric indices and `dpi > 0`.
+        let (cx, cy) = unsafe { (get_metrics_for_dpi(SM_CXSMICON, dpi), get_metrics_for_dpi(SM_CYSMICON, dpi)) };
+        if let (Ok(width), Ok(height)) = (u32::try_from(cx), u32::try_from(cy))
+            && width > 0
+            && height > 0
+        {
+            return Some(SmallIconMetrics::Exact { width, height });
+        }
+    }
+    // SAFETY: `GetSystemMetrics` takes only constant metric indices.
+    let (base_cx, base_cy) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+    let base_width = u32::try_from(base_cx).ok().filter(|&v| v > 0).unwrap_or(16);
+    let base_height = u32::try_from(base_cy).ok().filter(|&v| v > 0).unwrap_or(16);
+    let base_dpi = system_dpi(window).unwrap_or(96).max(1);
+    Some(SmallIconMetrics::Scaled { base_width, base_height, base_dpi, window_dpi: dpi })
+}
+
+/// Assigns `icon_lparam` strictly to `window`'s `ICON_SMALL` slot via `WM_SETICON`, leaving
+/// `ICON_BIG` (taskbar and Alt-Tab icons) unaltered. Returns the previous `ICON_SMALL` handle value.
+pub fn set_small_icon(window: &w::HWND, icon_lparam: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_SMALL, SendMessageW, WM_SETICON};
+    // SAFETY: `window.ptr()` is validated by the system; `WM_SETICON` with `ICON_SMALL` accepts
+    // either 0 or a valid `HICON` handle in `lParam`.
+    unsafe { SendMessageW(window.ptr(), WM_SETICON, ICON_SMALL as usize, icon_lparam) }
+}
+
+/// Reads `window`'s current `ICON_SMALL` handle via `WM_GETICON`.
+pub fn get_small_icon(window: &w::HWND) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_SMALL, SendMessageW, WM_GETICON};
+    // SAFETY: `window.ptr()` is validated by the system; `WM_GETICON` reads the window's small icon.
+    unsafe { SendMessageW(window.ptr(), WM_GETICON, ICON_SMALL as usize, 0) }
+}
+
+/// Reads `window`'s current `ICON_BIG` handle via `WM_GETICON`.
+pub fn get_big_icon(window: &w::HWND) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, SendMessageW, WM_GETICON};
+    // SAFETY: `window.ptr()` is validated by the system; `WM_GETICON` reads the window's big icon.
+    unsafe { SendMessageW(window.ptr(), WM_GETICON, ICON_BIG as usize, 0) }
+}
+
 /// The path of the system library `name` in the Windows system directory.
 fn system_library(name: &str) -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&w::GetSystemDirectory().ok()?).join(name))
@@ -327,5 +566,21 @@ mod tests {
     #[test]
     fn a_window_tells_its_system_dpi() {
         assert!(system_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
+    }
+
+    #[test]
+    fn premultiply_bgra_handles_opaque_transparent_and_translucent_pixels() {
+        let src = [
+            10, 20, 153, 255, // opaque: unchanged
+            10, 20, 153, 0, // fully transparent with non-zero straight RGB: zeroed
+            0, 0, 153, 128, // translucent crimson: (153 * 128 + 127) / 255 = 77
+            255, 128, 64, 128, // mixed translucent pixel
+        ];
+        let mut dst = [0xFFu8; 16];
+        premultiply_bgra_into(&src, &mut dst);
+        assert_eq!(&dst[0..4], &[10, 20, 153, 255]);
+        assert_eq!(&dst[4..8], &[0, 0, 0, 0]);
+        assert_eq!(&dst[8..12], &[0, 0, 77, 128]);
+        assert_eq!(&dst[12..16], &[128, 64, 32, 128]);
     }
 }

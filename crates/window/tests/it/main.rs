@@ -64,6 +64,65 @@ fn app_handler(window: &w::HWND, message: co::WM, _: usize, _: isize) -> Option<
     None
 }
 
+#[derive(Clone, Copy, Default)]
+struct TitleBarIconResults {
+    custom_ok: bool,
+    custom_changed_small: bool,
+    big_unchanged: bool,
+    refresh_noop_when_intact: bool,
+    refresh_restores_after_overwrite: bool,
+    keeps_sysmenu: bool,
+    default_ok: bool,
+    restored_small: bool,
+}
+
+fn exercise_title_bar_icon(native: &NativeWindow, hwnd: &w::HWND) -> TitleBarIconResults {
+    use craft_window::native::{RgbaIcon, TitleBarIcon};
+
+    let initial_big = craft_win32::get_big_icon(hwnd);
+    let initial_small = craft_win32::get_small_icon(hwnd);
+
+    // 32x32 astronomical crimson icon
+    let mut red = Vec::with_capacity(32 * 32 * 4);
+    for _ in 0..(32 * 32) {
+        red.extend_from_slice(&[153, 0, 0, 255]);
+    }
+    let custom = RgbaIcon::new(&red, 32, 32).expect("valid 32x32 RGBA icon");
+    let custom_ok = native.set_title_bar_icon(TitleBarIcon::Custom(custom));
+    let small_after_custom = craft_win32::get_small_icon(hwnd);
+    let custom_changed_small = small_after_custom != 0 && small_after_custom != initial_small;
+    let big_unchanged = craft_win32::get_big_icon(hwnd) == initial_big;
+
+    // Replacing a custom icon with another custom icon destroys the old handle cleanly.
+    let replaced_ok = native.set_title_bar_icon(TitleBarIcon::Custom(custom));
+    let active_custom = craft_win32::get_small_icon(hwnd);
+
+    // Refreshing while the custom icon is still active is a clean no-op.
+    let refresh_noop_when_intact = !native.refresh_title_bar_icon() && craft_win32::get_small_icon(hwnd) == active_custom;
+
+    // Simulate an external layer (e.g. eframe's lazy AppTitleIconSetter) clobbering ICON_SMALL.
+    let _ = craft_win32::set_small_icon(hwnd, initial_small);
+    let refresh_restores_after_overwrite =
+        native.refresh_title_bar_icon() && craft_win32::get_small_icon(hwnd) == active_custom && craft_win32::get_big_icon(hwnd) == initial_big;
+
+    let keeps_sysmenu = hwnd.style().has(co::WS::SYSMENU) && hwnd.style().has(co::WS::CAPTION);
+    let default_ok = native.set_title_bar_icon(TitleBarIcon::Default);
+    let small_after_default = craft_win32::get_small_icon(hwnd);
+    let restored_small = if initial_small == 0 { small_after_default == 0 } else { small_after_default != 0 && small_after_default != active_custom }
+        && craft_win32::get_big_icon(hwnd) == initial_big;
+
+    TitleBarIconResults {
+        custom_ok: custom_ok && replaced_ok,
+        custom_changed_small,
+        big_unchanged,
+        refresh_noop_when_intact,
+        refresh_restores_after_overwrite,
+        keeps_sysmenu,
+        default_ok,
+        restored_small,
+    }
+}
+
 #[test]
 fn the_caption_guard_leaves_the_app_subclass_available() {
     let style = gui::WindowMainOpts::default().style & !co::WS::VISIBLE;
@@ -72,6 +131,7 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     let registered = Rc::new(Cell::new(false));
     let routed = Rc::new(Cell::new(None));
     let caption_styles = Rc::new(Cell::new([0; 3]));
+    let icon_results = Rc::new(Cell::new(TitleBarIconResults::default()));
 
     window.on().wm_create({
         let window = window.clone();
@@ -79,8 +139,12 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
         let registered = registered.clone();
         let routed = routed.clone();
         let caption_styles = caption_styles.clone();
+        let icon_results = icon_results.clone();
         move |_| {
             if let Some(native) = NativeWindow::titled(TITLE, None) {
+                // Exercise title-bar icon transitions before `keep_borderless` strips `WS_CAPTION`.
+                icon_results.set(exercise_title_bar_icon(&native, window.hwnd()));
+
                 let raw = craft_win32::raw(window.hwnd());
                 craft_win32::on_window_destroy(raw, "test/first", first_observer);
                 stripped.set(native.keep_borderless(false));
@@ -110,6 +174,15 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     });
 
     window.run_main(Some(co::SW::HIDE)).expect("run a hidden test window");
+    let icon = icon_results.get();
+    assert!(icon.custom_ok, "applying and replacing a custom title-bar icon succeeded");
+    assert!(icon.custom_changed_small, "custom title-bar icon assigned ICON_SMALL");
+    assert!(icon.big_unchanged, "custom title-bar icon left ICON_BIG unaltered");
+    assert!(icon.refresh_noop_when_intact, "refresh_title_bar_icon is a no-op when custom ICON_SMALL is intact");
+    assert!(icon.refresh_restores_after_overwrite, "refresh_title_bar_icon restores custom ICON_SMALL after external overwrite");
+    assert!(icon.keeps_sysmenu, "custom title-bar icon kept WS_SYSMENU and WS_CAPTION");
+    assert!(icon.default_ok, "restoring the default title-bar icon succeeded");
+    assert!(icon.restored_small, "restoring default restored ICON_SMALL and left ICON_BIG unaltered");
     assert!(stripped.get(), "the caption guard changed the window");
     assert!(registered.get(), "the app registered its message handler");
     assert_eq!(routed.get(), Some(false), "hit-test routing reported the occupied handler slot");

@@ -146,6 +146,7 @@ pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bo
     origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
 
+pub use crate::title_bar_icon::{MAX_ICON_DIMENSION, RgbaIcon, TitleBarIcon, rgba_to_top_down_bgra};
 pub use crate::x11::X11Window;
 pub use crate::x11_search::X11Search;
 
@@ -180,13 +181,22 @@ impl NativeWindow {
         }
     }
 
-    /// The window `handle` names (the root window's handle from eframe's `Frame`). `None` for a handle of another
-    /// platform.
-    #[cfg(windows)]
+    /// The window `handle` names (the root window's handle from eframe's `Frame`).
+    ///
+    /// Returns `Some` on Windows when `handle` yields a Win32 `HWND`, and `None` on platforms whose
+    /// native windows are not addressed through Win32 handles.
     pub fn of_handle(handle: &impl raw_window_handle::HasWindowHandle) -> Option<Self> {
-        let raw = handle.window_handle().ok()?.as_raw();
-        let raw_window_handle::RawWindowHandle::Win32(win32) = raw else { return None };
-        Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) })
+        #[cfg(windows)]
+        {
+            let raw = handle.window_handle().ok()?.as_raw();
+            let raw_window_handle::RawWindowHandle::Win32(win32) = raw else { return None };
+            Some(NativeWindow { hwnd: crate::win32::Hwnd::new(win32.hwnd.get()) })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = handle;
+            None
+        }
     }
 
     /// The Win32 `HWND` value of the window, which a driver dialog takes as its owner; `None` on other platforms.
@@ -212,6 +222,52 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             crate::mac::set_opacity(&self.title, opacity)
+        }
+    }
+
+    /// Configures the application icon displayed in the window's title bar while leaving taskbar,
+    /// dock, and application-switcher icons in full color wherever the host platform distinguishes
+    /// them.
+    ///
+    /// - **Windows:** [`TitleBarIcon::Default`] restores the window's original `ICON_SMALL`;
+    ///   [`TitleBarIcon::Custom`] resamples the RGBA image to the window's per-monitor DPI
+    ///   small-icon size (`SM_CXSMICON` / `SM_CYSMICON`) at call time and assigns it strictly to
+    ///   `ICON_SMALL` via `WM_SETICON` (leaving `ICON_BIG` unaltered). Changes take effect
+    ///   dynamically without restarting the application. Because the icon is sized at call time,
+    ///   callers should invoke `set_title_bar_icon(TitleBarIcon::Custom(..))` again after a DPI
+    ///   change to rebuild it at the new scale ([`Self::refresh_title_bar_icon`] does not rebuild
+    ///   an intact handle).
+    /// - **macOS, Linux, BSD, and other platforms:** Native title bars either do not display an
+    ///   application icon or share a single icon property with the taskbar/switcher; this call is
+    ///   a documented no-op returning `false`.
+    pub fn set_title_bar_icon(&self, icon: TitleBarIcon<'_>) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::set_title_bar_icon(self.hwnd, icon)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = icon;
+            false
+        }
+    }
+
+    /// Re-applies the active custom title-bar icon if another layer (such as a windowing framework's
+    /// lazy startup icon setter) overwrote `ICON_SMALL` after [`Self::set_title_bar_icon`] ran.
+    ///
+    /// - **Windows:** Checks `WM_GETICON(ICON_SMALL)` against the currently owned custom `HICON`.
+    ///   When they already match (or no custom icon is active), returns `false` without allocating
+    ///   or sending `WM_SETICON`. When overwritten, re-sends the existing custom `HICON` to
+    ///   `ICON_SMALL` (leaving `ICON_BIG` unaltered) and returns `true`.
+    /// - **Other platforms:** Clean no-op returning `false`.
+    pub fn refresh_title_bar_icon(&self) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::refresh_title_bar_icon(self.hwnd)
+        }
+        #[cfg(not(windows))]
+        {
+            false
         }
     }
 
@@ -284,6 +340,21 @@ mod origin_tests {
         assert!(!near_origin([0, 100], [0, i32::MIN], 2));
         assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
         assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod non_windows_title_bar_icon_tests {
+    use super::{NativeWindow, RgbaIcon, TitleBarIcon};
+
+    #[test]
+    fn title_bar_icon_is_clean_no_op_off_windows() {
+        let window = NativeWindow { title: String::from("test") };
+        let px = [153u8, 0, 0, 255];
+        let custom = RgbaIcon::new(&px, 1, 1).expect("valid 1x1 icon");
+        assert!(!window.set_title_bar_icon(TitleBarIcon::Default));
+        assert!(!window.set_title_bar_icon(TitleBarIcon::Custom(custom)));
+        assert!(!window.refresh_title_bar_icon());
     }
 }
 
