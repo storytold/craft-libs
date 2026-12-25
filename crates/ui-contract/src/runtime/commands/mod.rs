@@ -1048,6 +1048,25 @@ pub fn fire_beneath(ctx: &Context, command: impl Into<CommandRef>, source: FireS
     }
 }
 
+/// `command` as [`resolve`] shows it, from the window as it is once the focused component has given up the key focus
+/// (`focus::release_keyboard_now`): the edit commands that component takes do not decide whether the command is enabled.
+/// For a surface that opens no layer and fires its command in the pass that gives up the focus (the command palette's
+/// docked face).
+#[doc(hidden)]
+pub fn resolve_windowed(ctx: &Context, command: impl Into<CommandRef>) -> Arc<ResolvedCommand> {
+    board::resolve_windowed(ctx, &command.into())
+}
+
+/// Fires `command` as [`fire`] does, judged as [`resolve_windowed`] shows it. The caller gives up the key focus first
+/// (`focus::release_keyboard_now`), so an edit command is offered to no component and reaches the window.
+#[doc(hidden)]
+pub fn fire_windowed(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
+    if !crate::runtime::measure::effect(ctx, "commands::fire") {
+        return false;
+    }
+    board::fire_windowed(ctx, &command.into(), source)
+}
+
 /// Declares that a modal layer is open in some viewport, so `ModalRule::Blocked` commands do not fire outside it;
 /// `root` is the top modal layer of `viewport`, if it has one.
 pub(crate) fn modal_root(ctx: &Context, viewport: ViewportId) -> Option<Id> {

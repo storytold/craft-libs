@@ -290,6 +290,9 @@ fn same_state(a: Option<&CommandState>, b: Option<&CommandState>) -> bool {
 enum Reader {
     /// A surface with no component of its own (`resolve_global`): the key focus of the running pass.
     Global,
+    /// A surface that opens no layer and keeps no focus of its own (the palette's docked face), from the window as
+    /// the key focus leaves it, without the edits the focused stop takes (`resolve_windowed`).
+    Windowed,
     /// A surface that closes before its command runs, from the window under the layer (`resolve_beneath`).
     Beneath(Id),
     /// A component, against the instances around it (`resolve_bound`).
@@ -305,6 +308,7 @@ impl Reader {
     fn kind(&self) -> &'static str {
         match self {
             Reader::Global => "global",
+            Reader::Windowed => "windowed",
             Reader::Beneath(_) => "beneath-layer",
             Reader::Chain(_) => "component",
             Reader::InMenu(..) => "in-menu",
@@ -1764,6 +1768,12 @@ fn beneath(ctx: &Context, layer: Id) -> Vantage {
     vantage_under(ctx, layer, focus::return_stop(ctx, layer))
 }
 
+/// The board's own vantage with the edits of the focused stop taken away: the window as a surface that gives up the
+/// focus before its command runs sees it.
+fn windowed(ctx: &Context) -> Vantage {
+    with(ctx, |board| Vantage { edits: Some(EditSet::NONE), inactive: Some(EditSet::NONE), ..board.here.clone() })
+}
+
 /// The vantage of a component inside the menu `menu`, as it is once the menus close: from the stop focus then goes
 /// to (`focus::out_of_menus`), under the chain's outermost menu. `None` when the walk finds no stop.
 fn out_of_menu(ctx: &Context, menu: Id) -> Option<Vantage> {
@@ -1866,6 +1876,13 @@ pub(crate) fn resolve_beneath(ctx: &Context, layer: Id, command: &CommandRef) ->
     read(ctx, Reader::Beneath(layer), command)
 }
 
+/// `command` for a surface with no component of its own that opens no layer and gives up the key focus before its command
+/// runs (the palette's docked face): from the window without the edit commands the focused stop takes, so a search
+/// field's selection does not decide whether Cut or Copy is enabled.
+pub(crate) fn resolve_windowed(ctx: &Context, command: &CommandRef) -> Arc<ResolvedCommand> {
+    read(ctx, Reader::Windowed, command)
+}
+
 /// Step 1: the bound command of a component, resolved against its own instance. A component outside every instance
 /// of the command's scope (a Navigator's Zoom In beside the canvas) reaches the instance a menu row of the command
 /// reaches. A component inside a menu resolves it in its own chain for the instance (a panel menu's Float reaches the
@@ -1913,7 +1930,7 @@ fn vantage_of(ctx: &Context, reader: &Reader) -> Option<Option<Vantage>> {
     match reader {
         Reader::Beneath(layer) => Some(Some(beneath(ctx, *layer))),
         Reader::InMenu(menu, _) => Some(out_of_menu(ctx, *menu)),
-        Reader::Global | Reader::Chain(_) => None,
+        Reader::Global | Reader::Windowed | Reader::Chain(_) => None,
     }
 }
 
@@ -1923,6 +1940,7 @@ fn resolve_as(ctx: &Context, reader: &Reader, command: &CommandRef, vantage: Opt
     let from = vantage.as_ref().and_then(Option::as_ref);
     let (resolved, mut key) = match reader {
         Reader::Global | Reader::Beneath(_) => resolve_from(ctx, command, from),
+        Reader::Windowed => resolve_from(ctx, command, Some(&windowed(ctx))),
         Reader::Chain(chain) => resolve_chain(ctx, command, chain, None),
         Reader::InMenu(_, chain) => resolve_chain(ctx, command, chain, from),
     };
@@ -2235,6 +2253,13 @@ fn push_routed(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fir
 /// (`beneath`).
 pub(crate) fn fire_beneath(ctx: &Context, layer: Id, command: &CommandRef, source: FireSource) -> bool {
     let from = beneath(ctx, layer);
+    fire_in(ctx, command, source, Some(&from))
+}
+
+/// `fire_from` for a surface that gives up the key focus first (`focus::release_keyboard_now`), judged as
+/// [`resolve_windowed`] shows it.
+pub(crate) fn fire_windowed(ctx: &Context, command: &CommandRef, source: FireSource) -> bool {
+    let from = windowed(ctx);
     fire_in(ctx, command, source, Some(&from))
 }
 

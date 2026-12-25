@@ -166,7 +166,8 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   and goes first in `recents`; [`CommandPalette::remember`] is the rule. The output's `picked` names it. Without a
 ///   binding the palette keeps `recents` for the session. The dialog face returns the focus to where it was before the
 ///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face
-///   gives it up before the command runs, so an edit command does not reach the search field. Its query stays for the
+///   gives it up at once, before the command runs, and judges the rows and fires from the window without the search
+///   field's edits, so an edit command does not reach the search field and its enabled state is the app's. Its query stays for the
 ///   next opening, bound or not.
 #[derive(Pattern, Props)]
 pub struct CommandPalette<'a> {
@@ -342,6 +343,7 @@ impl<'a> CommandPalette<'a> {
                             fallback: fallback.as_ref(),
                             recent: &recent,
                             fill: true,
+                            docked: false,
                             callout: Some(palette_rect),
                         };
                         let before = initial.borrow().clone();
@@ -456,6 +458,7 @@ impl<'a> CommandPalette<'a> {
                         fallback: fallback.as_ref(),
                         recent: &recent,
                         fill: false,
+                        docked: false,
                         callout: None,
                     };
                     chosen = show_rows(ui, &input, session, &popup.env, &mut shared, bound.is_some()).0;
@@ -515,6 +518,7 @@ impl<'a> CommandPalette<'a> {
                     fallback: fallback.as_ref(),
                     recent: &recent,
                     fill: true,
+                    docked: true,
                     callout: None,
                 };
                 let mut session = cx.memory::<Session>().clone();
@@ -525,9 +529,10 @@ impl<'a> CommandPalette<'a> {
                     closed = Some(CloseReason::Requested);
                 }
                 if chosen.picked.is_some() {
-                    // The field may hold the focus: an edit command must reach the window, not the search text.
-                    focus::release_keyboard(&ctx);
-                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents);
+                    // The field may hold the focus: an edit command must reach the window, not the search text, so the
+                    // focus goes at once and the command fires from the window without the field's edits.
+                    focus::release_keyboard_now(&ctx);
+                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents, true);
                 }
             }
             match bound.as_mut() {
@@ -564,6 +569,8 @@ struct RowsInput<'a> {
     recent: &'a [CommandRef],
     /// The list fills the room its box leaves (the capped dialog) instead of the width alone (a popup that sizes to it).
     fill: bool,
+    /// The docked face: no modal layer, so the rows are judged from the window without the search field's edits.
+    docked: bool,
     /// The dialog's box: the active row's control gets a callout clear of it, and the footer says what the list does
     /// not. `None` in place, where the list itself says when nothing matches.
     callout: Option<Rect>,
@@ -617,7 +624,7 @@ fn show_rows(
     };
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
-    let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env);
+    let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env, input.docked);
     let source = Listed { keys: &listed.keys, rows: &rows };
     let mut lead = selection.lead;
     let mut list = List::options(input.words.palette_list.clone())
@@ -708,10 +715,11 @@ fn conclude(
     if chosen.fallback.is_some() || chosen.picked.is_some() {
         cx.request_close();
     }
-    run_pick(cx, ctx, chosen, label, recent, recents);
+    run_pick(cx, ctx, chosen, label, recent, recents, false);
 }
 
-/// Fires the picked command, if there is one, and puts it first in `recents`.
+/// Fires the picked command, if there is one, and puts it first in `recents`. `docked`: the face has no modal layer and
+/// has given up the focus, so the command fires from the window as the docked rows show it.
 fn run_pick(
     cx: &mut BodyCx<'_>,
     ctx: &egui::Context,
@@ -719,9 +727,14 @@ fn run_pick(
     label: &Label,
     recent: Vec<CommandRef>,
     recents: &mut Bind<'_, Vec<CommandRef>>,
+    docked: bool,
 ) {
     let Some(command) = &chosen.picked else { return };
-    commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
+    if docked {
+        commands::fire_windowed(ctx, command.clone(), FireSource::Palette);
+    } else {
+        commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
+    }
     let before = recent.clone();
     let mut after = recent;
     CommandPalette::remember(&mut after, command.clone());
@@ -895,6 +908,7 @@ fn row_data(
     heading: &str,
     fallback: &str,
     env: &crate::runtime::env::EnvView<'_>,
+    docked: bool,
 ) -> Vec<RowData> {
     let (os, layout) = (env.shell().os, env.keyboard_layout());
     let separator = env.words::<CommonWords>().path_separator.as_str().to_owned();
@@ -905,7 +919,11 @@ fn row_data(
             Line::Fallback => RowData::plain(fallback, false, false),
             Line::Entry(at) => {
                 let entry = &entries[*at];
-                let resolved = commands::resolve_beneath(ctx, entry.command().clone());
+                let resolved = if docked {
+                    commands::resolve_windowed(ctx, entry.command().clone())
+                } else {
+                    commands::resolve_beneath(ctx, entry.command().clone())
+                };
                 let path = match entry.home() {
                     Some(home) => env.resolve(home).as_str().to_owned(),
                     None => entry.path().iter().map(|label| env.resolve(label).as_str().to_owned()).collect::<Vec<_>>().join(&separator),

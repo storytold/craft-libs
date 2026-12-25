@@ -925,3 +925,46 @@ fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
     fixture.settle();
     assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
 }
+
+/// With the caret in the docked search field, an edit command the user picks reaches the window, not the field: it comes
+/// out as the app's command, and the rows follow the app's states rather than the field's selection. Guards against the
+/// docked face firing while the field still holds the focus, which gave the command to the search text.
+#[trial]
+fn the_docked_face_sends_a_picked_edit_command_to_the_window_not_its_search_field() {
+    let entries = vec![
+        HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::SelectAll, "Select All").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::Copy, "Copy").with_path(["Edit"]),
+        HelpEntry::new(EditCommands::Redo, "Redo").with_path(["Edit"]),
+    ];
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, entries, None, None, true);
+    for command in [EditCommands::Undo, EditCommands::SelectAll, EditCommands::Copy] {
+        fixture.command_state(command, CommandState::new());
+    }
+    fixture.command_state(EditCommands::Redo, CommandState::new().enabled(false));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+
+    // The field holds the caret and no selection: Copy is the app's to enable, Redo the app's to disable.
+    fixture.click_at(field).settle();
+    fixture.type_text("copy").settle();
+    assert!(!disabled(&fixture, "Copy"), "an app-enabled Copy lists enabled while the field has no selection");
+    fixture.key(Key::A, Modifiers::COMMAND).settle();
+    fixture.type_text("redo").settle();
+    assert!(disabled(&fixture, "Redo"), "an app-disabled Redo lists disabled after typing");
+
+    for (query, label, command) in [("undo", "Undo", EditCommands::Undo), ("select all", "Select All", EditCommands::SelectAll)] {
+        open.set(true);
+        fixture.settle();
+        fixture.click_at(field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        fixture.type_text(query).settle();
+        assert!(rows(&fixture)[0].0.starts_with(label), "the query lists {label} first: {:?}", rows(&fixture));
+        let _ = take_output(fixture.ctx());
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(command)));
+        assert!(!open.get(), "the pick closed the panel");
+        let fired = take_output(fixture.ctx()).fired;
+        assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(command)).count(), 1, "{label} reached the window once: {fired:?}");
+    }
+}
