@@ -732,17 +732,22 @@ impl<P> Sizer<'_, '_, P> {
         path.push(true);
         let below = self.resize_rows(second, &mut grows, &mut path, &mut out);
         path.pop();
-        let first_size = first.1.height() + above;
-        push_size(&path, *size, first_size, first_size + second.1.height() + below, &mut out);
+        // Whether anything in the part the divider is in moved: a split whose parts both stay keeps its stored size,
+        // which its limits may hold back for now.
+        let mut moved = above != 0.0 || below != 0.0;
+        if moved {
+            let first_size = first.1.height() + above;
+            push_size(&path, *size, first_size, first_size + second.1.height() + below, &mut out);
+        }
 
         // Each split further up takes the growth of the part the divider is in, and gives its other part's share.
         let mut rest = above - delta;
         for (depth, [a, b], second_child) in line {
             path.truncate(*depth);
             path.push(!second_child);
-            // What is still to be given, less the shares of the rows further up. Adding up the shares already given
-            // would leave rounding where nothing moves.
-            let grown = rest - grows.as_slice().iter().sum::<f32>();
+            // What is still to be given, less the shares of the rows further up. Their sum is rounded, so a part where
+            // nothing moved does not take its growth from it.
+            let grown = if moved { rest - grows.as_slice().iter().sum::<f32>() } else { 0.0 };
             let (a_grow, b_grow) = if *second_child {
                 let taken = rest.clamp(0.0, self.travel(a.0, a.1, Axis::Y, true).0);
                 if taken > 0.0 {
@@ -754,10 +759,8 @@ impl<P> Sizer<'_, '_, P> {
                 (grown, self.resize_rows(*b, &mut grows, &mut path, &mut out))
             };
             path.pop();
-            // A split whose parts both stay keeps its stored size, which its limits may hold back for now.
-            if (a_grow != 0.0 || b_grow != 0.0)
-                && let Some((Node::Split { size, .. }, _)) = chain.get(*depth)
-            {
+            moved |= a_grow != 0.0 || b_grow != 0.0;
+            if moved && let Some((Node::Split { size, .. }, _)) = chain.get(*depth) {
                 let first_size = a.1.height() + a_grow;
                 push_size(&path, *size, first_size, first_size + b.1.height() + b_grow, &mut out);
             }

@@ -286,6 +286,23 @@ fn a_row_above_the_canvas_that_stays_keeps_its_stored_size() {
             assert!(edits.iter().all(|(path, _)| *path != still), "the one that stays does not, {top} down: {edits:?}");
         }
     }
+
+    // The canvas and the two rows next to it have no room to move, so the seven rows below take the height the row on
+    // top gives. Their shares add up with rounding, which moves no split around the canvas.
+    let least = Vec2::new(LEAST_WIDTH, LEAST_HEIGHT);
+    let limits = |panel: &usize| {
+        if [B, C].contains(panel) { SizeLimits::new(least, Vec2::new(SizeLimits::BOUND, LEAST_HEIGHT)) } else { SizeLimits::at_least(least) }
+    };
+    let rules = FrameRules::new(&limits).canvas(&canvas);
+    let seven = (5..11).fold(tabs(4), |below, panel| rows(SplitSize::Ratio(0.2), tabs(panel), below));
+    let full = rows(SplitSize::Ratio(0.02), rows(SplitSize::Ratio(0.02), tabs(A), tabs(B)), tabs(C));
+    let root = rows(SplitSize::FixedFirst(600.0), tabs(3), rows(SplitSize::FixedFirst(3.0 * (LEAST_HEIGHT + HEADER)), full, seven));
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, 2000.0));
+    for step in 1..=40 {
+        let edits = tree::drag_sizes(&root, room, &sizes(), &rules, &[true, false, false], -(step as f32));
+        assert!(edits.iter().any(|(path, _)| path.as_slice() == [true]), "the rows below take the height: {edits:?}");
+        assert!(edits.iter().all(|(path, _)| !path.starts_with(&[true, false])), "no split around the canvas changes: {edits:?}");
+    }
 }
 
 /// Only the divider under the lowest canvas shares the room; the one between two canvases moves those two.
