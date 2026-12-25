@@ -12,6 +12,7 @@ use craft_ui::contract::Bind;
 use craft_ui::contract::overlay::PopupRegion;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
+use egui::emath::TSTransform;
 use egui::{Event, Pos2, Rect, Vec2, pos2, vec2};
 
 const AT: Pos2 = Pos2::new(300.0, 200.0);
@@ -33,9 +34,15 @@ impl Rig {
     }
 
     fn sized(edge_crossing: bool, square: Vec2, diameter: f32, region: Option<Rect>) -> Self {
+        Self::shifted(edge_crossing, square, diameter, region, Vec2::ZERO)
+    }
+
+    /// The HUD opened in a layer that is moved by `shift` on screen.
+    fn shifted(edge_crossing: bool, square: Vec2, diameter: f32, region: Option<Rect>, shift: Vec2) -> Self {
         let (color, frozen) = (Rc::new(Cell::new(START)), Rc::new(Cell::new(false)));
         let (c, f) = (color.clone(), frozen.clone());
         let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_translation(shift));
             let out = with_env(
                 ui,
                 |set| {
@@ -174,6 +181,46 @@ fn a_ring_larger_than_the_window_stays_under_the_pointer_and_does_not_scroll() {
             .map(|shape| shape.visual_bounding_rect())
             .find(|bounds| bounds.is_positive() && bounds.left() > ring.right());
         assert_eq!(bar, None, "{region:?}: nothing is painted beside the ring");
+    }
+}
+
+/// Close to the bottom of its room, with more room above the pointer than the HUD's visible part needs, the HUD is still
+/// cut off there instead of opening above the pointer.
+#[trial]
+fn a_ring_at_the_bottom_of_its_room_does_not_open_above_the_pointer() {
+    for below in [30.0, 30.3, 30.5, 61.7] {
+        let region = Rect::from_min_max(Pos2::ZERO, pos2(600.0, AT.y + below));
+        let rig = Rig::sized(true, Vec2::splat(100.0), 200.0, Some(region));
+        let (area, ring) = (rig.area(), rig.ring());
+        assert!(ring.bottom() > region.bottom(), "{below}: the room cuts the ring off: {ring:?}");
+        let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
+        assert!(spot.distance(AT) <= 2.0, "{below}: the start colour's spot {spot:?} is under {AT:?}");
+    }
+}
+
+/// In a layer moved on screen, the screen's edge cuts the HUD off, not the layer's own.
+#[trial]
+fn a_ring_in_a_moved_layer_is_cut_off_at_the_screens_edge() {
+    let shift = vec2(60.0, 0.0);
+    let rig = Rig::shifted(true, Vec2::splat(200.0), 700.0, None, shift);
+    let (area, ring) = (rig.area(), rig.ring());
+    let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
+    assert!(spot.distance(AT + shift) <= 2.0, "the start colour's spot {spot:?} is under the press");
+    let shown = rig.fixture.by_label("Color HUD").expect("the HUD").rect;
+    assert!(ring.left() > 0.0 && (shown.left() - ring.left()).abs() <= 1.0, "the ring's left {ring:?} shows whole: {shown:?}");
+}
+
+/// Where a ring lies over a square too large for its hole, the band picks the hue it paints there, and the square the
+/// rest, with and without edge crossing.
+#[trial]
+fn a_band_over_the_square_picks_its_hue_and_the_squares_values() {
+    for edge_crossing in [true, false] {
+        let mut rig = Rig::sized(edge_crossing, Vec2::splat(150.0), 200.0, None);
+        let at = rig.polar(90.0, 60.0);
+        rig.move_to(at);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!(close(hue, 90.0), "{edge_crossing}: the band's hue: {hue}");
+        assert!(close(saturation, 90.0) && close(brightness, 50.0), "{edge_crossing}: the square's values: {saturation}/{brightness}");
     }
 }
 

@@ -21,6 +21,7 @@ use craft_ui::runtime::frame;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::pointer;
 use craft_ui::style::{ComponentStyle, StyleCx, UiTokens};
+use egui::emath::TSTransform;
 use egui::{Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
 mod ring;
@@ -146,7 +147,7 @@ fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
     }
 }
 
-/// Where the popovers opened in `ui` are kept: the window, or the region its host keeps them in.
+/// Where the popovers opened in `ui` are kept, on screen: the window, or the region its host keeps them in.
 fn popup_room(ui: &Ui) -> Rect {
     let room = layer_room(ui.ctx());
     Env::of(ui).get::<PopupRegion>().0.map_or(room, |region| region.intersect(room))
@@ -245,12 +246,16 @@ impl<'a> ColorHud<'a> {
         let tokens = &Env::of(ui).tokens;
         let geometry = Geometry::chosen(host, tokens);
         let pad = if unframed { 0.0 } else { pad_of(tokens, POPOVER_PAD) };
+        // The host gives `at` in its layer; the room and the pointer the pick reads are on screen.
+        let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or(TSTransform::IDENTITY);
+        let at = to_screen * at;
         let origin = origin(geometry, pad, at, start);
         let part = unframed.then(|| part_in(popup_room(ui), origin, geometry.size()));
-        let origin = origin + part.map_or(Vec2::ZERO, |part| part.min.to_vec2());
+        let origin = to_screen.inverse() * (origin + part.map_or(Vec2::ZERO, |part| part.min.to_vec2()));
         let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First);
         // The popover without a surface keeps its layer, focus, close rules, role and name, and pads nothing.
-        let popover = if unframed { popover.content_surface().overlay(|overlay| overlay.body_scroll(false)) } else { popover };
+        // It is placed at the point itself: hung from it, a size rounded up past the room would open above the point.
+        let popover = if unframed { popover.content_surface().overlay(|overlay| overlay.body_scroll(false).placed_at(origin)) } else { popover };
         let popover = popover.show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
             if !held {
@@ -625,16 +630,14 @@ impl HudPick<'_> {
         } else {
             let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());
             let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
-            let values = if area.contains(pointer) {
-                ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer)
-            } else {
-                let picked = match geometry.hue {
-                    HueShape::Strip { .. } => hue_rect.contains(pointer).then(|| strip::value_at(hue_rect, MODE, &stored, pointer)),
-                    HueShape::Ring { band, .. } => ring::value_at(&ring::place(hue_rect, band), &stored, pointer),
-                };
-                let Some(picked) = picked else { return };
-                picked
+            let square = area.contains(pointer).then(|| ColorArea::new("", MODE, Bind::given(stored)).value_at(area, &stored, pointer));
+            let from = square.unwrap_or(stored);
+            let hue = match geometry.hue {
+                HueShape::Strip { .. } => (square.is_none() && hue_rect.contains(pointer)).then(|| strip::value_at(hue_rect, MODE, &from, pointer)),
+                // A ring narrower than the square is painted over it, so its band picks there as well.
+                HueShape::Ring { band, .. } => ring::value_at(&ring::place(hue_rect, band), &from, pointer),
             };
+            let Some(values) = hue.or(square) else { return };
             (values, None, true)
         };
         // Use the same hue for picks and for the preview, even when RGB cannot represent it.
