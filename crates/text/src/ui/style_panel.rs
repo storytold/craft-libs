@@ -41,6 +41,12 @@ craft_ui::words! {
         duplicate: "textStyles.duplicate" = "Duplicate style";
         new_style: "textStyles.new" = "Create new style (from the selected type)";
         delete: "textStyles.delete" = "Delete style";
+        /// The four-button footer's Redefine for character styles ([`TextStylesPanel::four_button_footer`]).
+        redefine_character: "textStyles.redefineCharacter" = "Update the character style with the text's overrides";
+        /// The four-button footer's New for character styles.
+        new_character: "textStyles.newCharacter" = "Create a character style";
+        /// The four-button footer's Delete for character styles.
+        delete_character: "textStyles.deleteCharacter" = "Delete the character style";
         /// The row menu's accessible name.
         row_menu: "textStyles.rowMenu" = "Style";
         menu_duplicate: "textStyles.menuDuplicate" = "Duplicate Style";
@@ -449,7 +455,11 @@ const FOOTER: [TextStyleCommand; 6] = [
     TextStyleCommand::Options,
 ];
 
-/// How many of the footer's buttons sit at its start edge: Clear Override and Redefine.
+/// The footer's buttons with [`TextStylesPanel::four_button_footer`]: Style Options and Duplicate stay in the menus.
+const FOUR_BUTTON_FOOTER: [TextStyleCommand; 4] =
+    [TextStyleCommand::ClearOverride, TextStyleCommand::Redefine, TextStyleCommand::Delete, TextStyleCommand::New];
+
+/// How many of the footer's buttons sit at its start edge, in either footer: Clear Override and Redefine.
 const START_ACTIONS: usize = 2;
 
 /// One styles panel, built per pass:
@@ -485,6 +495,7 @@ const START_ACTIONS: usize = 2;
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same
 ///   commands under the same conditions, except where [`redefine_unchanged`](Self::redefine_unchanged) tells them apart.
+///   With [`four_button_footer`](Self::four_button_footer), Style Options and Duplicate are in the menus alone.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
@@ -520,6 +531,11 @@ pub struct TextStylesPanel<'a> {
     /// [`TextStylesPanelOutput::renamed`] and offers the command with [`TextStylesPanel::renamable_panel_rows`].
     #[prop]
     renamable: bool,
+    /// The footer has four buttons, Clear Override, Redefine, New and Delete, with a circular arrow on Clear Override and
+    /// a square plus on New. In a Character Styles panel the last three say what they do to a character style. Style
+    /// Options and Duplicate stay in the panel menu and the row menu.
+    #[prop]
+    four_button_footer: bool,
     /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
     /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
     /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
@@ -587,6 +603,7 @@ impl<'a> TextStylesPanel<'a> {
             pick_several: false,
             base_character_style: false,
             renamable: false,
+            four_button_footer: false,
             layer_clicks: false,
             alt_click_tip: true,
             redefine_unchanged: RedefineUnchanged::default(),
@@ -617,6 +634,7 @@ impl<'a> TextStylesPanel<'a> {
             pick_several,
             base_character_style,
             renamable,
+            four_button_footer,
             layer_clicks,
             alt_click_tip,
             redefine_unchanged,
@@ -641,16 +659,23 @@ impl<'a> TextStylesPanel<'a> {
         // The body runs before the footer and hands it this pass's facts: the footer bar is a container of its own, so
         // its memory is not the body's.
         let shown_facts = RefCell::new(Facts::default());
+        let buttons: &[TextStyleCommand] = if four_button_footer { &FOUR_BUTTON_FOOTER } else { &FOOTER };
+        let (clear_icon, new_icon) = if four_button_footer { ("reset", "square_plus") } else { ("ban", "plus") };
+        let (redefine_text, new_text, delete_text) = if four_button_footer && !paragraph {
+            (&words.redefine_character, &words.new_character, &words.delete_character)
+        } else {
+            (&words.redefine, &words.new_style, &words.delete)
+        };
         let footer = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
             let facts = shown_facts.borrow().clone();
-            let actions = FOOTER.map(|command| {
+            let actions = buttons.iter().map(|&command| {
                 let (icon, text) = match command {
-                    TextStyleCommand::ClearOverride => ("ban", &words.clear_override),
-                    TextStyleCommand::Redefine => ("check", &words.redefine),
+                    TextStyleCommand::ClearOverride => (clear_icon, &words.clear_override),
+                    TextStyleCommand::Redefine => ("check", redefine_text),
                     TextStyleCommand::Options => ("settings", &words.options),
                     TextStyleCommand::Duplicate => ("copy", &words.duplicate),
-                    TextStyleCommand::New => ("plus", &words.new_style),
-                    _ => ("trash", &words.delete),
+                    TextStyleCommand::New => (new_icon, new_text),
+                    _ => ("trash", delete_text),
                 };
                 let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
@@ -668,7 +693,7 @@ impl<'a> TextStylesPanel<'a> {
                 && let Some(drag) = drop.payload::<ListDrag<u64>>()
             {
                 let many = drag.keys.len() > 1;
-                let dropped = match FOOTER.get(drop.index) {
+                let dropped = match buttons.get(drop.index) {
                     Some(TextStyleCommand::Delete) if many => Some(TextStyleAction::DeleteHighlighted),
                     Some(TextStyleCommand::Delete) => (drag.grabbed != 0).then_some(TextStyleAction::Delete(drag.grabbed)),
                     Some(TextStyleCommand::New) if many => Some(TextStyleAction::DuplicateHighlighted),
@@ -678,7 +703,7 @@ impl<'a> TextStylesPanel<'a> {
                 if dropped.is_some() {
                     action.set(dropped);
                 }
-            } else if let Some(command) = bar.picked.and_then(|at| FOOTER.get(at))
+            } else if let Some(command) = bar.picked.and_then(|at| buttons.get(at))
                 && let Some(found) = facts.button_action(*command)
             {
                 action.set(Some(match found {
