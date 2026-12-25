@@ -1006,13 +1006,14 @@ struct Passed<P> {
     sources: Vec<DockSource<P>>,
 }
 
-/// How a group is shown: minimized, whether it is an accordion section (with its open state), and whether it is in
-/// a floating window, where nothing goes beside it.
+/// How a group is shown: minimized, its tab strip hidden, whether it is an accordion section (with its open state), and
+/// whether it is in a floating window, where nothing goes beside it.
 #[derive(Clone, Copy)]
 struct Look {
     /// A column group keeps its identity across the addition or removal of the scrolling parent.
     id: Option<Id>,
     minimized: bool,
+    tabs_hidden: bool,
     section: Option<bool>,
     in_window: bool,
     /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
@@ -1982,6 +1983,14 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
         let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(runs);
         group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
     }
+    // Only a tab group hides its strip: an accordion section is its own strip.
+    let tabbed = scene
+        .layout
+        .place(panel)
+        .is_some_and(|place| scene.layout.group(&place).is_some() || matches!(scene.layout.node_of(&place), Some(Node::Tabs { .. })));
+    if config.hide_tabs_item && tabbed && shows(DockCommands::HideTabs) {
+        group.push(command(DockCommands::HideTabs));
+    }
     group
 }
 
@@ -2074,6 +2083,7 @@ fn dock_row_part(command: DockCommands) -> &'static str {
         DockCommands::StepGroupUp => "groupUp",
         DockCommands::StepGroupDown => "groupDown",
         DockCommands::ToggleMinimized => "minimize",
+        DockCommands::HideTabs => "hideTabs",
         DockCommands::CollapseToIcons => "collapseToIcons",
         DockCommands::ToggleMaximize => "maximize",
         DockCommands::AutoCollapse => "autoCollapse",
@@ -2105,15 +2115,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn leaf(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, node: &Node<P>, rect: Rect) {
         let scene = self.scene;
         match node {
-            Node::Tabs { panels: members, active, .. } => {
-                self.group(
-                    ui,
-                    body,
-                    members,
-                    *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false, bare: false },
-                    GroupAt::Show(rect),
-                );
+            Node::Tabs { panels: members, active, tabs_hidden, .. } => {
+                let look = Look {
+                    id: None,
+                    minimized: false,
+                    tabs_hidden: *tabs_hidden,
+                    section: None,
+                    in_window: false,
+                    flyout: false,
+                    named: false,
+                    bare: false,
+                };
+                self.group(ui, body, members, *active, look, GroupAt::Show(rect));
             }
             Node::Stack { entries, .. } => {
                 let sections: Vec<StackSection> = entries
@@ -2132,6 +2145,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         let look = Look {
                             id: None,
                             minimized: !entry.open,
+                            tabs_hidden: false,
                             section: Some(entry.open),
                             in_window: false,
                             flyout: false,
@@ -2451,6 +2465,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
+                // A minimized group is its strip alone, which stays.
+                .tabs_hidden(look.tabs_hidden && !minimized)
                 .command_states(states.clone());
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
@@ -2722,6 +2738,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(item) = output.item {
             self.pick(shown, item);
         }
+        // The mark shows the tabs of the group it is on, so before a command of this pass moves the shown panel out of it.
+        self.report.actions.extend(output.show_tabs.then(|| Action::set_tabs_hidden(shown.clone(), false).into()));
         self.run_shown(shown, output.commands, source);
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
@@ -2770,7 +2788,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
     /// flyout (`flyout`).
     fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
-        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, named: false, bare: false };
+        let look = Look {
+            id: None,
+            minimized: group.minimized,
+            tabs_hidden: group.tabs_hidden,
+            section: None,
+            in_window,
+            flyout,
+            named: false,
+            bare: false,
+        };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -3293,7 +3320,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
         for group in &column.groups {
             let named = named_by_window(scene.config, column);
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false, named, bare: false };
+            let look = Look {
+                id: None,
+                minimized: group.minimized,
+                tabs_hidden: group.tabs_hidden,
+                section: None,
+                in_window: true,
+                flyout: false,
+                named,
+                bare: false,
+            };
             width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
         }
         let room = scene.bounds.size() - Vec2::new(0.0, chrome);
@@ -3369,7 +3405,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut height = 0.0;
         let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: false, named, bare };
+            let look =
+                Look { id: None, minimized: group.minimized, tabs_hidden: group.tabs_hidden, section: None, in_window, flyout: false, named, bare };
             height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
         if bare { height } else { height.max(stacked_height(column, &spec, &scene.sizes)) }
@@ -3614,6 +3651,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let look = Look {
                         id: Some(column_id.with(("group", index))),
                         minimized: group.minimized,
+                        tabs_hidden: group.tabs_hidden,
                         section: None,
                         in_window,
                         flyout: false,

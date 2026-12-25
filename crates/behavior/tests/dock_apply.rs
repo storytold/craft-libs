@@ -1093,3 +1093,88 @@ fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
     let mut inverted = docked();
     assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }
+
+/// Whether the tree group showing `panel` has its tabs hidden.
+fn tabs_hidden(layout: &Layout<u32>, panel: u32) -> bool {
+    let place = layout.place(&panel).expect("the panel is placed");
+    let path = place.tree_path().expect("the panel is in the tree");
+    match node_at(layout.root.as_ref().expect("a root"), path) {
+        Some(Node::Tabs { tabs_hidden, .. }) => *tabs_hidden,
+        node => panic!("{node:?}"),
+    }
+}
+
+/// A group whose tabs are hidden keeps them hidden when it moves to a split or to an edge of the tree.
+#[test]
+fn a_group_with_hidden_tabs_keeps_them_hidden_when_it_moves_to_a_split_or_an_edge() {
+    let start = || {
+        let column = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), column);
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+        layout
+    };
+    for placement in [DockPlacement::Split(DockSide::End), DockPlacement::Edge(DockSide::Bottom)] {
+        let mut layout = start();
+        layout.apply(Action::move_group(3, Target::at(1, placement.clone()))).unwrap();
+        assert!(tabs_hidden(&layout, 3), "{placement:?}: the moved group keeps its tabs hidden");
+        assert!(!tabs_hidden(&layout, 1), "{placement:?}: the anchor's tabs stay shown");
+    }
+}
+
+/// A split of the shown group of 1 and the group of 2 and 3, whose tabs are hidden.
+fn hidden_beside_shown() -> Layout<u32> {
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[2, 3], 0))), Vec::new());
+    layout.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    layout
+}
+
+/// A tree group whose tabs are hidden keeps them hidden when its last panel closes and comes back, alone in the tree
+/// too; a panel that joins a group takes the group's strip as it is.
+#[test]
+fn a_restored_tree_group_keeps_its_tabs_hidden() {
+    let mut layout = hidden_beside_shown();
+    layout.apply(Action::close(3)).unwrap();
+    let original = layout.clone();
+    let location = layout.location(&2).unwrap();
+    layout.apply(Action::close(2)).unwrap();
+    layout.restore(2, &location).unwrap();
+    assert_eq!(layout, original, "the group comes back with its tabs hidden");
+    assert!(layout.location(&1).unwrap().group.is_none(), "a tree group that shows its tabs saves no group state");
+
+    let mut alone = Layout::new(Some(tabs(&[2], 0)), Vec::new());
+    alone.apply(Action::set_tabs_hidden(2, true)).unwrap();
+    let location = alone.location(&2).unwrap();
+    let mut empty = Layout::new(None, Vec::new());
+    empty.restore(2, &location).unwrap();
+    assert_eq!(empty, alone, "the only group comes back with its tabs hidden");
+
+    let mut joined = hidden_beside_shown();
+    let location = joined.location(&3).unwrap();
+    joined.apply(Action::close(3)).unwrap();
+    joined.apply(Action::set_tabs_hidden(2, false)).unwrap();
+    joined.restore(3, &location).unwrap();
+    assert!(!tabs_hidden(&joined, 2), "the group shown meanwhile stays shown when the panel joins it");
+}
+
+/// Closed panels that come back through a hidden neighbour's place bring their own strip: the hidden group comes back
+/// hidden, and a group that showed its tabs does not take the neighbour's hidden ones.
+#[test]
+fn a_panel_restored_at_a_hidden_neighbours_place_keeps_its_own_tabs_state() {
+    let mut workspace = Workspace::new(hidden_beside_shown());
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 2), "the hidden group comes back hidden");
+
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0));
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), right)), Vec::new());
+    layout.apply(Action::set_tabs_hidden(3, true)).unwrap();
+    let mut workspace = Workspace::new(layout);
+    workspace.apply(Action::close(2), false, allow).unwrap();
+    workspace.apply(Action::close(3), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(!tabs_hidden(workspace.layout(), 2), "the shown group does not take its neighbour's hidden tabs");
+    workspace.set_visible(3, true, None, false, allow).unwrap();
+    assert!(tabs_hidden(workspace.layout(), 3), "the neighbour comes back with its own");
+}

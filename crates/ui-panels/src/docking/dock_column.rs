@@ -30,7 +30,7 @@ pub(crate) mod stories;
 pub(crate) mod trials;
 
 mod bar;
-mod sizing;
+pub(crate) mod sizing;
 
 use bar::panel_names;
 
