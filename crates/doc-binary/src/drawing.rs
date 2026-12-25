@@ -25,9 +25,9 @@ const MAX_GROUP_DEPTH: usize = 8;
 fn plc(table: &[u8], (fc, lcb): (u32, u32), cb: usize) -> Vec<(u32, &[u8])> {
     let Some(blob) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
     let n = blob.len().saturating_sub(4) / (4 + cb);
-    let n = n.min(MAX_ANCHORS);
+    // The data follows every CP of the PLC, those past the cap too.
     let data_at = (n + 1) * 4;
-    (0..n)
+    (0..n.min(MAX_ANCHORS))
         .filter_map(|i| {
             let cp = u32::from_le_bytes(blob.get(i * 4..i * 4 + 4)?.try_into().ok()?);
             let at = data_at + i * cb;

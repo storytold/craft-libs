@@ -9,7 +9,8 @@ use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
 use craft_wordmodel::table::{Cell, Row, Table};
 use craft_wordmodel::{Block, Document, PartKind, para_block};
 
-use crate::{read, write};
+use super::check_main_stream;
+use crate::{DocbinError, read, write};
 
 fn doc_of(paras: Vec<Paragraph>) -> Document {
     let mut d = Document::new();
@@ -421,6 +422,27 @@ fn floating_pictures_keep_their_place() {
         assert_eq!(r.media.get(media), d.media.get("pic.png"));
     }
     assert_eq!(r.media.len(), 1, "one image shown many times is stored once");
+}
+
+/// The reader stops at 10,000 anchors: the pictures before that still open.
+#[test]
+fn pictures_up_to_the_anchor_cap_are_read() {
+    for (written, read) in [(9_999, 9_999), (10_000, 10_000), (10_001, 10_000)] {
+        let mut d = with_png();
+        let float = Float { wrap: Wrap::Square, ..Float::default() };
+        d.body = (0..written).map(|_| para_block(anchoring("Text", vec![floating("pic.png", float.clone())]))).collect();
+        let r = round(&d);
+        let shown = r.body.iter().filter(|b| b.as_para().is_some_and(|p| !p.objects.is_empty())).count();
+        assert_eq!(shown, read, "{written} pictures written");
+    }
+}
+
+/// A save whose text and images the reader would refuse is an error, not a file that won't open.
+#[test]
+fn a_main_stream_the_reader_refuses_is_not_saved() {
+    let most = crate::MAX_STREAM as usize;
+    assert!(check_main_stream(most).is_ok());
+    assert!(matches!(check_main_stream(most + 1), Err(DocbinError::Limit(_))));
 }
 
 /// The format has no margin areas: a picture in one keeps its place on the page, whose size and

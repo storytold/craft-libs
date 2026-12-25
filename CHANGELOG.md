@@ -1479,6 +1479,10 @@ its position, alignment, text wrapping, wrap distances, rotation, flips, crop an
 are saved. An image shown several times is stored once. In a footnote or endnote, where the format
 has no drawing, a floating picture is still written in line.
 
+- A file whose text and floating pictures would take more than 1 GiB is refused with
+  `DocbinError::Limit`, since `read` can't open it.
+- `read` keeps the first 10,000 floating objects of a story with more. It used to lose them all.
+
 ### craft-layers: an app's hint on a layer row's lock
 
 - New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator

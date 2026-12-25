@@ -126,6 +126,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
         word.extend_from_slice(&g.0);
     }
     let blip_store = t.blips.write(&mut word);
+    check_main_stream(word.len())?;
     let cb_mac = word.len() as u32;
 
     // ---- Table stream.
@@ -264,6 +265,15 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocbinError> {
     }
     streams.push(("\u{5}SummaryInformation", summary::stream(&doc.core)));
     compound(&streams)
+}
+
+/// The WordDocument stream holds the text and the floating pictures' images: more of them than the
+/// reader accepts would save a file that doesn't open again.
+fn check_main_stream(len: usize) -> Result<(), DocbinError> {
+    if len as u64 > crate::MAX_STREAM {
+        return Err(DocbinError::Limit(format!("the text and floating pictures take {len} bytes, more than a .doc holds")));
+    }
+    Ok(())
 }
 
 /// The Table stream being built, and the FIB pair (fc, lcb) of each structure in it.
