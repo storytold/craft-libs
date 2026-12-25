@@ -2,9 +2,10 @@
 //! ffmpeg-generated AV1 streams (frame by frame) must never panic or run away. Skips without ffmpeg.
 
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use craft_video::av1::decode::Decoder;
+
+use crate::fuzz_panics::Sweeps;
 
 struct Rng(u64);
 impl Rng {
@@ -61,42 +62,29 @@ fn make(ff: &std::path::Path, name: &str, args: &str, pix: &str, size: &str) -> 
     Some(ivf_frames(&std::fs::read(p).ok()?))
 }
 
-static PANICS: AtomicUsize = AtomicUsize::new(0);
-
-/// Decoder worker threads may catch panics and turn them into errors; count them so they still fail the test.
-fn count_panics() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            PANICS.fetch_add(1, Ordering::SeqCst);
-            eprintln!("PANIC: {info}");
-        }));
-    });
-}
+/// Decoder threads may catch panics and turn them into errors; counted, they still fail the test.
+static SWEEPS: Sweeps = Sweeps::with_workers("av1-");
 
 fn run_all(frames: &[Vec<u8>], threads: &[usize], label: &str) {
     craft_media_testkit::set_progress(label);
-    count_panics();
-    let before = PANICS.load(Ordering::SeqCst);
-    // Every thread count decodes the stream at the same time, each on a thread of its own.
-    let ok = std::thread::scope(|s| {
-        let runs: Vec<_> = threads
-            .iter()
-            .map(|&threads| {
+    // Every thread count decodes the stream at the same time, each on a thread of its own. The scope
+    // joins every one of them before the check.
+    let clean = SWEEPS.run(|| {
+        std::thread::scope(|s| {
+            for &threads in threads {
                 s.spawn(move || {
-                    let mut dec = Decoder::with_threads(threads);
-                    for (i, f) in frames.iter().enumerate() {
-                        let _ = dec.decode_pts(f, i as i64);
-                    }
-                    let _ = dec.flush_result();
-                })
-            })
-            .collect();
-        // Join every run (no short cut), then check them all.
-        let joined: Vec<bool> = runs.into_iter().map(|r| r.join().is_ok()).collect();
-        joined.into_iter().all(|ok| ok)
+                    SWEEPS.on_this_thread(|| {
+                        let mut dec = Decoder::with_threads(threads);
+                        for (i, f) in frames.iter().enumerate() {
+                            let _ = dec.decode_pts(f, i as i64);
+                        }
+                        let _ = dec.flush_result();
+                    })
+                });
+            }
+        });
     });
-    assert!(ok && PANICS.load(Ordering::SeqCst) == before, "panic: {label}");
+    assert!(clean, "panic: {label}");
 }
 
 /// Random-mutation rounds per seed (raise with FILMCRAFT_FUZZ_ITERS for a long hunt).
