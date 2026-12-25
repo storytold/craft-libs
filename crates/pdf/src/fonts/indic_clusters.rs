@@ -12,6 +12,10 @@ use std::collections::HashMap;
 /// declares: 32 ranges of 128. Past it, [`IndicClusters::find`] looks a cluster up when needed.
 const MAX_CANDIDATES: usize = 4096;
 
+/// Longest destination read from a range, in UTF-16 units: the 512 bytes a ToUnicode CMap may give
+/// one. Every code of a range builds its text from the whole of it.
+const MAX_UNITS: usize = 256;
+
 /// A sequential ToUnicode `bfrange`: code `lo + k` (up to `hi`) maps to `units` (UTF-16) with its
 /// last unit moved on by `k`.
 #[derive(Clone, Copy, Debug)]
@@ -39,11 +43,11 @@ impl<'a> BfRange<'a> {
         Some((code, self.text_at(offset)))
     }
 
-    /// Whether a range of three units or more can map codes to Indic clusters: it starts with an
-    /// Indic character, then a nukta or virama of an Indic block.
+    /// Whether a range of three units or more, up to [`MAX_UNITS`], can map codes to Indic clusters:
+    /// it starts with an Indic character, then a nukta or virama of an Indic block.
     fn is_long_cluster(&self) -> bool {
         let second = self.units.get(1).and_then(|&u| char::from_u32(u32::from(u)));
-        self.units.len() >= 3 && is_indic_unit(self.units.first()) && second.is_some_and(|c| is_nukta(c) || is_virama(c))
+        (3..=MAX_UNITS).contains(&self.units.len()) && is_indic_unit(self.units.first()) && second.is_some_and(|c| is_nukta(c) || is_virama(c))
     }
 }
 
@@ -83,6 +87,7 @@ impl IndicClusters {
     /// In a range only the last unit moves on. With two units, only the codes whose second unit is
     /// a nukta or virama can be a cluster; with more, the second must be one,
     /// and the up to 128 codes whose last unit is in the first character's block are read.
+    /// A range whose text is longer than the 256 units a ToUnicode CMap may give it is skipped.
     pub fn new<'a>(
         explicit: impl IntoIterator<Item = (u32, &'a str)>,
         ranges: impl Iterator<Item = BfRange<'a>> + Clone,
@@ -124,7 +129,8 @@ impl IndicClusters {
     /// than a reph (नर्), which only the caller knows.
     ///
     /// `ranges` and `draws` are those given to [`IndicClusters::new`]. They are read only when the
-    /// font declares more range codes than the index holds, once through the ranges per call.
+    /// font declares more range codes than the index holds and `text` starts with an Indic character,
+    /// once through the ranges per call.
     pub fn find<'a>(
         &self,
         text: &str,
@@ -132,6 +138,9 @@ impl IndicClusters {
         ranges: impl IntoIterator<Item = BfRange<'a>>,
         draws: impl Fn(u32, &str) -> bool,
     ) -> Option<(u32, usize)> {
+        if !text.starts_with(Self::may_start) {
+            return None;
+        }
         let fits = |cluster: &str| text.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), reph));
         let found = self.index.iter().find(|(cluster, _)| fits(cluster)).map(|(cluster, code)| (*code, cluster.len()));
         // Past the index's limit, a range it did not read can have a longer cluster, or a lower code.
@@ -462,6 +471,38 @@ mod tests {
         assert_eq!(all.find(kwa, false, [], |_, _| true), Some((2, half.len())));
         let only_half = IndicClusters::new([(2, half)], std::iter::empty(), |_, _| true);
         assert_eq!(only_half.find(kra, false, [], |_, _| true), None);
+    }
+
+    /// Text that starts with no Indic character reads no range, however many the font has.
+    #[test]
+    fn other_text_reads_no_ranges() {
+        let many = units("क्क");
+        let ranges: Vec<BfRange<'_>> = (0..33).map(|i| BfRange::new(0x1000 + i * 0x80, 0x107F + i * 0x80, &many)).collect();
+        let clusters = IndicClusters::new([], ranges.iter().copied(), |_, _| true);
+        assert!(clusters.truncated);
+        let read = std::cell::Cell::new(0);
+        let counted = || ranges.iter().copied().inspect(|_| read.set(read.get() + 1));
+        for text in ["", "a", "aक्क", "\u{200D}क"] {
+            assert_eq!(clusters.find(text, true, counted(), |_, _| true), None, "{text}");
+        }
+        assert_eq!(read.get(), 0);
+        assert!(clusters.find("क्क", false, counted(), |_, _| true).is_some());
+        assert_eq!(read.get(), ranges.len());
+    }
+
+    /// A range whose text is longer than a CMap allows is skipped, not built for each of its codes.
+    #[test]
+    fn a_range_with_too_long_a_text_is_skipped() {
+        for (count, expected) in [(127, true), (128, false)] {
+            let text = format!("{}क", "क्".repeat(count));
+            let long = units(&text);
+            let drawn = std::cell::Cell::new(false);
+            IndicClusters::new([], std::iter::once(BfRange::new(1, 1, &long)), |_, _| {
+                drawn.set(true);
+                true
+            });
+            assert_eq!(drawn.get(), expected, "{} units", long.len());
+        }
     }
 
     /// Ranges at the end of the code space, or with units that are no text, give no cluster and no
