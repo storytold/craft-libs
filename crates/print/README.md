@@ -21,6 +21,8 @@ submits it one-sided, and asks the operator to reload. Track spooler replies wit
 `manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
 output may have been accepted, ask the operator to check the stack before another job.
 
+A job that draws pictures at less than the resolution asked for can say so with `report::PrintReport`: the route, each picture's resolution asked and used, why it was lowered (`report::Lowered`), sheets that kept their vectors, and how much of each limit the job used. It is plain data; the caller fills it and words it.
+
 The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
 captured output.
 
