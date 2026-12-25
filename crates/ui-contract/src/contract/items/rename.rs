@@ -1,8 +1,9 @@
 //! Renaming an item: the rename field opened by the rename command or by `request_rename`.
 
+use super::lead::PickBy;
 use super::request;
 use super::{ItemsHooks, Renaming};
-use crate::contract::collection::{CollectionEvent, LeadSource, Rename};
+use crate::contract::collection::{CollectionEvent, LeadSource, Rename, RenameTab};
 use crate::contract::{Collection, Cx};
 use crate::runtime::focus;
 use craft_behavior::{EditEvent, ItemLayout as _, Mixed};
@@ -13,6 +14,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let key = self.source.key(at);
         self.source.enabled(at)
             && if self.source.is_section(at) { comp.can_rename_section(&key) } else { comp.items().rename && comp.can_rename(&key) }
+    }
+
+    /// What Tab in an open rename does at the item at `at` when it stops there: `None` where the collection does not say, for
+    /// an item it passes, and for one that is not shown or does not take what the collection says. The collection is not
+    /// asked about an item that is not shown.
+    pub(super) fn rename_tab_at(&self, comp: &C, layout: &C::ItemLayout, at: usize) -> Option<RenameTab> {
+        if !layout.shown(at) {
+            return None;
+        }
+        let tab = comp.rename_tab(&self.source.key(at))?;
+        let stops = match tab {
+            RenameTab::Skip => false,
+            RenameTab::Rename => self.can_rename_at(comp, at),
+            RenameTab::Select => self.pickable(at),
+        };
+        stops.then_some(tab)
     }
 
     /// Section titles come from the rename hook so they stay outside text-based collection navigation.
@@ -109,20 +126,42 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.refocus = true;
             }
         }
-        let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
+        let Some((key, picks)) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // The app applies the commit after this pass, and the field shown now holds the edit it ended. A start of the
         // same item waits for the next pass, whose field is a new one over the name the app then gives.
         if committed.as_ref() == Some(&key) {
-            request::request_rename(&cx.core.ctx, cx.core.id, &key);
+            let again = if picks { request::request_pick } else { request::request_rename };
+            again(&cx.core.ctx, cx.core.id, &key);
             return;
         }
-        // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.
-        if let Some(at) = self.index_of(&key)
-            && layout.shown(at)
-            && self.can_rename_at(comp, at)
-        {
-            self.move_lead(at, LeadSource::Keys);
-            self.reveal_with(layout, at);
+        // A selection the user made, a row they picked or a lead they moved earlier in this pass is newer than the Tab, which
+        // gives way to it. The lead's move counts too: with picks kept beside the current item and nothing picked, a click
+        // changes nothing but the current item. The lead settling on the rows the host changed does not count.
+        let overtaken = picks
+            && (self.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. }))
+                || self.events.iter().skip(self.user_events_from).any(|event| matches!(event, CollectionEvent::LeadMoved { .. })));
+        // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is. The host
+        // may have changed the item since Tab asked for it, so what Tab does there is asked again.
+        let shown = self.index_of(&key).filter(|&at| !overtaken && layout.shown(at));
+        let tab = shown.filter(|_| picks).and_then(|at| self.rename_tab_at(comp, layout, at));
+        let Some(at) = shown.filter(|&at| if picks { tab.is_some() } else { self.can_rename_at(comp, at) }) else {
+            // A rename the newer input opened in this pass stays.
+            if picks && self.renaming.key.is_none() {
+                // The field Tab left is gone, so the focus comes back to the collection, as past the last item.
+                self.ended_rename = true;
+                self.refocus = true;
+            }
+            return;
+        };
+        self.move_lead(at, LeadSource::Keys);
+        self.reveal_with(layout, at);
+        // A section whose title is only renamable gets the field and stays out of the selection. Where the selection is a
+        // pick kept beside the current item, the lead's move is the whole selection: a plain pick would empty the user's
+        // picks.
+        if picks && self.pickable(at) && !comp.items().picks_beside_current {
+            self.pick_by(comp, at, false, false, PickBy::Keys);
+        }
+        if tab != Some(RenameTab::Select) {
             self.begin_rename(comp, cx, at);
         }
     }

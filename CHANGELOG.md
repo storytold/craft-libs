@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: large document tabs are only taller
+
+- `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
+  and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
+  `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
 - An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
@@ -23,6 +29,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-host: background jobs have a larger stack
+
+- `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
+  document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
+  threads.
+
+### craft-svg: the checks before parsing read a damaged document type once
+
+- `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
+  and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
@@ -57,8 +74,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   signing out in one removed it for both. `Store::at` and `Store::open` follow the folder, so apps change nothing.
 - Nobody is signed out by the update. The first time such a folder uses an account an earlier build signed in, the token
   is copied to the folder's own entry, on each computer the folder is used on. The earlier entry stays for the installed
-  apps, and nothing removes it when they do not use it. The copy is the same session on the server, so the first place
-  that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+  apps, and nothing removes it when they do not use it. The copy is of the token the earlier entry holds at that
+  moment, which is a newer one when the installed apps signed in again since. It is the same session on the server, so
+  the first place that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+- `migrate::adopt` removes an app's own session file only after the folder's own entry holds a token. When the
+  token can't be copied there, also because the folder can't be written or locked, it returns an error and the file
+  stays. Without a usable keychain it still returns `Adopted::Kept`. An app that signs the person out while its file is
+  still there removes the file too.
 - The folder's id is in the new file `keychain-entries.json` beside `accounts.json`. A portable folder that is moved
   stays signed in. On one computer, a copy of the folder shares its entries.
 - Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
@@ -491,6 +513,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
+
+- `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
+  or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the
+  top layer goes to it. Off, the default, Tab opens the field of the next renamable row and keeps the selection.
+- `List::rename_tab` and `Collection::rename_tab` say so for the rows of any list, with `RenameTab`.
+
 ### craft-layers, craft-ui-contract: a rename can ignore the Down arrow
 
 - With `LayersPanel::rename_ignores_down(true)`, the plain Down arrow does nothing in the name field: it stays open on its
@@ -776,6 +805,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
+
+### craft-ui-patterns, craft-draw: an open preset picker can scroll to a preset
+
+- `PresetPicker::reveal` scrolls a preset into view in the open popover, once, and `PresetState::open_around` opens the
+  groups a row stands in.
+- `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
 
 ### craft-ui: five layouts that kept another size than they drew
 
@@ -1679,6 +1714,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
+  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
+  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
@@ -1992,11 +2030,10 @@ even when the embedding binary disables defaults.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
-- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a document tab's title under
   `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
-  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
-  unaffected.
+  widens the tabs to fit. An app can offer it as a preference. The other document tab looks are unaffected.
 
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
@@ -2818,6 +2855,14 @@ Breaking (migrate as shown):
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
+
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
 
 ### Windows tool windows
 
