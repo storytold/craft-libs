@@ -102,14 +102,16 @@ impl Window {
         (0..3).map(|_| self.pass(Vec::new())).last().expect("three passes")
     }
 
-    /// Presses the grip, drags it past the slop and on to `to`, and stops there with the button held.
-    fn hold(&mut self, to: Pos2) {
+    /// Presses the grip, drags it past the slop and on to `to`, and stops there with the button held. Returns what the
+    /// next frame shows.
+    fn hold(&mut self, to: Pos2) -> Seen {
         let seen = self.settle();
         let from = seen.grip.intersect(seen.clip).center();
         self.pass(vec![moved(from)]);
         self.pass(vec![press(from)]);
         self.pass(vec![moved(from + vec2(0.0, 24.0))]);
         self.pass(vec![moved(to)]);
+        self.pass(Vec::new())
     }
 
     /// Releases at `at` and lets the shell settle.
@@ -224,6 +226,44 @@ fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar
     assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
 }
 
+/// storytold/photocraft#31318
+#[trial]
+fn fixed_float_bar_follows_the_pointer_and_lands_where_it_shows() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut window = Window { fixed_float: true, bottom_dock: false, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.frames.root(RootEnv::default().direction(direction));
+        let docked = window.settle();
+        let (middle, rest) = (docked.body.center(), window.place);
+
+        let held = window.hold(middle);
+        assert!(held.grip.contains(middle), "{direction:?}: the grip is under the pointer, at {:?} for {middle:?}", held.grip);
+        assert!(held.content.intersect(held.clip).is_positive(), "the controls move with the bar");
+        assert_eq!(held.body, docked.body, "the band the bar left stays until the release");
+        let over_dock = pos2(middle.x, docked.body.top() + 2.0);
+        window.pass(vec![moved(over_dock)]);
+        let docking = window.pass(Vec::new());
+        assert!((docking.grip.min - held.grip.min - (over_dock - middle)).length() < 0.5, "the bar follows over the dock place too");
+
+        window.pass(vec![escape()]);
+        assert_eq!(window.settle().grip, docked.grip, "Escape puts the bar back");
+        window.drop_at(middle);
+        assert_eq!(window.place, rest);
+
+        let held = window.hold(middle);
+        let floating = window.drop_at(middle);
+        assert!((floating.grip.min - held.grip.min).length() < 0.5, "the bar lands where it showed: {:?} and {:?}", held.grip, floating.grip);
+        assert!(floating.body.top() < docked.body.top(), "the band closes on the release");
+
+        // A floating bar moves by exactly the pointer's way, wherever its strip is grabbed.
+        let by = vec2(30.0, 40.0);
+        let moving = window.hold(floating.grip.center() + by);
+        assert!((moving.grip.min - floating.grip.min - by).length() < 0.5, "a floating bar follows from where it is");
+        let moved = window.drop_at(floating.grip.center() + by);
+        assert!((moved.grip.min - moving.grip.min).length() < 0.5, "and stays there");
+    }
+}
+
 /// storytold/photocraft#32017
 #[trial]
 fn fixed_float_lands_at_the_height_it_was_dropped_from_either_edge_and_from_a_reveal() {
@@ -316,6 +356,20 @@ fn fixed_float_keeps_a_padded_grip_reachable_at_both_edges() {
             window.drop_at(to);
             assert!(window.place.floating && window.place != restored, "the padded grip can move the bar");
         }
+    }
+}
+
+#[trial]
+fn fixed_float_lands_the_grip_under_the_pointer_that_undocked_it() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut window = Window { fixed_float: true, bottom_dock: false, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.frames.root(RootEnv::default().direction(direction));
+        let to = window.settle().body.center();
+        window.hold(to);
+        let dropped = window.drop_at(to);
+        assert!(window.place.floating, "the bar floats");
+        assert!(dropped.grip.x_range().contains(to.x), "{direction:?}: the grip is at {:?}, the pointer let go at {to:?}", dropped.grip);
     }
 }
 

@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-shell: a dragged options bar follows the pointer
+
+- While an options bar is dragged by its grip, the bar with its controls follows the pointer, with the point it was
+  grabbed at under it. It used to stay where it was, with an outline where it would land. The band a docked bar is
+  dragged out of stays empty until the release. Where a release would dock the bar, it is translucent and the dock mark
+  shows. The bar lands where it shows, also over a floating panel, where a release used to leave it in its old place.
+
+### craft-ui-shell: floating the options bar in a right-to-left window
+
+- With `AppShell`'s fixed floating options bar, a docked bar dragged out to float in a right-to-left window lands with
+  its grip under the pointer. It landed at the window's left edge with only the grip showing.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

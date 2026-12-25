@@ -8,13 +8,13 @@ pub(crate) mod stories;
 
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
-use super::options_place::{FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
+use super::options_place::{DOCKING_OPACITY, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
-use crate::contract::overlay::{PopupRegion, Resize};
+use crate::contract::overlay::{PopupRegion, Resize, layer_above_background_at};
 use crate::contract::{
     Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, OsFile,
     OsFiles, Outcome, Overlay, PaneEdge, Pointer as _, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
@@ -23,7 +23,7 @@ use crate::layout_components::Stack;
 use crate::notices::ToastStack;
 use crate::popover::WholeWindow;
 use crate::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _};
-use crate::runtime::drag::zone_target;
+use crate::runtime::drag::{self, zone_target};
 use crate::runtime::egui::pass;
 use crate::runtime::env::{AppValues, BodyMode, Env, Label, RevealEdge, ShellCx, ShellEntry, ShellRegions, SlotKey, WindowKey, with_env};
 use crate::runtime::focus::FocusPolicy;
@@ -84,6 +84,8 @@ struct SlotPlace {
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
     floating: Option<egui::Pos2>,
     fixed_float: Option<(Rect, f32)>,
+    /// The opacity of the floating options bar, which fades while a release would dock it.
+    opacity: f32,
     label: Option<Label>,
     /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
@@ -116,9 +118,9 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, opacity, label, popups } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
-        let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
+        let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false).opacity(opacity);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = ui.max_rect();
             let strip = FloatingBarGrip(Some((body, strip_width * (body.width() / rect.width()))));
@@ -134,7 +136,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
     if let Some(corner) = floating {
-        let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
+        let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false).opacity(opacity);
         let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
@@ -1184,6 +1186,18 @@ impl<'a, S> AppShell<'a, S> {
                 }
             };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
+            // Where a drag of this shell's options bar holds it in this pass: the bar shows there in place of where it was.
+            let target = bar_extent.filter(|_| !bare && !paged).map(|bar| {
+                let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
+                let freed = regions.body.top() - layout(cx.rect, &others, rtl).body.top();
+                let floating = floating_options.map(|geometry| (geometry, region));
+                PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, floating }
+            });
+            let to_screen = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+            let moving = target.zip(drag::dragging::<OptionsBarDrag>(&ctx)).and_then(|(target, (drag, at))| {
+                let own = drag.shell == Some(shell.reveals_key());
+                target.landing(&drag, to_screen.inverse() * at).filter(|_| own).map(|landing| (landing, at))
+            });
             let mut landed = None;
             let mut floated: Vec<(RevealEdge, Rect)> = Vec::new();
 
@@ -1213,16 +1227,26 @@ impl<'a, S> AppShell<'a, S> {
                 }
                 let mut show_slots = |ui: &mut Ui, covering: bool, app: &mut S| {
                     for (placed, shown) in slots.iter_mut().zip(&visible) {
-                        let floats = floating && placed.options;
+                        let dragged = moving.map(|(landing, _)| landing).filter(|_| placed.options);
+                        let floats = placed.options && (floating || dragged.is_some());
+                        // The band a bar is dragged out of stays, empty, until the release.
+                        let covered = !paged && covers(&placed.slot, only || (bars && placed.bars));
+                        if *shown && !covering && !covered && dragged.is_some() && rect_of(placed.slot.key()).is_positive() {
+                            let band = ShellPane::new("options_band").edge(placed.edge).at(rect_of(placed.slot.key()));
+                            let mut band = ShellRegion::chrome(band).id_salt("options_band");
+                            band.props = band.props.fixed_extent();
+                            band.show(ui, |_, _| {});
+                        }
                         // A floating bar is a layer over the body: it shows with the covering slots in every mode.
-                        if !*shown || if floats { !covering } else { (!paged && covers(&placed.slot, only || (bars && placed.bars))) != covering } {
+                        if !*shown || if floats { !covering } else { covered != covering } {
                             continue;
                         }
                         let by_content = placed.sized_by_content();
                         let along_x = placed.along_x();
                         let key = placed.slot.key();
                         let extent = placed.extent(&tokens, &measured_before);
-                        let corner = floats.then(|| held.corner(regions.body, tokens.space.gap.section));
+                        let corner =
+                            floats.then(|| dragged.map_or_else(|| held.corner(regions.body, tokens.space.gap.section), |landing| landing.bar.min));
                         let fixed_float =
                             corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
                         let place = SlotPlace {
@@ -1240,6 +1264,7 @@ impl<'a, S> AppShell<'a, S> {
                             mirrored: placed.title && mirror_title,
                             floating: corner,
                             fixed_float,
+                            opacity: if dragged.is_some_and(|landing| landing.dock.is_some()) { DOCKING_OPACITY } else { 1.0 },
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),
                             popups: slot_popups(key),
                         };
@@ -1306,12 +1331,13 @@ impl<'a, S> AppShell<'a, S> {
                     let bottom: f32 = claims.iter().filter(|claim| claim.edge == PaneEdge::Bottom && !claim.overlay).map(|claim| claim.extent).sum();
                     crate::runtime::egui::alloc::reach_down_to(ui, shown.output.response.rect.max.y + bottom);
                 }
-                if let Some(bar) = bar_extent.filter(|_| !bare) {
-                    let floating = floating_options.map(|geometry| (geometry, region));
-                    let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
-                    let freed = regions.body.top() - layout(window_rect, &others, rtl).body.top();
-                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, floating };
-                    let zone = DropZone::new(ui.layer_id(), floating.map_or(regions.body, |(_, window)| window));
+                if let Some((landing, at)) = moving {
+                    // The dragged bar lies under the pointer, and so may a panel: the topmost layer there takes the drop,
+                    // whichever it is, so the bar lands wherever it shows.
+                    let layer = layer_above_background_at(&ctx, at).unwrap_or_else(|| ui.layer_id());
+                    let to_zone = ctx.layer_transform_from_global(layer).unwrap_or_default() * to_screen;
+                    let target = landing.dock_mapped(|rect| to_zone * rect);
+                    let zone = DropZone::new(layer, Rect::EVERYTHING);
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
                 show_slots(ui, true, app);
