@@ -27,7 +27,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Dark colors convert to slightly different values. Version 4 profiles, matrix profiles, the colorimetric intents and
   conversions without compensation give the same values as before.
 - `black_point` returns that luminance for such a profile when `input` is false. `BlackPreserving` prints black alone as
-  light as the compensated conversion does. Two profiles with the same tables are never compensated to each other.
+  light as the compensated conversion does, or with all of the black ink when that ink alone can't print as dark. It
+  returns `Unsupported` when the conversion prints a darker black more than 1 L\* lighter than a lighter one, and evens
+  out a smaller reversal. Two profiles with the same tables are never compensated to each other.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 

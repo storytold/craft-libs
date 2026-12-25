@@ -162,7 +162,29 @@ fn preserved_black_is_as_dark_as_the_ordinary_transform_prints_it() {
     }
 }
 
-/// The printed ramp is evened out, so the reversal has to be found in the source itself.
+/// A table that prints L* 50 to 55 darker by `depth` prints the darker grays below L* 50 lighter
+/// again. Preserved black follows a shallow notch to within 1 L*, and a deep one is refused.
+#[test]
+fn a_destination_that_prints_black_in_reverse_is_refused() {
+    let press_of = |depth: f64| {
+        let notched = || (table(|l| 10.0 + 0.9 * l - if (50.0..55.0).contains(&l) { depth } else { 0.0 }), Curve::Identity);
+        press(ColorSpace::Cmyk, Pcs::Lab, [notched(), COLORIMETRIC, notched()])
+    };
+    let source = Builtin::CoatedCmyk.profile();
+    for intent in COMPRESSING {
+        let opts = TransformOptions { intent, ..Default::default() };
+        let kept = BlackPreserving::new(source, &press_of(0.5), opts).unwrap();
+        for k in (0..=100).map(|k| k as f32 / 100.0) {
+            let mut o = [0.0f32; 4];
+            kept.transform().eval(&[0.0, 0.0, 0.0, k], &mut o).unwrap();
+            assert!((kept.map_k(k) - o[3]).abs() < 0.01, "{intent:?} {k}: {}, not {}", kept.map_k(k), o[3]);
+        }
+        let refused = BlackPreserving::new(source, &press_of(3.0), opts);
+        assert!(matches!(refused, Err(CmsError::Unsupported(_))), "{intent:?}: {refused:?}");
+    }
+}
+
+/// The printed ramp evens out a reversal of half an L*, so it has to be found in the source itself.
 #[test]
 fn a_source_whose_black_reverses_is_refused() {
     let press_of = |back: Vec<f32>| {
@@ -173,7 +195,7 @@ fn a_source_whose_black_reverses_is_refused() {
     for intent in COMPRESSING {
         let opts = TransformOptions { intent, ..Default::default() };
         assert!(BlackPreserving::new(&press_of(vec![0.0, 0.2, 0.6, 1.0]), &dst, opts).is_ok(), "{intent:?}");
-        let refused = BlackPreserving::new(&press_of(vec![0.0, 0.6, 0.2, 1.0]), &dst, opts);
+        let refused = BlackPreserving::new(&press_of(vec![0.0, 0.5, 0.495, 1.0]), &dst, opts);
         assert!(matches!(refused, Err(CmsError::Unsupported(_))), "{intent:?}: {refused:?}");
     }
 }
