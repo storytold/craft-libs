@@ -1126,7 +1126,9 @@ pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
 pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect) {
     let shape = Shape::new(craft_behavior::HitShape::Rect(rect), craft_behavior::Sense::PRESS, id, None, craft_behavior::HitPriority::BODY, 0);
     record_shapes_in(ui.ctx(), pass::current_viewport(ui.ctx()), ui.layer_id(), id, ui.clip_rect(), [shape]);
-    crate::runtime::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(id, rect).covers(true), Some(ui.clip_rect()));
+    // Only the part of the held rect the clip shows covers the wheel; what the clip cuts off is not on screen.
+    let shown = rect.intersect(ui.clip_rect());
+    crate::runtime::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(id, shown).covers(true), Some(ui.clip_rect()));
 }
 
 /// Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the

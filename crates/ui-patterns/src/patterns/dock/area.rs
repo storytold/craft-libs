@@ -576,20 +576,22 @@ impl<P: Clone> Shift for Placed<P> {
     }
 }
 
-/// A dock that lies over the canvas ([`TreeAt::over`]): its window edge and the frame the tree laid it out at.
+/// A dock that lies over the canvas ([`TreeAt::over`]): its window edge, the frame the tree laid it out at and the room
+/// its flyouts and its inner-edge divider keep to (the host's reveal bounds for a revealed dock).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OverDock {
     edge: DockEdge,
     rect: Rect,
+    within: Rect,
 }
 
 impl Shift for OverDock {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        OverDock { rect: self.rect.shifted(by), ..*self }
+        OverDock { rect: self.rect.shifted(by), within: self.within.shifted(by), ..*self }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        OverDock { rect: self.rect.snapped(&to.rect, within), ..*self }
+        OverDock { rect: self.rect.snapped(&to.rect, within), within: self.within.snapped(&to.within, within), ..*self }
     }
 }
 
@@ -922,6 +924,8 @@ struct TreeAt<P> {
     claim: [Option<f32>; 2],
     /// The docks lie over the canvas: in body-only mode, or where the config asks ([`DockConfig::docks_over_canvas`]).
     over: bool,
+    /// An edge reveal counts ([`DockConfig::overlay_edge_reveals`]); part of the frames' revision through the config.
+    overlay_reveals: bool,
     reveal_bounds: [Option<Rect>; 2],
     /// The revision of the tree's frames: the layout, the specs, the sizes and the config ([`GeometryKey`]).
     frames: u128,
@@ -1644,7 +1648,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     // no press runs, so a click or a drag that is under way in one ends there.
     let docks_over = match memory.docks_over {
         Some(last) if last != config.docks_over_canvas && crate::runtime::pointer::press_running(ctx) => {
-            ctx.request_repaint();
+            // Through the framework, so a memoized host view runs again in the pass that finishes the switch.
+            crate::runtime::frame::request_repaint(ctx);
             last
         }
         _ => config.docks_over_canvas,
@@ -1680,6 +1685,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         geometry: Arc::clone(&docks),
         claim,
         over,
+        overlay_reveals: config.overlay_edge_reveals,
         reveal_bounds: edge_reveal_bounds,
         frames: frames.finish(),
     };
@@ -1690,14 +1696,13 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         pass.group_apart(ui, body, &group);
     }
     // The docks that lie over the canvas show after it, so they paint over it and take the pointer there.
-    for OverDock { edge, rect } in std::mem::take(&mut pass.report.over) {
+    for OverDock { edge, rect, within } in std::mem::take(&mut pass.report.over) {
         let Some(path) = layout.dock_path(edge) else { continue };
         let Some(Node::Dock { columns, .. }) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
         let (natural, cards) = docks.dock(edge);
         let flow = Flow::new(body.rect, rtl);
         // The dock holds its rect against the canvas beneath: a press on its empty body is the dock's.
         crate::runtime::pointer::hold_ground(ui, id.with(("over dock", edge)), rect);
-        let within = body.rect;
         pass.dock(ui, body, &DockPlan { edge, columns, rect, within, flow, open: open.clone(), natural, cards });
     }
     // A group of those docks whose host view shows apart from the tree shows after its dock, over the canvas too.
@@ -2920,7 +2925,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let start = edge == DockEdge::Start;
                     // Over the canvas a revealed dock claims no width, and it keeps to the host's bounds all the same.
                     let side = if start { RevealEdge::Start } else { RevealEdge::End };
-                    let over_revealed = at.over && !body_only && at.shell.as_ref().is_some_and(|shell| shell.edge_revealed(side));
+                    let over_revealed =
+                        at.over && !body_only && at.overlay_reveals && at.shell.as_ref().is_some_and(|shell| shell.edge_revealed(side));
                     let bounded = revealing || over_revealed;
                     let within = if bounded {
                         at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
@@ -2949,7 +2955,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         over.push(rect);
                         // The area shows it once, from the pass's real run; a measuring run lays it out only.
                         if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
-                            self.report.over.push(OverDock { edge, rect });
+                            self.report.over.push(OverDock { edge, rect, within });
                         }
                         continue;
                     }
