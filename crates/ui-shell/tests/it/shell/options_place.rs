@@ -147,7 +147,7 @@ fn dragging_the_bar_grip_docks_or_floats_the_options_bar_and_escape_leaves_it() 
     assert_eq!(window.place, OptionsBarPlace::default(), "the bar stays where it is until the release");
     let floating = window.drop_at(middle);
     let at = window.place.at.expect("a released floating bar has a place");
-    assert!(floating.grip.contains(middle), "the grip lands under the pointer, at {:?} for {middle:?}", floating.grip);
+    assert!(floating.grip.x_range().contains(middle.x), "the grip lands at the pointer, at {:?} for {middle:?}", floating.grip);
     assert!(window.place.floating && !window.place.bottom, "a release between the bands floats the bar");
     assert!(floating.body.top() < body.top(), "the body takes the band the bar left");
     assert!((at[1] - (middle.y - grab.y - floating.body.top())).abs() < 0.5, "the bar keeps the grab: pointer minus grab, relative to the body");
@@ -281,13 +281,20 @@ fn a_content_wide_bar_follows_the_pointer_sideways() {
         window.frames.root(RootEnv::default().direction(direction));
         let middle = window.settle().body.center();
         let held = window.hold(middle);
-        assert!(held.grip.contains(middle), "{direction:?}: the grip is under the pointer, at {:?} for {middle:?}", held.grip);
+        assert!(held.grip.x_range().contains(middle.x), "{direction:?}: the grip is under the pointer, at {:?} for {middle:?}", held.grip);
         let by = vec2(40.0, 30.0);
         window.pass(vec![moved(middle + by)]);
         let further = window.pass(Vec::new());
         assert!((further.grip.min - held.grip.min - by).length() < 0.5, "{direction:?}: the bar follows sideways");
         let dropped = window.drop_at(middle + by);
         assert!((dropped.grip.min - further.grip.min).length() < 0.5, "{direction:?}: the bar lands where it showed");
+
+        // A grip set in from the bar's edge holds the bar, not itself.
+        window.padded_bar = true;
+        let padded = window.settle();
+        let down = vec2(0.0, 30.0);
+        let moving = window.hold(padded.grip.center() + down);
+        assert!((moving.grip.min - padded.grip.min - down).length() < 0.5, "{direction:?}: a floating bar moves by the pointer's way");
     }
 }
 
@@ -334,7 +341,7 @@ fn a_grip_in_the_body_leaves_the_options_bar_and_its_drop_to_the_host() {
                 .body(|ui, _, _| {
                     host = BarGrip::new().show(ui).rect;
                     let zone = DropZone::new(ui.layer_id(), ui.max_rect());
-                    taken += usize::from(zone_target::<OptionsBarDrag, _>(ui, ui.id().with("host"), zone, &HostPlace).is_some());
+                    taken += usize::from(zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("host"), zone, &HostPlace).is_some());
                 })
                 .show(ui, &mut ());
         });

@@ -128,6 +128,10 @@ pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct OptionsSlotOf(pub(super) Option<egui::Id>);
 
+/// Where the floating options bar sized by its content last showed, for the grip in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct FloatingBarRect(pub(super) Option<Rect>);
+
 /// Where a drag of the options bar can take it: an edge band docks the bar there, a short room docks it at the nearer
 /// half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
@@ -150,7 +154,7 @@ impl PlaceTarget {
     /// Where the bar shows and lands with the pointer of `drag` at `at`; `None` where a release leaves the bar where it
     /// was.
     pub(super) fn landing(&self, drag: &OptionsBarDrag, at: Pos2) -> Option<Landing> {
-        let PlaceTarget { body, bar, held, bottom_dock, floating } = self;
+        let PlaceTarget { body, bar, held, bottom_dock, floating, .. } = self;
         if !at.x.is_finite() || !at.y.is_finite() || !floating.map_or(*body, |(_, window)| window).contains(at) {
             return None;
         }
@@ -185,14 +189,20 @@ impl PlaceTarget {
         let Some((geometry, window)) = floating else {
             // A docked bar is as wide as the window and floats as wide as its content, so the hold counts from the edge
             // the grip sits at.
-            let width = content_width.filter(|_| !held.floating).unwrap_or(drag.size.x);
-            let grab_x = if *rtl { width - (drag.size.x - drag.grab.x) } else { drag.grab.x };
-            let corner = at - vec2(grab_x, drag.grab.y);
+            let width = content_width.unwrap_or(drag.size.x);
+            let (grab, height) = if held.floating {
+                // The floating layer measures the drag at the scale it is mounted at.
+                let scale = if drag.size.x > 0.0 { width / drag.size.x } else { 1.0 };
+                (drag.grab * scale, drag.size.y * scale)
+            } else {
+                (vec2(if *rtl { width - (drag.size.x - drag.grab.x) } else { drag.grab.x }, drag.grab.y), drag.size.y)
+            };
+            let corner = at - grab;
             let min = pos2(
                 corner.x.clamp(body.left(), (body.right() - width).max(body.left())),
-                corner.y.clamp(body.top(), (body.bottom() - drag.size.y).max(body.top())),
+                corner.y.clamp(body.top(), (body.bottom() - height).max(body.top())),
             );
-            return Rect::from_min_size(min, vec2(width, drag.size.y));
+            return Rect::from_min_size(min, vec2(width, height));
         };
         let grab = if held.floating {
             // The floating layer measures the drag at the scale it is mounted at.
@@ -279,7 +289,7 @@ impl Component for BarGrip {
         // A grip the host shows elsewhere, in the body say, or in a shell inside the slot, does not hold this shell's bar.
         let slot = cx.env.get::<OptionsSlotOf>().0;
         let key = shell.as_ref().map(|shell| shell.reveals_key()).filter(|key| slot == Some(*key));
-        if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
+        if let Some(bar) = cx.env.get::<FloatingBarGrip>().0.map(|(bar, _)| bar).or(cx.env.get::<FloatingBarRect>().0) {
             cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), shell: key }, DragPreview::None);
             return;
         }
@@ -323,17 +333,25 @@ pub(super) struct FloatingBar {
     open: Bind<'static, bool>,
     /// The shell the bar belongs to.
     slot_of: OptionsSlotOf,
+    shown_at: FloatingBarRect,
 }
 
 impl FloatingBar {
     /// The layer `overlay` places, named `label` when the slot has a name.
     pub(super) fn new(overlay: Overlay, label: Option<Label>, layout: BodyLayout, slot_of: OptionsSlotOf) -> Self {
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::None).sizing(Sizing::Content);
-        let bar = FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true), slot_of };
+        let bar =
+            FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true), slot_of, shown_at: FloatingBarRect(None) };
         match label {
             Some(label) => bar.label(label),
             None => bar,
         }
+    }
+
+    /// Tells the grip in the bar where the bar last showed.
+    pub(super) fn shown_at(mut self, rect: Option<Rect>) -> Self {
+        self.shown_at = FloatingBarRect(rect);
+        self
     }
 }
 
@@ -350,6 +368,7 @@ impl Component for FloatingBar {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(self.slot_of);
+        values.set(self.shown_at);
     }
 
     fn sense(&self) -> Sense {
