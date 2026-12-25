@@ -3220,6 +3220,34 @@ fn fitted_thumbnails_keep_their_shape_and_stand_the_row_by_the_picture() {
     assert!(near(shift, (square.width() + 2.0) / 2.0), "a clipped thumbnail moves right by half its box: {shift}");
 }
 
+/// A clipped row's mark points down at the row it is clipped to, in both reading directions (photocraft#23071).
+#[trial]
+fn a_clipped_rows_arrow_points_down_at_its_base() {
+    for rtl in [false, true] {
+        let mut fixture = Fixture::new(|ui| {
+            let source = keyed(&[0_usize], |key: &usize| *key);
+            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| ListRow::new("Clipped").clipped(true));
+        });
+        if rtl {
+            fixture.direction(craft_i18n::Direction::Rtl);
+        }
+        fixture.settle();
+        let paths: Vec<Vec<egui::Pos2>> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) if !path.closed && path.points.len() == 3 => Some(path.points),
+                _ => None,
+            })
+            .collect();
+        let [shaft, head] = paths.as_slice() else { panic!("the mark is a bent shaft and an arrowhead: {paths:?}") };
+        let tip = head[1];
+        assert!(tip.y > head[0].y && tip.y > head[2].y, "right to left {rtl}: the head points down: {head:?}");
+        assert!(shaft[2].distance(tip) < 0.5 && shaft[0].y < tip.y, "right to left {rtl}: the shaft comes down to the tip: {shaft:?} {head:?}");
+        assert_eq!(shaft[0].x < tip.x, rtl, "the arm is on the thumbnail's side: {shaft:?}");
+    }
+}
+
 /// `thumb_scale` scales fitted thumbnails as it does others: scaled to nothing a fitted thumbnail is not drawn, and a
 /// larger scale draws a larger picture in a taller row.
 #[trial]
