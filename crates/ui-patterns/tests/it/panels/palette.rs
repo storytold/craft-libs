@@ -1037,6 +1037,31 @@ fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
 
 type Shared<T> = Rc<RefCell<T>>;
 
+/// The cards of the results view paint the chord as a key; a screen reader hears it as the card's shortcut.
+#[trial]
+fn a_result_card_gives_a_screen_reader_its_chord_and_menu_path() {
+    let level = CommandDef::new(CommandRef::new("paletteTrial.level1"), "Level 1", Scope::app())
+        .with_default(Binding::parse("Cmd+Shift+L").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![level], 1).expect("the trial's catalog is valid");
+    let (mut fixture, ..) = see_all_rig(SeeAll::First);
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let tree = fixture.tree();
+    let cards = fixture.by_role(Role::LIST_ITEM);
+    let card = |label: &str| {
+        let found = cards.iter().find(|card| tree.name_of(card.node).is_some_and(|name| name.starts_with(label)));
+        found.unwrap_or_else(|| panic!("no card {label}"))
+    };
+    let (chorded, plain) = (card("Level 1"), card("Level 2"));
+    assert_eq!(tree.shortcut_of(chorded.node), Some("Ctrl+Shift+L"));
+    assert!(tree.name_of(chorded.node).is_some_and(|name| name.contains("Adjustments")), "the card's name carries its menu path");
+    assert_eq!(tree.shortcut_of(plain.node), None, "a command with no chord announces none");
+}
+
 /// The docked face over five entries, with the "see all results" row at `place`.
 fn see_all_rig(place: SeeAll) -> (Fixture, Shared<PaletteState>, Shared<Option<CommandRef>>) {
     let state = Rc::new(RefCell::new(PaletteState::default()));
