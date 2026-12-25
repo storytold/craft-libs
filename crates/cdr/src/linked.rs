@@ -171,14 +171,12 @@ pub(crate) fn settle_clips(objects: &mut [Object], warn: &mut Vec<Warning>) {
     while let Some(o) = stack.pop() {
         match o {
             Object::Image(i) => {
-                if let Some(matrix) = i.clip_transform.take() {
-                    if let Some(clip) = i.clip.as_mut() {
-                        place_path(&matrix, clip);
-                        if !finite_path(clip) {
-                            i.clip = None;
-                            push(warn, Warning::Damaged);
-                        }
-                    }
+                let Some(matrix) = i.clip_transform.take() else { continue };
+                let Some(clip) = i.clip.as_mut() else { continue };
+                place_path(&matrix, clip);
+                if !finite_path(clip) {
+                    i.clip = None;
+                    push(warn, Warning::Damaged);
                 }
             }
             Object::Group { objects, .. } => stack.extend(objects),
