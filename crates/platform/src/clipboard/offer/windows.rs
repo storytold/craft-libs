@@ -426,6 +426,16 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
     names
 }
 
+/// What [`formats`] lists, when that is all the clipboard holds: `None` when it holds more than [`MAX_FORMATS`], or
+/// can't be read, as while another app keeps it open.
+pub(super) fn lists_all() -> Option<Vec<String>> {
+    match raw::count_formats()? {
+        0 => Some(Vec::new()),
+        count if count <= MAX_FORMATS => Some(formats(&mut State)).filter(|names| !names.is_empty()),
+        _ => None,
+    }
+}
+
 /// Whether the clipboard holds the registered format [`encoded`] (or [`rtf`]) reads `mime` from, asked of that format
 /// alone, so a format past the first [`MAX_FORMATS`] that [`formats`] lists is still found. `None` for any other type.
 pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {

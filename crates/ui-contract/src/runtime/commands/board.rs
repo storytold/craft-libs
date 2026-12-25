@@ -927,6 +927,13 @@ impl Board {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
         let number = *self.numbers.get(command.id.as_str())?;
+        // A part's own edit menu asks the part alone, not the dialog around it that keeps a history of its own.
+        if from.own_menu
+            && let Some(edit) = self.registry.edit_of(&command.id)
+            && from.edits.is_some_and(|edits| edits.contains(edit))
+        {
+            return Some(Declaration::Focused { inactive: from.inactive.is_some_and(|inactive| inactive.contains(edit)) });
+        }
         let published = self.modal_published.iter().chain(&self.modal_published_last).find(|(published, _)| *published == number);
         if let Some(id) = published.and_then(|(_, id)| *id).filter(|_| dialog_open) {
             return Some(Declaration::Instance(id));
@@ -954,8 +961,8 @@ impl Board {
         // An Undo or Redo the focused part has no step for goes where `fall_through` sends it (the declaring instance
         // or the app command), so that target answers for it and its state enables the command: a toolbar Undo stays
         // enabled while the app can undo though the field cannot. Cut, Copy and Delete with nothing selected stay the
-        // part's and disabled, and so do Undo and Redo in the part's own edit menu.
-        let falls_through = inactive && !from.own_menu && matches!(edit, EditCommand::Undo | EditCommand::Redo);
+        // part's and disabled.
+        let falls_through = inactive && matches!(edit, EditCommand::Undo | EditCommand::Redo);
         if !falls_through && edits.contains(edit) {
             return Some(Declaration::Focused { inactive });
         }

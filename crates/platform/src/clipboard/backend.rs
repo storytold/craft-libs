@@ -874,10 +874,8 @@ impl ClipboardBackend for SystemClipboard {
         mimes.iter().any(|&mime| offer::holds(&mut self.offer, mime, &mut offered))
     }
 
-    // Windows and macOS always answer. An X11 or Wayland clipboard that can't be reached, or whose owner doesn't answer,
-    // lists nothing either, so there only a list of other formats says that `mimes` are missing.
     fn lacks(&mut self, mimes: &[&str]) -> bool {
-        !self.has(mimes) && (cfg!(any(windows, target_os = "macos")) || !self.formats().is_empty())
+        offer::lacks(&mut self.offer, mimes)
     }
 
     fn has_in_background(&mut self, mimes: &[&str]) -> bool {

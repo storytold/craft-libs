@@ -10,8 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   enabled whenever the app's own Undo was, also in a field nobody had typed in. A shortcut, a toolbar or the menu bar
   still runs the app's Undo when the field has no step.
 - Paste is disabled while the clipboard holds no text. The clipboard is asked once, when the menu opens. Paste stays
-  enabled where that can't be known: in a browser, in an app that installs no clipboard (`InstallSpec::clipboard`), and
-  on Linux when the clipboard names no format at all.
+  enabled where that can't be known: in a browser, in an app that installs no clipboard (`InstallSpec::clipboard`), on
+  Linux, where the app that copied has to be asked and may not answer, and while another app keeps the Windows clipboard
+  open.
 - New: `Clipboard::lacks` and `ClipboardBackend::lacks`, whether the clipboard certainly holds none of some formats. A
   backend whose `has` answers `false` when it can't look overrides `lacks` to return `false` then.
 

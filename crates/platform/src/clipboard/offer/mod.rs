@@ -560,6 +560,28 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>
     held_offered(mime, encoded, offered, formats)
 }
 
+/// Whether the clipboard certainly holds none of `mimes`. Never certain on Linux and the BSDs: an X11 owner has to be
+/// asked, and one that doesn't answer would hold up the frame that asks.
+pub(super) fn lacks(offer: &mut Offer, mimes: &[&str]) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (offer, mimes);
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut offered = None;
+        !mimes.iter().any(|&mime| may_hold(offer, mime, &mut offered))
+    }
+    #[cfg(windows)]
+    {
+        windows::lists_all().is_some_and(|offered| {
+            let mut offered = Some(offered);
+            !mimes.iter().any(|&mime| may_hold(offer, mime, &mut offered))
+        })
+    }
+}
+
 /// Whether a read of `mime`, plain text or HTML, may give it: the offer [`holds`] it, or can hold it without listing
 /// it ([`unix::may_hold_unlisted`]). On macOS a type past the ones [`formats`] lists is still found
 /// ([`macos::holds_any`]).
