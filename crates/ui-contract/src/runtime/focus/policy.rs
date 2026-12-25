@@ -668,8 +668,8 @@ impl KeyUse {
     }
 
     /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
-    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
-    /// nothing focused.
+    /// arrows as nudges (a canvas) keeps every one while it has the focus, except that a document canvas leaves an arrow
+    /// with Cmd, Ctrl or Alt to an enabled command bound to it; its `nudge_mods` speak for the window with nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
     }

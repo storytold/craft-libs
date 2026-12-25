@@ -281,6 +281,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-contract, craft-ui-panels, craft-ui-patterns: Shift+Tab in full screen shows every docked panel
+
+- In body-only mode Shift+Tab shows the start dock and the panels beside the canvas too, not the end dock alone
+  (`ShellCx::dock_visible`). A host that keeps its toolbar in the start dock hides it there with `HidePanels::Except`,
+  read from `ShellCx::dock_flipped`.
+- In body-only mode the groups beside a canvas (a row under it) lie over it between the docks, as the docks do, and the
+  canvas keeps the whole body. Before, they took room from it and ran on under the docks.
+- `SplitArea::without_dividers` and `FrameRules::groups_over` let a host show such groups, and then their dividers, after
+  the canvas.
+
 ### craft-ui-shell: an options bar dragged out of the top band
 
 - A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
@@ -470,6 +480,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   menu over the panel below, beside that panel's own menu.
 - A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
   from the opener.
+
+### craft-ui-contract: a shortcut on an arrow with Cmd, Ctrl or Alt runs with the document canvas focused
+
+- An arrow with Cmd, Ctrl or Alt that the keymap binds to an enabled command runs it while the document canvas has the
+  focus, as it does with nothing focused. Before, the focused canvas took every arrow as a nudge. An unbound arrow, a
+  plain one and one with Shift alone nudge as before, and a text editor keeps its caret keys.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
@@ -1600,6 +1616,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text: the styles panels can select several styles for Delete alone
+
+- `TextStylesPanel::pick_several` makes Ctrl or Cmd-click, and Ctrl+Space at the keyboard, add or remove a row without
+  applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
+  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default. It
+  does nothing while `highlighting` is on, which keeps its ranges and row drags, nor with a `Bind::kept` or `Bind::given`
+  selection, which cannot hold the toggled rows. A check on the selection binding that refuses a pick keeps the rows
+  that were selected, and a right-click holding Cmd on an unselected style picks it alone for its menu. A command that
+  reaches the panel in a pass that changes the selection is decided on the selection that pass leaves.
 
 ### craft-text
 
