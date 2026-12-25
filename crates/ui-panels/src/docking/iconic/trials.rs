@@ -1,5 +1,5 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the heights and resizes of its flyouts, a flyout that a command or a popover it opens leaves open, and one
+//! groups, the heights and resizes of its flyouts, a flyout that a command or a popover it opens leaves open, and those
 //! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
@@ -11,7 +11,7 @@ use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
     DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
-    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, IconicMode, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -23,6 +23,7 @@ use crate::sections::Panel;
 use crate::style::StyleCx;
 use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
+use crate::testing::pointer::{moved, secondary};
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
 use crate::text::TextField;
@@ -456,6 +457,234 @@ fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
         fixture.idle(4);
         assert_eq!((caught.get(), open.get()), (3, None), "the column that takes edits clears the value and opens nothing");
     }
+}
+
+/// A column of `panels` in a host that ends the popups after each panic it catches: whether the column is `hidden`, is a
+/// `rail` or takes no edits (`locked`, by `disabled` or read-only), the panel whose flyout content `fails`, whether the
+/// rows of an icon's menu fail (`menu_fails`), the panels whose content ran and how many panics were caught.
+#[derive(Clone, Default)]
+struct Ending {
+    panels: Rc<RefCell<Vec<u8>>>,
+    open: Rc<Cell<Option<u8>>>,
+    hidden: Rc<Cell<bool>>,
+    rail: Rc<Cell<bool>>,
+    locked: Rc<Cell<bool>>,
+    disabled: bool,
+    fails: Rc<Cell<Option<u8>>>,
+    menu_fails: Rc<Cell<bool>>,
+    ran: Rc<RefCell<Vec<u8>>>,
+    caught: Rc<Cell<usize>>,
+}
+
+impl Ending {
+    /// The host over `panels`, with the flyout of panel 1 open.
+    fn new(panels: Vec<u8>, disabled: bool) -> Self {
+        let host = Ending { disabled, ..Ending::default() };
+        host.panels.replace(panels);
+        host.open.set(Some(1));
+        host
+    }
+
+    fn fixture(&self) -> Fixture {
+        let host = self.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            if host.hidden.get() {
+                return;
+            }
+            let column = Column::new(vec![Group::new(host.panels.borrow().clone(), 0)]);
+            let mut now = host.open.get();
+            if catch_unwind(AssertUnwindSafe(|| host.show(ui, &column, &mut now))).is_err() {
+                host.caught.set(host.caught.get() + 1);
+                overlay::end_popups(ui.ctx());
+            }
+            host.open.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        assert!(self.ran.borrow().contains(&1), "the bound value shows the flyout");
+        fixture
+    }
+
+    fn show(&self, ui: &mut egui::Ui, column: &Column<u8>, open: &mut Option<u8>) {
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let rows = |_: &u8| {
+            if self.menu_fails.get() {
+                resume_unwind(Box::new("the menu's rows fail"));
+            }
+            Vec::new()
+        };
+        let locked = self.locked.get();
+        with_env(
+            ui,
+            |overrides| {
+                overrides.read_only = Some(locked && !self.disabled);
+                overrides.enabled = Some(!(locked && self.disabled));
+            },
+            |ui| {
+                IconicColumn::new("Panels", global("iconic column", "ending"), column, Bind::bound(open), &named)
+                    .within(screen())
+                    .mode(if self.rail.get() { IconicMode::Rail } else { IconicMode::Flyouts })
+                    .icon_menu(&rows)
+                    .show_flyouts_at(ui, place, |group, at, ui, _| {
+                        let (GroupAt::Show(rect), Some(&panel)) = (at, group.active_panel()) else { return None };
+                        self.ran.borrow_mut().push(panel);
+                        if self.fails.get() == Some(panel) {
+                            // Unwinds as a panic does, without a message in the test's output.
+                            resume_unwind(Box::new("the flyout's content fails"));
+                        }
+                        Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                        None
+                    });
+            },
+        );
+    }
+
+    /// Panel 1's content fails once in the column that takes no edits, and the frames the close waits go by. The content
+    /// works from then on, so only the column keeps its flyout closed.
+    fn end_locked(&self, fixture: &mut Fixture) {
+        self.locked.set(true);
+        self.fails.set(Some(1));
+        fixture.idle(12);
+        assert_eq!((self.caught.get(), self.open.get()), (1, Some(1)), "the content fails once and the value still names its panel");
+        self.fails.set(None);
+        self.ran.borrow_mut().clear();
+    }
+}
+
+/// A column that takes no edits is hidden for longer than its memory lasts, and the flyout the host closed before stays
+/// closed when the column shows again.
+#[trial]
+fn an_ended_flyout_stays_closed_after_its_locked_column_was_hidden() {
+    for disabled in [false, true] {
+        let host = Ending::new(vec![0, 1], disabled);
+        let mut fixture = host.fixture();
+        host.end_locked(&mut fixture);
+        host.hidden.set(true);
+        fixture.idle(4).advance(5.0).idle(4);
+        host.hidden.set(false);
+        fixture.idle(4);
+        assert!(host.ran.borrow().is_empty(), "disabled {disabled}: the flyout stays closed after the column was hidden");
+        host.open.set(None);
+        fixture.idle(1);
+        host.open.set(Some(1));
+        fixture.idle(4);
+        assert!(!host.ran.borrow().is_empty(), "disabled {disabled}: a value that names the panel anew opens the flyout");
+    }
+}
+
+/// A column that takes edits when it shows again opens the flyout its value names: the value may have named the panel anew
+/// while the column was hidden.
+#[trial]
+fn a_column_that_takes_edits_when_it_shows_again_opens_the_flyout_its_value_names() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.end_locked(&mut fixture);
+    host.hidden.set(true);
+    fixture.idle(4).advance(5.0).idle(4);
+    host.locked.set(false);
+    host.hidden.set(false);
+    fixture.idle(4);
+    assert_eq!(host.open.get(), Some(1), "the value goes on naming the panel");
+    assert!(!host.ran.borrow().is_empty(), "and its flyout shows");
+}
+
+/// A value that names no panel while the column is a rail opens the flyout when it names the panel again and the column
+/// opens flyouts, and an ended panel that is in another column keeps the value.
+#[trial]
+fn a_rail_and_a_column_without_the_panel_leave_the_value_to_the_host() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.end_locked(&mut fixture);
+    host.rail.set(true);
+    fixture.idle(2);
+    host.open.set(None);
+    fixture.idle(1);
+    host.rail.set(false);
+    host.open.set(Some(1));
+    fixture.idle(4);
+    assert!(!host.ran.borrow().is_empty(), "a value that names the panel anew opens the flyout");
+
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.end_locked(&mut fixture);
+    host.panels.replace(vec![0]);
+    host.locked.set(false);
+    fixture.idle(4);
+    assert_eq!(host.open.get(), Some(1), "a column without the panel does not clear the value");
+    host.panels.replace(vec![0, 1]);
+    fixture.idle(4);
+    assert_eq!(host.open.get(), None, "the column the panel comes back to clears it");
+    assert!(host.ran.borrow().is_empty(), "and opens nothing");
+}
+
+/// Another panic in the run of a read-only column, here from the rows of an icon's menu, leaves the flyout the host closed
+/// before it closed.
+#[trial]
+fn an_ended_flyout_stays_closed_after_another_panic_in_its_read_only_column() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.end_locked(&mut fixture);
+    let icon = fixture.by_label("Brushes").expect("the icon of panel 1").rect.center();
+    host.menu_fails.set(true);
+    fixture.frame(vec![moved(icon)]).frame(vec![secondary(icon, true)]).frame(vec![secondary(icon, false)]).idle(4);
+    assert_eq!(host.caught.get(), 2, "the rows of the icon's menu fail once");
+    fixture.idle(12);
+    assert_eq!(host.caught.get(), 2, "and in no later pass");
+    assert!(host.ran.borrow().is_empty(), "the flyout stays closed after the other panic");
+    fixture.click_at(icon).settle();
+    assert!(!host.ran.borrow().is_empty(), "a click on the icon opens the flyout again");
+}
+
+/// The column takes edits right after another panic in its run: it clears the value and opens nothing.
+#[trial]
+fn a_column_that_takes_edits_after_another_panic_clears_the_ended_value() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.end_locked(&mut fixture);
+    let icon = fixture.by_label("Brushes").expect("the icon of panel 1").rect.center();
+    host.menu_fails.set(true);
+    fixture.frame(vec![moved(icon)]).frame(vec![secondary(icon, true)]).frame(vec![secondary(icon, false)]);
+    for _ in 0..4 {
+        if host.caught.get() == 1 {
+            fixture.idle(1);
+        }
+    }
+    assert_eq!(host.caught.get(), 2, "the rows of the icon's menu fail");
+    host.locked.set(false);
+    fixture.idle(4);
+    assert_eq!(host.open.get(), None, "the column clears the value");
+    assert!(host.ran.borrow().is_empty(), "and opens nothing");
+}
+
+/// The panel whose flyout the host closed leaves the column, and the value names the panel that takes its cell: that
+/// panel's flyout opens.
+#[trial]
+fn a_neighbor_that_takes_the_cell_of_an_ended_flyout_opens_its_own() {
+    for locked in [false, true] {
+        let host = Ending::new(vec![0, 1, 2], false);
+        let mut fixture = host.fixture();
+        host.locked.set(locked);
+        host.fails.set(Some(1));
+        fixture.idle(1);
+        assert_eq!(host.caught.get(), 1, "locked {locked}: the content of the first flyout fails");
+        host.ran.borrow_mut().clear();
+        host.panels.replace(vec![0, 2]);
+        host.open.set(Some(2));
+        fixture.idle(6);
+        assert_eq!((host.caught.get(), host.open.get()), (1, Some(2)), "locked {locked}: the value goes on naming the neighbor");
+        assert!(host.ran.borrow().contains(&2), "locked {locked}: the neighbor's flyout shows");
+    }
+}
+
+/// The panel whose flyout the host closed moves to another cell before the column runs again: its flyout stays closed.
+#[trial]
+fn an_ended_flyout_stays_closed_when_its_panel_moves_to_another_cell() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.fails.set(Some(1));
+    fixture.idle(1);
+    host.panels.replace(vec![1]);
+    fixture.idle(6);
+    assert_eq!((host.caught.get(), host.open.get()), (1, None), "the content fails once and the column clears the value");
 }
 
 /// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows

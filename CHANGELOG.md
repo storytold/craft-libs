@@ -916,8 +916,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
   The flyout used to open again two frames later from the value that still named it, and content that panics did so
   again. An app that clears the value itself after `end_popups` no longer has to. A read-only or disabled
-  column cannot clear the value: while it shows, the flyout stays closed until the value names another panel or none, or
-  the user clicks its icon, and the column clears the value once it takes edits.
+  column cannot clear the value: the flyout stays closed until the value names another panel or none, or the user clicks
+  its icon in the read-only column, and the column clears the value once it takes edits. The flyout also stays closed
+  after another panic in the column, and when the column is hidden and shows again while it still takes no edits.
+- When the panel of the closed flyout leaves the column and the value names the panel that takes its place, that panel's
+  flyout opens. The closed flyout stays closed when its own panel moves to another place in the column.
 - A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
   closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
 - `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
