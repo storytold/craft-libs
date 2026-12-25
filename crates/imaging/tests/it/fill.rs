@@ -477,6 +477,9 @@ fn a_refused_list_leaves_the_fill_and_its_history() {
 #[trial]
 fn a_refused_list_during_a_stroke_keeps_it_or_reports_its_cancel() {
     let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let info = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    // Previews finish in the pass that asks for them, so a resting stroke waits for nothing.
+    rig.fixture.host(Arc::new(craft_host::Host::builder(info).jobs(Arc::new(craft_host::InlineJobs)).build())).settle();
     let unknown = ("noSuchField", serde_json::json!(1));
     let at = rig.canvas();
     let to = at + vec2(30.0, 0.0);

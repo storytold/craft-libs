@@ -425,6 +425,8 @@ fn set_list(fixture: &Fixture, app: &Rc<RefCell<App>>, list: &[(&str, serde_json
 #[trial]
 fn a_refused_list_leaves_the_planes_and_the_history() {
     let (mut fixture, app) = open(VanishingTool::EditPlane);
+    let info = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    fixture.host(Arc::new(craft_host::Host::builder(info).jobs(Arc::new(craft_host::InlineJobs)).build()));
     let stroke =
         serde_json::json!([{"source": [110.0, 60.0], "points": [[120.0, 70.0], [130.0, 80.0]], "size": 50.0, "hardness": 25.0, "opacity": 75.0}]);
     assert_eq!(set_list(&fixture, &app, &[("clone", stroke)]), Ok(()));
