@@ -395,7 +395,8 @@ struct GripDrag {
 /// Min and max columns per device column, in one lane or stacked lanes, with regions, the In/Out shade, a selection,
 /// a cursor, marks, an envelope line, grips and the playhead.
 ///
-/// - [`WaveTool::Scrub`]: a press or horizontal drag scrubs; a vertical drag past the slop starts the drag source once.
+/// - [`WaveTool::Scrub`]: a press or horizontal drag scrubs, to whole frames inside [`scrub_limits`](Self::scrub_limits)
+///   when given; a vertical drag past the slop starts the drag source once.
 /// - [`WaveTool::Select`]: a click reports the cursor and clears the selection, a drag sweeps a range over every lane,
 ///   a double click selects the whole data extent. A click with no drag selects nothing.
 /// - [`WaveTool::Draw`]: a drag strokes the lane the press was in; a click with no drag draws nothing.
@@ -423,6 +424,11 @@ pub struct WaveformStrip<'a> {
     /// The playhead the strip scrubs.
     #[prop]
     playhead: Bind<'a, Tick>,
+    /// The earliest and latest times a scrub proposes for the playhead, both included, as
+    /// [`TimelineRuler::scrub_limits`](super::TimelineRuler::scrub_limits) gives the ruler over the same playhead. The
+    /// strip proposes a limit as it is given. `None` proposes any time of the axis.
+    #[prop]
+    scrub_limits: Option<(Tick, Tick)>,
     source: Option<DragSource<'a>>,
     /// The host's painter of a [`WaveData::Painted`] strip, called once per lane.
     #[prop]
@@ -467,6 +473,7 @@ impl<'a> WaveformStrip<'a> {
             data,
             in_out: (None, None),
             playhead: Bind::kept(),
+            scrub_limits: None,
             source: None,
             painter: None,
             tool: WaveTool::Scrub,
@@ -577,7 +584,8 @@ impl<'a> WaveformStrip<'a> {
             // two frames right, and that reads as the host changing the value, which ends the gesture at the press.
             let rate = axis.format.rate;
             let frame = rate.snap_nearest(time_at(axis, cx.rect, x));
-            cx.propose(if frame > axis.end { rate.snap(axis.end) } else { frame });
+            let to = if frame > axis.end { rate.snap(axis.end) } else { frame };
+            cx.propose(self.scrub_limits.map_or(to, |(lo, hi)| to.clamp(lo, hi.max(lo))));
         }
         if matches!(phase, PressPhase::Release { .. }) {
             cx.commit();
