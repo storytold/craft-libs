@@ -456,20 +456,22 @@ fn cinemadng_is_never_clip_wrapped() {
 }
 
 /// One `push_sound` of a long clip must not cost more than the clip itself: draining the buffered
-/// PCM from the front for every edit unit made this quadratic (about 16 s for 10 minutes).
+/// PCM from the front for every edit unit made this quadratic (about 16 s for 10 minutes). The
+/// writer may shift at most as many buffered bytes as the clip holds.
 #[test]
 fn long_sound_only_push_stays_linear() {
     let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("long", "Long Sound"));
     cfg.sound = vec![SoundDesc { sample_rate: 48_000, channels: 1, bits: 16 }];
     let frames = 600 * 48_000;
-    let pcm = (0..frames).flat_map(|k| ((k % 30_000) as i16).to_le_bytes()).collect::<Vec<u8>>();
+    let period = (0..30_000_i16).flat_map(i16::to_le_bytes).collect::<Vec<u8>>();
+    let pcm = period.repeat(frames / 30_000);
     let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
-    let t = std::time::Instant::now();
+    SOUND_BYTES_MOVED.with(|m| m.set(0));
     w.push_sound(0, &pcm).unwrap();
-    let pushed = t.elapsed();
+    let moved = SOUND_BYTES_MOVED.with(std::cell::Cell::get);
     assert_eq!(w.edit_units(), 600 * 25);
     let f = w.finish().unwrap().into_inner();
-    assert!(pushed < std::time::Duration::from_secs(3), "push_sound took {pushed:?}");
+    assert!(moved <= pcm.len() as u64, "push_sound shifted {moved} buffered bytes for a {}-byte clip", pcm.len());
     let m = open(&f).unwrap();
     let a = m.track_of_kind(TrackKind::Sound).unwrap();
     let got = m.read_pcm(&f, a, 0, frames).unwrap();
