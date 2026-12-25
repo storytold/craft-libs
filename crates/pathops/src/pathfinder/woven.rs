@@ -1,0 +1,333 @@
+//! Pathfinder operations on a stack whose shapes pass over and under each other.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use craft_geom::{FillRule, PathData, Rect};
+
+use super::{CoverIds, PathfinderOp, Region, Shape, arrangement, contour_trees, each_classified_face, each_classified_group, one, regions_with};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, Multi, contours_to_path};
+
+/// A run of a Pathfinder stack whose parts pass over and under each other. Outside the areas of
+/// `raised`, the parts lie in their order in the stack. Shapes of the stack before and after the run
+/// stay below and above it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Weave {
+    /// The shapes of each part: ranges of the stack, back to front, that do not overlap.
+    pub parts: Vec<Range<usize>>,
+    /// The areas in which a part is raised, back to front: there, the part lies above the parts
+    /// that are not raised and those of earlier areas.
+    pub raised: Vec<Raised>,
+}
+
+/// An area in which a part of a [`Weave`] is raised.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    /// The index of the part in [`Weave::parts`].
+    pub part: usize,
+    pub area: PathData,
+    pub rule: FillRule,
+}
+
+/// Where [`regions_woven`] splits an area that the same shapes cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WovenSplit {
+    /// Where another shape is in front.
+    Front,
+    /// Where the shapes lie in another order.
+    Order,
+}
+
+/// A stack of `shapes` shapes with the areas that its weaves raise parts in. The areas follow the
+/// shapes as inputs of an arrangement.
+struct Woven<'a> {
+    shapes: usize,
+    weaves: &'a [Weave],
+    /// Each area that can be swept: its weave and its index in [`Weave::raised`].
+    areas: Vec<(usize, usize)>,
+}
+
+impl<'a> Woven<'a> {
+    /// `None` when no part is raised in an area.
+    fn new(shapes: usize, weaves: &'a [Weave]) -> Option<Self> {
+        let finite = |a: &PathData| a.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.is_finite()));
+        let raises = |w: &Weave, r: &Raised| w.parts.len() > 1 && w.parts.get(r.part).is_some_and(|p| !p.is_empty()) && !r.area.is_empty();
+        let areas: Vec<(usize, usize)> = weaves
+            .iter()
+            .enumerate()
+            .flat_map(|(i, w)| w.raised.iter().enumerate().filter(move |(_, r)| raises(w, r) && finite(&r.area)).map(move |(k, _)| (i, k)))
+            .collect();
+        (!areas.is_empty()).then_some(Self { shapes, weaves, areas })
+    }
+
+    fn raised(&self, area: usize) -> Option<&'a Raised> {
+        let (w, k) = *self.areas.get(area)?;
+        self.weaves.get(w)?.raised.get(k)
+    }
+
+    /// The area as an input after the shapes.
+    fn input(&self, area: usize) -> Option<Shape> {
+        self.raised(area).map(|r| Shape::new(r.area.clone(), r.rule, 0))
+    }
+
+    /// The arrangement of `shapes`, which are this stack's, and the areas.
+    fn arrangement(&self, shapes: &[Shape], precision: f64) -> Option<Arrangement> {
+        let inputs: Vec<Shape> = shapes.iter().cloned().chain((0..self.areas.len()).filter_map(|a| self.input(a))).collect();
+        arrangement(&inputs, precision)
+    }
+
+    /// The shapes of `cover` back to front as they lie where it covers. `cover` lists the inputs
+    /// that cover a face, ascending: shapes, then areas.
+    fn order(&self, cover: &[usize]) -> Vec<usize> {
+        let (shapes, areas) = cover.split_at(cover.partition_point(|&i| i < self.shapes));
+        let mut order = shapes.to_vec();
+        // The areas are in the order of their weaves.
+        let mut areas = areas.iter().filter_map(|i| self.areas.get(i - self.shapes)).peekable();
+        while let Some(&&(weave, _)) = areas.peek() {
+            let Some(w) = self.weaves.get(weave) else { break };
+            // The place of each raised part above the others: that of the last area around the face.
+            let mut places: HashMap<usize, usize> = HashMap::new();
+            while let Some(&(_, k)) = areas.next_if(|(i, _)| *i == weave) {
+                if let Some(r) = w.raised.get(k) {
+                    places.insert(r.part, k + 1);
+                }
+            }
+            let part = |i: usize| {
+                let p = w.parts.partition_point(|r| r.end <= i);
+                w.parts.get(p).is_some_and(|r| r.contains(&i)).then_some(p)
+            };
+            // The weaves inside this one have only moved shapes within one of its parts.
+            let (Some(first), Some(last)) = (order.iter().position(|&i| part(i).is_some()), order.iter().rposition(|&i| part(i).is_some())) else {
+                continue;
+            };
+            if let Some(run) = order.get_mut(first..=last) {
+                run.sort_by_key(|&i| part(i).and_then(|p| places.get(&p)).copied().unwrap_or(0));
+            }
+        }
+        order
+    }
+}
+
+/// The class of each face of `arr`, found by the inputs that cover it.
+struct Classes {
+    ids: CoverIds,
+    classes: Vec<Option<usize>>,
+}
+
+impl Classes {
+    fn new(arr: &Arrangement, class: impl FnMut(&Vec<usize>) -> Option<usize>) -> Self {
+        let covers = arr.distinct_masks();
+        let classes = covers.iter().map(class).collect();
+        Self { ids: CoverIds::new(covers), classes }
+    }
+
+    fn of(&self, arr: &Arrangement, w: &Multi) -> Option<usize> {
+        self.classes.get(self.ids.of(arr, w)?).copied().flatten()
+    }
+}
+
+fn positive(precision: f64) -> f64 {
+    if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION }
+}
+
+/// [`pathfinder_with`](super::pathfinder_with) on a stack whose shapes pass over and under each
+/// other as `weaves` say. A weave inside a part of another one comes before it, and so does one that
+/// raises parts of the same shapes below what the other one raises. Divide, Trim, Merge,
+/// Crop, Hard Mix and Soft Mix take the shape that is in front in each place, and split a shape only
+/// where what is in front changes (Soft Mix gives the same faces; [`regions_woven`] splits them by
+/// the order of the shapes that it mixes). Crop crops to the last shape of the stack, wherever that
+/// is raised. The other operations take each shape as a whole in its place in the stack, and so do
+/// all of them when the shapes and areas together are more than one sweep takes.
+///
+/// Divide with an open path divides as without weaves, then splits each piece by the areas. With
+/// more than [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments of pieces and
+/// areas to go through, it divides as without weaves.
+pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Vec<Shape> {
+    let precision = positive(precision);
+    let plain = || super::pathfinder_with(op, shapes, precision);
+    let by_front = matches!(
+        op,
+        PathfinderOp::Divide | PathfinderOp::Trim | PathfinderOp::Merge | PathfinderOp::Crop | PathfinderOp::HardMix | PathfinderOp::SoftMix
+    );
+    let Some(woven) = Woven::new(shapes.len(), weaves).filter(|_| by_front) else { return plain() };
+    if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
+        return divide_with_open_paths(&woven, shapes, precision).unwrap_or_else(plain);
+    }
+    let Some(arr) = woven.arrangement(shapes, precision) else { return plain() };
+    match op {
+        PathfinderOp::Merge => merge(&woven, &arr, shapes),
+        PathfinderOp::Trim => visible_parts(&arr, shapes, |cover| woven.order(cover).last().copied()),
+        PathfinderOp::Crop => {
+            let Some(front) = shapes.len().checked_sub(1) else { return vec![] };
+            visible_parts(&arr, shapes, |cover| {
+                let order = woven.order(cover);
+                if order.contains(&front) { order.into_iter().rev().find(|&i| i != front) } else { None }
+            })
+        }
+        _ => keyed(regions_of(&woven, &arr, WovenSplit::Front), shapes),
+    }
+}
+
+/// [`regions_with`] of a stack whose shapes pass over and under each other as `weaves` say
+/// ([`pathfinder_woven`]). An area that the same shapes cover is split as `split` says.
+/// [`Region::sources`] has the shape in front last: the others are ascending with
+/// [`WovenSplit::Front`], and back to front with [`WovenSplit::Order`]. When the shapes and areas
+/// together are more than one sweep takes, the shapes keep their order in the stack.
+pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region> {
+    let precision = positive(precision);
+    let found = Woven::new(shapes.len(), weaves).and_then(|w| Some(regions_of(&w, &w.arrangement(shapes, precision)?, split)));
+    found.unwrap_or_else(|| regions_with(shapes, precision))
+}
+
+/// `regions` as shapes with the key of the shape in front of each.
+fn keyed(regions: Vec<Region>, shapes: &[Shape]) -> Vec<Shape> {
+    regions
+        .into_iter()
+        .filter_map(|r| {
+            let key = shapes.get(r.top()?)?.key;
+            Some(Shape::new(r.path, FillRule::NonZero, key))
+        })
+        .collect()
+}
+
+/// The faces of `arr`, those of one set of shapes (and of one front or order of them) in turn.
+fn regions_of(woven: &Woven, arr: &Arrangement, split: WovenSplit) -> Vec<Region> {
+    let mut sources: Vec<Vec<usize>> = vec![];
+    let mut index: HashMap<Vec<usize>, usize> = HashMap::new();
+    let classes = Classes::new(arr, |cover| {
+        let mut order = woven.order(cover);
+        let front = order.pop()?;
+        if split == WovenSplit::Front {
+            order.sort_unstable();
+        }
+        order.push(front);
+        Some(*index.entry(order).or_insert_with_key(|order| {
+            sources.push(order.clone());
+            sources.len() - 1
+        }))
+    });
+    let mut faces: Vec<Vec<PathData>> = vec![vec![]; sources.len()];
+    each_classified_face(
+        arr,
+        sources.len(),
+        |w| classes.of(arr, w),
+        |i, c, group| {
+            let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
+            if let Some(f) = faces.get_mut(i).filter(|_| !path.is_empty()) {
+                f.push(path);
+            }
+        },
+    );
+    sources.into_iter().zip(faces).flat_map(|(sources, f)| f.into_iter().map(move |path| Region { path, sources: sources.clone() })).collect()
+}
+
+/// For each of `shapes` that `front` gives for a face of `arr`, found by the inputs that cover it, one
+/// shape of its faces.
+fn visible_parts(arr: &Arrangement, shapes: &[Shape], front: impl Fn(&[usize]) -> Option<usize>) -> Vec<Shape> {
+    let classes = Classes::new(arr, |cover| front(cover));
+    let mut subpaths = vec![vec![]; shapes.len()];
+    each_classified_face(
+        arr,
+        shapes.len(),
+        |w| classes.of(arr, w),
+        |i, c, group| {
+            if let Some(sp) = subpaths.get_mut(i) {
+                sp.extend(contours_to_path(c, group.iter().copied(), &arr.tidy).subpaths);
+            }
+        },
+    );
+    subpaths.into_iter().zip(shapes).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
+}
+
+/// The visible parts of `shapes`, joined where those with one key touch.
+fn merge(woven: &Woven, arr: &Arrangement, shapes: &[Shape]) -> Vec<Shape> {
+    // The distinct keys in the order of the stack.
+    let mut keys: Vec<u64> = vec![];
+    let mut index: HashMap<u64, usize> = HashMap::new();
+    let key_of: Vec<usize> = shapes
+        .iter()
+        .map(|s| {
+            *index.entry(s.key).or_insert_with(|| {
+                keys.push(s.key);
+                keys.len() - 1
+            })
+        })
+        .collect();
+    let classes = Classes::new(arr, |cover| key_of.get(*woven.order(cover).last()?).copied());
+    let mut faces: Vec<Vec<PathData>> = vec![vec![]; keys.len()];
+    each_classified_group(
+        arr,
+        keys.len(),
+        |w| classes.of(arr, w),
+        |c, owner| contour_trees(c, owner, false),
+        |i, c, group| {
+            if let Some(f) = faces.get_mut(i) {
+                f.push(contours_to_path(c, group.iter().copied(), &arr.tidy));
+            }
+        },
+    );
+    keys.into_iter().zip(faces).flat_map(|(k, f)| f.into_iter().flat_map(move |p| one(p, k))).collect()
+}
+
+fn segments(p: &PathData) -> usize {
+    p.subpaths.iter().map(|sp| sp.segment_count()).sum()
+}
+
+/// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
+/// another shape is in front. `None` when that is too much to go through, or a piece can't be split.
+fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Option<Vec<Shape>> {
+    let pieces = crate::planar::builder_capped(shapes, false, 0.0, precision, true).0.regions;
+    let overlap = |a: Rect, b: Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+    let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
+        .map(|a| {
+            let r = woven.raised(a)?;
+            Some((r.area.control_bounds()?, segments(&r.area)))
+        })
+        .collect();
+    let mut work = 0usize;
+    let mut out = vec![];
+    for piece in pieces {
+        let mut cover = piece.sources.clone();
+        cover.sort_unstable();
+        let bounds = piece.path.control_bounds();
+        // The areas that reach over this piece. One shape over a piece is in front whatever is raised.
+        let reaches = |a: &Option<(Rect, usize)>| a.zip(bounds).is_some_and(|((r, _), b)| overlap(r, b));
+        let near: Vec<usize> = if cover.len() < 2 {
+            vec![]
+        } else {
+            work = work.saturating_add(areas.len() / 16);
+            areas.iter().enumerate().filter(|(_, a)| reaches(a)).map(|(i, _)| i).collect()
+        };
+        if near.is_empty() {
+            let key = cover.last().and_then(|&i| shapes.get(i)).map(|s| s.key);
+            out.extend(key.map(|k| Shape::new(piece.path, FillRule::NonZero, k)));
+            continue;
+        }
+        work = near.iter().filter_map(|&a| areas.get(a).copied().flatten()).fold(work + segments(&piece.path), |t, (_, n)| t.saturating_add(n));
+        if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
+            return None;
+        }
+        let inputs: Vec<Shape> =
+            std::iter::once(Shape::new(piece.path, FillRule::NonZero, 0)).chain(near.iter().filter_map(|&a| woven.input(a))).collect();
+        let arr = arrangement(&inputs, precision)?;
+        // The first input is the piece, and the others are the areas of `near`.
+        let classes = Classes::new(&arr, |inputs| {
+            let (&0, over) = inputs.split_first()? else { return None };
+            let areas = over.iter().filter_map(|i| near.get(i - 1)).map(|a| woven.shapes + a);
+            woven.order(&cover.iter().copied().chain(areas).collect::<Vec<_>>()).last().copied()
+        });
+        each_classified_face(
+            &arr,
+            shapes.len(),
+            |w| classes.of(&arr, w),
+            |i, c, group| {
+                let path = contours_to_path(c, group.iter().copied(), &arr.tidy);
+                out.extend(shapes.get(i).filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
+            },
+        );
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests;

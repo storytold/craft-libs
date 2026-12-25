@@ -13,6 +13,10 @@ use crate::boolean::{
     swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
 
+mod woven;
+
+pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven};
+
 #[cfg(test)]
 thread_local! {
     /// The face outlines [`regions_of_within`] has built on this thread.
