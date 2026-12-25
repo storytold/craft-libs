@@ -124,3 +124,27 @@ fn an_app_reads_claimed_chords_in_order_without_taking_another_owners_or_exclude
     );
     assert!(!read.get(), "the pass read the real key input");
 }
+
+/// A plain capture (a window move mode's arrows) still receives every repeat press: only a
+/// fresh-only capture drops them.
+#[trial]
+fn a_plain_capture_still_receives_repeat_presses() {
+    let mut frames = Frames::new();
+    let arrow = Chord::new(Mods::NONE, craft_keymap::Key::Right);
+    let count = Cell::new(0usize);
+    let mut show = |ui: &mut Ui| {
+        let owner = named_id("move-mode");
+        craft_ui::runtime::keys::capture(ui.ctx(), owner, arrow);
+        while take_claimed(ui.ctx(), owner, arrow) {
+            count.set(count.get() + 1);
+        }
+    };
+    frames.idle(2, &mut show);
+    let press = |repeat| Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed: true, repeat, modifiers: Modifiers::NONE };
+    frames.frame(vec![press(false)], &mut show);
+    assert_eq!(count.get(), 1, "the fresh press reaches the capture");
+    frames.frame(vec![press(true)], &mut show);
+    assert_eq!(count.get(), 2, "the first repeat reaches a plain capture");
+    frames.frame(vec![press(true)], &mut show);
+    assert_eq!(count.get(), 3, "the second repeat reaches a plain capture");
+}

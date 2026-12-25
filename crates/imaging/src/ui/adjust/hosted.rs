@@ -17,6 +17,16 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{AdjustContext, LevelsClip, TonePicker};
+use craft_ui::runtime::access::{Politeness, announce};
+
+craft_ui::words! {
+    /// Announcements for adjustment Preview changes.
+    pub struct AdjustDialogWords {
+        preview_with_shortcut: "adjustDialog.previewWithShortcut" = "Preview (Alt+P)";
+        preview_on: "adjustDialog.previewOn" = "Preview on";
+        preview_off: "adjustDialog.previewOff" = "Preview off";
+    }
+}
 
 /// The target a reset aims for, from the current and the opening value.
 type ResetWith<V> = Box<dyn Fn(&V, &V) -> V + Send>;
@@ -127,6 +137,7 @@ pub struct HostedAdjustDialog<V, E = ()> {
     context: AdjustContext,
     resizable: bool,
     button_place: ButtonPlace,
+    preview_shortcut: bool,
     /// The editor's controls between the buttons and the Preview box.
     side: Option<Box<SideControls>>,
     remember: Option<SaveKey>,
@@ -175,6 +186,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             context: AdjustContext::dialog(true),
             resizable: false,
             button_place: ButtonPlace::Foot,
+            preview_shortcut: false,
             side: None,
             remember: None,
             canvas: None,
@@ -326,6 +338,14 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
         self
     }
 
+    /// Enables Alt+P to toggle Preview while this dialog is the topmost dialog. The
+    /// advertised shortcut owns Alt+P there, ahead of a P access key in the editor.
+    /// Existing dialogs do not consume the shortcut unless enabled.
+    pub fn preview_shortcut(mut self) -> Self {
+        self.preview_shortcut = true;
+        self
+    }
+
     /// The value the editor shows: the app previews from it.
     pub fn value(&self) -> &V {
         &self.value
@@ -375,7 +395,43 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<V>> {
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<V>> {
+        // The advertised Alt+P owns the chord while this dialog is topmost: the fresh-only
+        // capture is registered before the editor shows, so a ParamRows P access key in the
+        // editor cannot take the chord first, and a held Alt+P's repeats are withheld at the
+        // claim stage and delivered to no one. The raw-event count below covers only a press
+        // that arrived before any capture was registered (the first pass); once the capture
+        // holds, the key stage withholds the press from egui and it arrives as a claim.
+        let preview_pressed = self.open && self.preview_shortcut && stack.top() == Some(self.id) && !ui.is_sizing_pass() && {
+            let chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::P);
+            let owner = self.id.with("preview-shortcut");
+            craft_ui::runtime::keys::capture_fresh(ui.ctx(), owner, chord);
+            let mut fresh_presses = 0;
+            while craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+                fresh_presses += 1;
+            }
+            fresh_presses += ui.input_mut(|input| {
+                let mut fresh = 0;
+                input.events.retain(|event| match event {
+                    egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers, .. }
+                        if modifiers.alt && !modifiers.ctrl && !modifiers.command =>
+                    {
+                        fresh += usize::from(!repeat);
+                        false
+                    }
+                    _ => true,
+                });
+                fresh
+            });
+            fresh_presses % 2 == 1
+        };
+        if preview_pressed {
+            self.preview = !self.preview;
+            let words = Env::of(ui).words::<AdjustDialogWords>();
+            let announcement = if self.preview { &words.preview_on } else { &words.preview_off };
+            announce(ui.ctx(), announcement.as_str().to_owned(), Politeness::Polite);
+        }
+        let preview_label = self.preview_shortcut.then(|| Env::of(ui).words::<AdjustDialogWords>().preview_with_shortcut.clone());
         let HostedAdjustDialog {
             title,
             open,
@@ -387,6 +443,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             context,
             resizable,
             button_place,
+            preview_shortcut: _,
             side,
             remember,
             editor,
@@ -425,10 +482,16 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                 },
             );
         let form = match side.as_deref() {
-            None => form.preview(Some(Bind::bound(&mut *preview))),
+            None => {
+                let form = form.preview(Some(Bind::bound(&mut *preview)));
+                match preview_label.clone() {
+                    Some(label) => form.preview_label(label),
+                    None => form,
+                }
+            }
             // The form shows its Preview box before the footer's controls: after them, the box is the dialog's own.
             Some(side) => {
-                let label = Env::of(ui).words::<FormDialogWords>().preview.clone();
+                let label = preview_label.clone().unwrap_or_else(|| Env::of(ui).words::<FormDialogWords>().preview.clone());
                 let comparing = &side_comparing;
                 let (picker, channel, clipping) = (&mut side_picker, &mut side_channel, &mut side_clipping);
                 form.footer_extra(move |ui| {

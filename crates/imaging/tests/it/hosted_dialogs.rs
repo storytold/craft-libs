@@ -12,7 +12,7 @@ use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor, Cu
 use craft_imaging::ui::curve::Curve;
 use craft_imaging::ui::layer_style::{ContourEditorDialog, ContourRequest, HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
+use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -414,4 +414,105 @@ fn the_layer_style_preview_spans_the_button_column() {
         assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
         assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
     }
+}
+
+#[trial]
+fn a_side_button_dialog_toggles_preview_with_alt_p() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert!(fixture.by_label("Preview (Alt+P)").is_some(), "the checkbox advertises its shortcut");
+
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::edited), Some(false));
+}
+
+#[trial]
+fn holding_alt_p_toggles_preview_once() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().button_place(ButtonPlace::Side).preview_shortcut());
+    fixture.idle(10);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+    let repeat = || egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: true, modifiers: Modifiers::ALT };
+    let press = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![press]).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
+    for _ in 0..3 {
+        fixture.frame(vec![repeat()]).idle(4);
+        assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "holding Alt+P toggles Preview once");
+    }
+    let release = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT };
+    fixture.frame(vec![release]).idle(4);
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P press toggles Preview again");
+}
+
+#[trial]
+fn alt_p_preview_owns_the_chord_over_a_param_rows_p_access_key() {
+    use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamRows};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    fixture.os(craft_host::target::Os::Windows);
+    let fields = Arc::new(Mutex::new(DialogFields::new()));
+    let editor_fields = Arc::clone(&fields);
+    let params = vec![Param::new("p", "Print", ParamKind::bool(false)).access_key('P')];
+    let dialog = HostedAdjustDialog::new(
+        "image.adjustments.brightnessContrast",
+        "Brightness/Contrast",
+        BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false },
+        move |ui, _value, _cx| {
+            let mut fields = editor_fields.lock().unwrap();
+            ParamRows::new("Params", &params, craft_ui::contract::Bind::bound(&mut *fields)).show(ui);
+            Some("shown")
+        },
+    )
+    .preview_shortcut();
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    assert!(fixture.by_label("Preview (Alt+P)").is_some(), "the checkbox advertises its shortcut");
+    let print = || fields.lock().unwrap().get("p").cloned();
+    assert_eq!(print(), Some(FieldValue::Bool(false)));
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "Alt+P toggles the advertised Preview");
+    assert_eq!(print(), Some(FieldValue::Bool(false)), "Alt+P does not toggle the P access-key row");
+
+    let repeat = egui::Event::Key { key: Key::P, physical_key: Some(Key::P), pressed: true, repeat: true, modifiers: Modifiers::ALT };
+    fixture.frame(vec![repeat]).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false), "a held Alt+P repeat does not re-toggle Preview");
+    assert_eq!(print(), Some(FieldValue::Bool(false)), "a held Alt+P repeat does not reach the P row");
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true), "a fresh Alt+P toggles Preview back");
+    assert_eq!(print(), Some(FieldValue::Bool(false)), "the P row stays unticked");
+}
+
+#[trial]
+fn a_covered_adjustment_dialog_does_not_toggle_preview() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    host.borrow_mut().open(brightness_contrast().preview_shortcut());
+    fixture.idle(10);
+
+    host.borrow_mut().open(layer_style());
+    fixture.idle(10);
+    assert!(host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(true));
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<HostedLayerStyle>());
+
+    fixture.key(Key::P, Modifiers::ALT).idle(4);
+    assert_eq!(host.borrow().get::<Adjust>().map(Adjust::is_previewing), Some(false));
 }

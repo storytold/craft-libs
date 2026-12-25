@@ -109,14 +109,33 @@ pub(crate) fn fire_claimed(ctx: &Context, chords: &[Chord]) -> bool {
 /// Holds `chord` for `owner` from the next input hook on, whichever component has focus: the key stage withholds
 /// it from every component and `take_claimed` reads it. Used while a container is in a mode that owns the arrow
 /// keys, Enter and Escape (the window move and size modes, 16.3); the claim lapses when it is not renewed.
+/// Every press is delivered, auto-repeats included: a held arrow keeps moving the window.
 #[doc(hidden)]
 pub fn capture(ctx: &Context, owner: Id, chord: Chord) {
-    crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| capture(ctx, owner, chord));
+    capture_presses(ctx, owner, chord, false);
+}
+
+/// Like [`capture`], but only a fresh press is delivered: an auto-repeat of the held chord is
+/// withheld from every component like a fresh press, yet reaches no one, so holding the chord
+/// cannot act again. For one-shot chords (an access key, a toggle shortcut) whose owner must
+/// act once per physical press; the first capture of a chord owns it, so registering this
+/// before another consumer's capture of the same chord gives this owner the chord.
+#[doc(hidden)]
+pub fn capture_fresh(ctx: &Context, owner: Id, chord: Chord) {
+    capture_presses(ctx, owner, chord, true);
+}
+
+fn capture_presses(ctx: &Context, owner: Id, chord: Chord, fresh_only: bool) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (owner, chord, fresh_only),
+        |ctx, &(owner, chord, fresh_only)| capture_presses(ctx, owner, chord, fresh_only),
+    );
     // The captured chord reaches `owner` wherever the focus is: a run that captures reads what is sent.
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Sent);
     current(ctx, |stage| {
-        if !stage.captures.contains(&(owner, chord)) {
-            stage.captures.push((owner, chord));
+        if !stage.captures.iter().any(|(held, held_chord, _)| *held == owner && *held_chord == chord) {
+            stage.captures.push((owner, chord, fresh_only));
         }
     });
 }

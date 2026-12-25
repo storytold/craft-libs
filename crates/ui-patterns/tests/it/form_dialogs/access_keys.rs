@@ -141,6 +141,41 @@ fn labels_underline_their_letters_only_while_alt_is_held() {
 }
 
 #[trial]
+fn holding_an_access_key_toggles_its_box_once() {
+    let params = vec![Param::new("a", "A", ParamKind::bool(false)).access_key('A')];
+    let press = |repeat| egui::Event::Key { key: Key::A, physical_key: Some(Key::A), pressed: true, repeat, modifiers: Modifiers::ALT };
+    let (host, mut fixture) = open_rows(DialogFields::new(), params.clone(), Os::Windows, false);
+    fixture.frame(vec![press(false)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(true)), "fresh Alt+A ticks the box");
+    assert!(focused(&fixture, "A"));
+    for _ in 0..2 {
+        fixture.frame(vec![press(true)]).settle();
+        assert_eq!(field(&host, "a"), Some(json!(true)), "each held Alt+A repeat leaves the box ticked");
+        assert!(focused(&fixture, "A"), "each repeat leaves the focus where it is");
+    }
+    fixture.frame(vec![press(false)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(false)), "a later fresh Alt+A unticks it");
+    let (host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+    fixture.frame(vec![press(false), press(true)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(true)), "a fresh press and one repeat in one frame dispatch once");
+    fixture.frame(vec![press(true)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(true)), "the next repeat still does not re-toggle");
+
+    // Rows sharing the letter: a repeat neither toggles the next row nor cycles the focus to it.
+    let shared = vec![Param::new("a", "A", ParamKind::bool(false)).access_key('A'), Param::new("b", "B", ParamKind::bool(false)).access_key('A')];
+    let (host, mut fixture) = open_rows(DialogFields::new(), shared, Os::Windows, false);
+    fixture.frame(vec![press(false)]).settle();
+    assert_eq!(field(&host, "a"), Some(json!(true)), "fresh Alt+A ticks the first row");
+    assert!(focused(&fixture, "A"));
+    for _ in 0..2 {
+        fixture.frame(vec![press(true)]).settle();
+        assert_eq!(field(&host, "a"), Some(json!(true)), "each repeat leaves the first row ticked");
+        assert_eq!(field(&host, "b"), Some(json!(false)), "each repeat leaves the second row unticked");
+        assert!(focused(&fixture, "A"), "each repeat does not cycle the focus");
+    }
+}
+
+#[trial]
 fn access_keys_do_not_edit_inherited_read_only_or_macos_forms() {
     for (os, read_only) in [(Os::Windows, true), (Os::Mac, false)] {
         let (host, mut fixture) = open_rows(DialogFields::new(), rows(), os, read_only);
