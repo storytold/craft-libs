@@ -64,6 +64,8 @@ struct Host {
     keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
+    /// The editor is shown read-only.
+    read_only: bool,
     /// The Alt deletes the host was given, `true` for Alt+Delete.
     alt_deletes: Vec<bool>,
 }
@@ -334,11 +336,13 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
             let esc_commits = !host.esc_cancels;
             let keypad_commits = host.keypad_commits;
             let click_runs = host.click_runs;
+            let read_only = host.read_only;
             let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection))
                 .esc_commits(esc_commits)
                 .keypad_enter_commits(keypad_commits)
                 .mode(mode)
-                .click_runs(click_runs);
+                .click_runs(click_runs)
+                .read_only(read_only);
             let editor = if masked { editor.masked() } else { editor };
             let output = if let Some(style) = quotes { editor.smart_quotes(style) } else { editor }.show_at(ui, bounds);
             let commits = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Commit { .. })).count() as u32;
@@ -980,23 +984,25 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
     assert_eq!(editor.fixture.copied().to_vec(), ["ab.cd ef\t\n".to_owned()], "Copy offers the plain text beside the host's HTML");
 }
 
-/// Off the Mac, Alt+Backspace and Alt+Delete go to a host that has them, in the order pressed; without one they do
-/// nothing (storytold/photocraft#28594).
+/// Off the Mac, Alt+Backspace and Alt+Delete go to a host that has them, in their place among a frame's other keys;
+/// without one, and in a read-only editor, they do nothing (storytold/photocraft#28594).
 #[trial]
 fn a_host_takes_alt_backspace_and_alt_delete() {
-    for own_keys in [true, false] {
-        let host = Host { text: "ab cd".to_owned(), own_keys, ..Host::default() };
+    use craft_ui::testing::input::key_press;
+    for (own_keys, read_only) in [(true, false), (false, false), (true, true)] {
+        let host = Host { text: "ab cd".to_owned(), own_keys, read_only, ..Host::default() };
         let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
         editor.fixture.os(craft_host::target::Os::Linux);
         editor.focus();
         *editor.selection.borrow_mut() = TextSelection::caret_at(3);
         editor.fixture.settle();
-        let updates = editor.updates.get();
-        editor.fixture.key(Key::Delete, Modifiers::ALT).key(Key::Backspace, Modifiers::ALT).settle();
-        assert_eq!(editor.host.borrow().alt_deletes, if own_keys { vec![true, false] } else { vec![] });
-        assert_eq!(editor.text(), if own_keys { "cd" } else { "ab cd" });
-        assert_eq!(editor.selection.borrow().caret, if own_keys { 0 } else { 3 });
-        assert_eq!(editor.updates.get() - updates, u32::from(own_keys), "only the edit is reported");
+        let (alt, none) = (Event::ModifiersChanged(Modifiers::ALT), Event::ModifiersChanged(Modifiers::NONE));
+        let deletes = [Key::Delete, Key::Backspace].map(|key| key_press(key, Modifiers::ALT));
+        editor.fixture.frame([vec![alt], deletes.to_vec(), vec![none, key_press(Key::ArrowRight, Modifiers::NONE)]].concat()).settle();
+        let taken = own_keys && !read_only;
+        assert_eq!(editor.host.borrow().alt_deletes, if taken { vec![true, false] } else { vec![] });
+        assert_eq!(editor.text(), if taken { "cd" } else { "ab cd" });
+        assert_eq!(editor.selection.borrow().caret, if taken { 1 } else { 4 }, "Right moves the caret after the deletes");
     }
 }
 

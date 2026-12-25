@@ -34,8 +34,8 @@ use craft_behavior::{
 };
 use craft_ui::canvas::{canvas_space, context_click};
 use craft_ui::contract::{
-    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, EditorStep, FacesCx, Focus as _,
-    MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, FacesCx, Focus as _, MeasureCx,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
 };
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth};
@@ -786,12 +786,42 @@ fn show_i_beam(cx: &mut Cx<'_, TextEditor<'_>>, phase: &PressPhase, vertical: bo
     }
 }
 
+/// One step of a pass, in the order of the events it came from.
+enum Step {
+    Input(EditorInput),
+    Command(TextEditorCommand),
+    /// Alt+Backspace, or Alt+Delete with `forward`, for the host ([`AltDeleteKeys`]).
+    AltDelete {
+        forward: bool,
+    },
+}
+
+/// The pass's editor inputs and the commands and, with `alt_deletes`, the Alt deletes that keys fired, as one stream in
+/// the order `Cx::editor_steps` gives.
+fn take_steps(cx: &mut Cx<'_, TextEditor<'_>>, alt_deletes: bool) -> Vec<Step> {
+    let mut steps: Vec<((usize, u8), Step)> = cx.placed_editor_inputs().map(|(order, input)| (order, Step::Input(input))).collect();
+    let order = |place: Option<usize>| place.map_or((usize::MAX, 3), |place| (place, 2));
+    while let Some((command, fired)) = cx.take_command::<TextEditorCommand>() {
+        steps.push((order(fired.place), Step::Command(command)));
+    }
+    if alt_deletes {
+        cx.claim(ALT_BACKSPACE);
+        cx.claim(ALT_DELETE);
+        while let Some((chord, place)) = craft_ui::runtime::keys::take_first_claimed_placed(&cx.ctx, cx.id, &[ALT_BACKSPACE, ALT_DELETE]) {
+            steps.push((order(place), Step::AltDelete { forward: chord == ALT_DELETE }));
+        }
+    }
+    // A stable sort: the steps of one place keep the order they were taken in.
+    steps.sort_by_key(|(order, _)| *order);
+    steps.into_iter().map(|(_, step)| step).collect()
+}
+
 /// Applies one pass's editor steps to `edits` in order: typing, the marked text, moves, deletes, selections, the edit
 /// commands and the commands keys fired. Returns what a Copy or Cut put on the clipboard, and whether a command asked
 /// for the character panel.
 fn apply_steps(
     edits: &mut Edits<'_>,
-    steps: Vec<EditorStep<TextEditorCommand>>,
+    steps: Vec<Step>,
     mode: EditorMode,
     keypad_enter_commits: bool,
     masked: bool,
@@ -807,12 +837,18 @@ fn apply_steps(
             break;
         }
         let input = match step {
-            EditorStep::Input(input) => input,
-            EditorStep::Command(command, _) => {
+            Step::Input(input) => input,
+            Step::Command(command) => {
                 edits.command(command, &mut character_panel);
                 continue;
             }
-            _ => continue,
+            Step::AltDelete { forward } => {
+                // The key belongs to the input method while a composition is open.
+                if edits.session.preedit.is_none() {
+                    edits.host_alt_delete(forward);
+                }
+                continue;
+            }
         };
         if let Some(range) = ending.take() {
             if let EditorInput::Text(text) = &input {
@@ -874,8 +910,8 @@ fn apply_steps(
 }
 
 /// The clipboard's text when the pass's input asks to paste and the clipboard has it ready.
-fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[EditorStep<TextEditorCommand>]) -> Option<std::sync::Arc<str>> {
-    if !steps.iter().any(|step| matches!(step, EditorStep::Input(EditorInput::Edit(EditCommand::Paste)))) {
+fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[Step]) -> Option<std::sync::Arc<str>> {
+    if !steps.iter().any(|step| matches!(step, Step::Input(EditorInput::Edit(EditCommand::Paste)))) {
         return None;
     }
     match cx.clipboard().paste() {
@@ -956,7 +992,9 @@ impl Component for TextEditor<'_> {
         let before = cx.value().copied().unwrap_or_default();
         // The inputs and the commands keys fired, in the order their events came: typing after a commit's chord is
         // not the session's.
-        let steps = cx.editor_steps::<TextEditorCommand>();
+        let editable = cx.resolved.enabled && !cx.resolved.read_only;
+        let alt_deletes = self.host_alt_deletes && self.mode == EditorMode::Canvas && editable;
+        let steps = take_steps(cx, alt_deletes);
         let press = *cx.press();
         let now = cx.now();
         let pasted = pasted_text(cx, &steps);
@@ -1033,15 +1071,6 @@ impl Component for TextEditor<'_> {
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
                 edits.host_tab(true);
-            }
-        }
-        if mode == EditorMode::Canvas && self.host_alt_deletes {
-            cx.claim(ALT_BACKSPACE);
-            cx.claim(ALT_DELETE);
-            while let Some(chord) = cx.take_first_claimed(&[ALT_BACKSPACE, ALT_DELETE]) {
-                if edits.session.preedit.is_none() {
-                    edits.host_alt_delete(chord == ALT_DELETE);
-                }
             }
         }
 
