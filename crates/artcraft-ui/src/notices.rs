@@ -355,11 +355,8 @@ impl AccountNotices {
             let before = self.credit.map(|(before, _)| before);
             if before != credit {
                 if let (Some(before), Some(now)) = (before, credit) {
-                    if more_pictures(before, now) {
+                    if more_pictures(before, now) || now_low(before, now) {
                         self.marks[Kind::Used as usize] = Mark::default();
-                    }
-                    if now_low(before, now) {
-                        self.marks[Kind::Used as usize].said = false;
                     }
                     if let (CreditNews::NotEnough { price: cost, balance: had, .. }, CreditNews::NotEnough { price, balance, .. }) = (before, now)
                         && (cost, had) != (price, balance)

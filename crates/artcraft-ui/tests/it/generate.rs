@@ -368,12 +368,15 @@ fn generate_waits_after_a_menu_closes() {
 /// A collapsed dock shows its panels in a popup.
 #[trial]
 fn a_panel_in_a_popup_makes_pictures() {
-    let (account, view, actions) = (known(512), view(), Rc::new(RefCell::new(Vec::new())));
+    let (account, mut view, actions) = (known(512), view(), Rc::new(RefCell::new(Vec::new())));
+    let price = Rc::new(Cell::new(Price::Known(5)));
+    let now = price.clone();
     let (seen, mut draft, mut notices, mut open) = (actions.clone(), draft(), AccountNotices::new(), true);
     let popups = Rc::new(Cell::new(0));
     let listed = popups.clone();
     let mut fixture = Fixture::new(move |ui| {
         listed.set(open_popups(ui.ctx()).len());
+        view.price = now.get();
         let opener = Button::new(OPENER).show(ui);
         Popover::new("Dock", Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
             ui.allocate_ui(vec2(320.0, 900.0), |ui| {
@@ -386,6 +389,11 @@ fn a_panel_in_a_popup_makes_pictures() {
     assert_eq!(popups.get(), 1, "the panel is in the popup");
     click(&mut fixture, GENERATE);
     assert_eq!(actions.take(), [GenerateAction::generate(5)]);
+    fixture.advance(1.0).idle(1).settle();
+    price.set(Price::Known(7));
+    fixture.idle(2).settle();
+    click(&mut fixture, "Generate for 7 credits");
+    assert_eq!(actions.take(), [], "a new price waits here, too");
 }
 
 /// Two panels do not stand in each other's way.
@@ -506,6 +514,12 @@ fn low_credits_are_reported_once() {
     rig.change(|view| view.credit = Some(used(1, 5, 7, Some(1))));
     assert_eq!(rig.asked(), [GenerateAction::LowShown]);
     assert_eq!(count(&said(&rig.fixture), joined), 1);
+    // The person can have closed the notice by then. That the credits are low is news.
+    let mut rig = PanelRig::new(known(7), with(|view| view.credit = Some(first)));
+    assert_eq!(rig.press(CLOSE_CREDIT), [GenerateAction::Dismissed(CreditNewsKind::Used)]);
+    rig.change(|view| view.credit = Some(used(1, 5, 7, Some(1))));
+    assert!(has(&rig.fixture, joined));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
 }
 
 #[trial]
@@ -967,6 +981,10 @@ fn old_news_about_the_credits_does_not_hide_the_price() {
     let old = CreditNews::not_enough(5, 3, true);
     let mut rig = PanelRig::new(known(3), with(|view| (view.credit, view.price) = (Some(old), Price::Unavailable)));
     assert_eq!(rig.press("Try Again"), [GenerateAction::RetryPrice]);
+    // There is nothing to price while the shape is missing.
+    rig.draft.borrow_mut().shape = None;
+    rig.change(|view| view.price = Price::None);
+    assert!(rig.described("Generate").contains("Choose a model, a shape and a size first."), "{}", rig.described("Generate"));
 }
 
 #[trial]

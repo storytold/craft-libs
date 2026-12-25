@@ -64,7 +64,7 @@ fn missing(account: &Account, view: &GenerateView) -> Option<u64> {
     };
     let told = match view.credit {
         // While there is no price for the settings, the news is about earlier ones.
-        Some(CreditNews::NotEnough { price, balance, .. }) if !matches!(view.price, Price::Checking | Price::Unavailable) => Some((price, balance)),
+        Some(CreditNews::NotEnough { price, balance, .. }) if view.price.credits().is_some() => Some((price, balance)),
         _ => None,
     };
     let (price, balance) = known.or(told)?;

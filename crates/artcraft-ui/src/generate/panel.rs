@@ -48,8 +48,10 @@ enum PriceAsked {
 /// The price on a Generate that can be pressed, and since when the person sees it.
 #[derive(Clone, Copy, Debug, Default)]
 struct Offer {
-    /// The price; `None` while the button cannot be pressed or something covers it.
+    /// The price; `None` while the button cannot be pressed.
     credits: Option<u64>,
+    /// Whether something stands over the button or in its place.
+    covered: bool,
     /// The last frame of the window that showed the panel.
     frame: u64,
     /// When the wait began. It begins in the frame after the one that first shows the price, because a slow frame shows
@@ -59,12 +61,12 @@ struct Offer {
 
 impl Offer {
     /// Follows the price that can be pressed in the running pass.
-    fn follow(&mut self, ctx: &Context, credits: Option<u64>) {
+    fn follow(&mut self, ctx: &Context, credits: Option<u64>, covered: bool) {
         let frame = ctx.cumulative_frame_nr();
         let last = std::mem::replace(&mut self.frame, frame);
         let held = ctx.input(|input| input.pointer.any_down()) || !held(ctx).is_empty();
-        if self.credits != credits {
-            (self.credits, self.since) = (credits, None);
+        if (self.credits, self.covered) != (credits, covered) {
+            (self.credits, self.covered, self.since) = (credits, covered, None);
         } else if self.since.is_none() && frame != last && !held {
             self.since = Some(clock(ctx));
         }
@@ -327,7 +329,7 @@ impl<'a> GeneratePanel<'a> {
             // A failure stands in place of the button, and a dialog or a menu can stand over it: the wait begins again when
             // that goes. A popup that stays holds nothing back, because the panel can be in one itself.
             let covered = failed || covered_by_modal(&ctx) || !open_popups(&ctx).is_empty();
-            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered().filter(|_| !covered));
+            notices.panel.offers.entry(panel_key).or_default().follow(&ctx, ask.offered(), covered);
         }
         if !measure::active(&ctx) && account.name().is_some() {
             for news in notices.panel.follow(&env, &words, app, view, &ask) {
