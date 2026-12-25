@@ -243,6 +243,11 @@ const ADVANCED: [StyleAttribute; 4] =
 /// The [`ADVANCED`] rows of a style that sets none of them, although text without it is at 100 % and in English, and the
 /// changes since the last one was taken. A change is not taken over, as in an app that refuses it.
 fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
+    advanced_rows(included, false)
+}
+
+/// As [`advanced`], with unset attributes `blank`.
+fn advanced_rows(included: Vec<StyleAttribute>, blank: bool) -> (Fixture, Rc<RefCell<Vec<StyleOptionsChange>>>) {
     let last = Rc::new(RefCell::new(Vec::new()));
     let held = last.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -252,7 +257,8 @@ fn advanced(included: Vec<StyleAttribute>) -> (Fixture, Rc<RefCell<Vec<StyleOpti
         let mut values = StyleOptionValues::new("Emphasis", character);
         values.included = included.clone();
         let languages = [("ar", "Arabic"), ("en", "English")].map(|(tag, name)| (tag.to_owned(), name.to_owned()));
-        let out = TextStyleOptions::new("Style Options", &values, &ADVANCED, &[], &[]).languages(&languages).show(ui);
+        let editor = TextStyleOptions::new("Style Options", &values, &ADVANCED, &[], &[]).languages(&languages);
+        let out = if blank { editor.blank_unset() } else { editor }.show(ui);
         for event in out.edits {
             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                 held.borrow_mut().push(after);
@@ -403,6 +409,21 @@ fn typing_sets_a_blank_field_and_emptying_one_leaves_it_out() {
         fixture.key(Key::Tab, Modifiers::NONE).idle(4);
         assert_eq!(*found.borrow(), Vec::from_iter(change), "{label} {typed:?} over {included:?}");
     }
+}
+
+#[trial]
+fn a_blank_scale_and_language_are_set_by_the_edit_alone() {
+    let (mut fixture, found) = advanced_rows(Vec::new(), true);
+    let rect = |label: &str| -> Rect { fixture.by_label(label).expect(label).rect };
+    let line = ["Vertical scale", "Horizontal scale", "Baseline shift"].map(rect);
+    let gaps = [line[1].left() - line[0].right(), line[2].left() - line[1].right()];
+    assert!((gaps[0] - gaps[1]).abs() < 1.0, "no field keeps room for a check: {gaps:?} {line:?}");
+    fixture.click(&fixture.by_label("Vertical scale").expect("the field")).idle(2);
+    fixture.type_text("150").key(Key::Tab, Modifiers::NONE).idle(4);
+    fixture.click(&fixture.by_label("Language").expect("the list")).idle(6);
+    fixture.click(&fixture.by_label("Arabic").expect("the row")).idle(6);
+    let set = [CharacterChange::VerticalScale(150.0), CharacterChange::Language("ar".to_owned())].map(StyleOptionsChange::Character);
+    assert_eq!(*found.borrow(), set);
 }
 
 #[trial]

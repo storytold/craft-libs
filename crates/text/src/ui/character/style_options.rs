@@ -422,6 +422,8 @@ impl<'a> TextStyleOptions<'a> {
             // A row that shares its line has room for a mark in its field only, as in the Character controls.
             let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
+                // With blank attributes an edit alone defines its attribute: no inclusion goes before it.
+                let defined = on || blank;
                 let columns = match (blank && !StyleAttribute::PARAGRAPH.contains(&attribute), shares || Env::of(ui).get::<OnPage>().0) {
                     (true, _) => None,
                     (false, true) => Some(&NARROW_CHECK),
@@ -434,7 +436,7 @@ impl<'a> TextStyleOptions<'a> {
                     lengths.row_output(ui, row, None, None, RowMode::Panel, look).map(|out| out.edit.events).unwrap_or_default()
                 };
                 let number = |events, change: fn(f32) -> CharacterChange| {
-                    if blank { unset_when_emptied(events, attribute, change) } else { character(number_change(events, change)) }
+                    if blank { emptied_unsets(events, attribute, change) } else { character(number_change(events, change)) }
                 };
                 let toggle = |ui: &mut Ui, name: &Label, icon, on, change: fn(bool) -> CharacterChange| {
                     if blank {
@@ -658,15 +660,15 @@ impl<'a> TextStyleOptions<'a> {
                         let out = Checkbox::new(Bind::given(mixed(c.upright_roman))).label(words.upright_roman.clone()).show(ui);
                         character(out.events.map(CharacterChange::UprightRoman))
                     }),
-                    StyleAttribute::VerticalScale => unchecked_row(ui, shares, |ui| {
+                    StyleAttribute::VerticalScale => unchecked_row(ui, shares && !blank, |ui| {
                         let field = (cw.vertical_scale.clone(), mark(GlyphLabel::text("↕T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.vertical_scale.filter(|_| on), SCALE_RANGE);
-                        unset_when_emptied(event, attribute, on, &cw.vertical_scale, CharacterChange::VerticalScale)
+                        unset_when_emptied(event, attribute, defined, &cw.vertical_scale, CharacterChange::VerticalScale)
                     }),
-                    StyleAttribute::HorizontalScale => unchecked_row(ui, shares, |ui| {
+                    StyleAttribute::HorizontalScale => unchecked_row(ui, shares && !blank, |ui| {
                         let field = (cw.horizontal_scale.clone(), mark(GlyphLabel::text("↔T"), None, FieldLayout::Inside));
                         let event = lengths.blank_percent(ui, field, c.horizontal_scale.filter(|_| on), SCALE_RANGE);
-                        unset_when_emptied(event, attribute, on, &cw.horizontal_scale, CharacterChange::HorizontalScale)
+                        unset_when_emptied(event, attribute, defined, &cw.horizontal_scale, CharacterChange::HorizontalScale)
                     }),
                     StyleAttribute::Language => {
                         let tag = c.language.clone().filter(|tag| on && !tag.is_empty());
@@ -674,7 +676,7 @@ impl<'a> TextStyleOptions<'a> {
                         let picked = dressed_select_row(ui, &cw.language, side, mixed(tag), &language_entries, CharacterChange::Language, |select| {
                             select.sizing(Sizing::FillWidth).mixed_label(words.no_language.clone())
                         });
-                        including(character(picked), attribute, on, &cw.language)
+                        including(character(picked), attribute, defined, &cw.language)
                     }
                 }
             };
@@ -853,11 +855,20 @@ fn unset_when_emptied(
     label: &Label,
     change: fn(f32) -> CharacterChange,
 ) -> Vec<EditEvent<StyleOptionsChange>> {
+    including(emptied_unsets(events, attribute, change), attribute, on, label)
+}
+
+/// The edits of a number field: a number is the `change` it makes, an emptied field leaves `attribute` out of the style.
+fn emptied_unsets(
+    events: impl IntoIterator<Item = EditEvent<Option<f64>>>,
+    attribute: StyleAttribute,
+    change: fn(f32) -> CharacterChange,
+) -> Vec<EditEvent<StyleOptionsChange>> {
     let change = |value: Option<f64>| match value {
         Some(value) => StyleOptionsChange::Character(change(value as f32)),
         None => StyleOptionsChange::include(attribute, false),
     };
-    including(events.into_iter().map(|event| event.map(change)).collect(), attribute, on, label)
+    events.into_iter().map(|event| event.map(change)).collect()
 }
 
 /// The `events` of a field without an include check, named `label`. While the style does not define `attribute` (`on`
