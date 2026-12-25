@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use craft_xml::{El, Local, Node};
+use craft_xml::{El, Local, Node, value};
 
 /// The cache of a data source (`c:val`, `c:yVal`, `c:cat`): under its `reference` child
 /// (`numRef/numCache`, `strRef/strCache`), or the `literal` child itself (`numLit`, `strLit`).
@@ -35,15 +35,13 @@ pub fn set_name(ser: &mut El, name: &str) -> Option<()> {
 /// own attributes (a `formatCode`), and the cache its format and extensions. `None` when the cache
 /// has no `ptCount`.
 pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
-    let prefix = match cache.prefix() {
-        "" => String::new(),
-        p => format!("{p}:"),
-    };
-    // By index: searching the old points for each new one is quadratic.
-    let mut old: HashMap<String, El> = HashMap::new();
+    let prefix = cache.prefix().to_string();
+    // By index: searching the old points for each new one is quadratic. The index is a number, read
+    // as the chart reader does: `00` is the point `0`.
+    let mut old: HashMap<usize, El> = HashMap::new();
     for pt in cache.children(Local("pt")) {
-        if let Some(idx) = pt.attr("idx") {
-            old.entry(idx.to_string()).or_insert_with(|| pt.clone());
+        if let Some(idx) = pt.attr("idx").and_then(value::to_u32_lossy) {
+            old.entry(idx as usize).or_insert_with(|| pt.clone());
         }
     }
     cache.children.retain(|n| !matches!(n, Node::El(e) if e.local() == "pt"));
@@ -54,14 +52,21 @@ pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
         .enumerate()
         .filter_map(|(i, value)| {
             let value = value.as_ref()?;
-            let idx = i.to_string();
-            let mut pt = old.remove(&idx).unwrap_or_else(|| El::new(format!("{prefix}pt")).with_attr("idx", &idx));
-            pt.children = vec![Node::El(El::new(format!("{prefix}v")).with_text(value.clone()))];
+            let mut pt = old.remove(&i).unwrap_or_else(|| El::new(prefixed(&prefix, "pt")).with_attr("idx", i));
+            // The point's prefix, not the cache's: a kept point may bind the cache's to another namespace.
+            pt.children = vec![Node::El(El::new(prefixed(pt.prefix(), "v")).with_text(value.clone()))];
             Some(Node::El(pt))
         })
         .collect();
     cache.children.splice(at..at, points);
     Some(())
+}
+
+fn prefixed(prefix: &str, local: &str) -> String {
+    match prefix {
+        "" => local.to_string(),
+        p => format!("{p}:{local}"),
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +119,28 @@ mod tests {
         let written = el(&plain.to_xml());
         assert_eq!(written, plain, "the text survives a round trip");
         assert!(set_points(&mut el("<c:strCache/>"), &texts(&[Some("a")])).is_none());
+    }
+
+    #[test]
+    fn a_point_is_kept_however_its_index_is_written() {
+        let mut cache = el(concat!(
+            "<c:numCache><c:ptCount val=\"2\"/><c:pt idx=\"00\" formatCode=\"0.0\"><c:v>1</c:v></c:pt>",
+            "<c:pt idx=\"+1\" formatCode=\"0%\"><c:v>2</c:v></c:pt></c:numCache>"
+        ));
+        set_points(&mut cache, &texts(&[Some("5"), Some("6")])).unwrap();
+        let formats: Vec<_> = cache.children(Local("pt")).map(|pt| pt.attr("formatCode")).collect();
+        assert_eq!(formats, [Some("0.0"), Some("0%")]);
+    }
+
+    #[test]
+    fn a_kept_point_keeps_its_value_in_its_own_namespace() {
+        let mut cache = el(concat!(
+            "<c:numCache xmlns:c=\"urn:chart\" xmlns:d=\"urn:chart\"><c:ptCount val=\"1\"/>",
+            "<d:pt xmlns:c=\"urn:other\" idx=\"0\"><d:v>1</d:v></d:pt></c:numCache>"
+        ));
+        set_points(&mut cache, &texts(&[Some("5"), Some("6")])).unwrap();
+        let points: Vec<_> = cache.children(Local("pt")).map(|pt| (pt.name.as_str(), pt.child(Local("v")).unwrap().name.as_str())).collect();
+        assert_eq!(points, [("d:pt", "d:v"), ("c:pt", "c:v")]);
     }
 
     #[test]
