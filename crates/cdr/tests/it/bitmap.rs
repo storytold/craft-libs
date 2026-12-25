@@ -595,3 +595,33 @@ fn a_bitmap_crop_outline_is_kept_as_its_clip_path() {
         assert!(near(ends[i], *x, *y), "vertex {i}: {:?}", ends[i]);
     }
 }
+
+/// An inner group's translation is accepted, then the outer group's matrix is skipped because the
+/// bitmap already matches its stored bounds: the pending crop must still follow the accepted move.
+#[test]
+fn a_skipped_outer_group_still_settles_the_crop_transform() {
+    let v = V(1300);
+    let stored = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let outline = [(1.0, 2.0, 0x00), (3.0, 2.0, 0x40), (3.0, 3.0, 0x40), (1.0, 2.0, 0x48)];
+    let object = synth::cropped_bitmap(v, 1, (0.0, 0.0), (10.0, 10.0), None, &outline);
+    let inner = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]), None, vec![object]);
+    let outer = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]), Some([10.0, 0.0, 13.0, 2.0]), vec![inner]);
+    let file = drawing(1300, vec![synth::bmp(v, 1, &stored, None)], vec![outer]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let mut stack: Vec<&Object> = d.pages[0].layers[0].objects.iter().collect();
+    let mut found = None;
+    while let Some(o) = stack.pop() {
+        match o {
+            Object::Image(i) => found = Some(&**i),
+            Object::Group { objects, .. } => stack.extend(objects),
+            Object::Clip { objects, .. } => stack.extend(objects),
+            _ => {}
+        }
+    }
+    let image = found.expect("an image in the linked groups");
+    assert!((image.matrix.0[4] - 10.0).abs() < 0.01, "{:?}", image.matrix.0);
+    let s = &image.clip.as_ref().expect("crop").subpaths[0];
+    let near = |a: Pt, x: f64, y: f64| (a.x - x).abs() < 0.01 && (a.y - y).abs() < 0.01;
+    assert!(near(s.start, 11.0, 2.0), "{:?}", s.start);
+}

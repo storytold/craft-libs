@@ -396,6 +396,25 @@ pub struct Image {
     pub flags: Flags,
 }
 
+impl Image {
+    /// A bitmap of `raster` placed by `matrix`: opaque, shown and without a clip, fill, outline or
+    /// mask. Set the fields it needs on the result.
+    pub fn new(raster: Arc<Raster>, matrix: Matrix) -> Image {
+        Image {
+            raster,
+            matrix,
+            clip: None,
+            clip_transform: None,
+            fill: None,
+            outline: None,
+            mono: None,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            flags: Flags::default(),
+        }
+    }
+}
+
 /// The colors of a 1-bit bitmap's pixels (R79): the object's outline color for the black
 /// (foreground) pixels and its fill for the white (background) pixels. `None` leaves those pixels
 /// clear. Black and white are the defaults only for an object that carries no fill, no outline and

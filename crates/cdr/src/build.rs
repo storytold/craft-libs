@@ -707,6 +707,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     // The outermost linked group has given its shapes their last place.
                     if stack.last().is_some_and(|parent| !parent.around.linked) {
                         tiles::settle(&mut done.objects, self.warn);
+                        crate::linked::settle_clips(&mut done.objects);
                     }
                 }
                 if let Some(parent) = stack.last_mut() {
@@ -1129,7 +1130,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 // A graded object transparency becomes an editable opacity mask only with the
                 // caller's fountain opt-in and when the named fill is a linear grayscale fountain.
                 if allow_mask && self.budget.reads_fountains() {
-                    let before = self.warn.len();
                     match self.fill_record(t.fill) {
                         Fill::Fountain(gradient)
                             if gradient.kind == FountainKind::Linear && gradient.stops.iter().all(|s| matches!(s.color, Color::Gray(_))) =>
@@ -1137,9 +1137,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                             (1.0, t.blend, Some(Arc::new(OpacityMask { fill: gradient, ends })))
                         }
                         _ => {
-                            if self.warn.len() == before {
-                                push(self.warn, Warning::Lenses);
-                            }
+                            push(self.warn, Warning::Lenses);
                             (1.0, Blend::Normal, None)
                         }
                     }
@@ -2022,6 +2020,18 @@ fn bitmap_clip(
                 Cubic(a, b, pt) => Cubic(matrix.apply(a), matrix.apply(b), matrix.apply(pt)),
             };
         }
+    }
+    let point_ok = |p: &Pt| p.x.is_finite() && p.y.is_finite();
+    let finite = clip.subpaths.iter().all(|s| {
+        point_ok(&s.start)
+            && s.segments.iter().all(|seg| match *seg {
+                crate::model::Segment::Line(p) => point_ok(&p),
+                crate::model::Segment::Cubic(a, b, c) => point_ok(&a) && point_ok(&b) && point_ok(&c),
+            })
+    });
+    if !finite {
+        push(warn, Warning::Damaged);
+        return None;
     }
     Some(clip)
 }

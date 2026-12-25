@@ -153,7 +153,7 @@ fn objects_clip_points(objects: &[Object]) -> usize {
 
 /// Applies the linked-group matrices accumulated for crop paths once the outermost linked group
 /// has placed its objects, so the crop follows its bitmap without intermediate overflow.
-fn settle_clips(objects: &mut [Object]) {
+pub(crate) fn settle_clips(objects: &mut [Object]) {
     let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
     while let Some(o) = stack.pop() {
         match o {
