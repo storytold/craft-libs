@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use syn::punctuated::Punctuated;
-use syn::{Meta, Token};
+use syn::{Meta, MetaList, Token};
 
 /// The lints that keep a crate from stopping the app on a file it can't read.
 const NO_PANIC: [&str; 6] =
@@ -84,24 +84,59 @@ fn target_roots(manifest: &toml::Table, sources: &BTreeSet<String>) -> BTreeSet<
     roots
 }
 
-/// Whether `meta` is a `deny` of every lint of [`NO_PANIC`], or a `cfg_attr(not(test), ...)` that holds one.
-fn denies_every_lint(meta: &Meta) -> bool {
-    let Meta::List(list) = meta else { return false };
-    let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else { return false };
-    if list.path.is_ident("cfg_attr") {
-        let mut parts = parts.iter();
-        let outside_tests = |condition: &Meta| matches!(condition, Meta::List(not) if not.path.is_ident("not") && not.tokens.to_string() == "test");
-        return parts.next().is_some_and(outside_tests) && parts.any(denies_every_lint);
-    }
-    let name = |lint: &Meta| Vec::from_iter(lint.path().segments.iter().map(|segment| segment.ident.to_string())).join("::");
-    let lints: BTreeSet<_> = parts.iter().map(name).collect();
-    list.path.is_ident("deny") && NO_PANIC.iter().all(|lint| lints.contains(*lint))
+/// The comma-separated parts of an attribute such as `deny(...)` or `cfg_attr(...)`.
+fn attribute_parts(list: &MetaList) -> Punctuated<Meta, Token![,]> {
+    list.parse_args_with(Punctuated::parse_terminated).unwrap_or_else(|e| panic!("an attribute does not parse: {e}"))
 }
 
-/// Whether the crate root `source` denies every lint of [`NO_PANIC`], outside its tests at least.
+/// Whether the `cfg_attr` condition `condition` holds in test builds only: `test`, or an `all(...)` with such a part.
+fn only_in_tests(condition: &Meta) -> bool {
+    match condition {
+        Meta::List(all) if all.path.is_ident("all") => attribute_parts(all).iter().any(only_in_tests),
+        _ => condition.path().is_ident("test"),
+    }
+}
+
+/// Applies the lint levels that the crate root's attribute `meta` sets outside the tests to `denied`, the lints of
+/// [`NO_PANIC`] that the attributes before it deny. `always` is false inside a `cfg_attr` whose condition some builds
+/// don't meet: a denial there doesn't count, and an `allow`, `warn` or `expect` there still lifts one.
+fn apply_levels(meta: &Meta, always: bool, denied: &mut BTreeSet<&'static str>) {
+    let Meta::List(list) = meta else { return };
+    if list.path.is_ident("cfg_attr") {
+        let parts = attribute_parts(list);
+        let mut parts = parts.iter();
+        let Some(condition) = parts.next().filter(|condition| !only_in_tests(condition)) else { return };
+        let outside_tests = matches!(condition, Meta::List(not) if not.path.is_ident("not") && not.tokens.to_string() == "test");
+        for part in parts {
+            apply_levels(part, always && outside_tests, denied);
+        }
+        return;
+    }
+    let denies = ["deny", "forbid"].iter().any(|level| list.path.is_ident(level));
+    if !denies && !["allow", "warn", "expect"].iter().any(|level| list.path.is_ident(level)) {
+        return;
+    }
+    let name = |lint: &Meta| Vec::from_iter(lint.path().segments.iter().map(|segment| segment.ident.to_string())).join("::");
+    let named: BTreeSet<_> = attribute_parts(list).iter().map(name).collect();
+    // Clippy's group `restriction` holds all of them.
+    for lint in NO_PANIC.into_iter().filter(|lint| named.contains(*lint) || named.contains("clippy::restriction")) {
+        if !denies {
+            denied.remove(lint);
+        } else if always {
+            denied.insert(lint);
+        }
+    }
+}
+
+/// Whether the crate root `source` denies every lint of [`NO_PANIC`], outside its tests at least. As in the compiler, the
+/// last attribute that names a lint sets its level.
 fn denies_panics(source: &str) -> bool {
     let root = syn::parse_file(source).unwrap_or_else(|e| panic!("a crate root does not parse: {e}"));
-    root.attrs.iter().any(|attribute| denies_every_lint(&attribute.meta))
+    let mut denied = BTreeSet::new();
+    for attribute in &root.attrs {
+        apply_levels(&attribute.meta, true, &mut denied);
+    }
+    denied.len() == NO_PANIC.len()
 }
 
 /// A new crate denies panics from the start, in its library and in each of its programs, or is named in [`MAY_PANIC`].
@@ -163,6 +198,33 @@ fn a_crate_root_denies_panics_only_with_every_lint() {
     assert!(denies_panics(&format!("/* A /* nested */ note. */\n#![deny({all})]\n")), "a nested comment ends with its outer one");
     assert!(!denies_panics(&format!("#[cfg(test)]\nmod tests {{\n    #![deny({all})]\n}}\n")), "a module's attribute is its own");
     assert!(!denies_panics(&format!("#![warn({all})]\n")), "a warning denies nothing");
+}
+
+#[test]
+fn a_later_attribute_that_lifts_a_panic_lint_ends_its_denial() {
+    let all = NO_PANIC.join(", ");
+    for level in ["allow", "warn", "expect"] {
+        assert!(!denies_panics(&format!("#![deny({all})]\n#![{level}(clippy::panic)]\n")), "{level} after the denial");
+        assert!(!denies_panics(&format!("#![cfg_attr(not(test), deny({all}), {level}(clippy::panic))]\n")), "{level} in the same cfg_attr");
+    }
+    assert!(!denies_panics(&format!("#![deny({all})]\n#![allow(clippy::restriction)]\n")), "the group that holds the lints");
+    assert!(!denies_panics(&format!("#![deny({all})]\n#![cfg_attr(windows, allow(clippy::panic))]\n")), "a lint lifted in some builds");
+    assert!(denies_panics(&format!("#![allow(clippy::panic)]\n#![deny({all})]\n")), "the denial comes last");
+    assert!(denies_panics(&format!("#![deny({all})]\n#![allow(clippy::type_complexity)]\n")), "another lint is lifted");
+    assert!(denies_panics(&format!("#![deny({all})]\n#![cfg_attr(test, allow(clippy::panic))]\n")), "a lint lifted in the tests alone");
+    let some_tests = format!("#![deny({all})]\n#![cfg_attr(all(test, windows), allow(clippy::panic))]\n");
+    assert!(denies_panics(&some_tests), "a lint lifted in some of the tests alone");
+}
+
+#[test]
+fn denials_split_over_attributes_add_up() {
+    let (first, rest) = (NO_PANIC[..3].join(", "), NO_PANIC[3..].join(", "));
+    assert!(denies_panics(&format!("#![deny({first})]\n#![deny({rest})]\n")), "two attributes");
+    assert!(denies_panics(&format!("#![cfg_attr(not(test), deny({first}), deny({rest}))]\n")), "two denials in one cfg_attr");
+    assert!(denies_panics(&format!("#![forbid({first})]\n#![cfg_attr(not(test), deny({rest}))]\n")), "a plain one and one outside the tests");
+    assert!(!denies_panics(&format!("#![deny({first})]\n#![cfg_attr(test, deny({rest}))]\n")), "the rest in the tests alone");
+    assert!(!denies_panics(&format!("#![deny({first})]\n#![cfg_attr(windows, deny({rest}))]\n")), "the rest in some builds");
+    assert!(!denies_panics(&format!("#![deny({first})]\n#![deny({first})]\n")), "the same lints twice");
 }
 
 /// Cargo can't override one workspace lint, so a crate that needs `unsafe` copies the table. A lint added to the
