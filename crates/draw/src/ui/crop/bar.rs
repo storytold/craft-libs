@@ -31,6 +31,9 @@ pub struct CropRatioChange {
     /// True while a ratio field is scrubbed, so the frame refits from the frame the edit began with. A typed edit
     /// reports once, when the typing run ends, so typing never refits live.
     pub editing: bool,
+    /// The swap button between the two fields was pressed: the app calls `CropTool::swap_frame` in place of
+    /// `CropTool::refit`.
+    pub swapped: bool,
 }
 
 /// What the bar reported this pass. Edits of the options go straight into the settings the bar was given
@@ -42,7 +45,8 @@ pub struct CropRatioChange {
 pub struct CropBarOutput {
     /// The strip's response.
     pub response: Response,
-    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`].
+    /// The ratio changed: the app calls `CropTool::refit` with [`CropRatioChange::editing`], or `CropTool::swap_frame`
+    /// when it was [`swapped`](CropRatioChange::swapped).
     pub ratio: Option<CropRatioChange>,
     /// The Straighten button was pressed: the app calls `CropTool::toggle_straighten`.
     pub straighten: bool,
@@ -194,7 +198,7 @@ impl<'a> CropBar<'a> {
             if settings.ratio == CropRatio::Size {
                 let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
                 if cells.changed {
-                    report.ratio = Some(CropRatioChange { editing: false });
+                    report.ratio = Some(CropRatioChange { editing: false, swapped: cells.swapped });
                 }
                 // The body can run more than once in a pass: a later run does not drop an alert an earlier one raised.
                 if cells.out_of_range.is_some() {
@@ -216,7 +220,7 @@ impl<'a> CropBar<'a> {
             Divider::vertical().show(ui);
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
                 settings.clear();
-                report.ratio = Some(CropRatioChange { editing: false });
+                report.ratio = Some(CropRatioChange { editing: false, swapped: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
                 .enabled(!document.upright)
@@ -303,7 +307,8 @@ fn ratio_fields(
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
     ratio_field(ui, cx, 1, &words.height, shown, settings, units, &mut changed, &mut editing, (&mut alert, &mut invalid));
-    if clicked(&swap) {
+    let swapped = clicked(&swap);
+    if swapped {
         if original {
             settings.swap(document);
         } else {
@@ -312,7 +317,7 @@ fn ratio_fields(
         changed = true;
     }
     if changed {
-        report.ratio = Some(CropRatioChange { editing });
+        report.ratio = Some(CropRatioChange { editing, swapped });
     }
     if alert.is_some() {
         report.out_of_range = alert;
