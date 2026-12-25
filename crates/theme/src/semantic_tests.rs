@@ -204,16 +204,60 @@ fn samples_resolve_and_derived_tokens_meet_every_minimum() {
     }
 }
 
-/// An on checkbox with the accent look changes only its fill when pressed, so Charcoal's two accent
-/// fills must differ enough to be seen, in high contrast too.
+/// An on checkbox with the accent look changes only its fill when pressed, and so does one with the fill look, so
+/// each of Charcoal's two pressed accents must differ enough from its resting one to be seen, in high contrast too.
 #[test]
 fn charcoals_pressed_accent_stands_out_from_the_resting_one() {
     let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
     for app in std::iter::once(None).chain(def.apps.keys().map(Some)) {
         for a in appearances() {
-            let r = resolve(def, a, app);
-            let ratio = contrast_ratio(r.tokens.color(T::AccentPressed), r.tokens.color(T::AccentSolid));
-            assert!(ratio >= 1.15, "{:?} {a:?}: accent.pressed on accent.solid is {ratio:.2}", app.map(|a| a.as_str()));
+            let t = resolve(def, a, app).tokens;
+            for (rest, pressed) in [(T::AccentIndicator, T::AccentIndicatorPressed), (T::AccentFill, T::AccentFillPressed)] {
+                let ratio = contrast_ratio(t.color(pressed), t.color(rest));
+                assert!(ratio >= 1.15, "{:?} {a:?}: {} on {} is {ratio:.2}", app.map(|a| a.as_str()), pressed.path(), rest.path());
+            }
+        }
+    }
+}
+
+/// Charcoal's dark panels are too dark for the plain status red on a pressed or selected row, and its focus ring is
+/// stroked just inside a control, so on an accent control it is on the fill itself. In every app's palette the focus
+/// line and error text read on the greys below, and the focus line on the accent fills too. High contrast leaves out
+/// the indicator fills, which may be light there. Status-coloured fills (a lit Mute, a red button) are not covered.
+#[test]
+fn charcoals_focus_and_error_colours_read_on_its_greys_and_accent_fills() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
+    let grounds = [
+        T::SurfaceBackground,
+        T::SurfacePanel,
+        T::SurfaceRaised,
+        T::SurfaceSunken,
+        T::StateStripe,
+        T::StateHover,
+        T::StatePressed,
+        T::StateSelected,
+        T::StateSelectedHover,
+        T::AccentSoft,
+    ];
+    for app in std::iter::once(None).chain(def.apps.keys().map(Some)) {
+        for a in appearances().into_iter().filter(|a| a.mode == Mode::Dark) {
+            let t = resolve(def, a, app).tokens;
+            let check = |fg: T, bg: T, minimum: f64| {
+                let ratio = contrast_ratio(t.color(fg), presented(&t, bg));
+                assert!(ratio >= minimum, "{:?} {a:?}: {} on {} is {ratio:.2}, needs {minimum}", app.map(|a| a.as_str()), fg.path(), bg.path());
+            };
+            for bg in grounds {
+                check(T::LineFocus, bg, 3.0);
+                check(T::StatusBadText, bg, 4.5);
+            }
+            check(T::StatusBadText, T::StatusBadSoft, 4.5);
+            for fill in [T::AccentFill, T::AccentFillHover, T::AccentFillPressed] {
+                check(T::LineFocus, fill, 3.0);
+            }
+            if a.contrast == Contrast::Standard {
+                check(T::LineFocus, T::AccentIndicator, 3.0);
+                check(T::LineFocus, T::AccentIndicatorPressed, 3.0);
+            }
         }
     }
 }
