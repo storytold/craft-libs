@@ -1402,3 +1402,40 @@ fn undo_and_redo_an_editor_has_no_step_for_run_the_app_commands_once() {
     let events = vec![Event::Text("b".into()), undo(), Event::Text("c".into()), redo()];
     assert_eq!(in_one_frame(&mut rig, events), (vec![undo_id, redo_id], "abc".to_owned()), "an editor with no history leaves both to the app");
 }
+
+/// Two Undo presses that reach the editor in one frame take two steps, also when the first one waited behind typing.
+#[trial]
+fn each_undo_press_of_a_frame_takes_its_own_step() {
+    let undo_id = CommandRef::from(EditCommands::Undo).id;
+    for (sent, frames) in [
+        ("one frame", vec![vec![Event::Text("c".into()), undo(), undo()]]),
+        ("two frames", vec![vec![Event::Text("c".into()), undo()], vec![undo()]]),
+    ] {
+        let mut rig = undo_rig(Some(History::default()));
+        assert_eq!(in_one_frame(&mut rig, vec![Event::Text("b".into())]), (Vec::new(), "ab".to_owned()), "the first step");
+        for events in frames {
+            rig.frame(events);
+        }
+        assert_eq!(in_one_frame(&mut rig, Vec::new()), (Vec::new(), "a".to_owned()), "both typed texts are taken back, sent in {sent}");
+    }
+    let mut rig = undo_rig(None);
+    assert_eq!(in_one_frame(&mut rig, vec![undo(), undo()]).0, vec![undo_id.clone(), undo_id], "the app gets both presses too");
+}
+
+/// A key pressed after an Undo in the frame of a commit is not the key that confirmed the commit: it waits with the Undo
+/// and reaches the editor. An Enter that arrives a frame after the commit still confirms it.
+#[trial]
+fn a_key_after_an_undo_in_the_frame_of_a_commit_reaches_the_editor() {
+    let mut rig = undo_rig(None);
+    rig.take();
+    in_one_frame(&mut rig, vec![commit("k"), undo(), key_press(Key::Backspace, Modifiers::NONE)]);
+    let inputs = rig.take();
+    let expected = [EditorInput::ImeCommit, EditorInput::Text("k".into()), EditorInput::delete(false, Granularity::Unit)];
+    assert_eq!(inputs, expected, "the Backspace after the Undo is kept");
+
+    rig.frame(vec![commit("k"), undo()]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    assert_eq!(inputs, [EditorInput::ImeCommit, EditorInput::Text("k".into())], "the Enter that confirmed the commit is no newline");
+}

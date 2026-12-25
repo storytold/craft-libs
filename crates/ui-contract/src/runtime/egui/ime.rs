@@ -32,17 +32,20 @@ pub(crate) enum Raw {
 
 /// Removes the IME events `take` names from `events`, and the other events `drop` names, and returns the IME events
 /// in order, each with its place: how many of the events left in `events` arrived before it. The key stage numbers the
-/// events it reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived.
+/// events it reads by the same places (`keys::input_hook`), so an editor gets the two in the order they arrived. `drop`
+/// is asked once for each event, in the frame it first comes here: one the key stage then holds for the next frame, as
+/// after an Undo, is not the key that confirmed a commit before it.
 pub(crate) fn take_events(events: &mut Vec<Arrived>, take: impl Fn(&Event) -> bool, drop: impl Fn(&Event) -> bool) -> Vec<(Arrived, usize)> {
     let mut taken = Vec::new();
     let mut kept = 0;
-    events.retain(|arrived| {
+    events.retain_mut(|arrived| {
         let event = &arrived.event;
         if take(event) && raw_of(event).is_some() {
             taken.push((arrived.clone(), kept));
             return false;
         }
-        let keep = !drop(event);
+        let keep = arrived.past_ime || !drop(event);
+        arrived.past_ime = true;
         kept += usize::from(keep);
         keep
     });

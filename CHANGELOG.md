@@ -17,6 +17,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   nothing to undo before that frame sent the Undo to the app, which took back a step of the document. The Undo now
   waits for the next frame, with the input after it, so the field or editor takes back its own edit. Redo does the same
   after an Undo. An editor that keeps no history still passes both on to the app, in the order they were pressed.
+- Two Undo or two Redo presses in one frame take two steps; only the first one counted before.
 
 ### craft-testkit: a loopback port a test can close and open again
 

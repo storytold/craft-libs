@@ -30,6 +30,9 @@ pub(crate) struct Arrived {
     /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
     injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// The IME step of an earlier frame left the event in place: a key held after it stays, whatever has composed or
+    /// been committed since (`ime::take_events`).
+    pub(super) past_ime: bool,
 }
 
 impl Arrived {
@@ -68,7 +71,7 @@ impl Arrived {
                 } else {
                     None
                 };
-                Arrived { event, at: None, reported, physical_pointer, injected_step }
+                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false }
             })
             .collect()
     }
@@ -1485,7 +1488,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
