@@ -639,7 +639,6 @@ impl Jobs {
             let ran = catch_unwind(AssertUnwindSafe(work));
             let panicked = ran.is_err();
             let result = ran.unwrap_or_else(|_| Err(StoreError::new(STOPPED)));
-            let result = if result.is_err() && flag.is_cancelled() { Ok(Finished::Canceled) } else { result };
             if (panicked || attempted_removal || installed.get()) && catch_unwind(AssertUnwindSafe(|| catalog.rescan())).is_err() {
                 log::warn!("the font rescan after a job stopped unexpectedly");
             }
@@ -670,7 +669,8 @@ impl Jobs {
                 }
                 Msg::Done(id, result, removed) => {
                     if let Some(job) = self.running.remove(&id) {
-                        let result = if result.is_none() && job.canceled() { Some(Ok(Finished::Canceled)) } else { result };
+                        // An accepted cancel comes before the install's commit, so no failure after it matters.
+                        let result = if job.canceled() && !matches!(result, Some(Ok(_))) { Some(Ok(Finished::Canceled)) } else { result };
                         done.push(Completed { job, result, removed });
                     }
                 }
@@ -731,7 +731,8 @@ mod runner_tests {
 
     use craft_host::Wake;
 
-    use super::{Msg, NOT_STARTED, Queue, Runner, STOPPED, Task};
+    use super::{Finished, Jobs, Kind, Msg, NOT_STARTED, Queue, Runner, Running, STOPPED, Task};
+    use crate::store::{Cancel, Progress, StoreError};
 
     /// A runner of `tasks`, numbered from 0, with its queue, its messages and the count of its wakes.
     fn runner(tasks: Vec<Task>) -> (Runner, Arc<Mutex<Queue>>, Receiver<Msg>, Arc<AtomicUsize>) {
@@ -775,6 +776,44 @@ mod runner_tests {
         assert!(idle(&queue), "the next request starts a runner");
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    /// The result the panel gets for a job whose runner was dropped and whose Cancel, if any, came just after.
+    fn dropped_job(canceled: bool) -> Result<Finished, StoreError> {
+        let mut jobs = Jobs::new();
+        let cancel = Cancel::new();
+        let job = Running {
+            id: 0,
+            source: String::new(),
+            family: "Hack".to_owned(),
+            kind: Kind::Install,
+            file: None,
+            share: None,
+            removes: Vec::new(),
+            removes_families: Vec::new(),
+            removes_by_name: Vec::new(),
+            switches: Vec::new(),
+            busy: true,
+            progress: Progress { done: 0, total: 0 },
+            hidden_download: None,
+            cancel: Some(cancel.clone()),
+        };
+        jobs.running.insert(0, job);
+        jobs.queue.lock().unwrap().tasks.push_back((0, Box::new(|| {})));
+        drop(Runner { queue: Some(Arc::clone(&jobs.queue)), tx: jobs.tx.clone(), wake: Wake::none() });
+        if canceled {
+            jobs.cancel(0);
+            assert!(cancel.is_cancelled());
+        }
+        let mut done = jobs.poll();
+        assert_eq!(done.len(), 1);
+        done.remove(0).result.expect("the input policy did not refuse the job")
+    }
+
+    #[test]
+    fn a_cancel_after_the_runner_was_dropped_ends_the_job_as_canceled() {
+        assert!(matches!(dropped_job(true), Ok(Finished::Canceled)));
+        assert!(matches!(dropped_job(false), Err(error) if error.0 == NOT_STARTED));
     }
 
     #[test]
