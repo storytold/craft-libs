@@ -234,10 +234,10 @@ fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
     let mut window = Window { fixed_float: true, bottom_dock: false, dock_band: 12, ..Window::new() };
     window.frames.window(vec2(640.0, 400.0));
     let edge = window.settle().options.expect("the bar starts in the top slot").top();
-    // From the slot the bar is docked in, then from where it floats: the band stays at the same edge.
-    for floating in [false, true] {
+    // Out of the slot, from a place away from the edge, and from one so close to it that the bar covers every drop.
+    for (floating, at) in [(false, [80.0, 120.0]), (true, [80.0, 120.0]), (true, [80.0, 2.0])] {
         for (below, docks) in [(4.0, true), (13.0, false), (30.0, false)] {
-            window.place = OptionsBarPlace::new(false, floating, Some([80.0, 120.0]));
+            window.place = OptionsBarPlace::new(false, floating, Some(at));
             let to = pos2(320.0, edge + below);
             window.hold(to);
             window.pass(Vec::new());
@@ -245,12 +245,13 @@ fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
                 Some(DropMark::Line { from, to, .. }) => Some((from, to)),
                 _ => None,
             };
-            assert_eq!(line.is_some(), docks, "floating {floating}, {below} below the edge: a line shows while a release docks");
+            assert_eq!(line.is_some(), docks, "floating {floating} at {at:?}, {below} below the edge: a line shows while a release docks");
             if let Some((from, to)) = line {
                 assert!(from.y == to.y && (from.y - edge).abs() < 0.5, "the line lies along the top edge: {from:?} to {to:?}");
             }
             window.drop_at(to);
-            assert_eq!(window.place.floating, !docks, "floating {floating}, dropped {below} below the edge");
+            assert_eq!(window.place.floating, !docks, "floating {floating} at {at:?}, dropped {below} below the edge");
+            assert_eq!(window.place.at == Some(at), docks, "a drop that floats the bar moves it, one that docks it keeps the corner");
         }
     }
 }

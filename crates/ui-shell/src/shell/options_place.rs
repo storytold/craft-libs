@@ -12,6 +12,7 @@ use crate::runtime::env::{Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
 use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
 use craft_theme::Stateful;
+use egui::emath::TSTransform;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 /// Where the options bar sits: docked at the top or the bottom, or floating with its top-left corner `at`, relative to
@@ -54,6 +55,8 @@ pub struct OptionsBarDrag {
     pub grab: Vec2,
     /// The bar's size.
     pub size: Vec2,
+    /// The layer the grip shows on: a floating bar's own, which takes the drop where the bar itself is under the pointer.
+    pub(super) layer: egui::LayerId,
 }
 
 /// Where a drop of an options bar drag lands the bar: the place it writes and the rect the bar takes there.
@@ -109,6 +112,8 @@ pub(super) struct PlaceTarget {
     pub(super) dock_band: Option<f32>,
     /// An opt-in floating bar may cross a body or window edge while its drag strip stays reachable.
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
+    /// From the shell's space to the space of the zone's layer.
+    pub(super) to_zone: TSTransform,
 }
 
 impl PlaceTarget {
@@ -125,7 +130,8 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held, freed, bottom_dock, dock_band, floating } = self;
+        let PlaceTarget { body, bar, held, freed, bottom_dock, dock_band, floating, to_zone } = self;
+        let at = to_zone.inverse() * at;
         // The room whose edges dock the bar. A thin band lies at the edge the body has once the bar floats, so it is in the
         // same place whether the bar is dragged out of its slot or floats already.
         let room = Rect::from_min_max(pos2(body.left(), self.dock_top()), body.max);
@@ -166,9 +172,9 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
     fn mark(&self, drop: &Landing) -> DropMark {
         if self.dock_band.is_some() && !drop.place.floating {
             let y = if drop.place.bottom { self.body.bottom() } else { self.dock_top() };
-            return DropMark::line(pos2(self.body.left(), y), pos2(self.body.right(), y));
+            return DropMark::line(self.to_zone * pos2(self.body.left(), y), self.to_zone * pos2(self.body.right(), y));
         }
-        DropMark::region(self.floating.map_or(drop.rect, |(_, window)| drop.rect.intersect(window)))
+        DropMark::region(self.to_zone * self.floating.map_or(drop.rect, |(_, window)| drop.rect.intersect(window)))
     }
 }
 
@@ -241,7 +247,7 @@ impl Component for BarGrip {
         }
         let Some(start) = cx.press().phase.start() else { return };
         if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
-            cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size() }, DragPreview::None);
+            cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), layer: cx.response.layer_id }, DragPreview::None);
             return;
         }
         let bar = cx
@@ -250,7 +256,7 @@ impl Component for BarGrip {
             .0
             .and_then(|shell| shell.regions().slots.iter().find(|(key, _)| *key == keys::OPTIONS).map(|(_, rect)| *rect))
             .unwrap_or(cx.rect);
-        cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size() }, DragPreview::None);
+        cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), layer: cx.response.layer_id }, DragPreview::None);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

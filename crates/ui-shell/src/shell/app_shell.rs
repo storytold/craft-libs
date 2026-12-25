@@ -1318,8 +1318,17 @@ impl<'a, S> AppShell<'a, S> {
                     let others: Vec<Claim> = claims.iter().copied().filter(|claim| claim.key != keys::OPTIONS).collect();
                     let freed = regions.body.top() - layout(window_rect, &others, rtl).body.top();
                     let dock_band = (dock_band > 0).then(|| f32::from(dock_band));
-                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, dock_band, floating };
-                    let zone = DropZone::new(ui.layer_id(), floating.map_or(regions.body, |(_, window)| window));
+                    // A floating bar lies over the body, so where the pointer is over the dragged bar its layer takes the drop.
+                    let layer = crate::runtime::drag::dragging::<OptionsBarDrag>(&ctx)
+                        .filter(|(drag, at)| crate::contract::overlay::layer_above_background_at(&ctx, *at) == Some(drag.layer))
+                        .map_or_else(|| ui.layer_id(), |(drag, _)| drag.layer);
+                    let to_zone = if layer == ui.layer_id() {
+                        egui::emath::TSTransform::IDENTITY
+                    } else {
+                        ctx.layer_transform_from_global(layer).unwrap_or_default() * ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default()
+                    };
+                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, dock_band, floating, to_zone };
+                    let zone = DropZone::new(layer, to_zone * floating.map_or(regions.body, |(_, window)| window));
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
                 show_slots(ui, true, app);
