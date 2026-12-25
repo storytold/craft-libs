@@ -1,5 +1,6 @@
 //! Marker segment parsing: quantisation, Huffman and arithmetic tables and the frame header.
 
+use super::alloc::filled;
 use super::huffman::Huffman;
 use super::idct::UpsampleStep;
 use super::{Error, Limits, err, unsupported};
@@ -197,7 +198,7 @@ pub(super) fn parse_header(marker: u8, seg: &[u8]) -> Result<Header, Error> {
 }
 
 /// The frame of a whole-image decode: the header checked against `limits`, with a coefficient
-/// buffer for every block of every component.
+/// buffer for every block of every component, allocated as [`filled`] does.
 pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Frame, Error> {
     let hd = parse_header(marker, seg)?;
     check_frame(&hd, limits)?;
@@ -207,7 +208,7 @@ pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Fra
         let (bw, bh) = (mcux * h, mcuy * v);
         let blocks = bw.checked_mul(bh).ok_or_else(|| Error::LimitExceeded("too many blocks".into()))?;
         let (cw, ch) = hd.samples(h, v);
-        comps.push(Component { id, h, v, tq, cw, ch, bw, bh, coefs: vec![[0; 64]; blocks], quant: None });
+        comps.push(Component { id, h, v, tq, cw, ch, bw, bh, coefs: filled(blocks, [0; 64])?, quant: None });
     }
     let Header { arithmetic, progressive, precision, hmax, vmax, .. } = hd;
     Ok(Frame { arithmetic, progressive, precision, width, height, hmax, vmax, mcux, mcuy, comps })

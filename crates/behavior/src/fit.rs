@@ -1,5 +1,5 @@
-//! The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu. [`fit`] and
-//! [`fit_whole`] assign tab widths (tabs shrink before they overflow, or keep their width); [`fit_items`] shortens
+//! The fit rules: which tabs, bar items or titles stay in a strip and which go to an overflow menu. [`fit`],
+//! [`fit_each`] and [`fit_whole`] assign tab widths (tabs shrink before they overflow, or keep their width); [`fit_items`] shortens
 //! items that have a short form, in the order their host ranks, and drops command items and titles from the end.
 //! All of them read no egui types.
 
@@ -51,10 +51,10 @@ pub fn fit(natural: &[f32], selected: usize, available: f32, minimum_width: f32,
     }
     let floor = |w: f32| w.min(minimum_width);
     if keep_selected {
-        return fit_keeping_selected(&natural, selected, available, minimum_width, overflow_width);
+        return fit_keeping_selected(&natural, &vec![minimum_width; natural.len()], selected, available, overflow_width);
     }
     if natural.iter().map(|&w| f64::from(floor(w))).sum::<f64>() <= f64::from(available) {
-        return TabFit { shown: squeeze(&natural, &all, available, minimum_width), ..Default::default() };
+        return TabFit { shown: squeeze(&natural, &all, available, &vec![minimum_width; natural.len()]), ..Default::default() };
     }
     let overflow_width = tab_extent(overflow_width).min(available);
     let budget = available - overflow_width;
@@ -72,14 +72,28 @@ pub fn fit(natural: &[f32], selected: usize, available: f32, minimum_width: f32,
         }
     }
     let (shown, overflow): (Vec<usize>, Vec<usize>) = all.into_iter().partition(|&i| keep.get(i).copied().unwrap_or(false));
-    let shown = squeeze(&natural, &shown, budget, minimum_width);
+    let shown = squeeze(&natural, &shown, budget, &vec![minimum_width; natural.len()]);
     TabFit { shown, overflow, overflow_width }
 }
 
-/// [`fit`] with the selected tab at its natural width: the others squeeze beside it, then overflow from the end.
-fn fit_keeping_selected(natural: &[f32], selected: usize, available: f32, minimum_width: f32, overflow_width: f32) -> TabFit {
+/// [`fit`] with `keep_selected`, each tab with a least width of its own: tab `i` shrinks no further than
+/// `min(natural[i], minimums[i])`. A tab past the end of `minimums` keeps its natural width. Dimensions are sanitized
+/// as in [`fit`], and the shown widths plus `overflow_width` never exceed the sanitized available width.
+pub fn fit_each(natural: &[f32], minimums: &[f32], selected: usize, available: f32, overflow_width: f32) -> TabFit {
+    let available = tab_extent(available);
+    let natural: Vec<f32> = natural.iter().map(|&w| tab_extent(w)).collect();
+    if natural.iter().map(|&w| f64::from(w)).sum::<f64>() <= f64::from(available) {
+        return TabFit { shown: natural.into_iter().enumerate().collect(), ..Default::default() };
+    }
+    let minimums: Vec<f32> = natural.iter().enumerate().map(|(i, &width)| minimums.get(i).map_or(width, |&least| tab_extent(least))).collect();
+    fit_keeping_selected(&natural, &minimums, selected, available, overflow_width)
+}
+
+/// [`fit`] with the selected tab at its natural width: the others squeeze beside it, each down to its own of
+/// `minimums`, then overflow from the end.
+fn fit_keeping_selected(natural: &[f32], minimums: &[f32], selected: usize, available: f32, overflow_width: f32) -> TabFit {
     let selected = selected.min(natural.len().saturating_sub(1));
-    let floor = |i: usize| natural.get(i).copied().unwrap_or(0.0).min(minimum_width);
+    let floor = |i: usize| natural.get(i).copied().unwrap_or(0.0).min(minimums.get(i).copied().unwrap_or(0.0));
     let others: Vec<usize> = (0..natural.len()).filter(|&i| i != selected).collect();
     let pinned = natural.get(selected).copied().unwrap_or(0.0);
     let floors: f64 = others.iter().map(|&i| f64::from(floor(i))).sum();
@@ -100,7 +114,7 @@ fn fit_keeping_selected(natural: &[f32], selected: usize, available: f32, minimu
             .collect();
         (kept, room, overflow_width)
     };
-    let squeezed = squeeze(natural, &kept, room, minimum_width);
+    let squeezed = squeeze(natural, &kept, room, minimums);
     let pinned = pinned.min(available - overflow_width);
     let mut shown = Vec::with_capacity(squeezed.len() + 1);
     let mut overflow = Vec::new();
@@ -178,10 +192,14 @@ pub fn fit_whole(natural: &[f32], selected: usize, kept: &[bool], available: f32
     TabFit { shown, overflow, overflow_width }
 }
 
-fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimum: f32) -> Vec<(usize, f32)> {
+/// The widths of the tabs `indices` in `total` points: the widest shrink first to a common cap, none below its own of
+/// `minimums`.
+fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimums: &[f32]) -> Vec<(usize, f32)> {
     let width = |i: usize| natural.get(i).copied().unwrap_or(0.0);
-    let sum_at = |cap: f32| indices.iter().map(|&i| f64::from(width(i).min(cap.max(width(i).min(minimum))))).sum::<f64>();
-    let (mut lo, mut hi) = (minimum, indices.iter().map(|&i| width(i)).fold(minimum, f32::max));
+    let floor = |i: usize| width(i).min(minimums.get(i).copied().unwrap_or(0.0));
+    let sum_at = |cap: f32| indices.iter().map(|&i| f64::from(width(i).min(cap.max(floor(i))))).sum::<f64>();
+    let least = indices.iter().map(|&i| floor(i)).fold(f32::INFINITY, f32::min);
+    let (mut lo, mut hi) = (if least.is_finite() { least } else { 0.0 }, indices.iter().map(|&i| width(i)).fold(0.0, f32::max));
     if sum_at(hi) > f64::from(total) {
         for _ in 0..32 {
             let mid = lo + (hi - lo) * 0.5;
@@ -201,7 +219,7 @@ fn squeeze(natural: &[f32], indices: &[usize], total: f32, minimum: f32) -> Vec<
             let natural = width(i);
             // Also handles a selected tab whose minimum alone exceeds the budget, and prevents
             // accumulated floating-point rounding from placing the overflow button past the end.
-            let width = natural.min(lo.max(natural.min(minimum))).min(remaining);
+            let width = natural.min(lo.max(floor(i))).min(remaining);
             remaining = (remaining - width).max(0.0);
             (i, width)
         })

@@ -847,6 +847,10 @@ impl Component for AngleDial<'_> {
             let lift = (disc * 0.12).min(style.disc_inset);
             draw.fill(&PaintShape::Circle(center - Vec2::Y * lift, disc - lift), cx.resolve(raised));
         }
+        // A knob has no edge to break while it is disabled, so its outline goes around the disc.
+        if style.surface.border.is_none() {
+            draw.disabled_outline(Rect::from_center_size(center, Vec2::splat(2.0 * disc)), style.surface.radius, cx.state());
+        }
         let needle_radius = (disc - style.needle_inset).max(0.0);
         if let Some(sweep) = self.sweep {
             self.paint_sweep(&draw, cx, center, radius, sweep);

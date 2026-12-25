@@ -38,6 +38,8 @@ pub struct PageSpec<'a> {
     pub title: &'a str,
     /// The page's groups; one untitled group for a plain page.
     pub groups: Vec<GroupSpec<'a>>,
+    /// The settings of a custom page, for the search: the host draws them, each inside [`setting_row`](super::setting_row).
+    pub settings: Vec<SettingSpec<'a>>,
     /// A note under the last group.
     pub footnote: Option<&'a str>,
     /// Extra search text of the page, for a custom page whose controls the search can't see.
@@ -103,6 +105,7 @@ impl<'a> PageSpec<'a> {
             id,
             title,
             groups: vec![GroupSpec::new(None, rows)],
+            settings: Vec::new(),
             footnote: None,
             keywords: "",
             custom: false,
@@ -120,6 +123,7 @@ impl<'a> PageSpec<'a> {
             id,
             title,
             groups: Vec::new(),
+            settings: Vec::new(),
             footnote: None,
             keywords: "",
             custom: true,
@@ -151,9 +155,47 @@ impl<'a> PageSpec<'a> {
         self
     }
 
+    /// Names the settings a custom page draws, so the search lists each one. The search ignores them on any other page,
+    /// which draws only its rows.
+    #[must_use]
+    pub fn settings(mut self, settings: Vec<SettingSpec<'a>>) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// The settings a custom page draws itself; none for another page, which would not draw them.
+    pub(super) fn own_settings(&self) -> &[SettingSpec<'a>] {
+        if self.custom { &self.settings } else { &[] }
+    }
+
+    /// The label of the setting `key`, of a visible row or of a custom page's own.
+    pub(super) fn setting_label(&self, key: &str) -> Option<&'a str> {
+        let row = self.groups.iter().flat_map(|group| &group.rows).find(|row| row.visible && row.key == key).map(|row| row.label);
+        row.or_else(|| self.own_settings().iter().find(|setting| setting.key == key).map(|setting| setting.label))
+    }
+
     /// Whether the page has anything to show: a custom page, or a visible row.
     pub fn has_content(&self) -> bool {
         self.custom || self.groups.iter().any(|g| g.rows.iter().any(|r| r.visible))
+    }
+}
+
+/// A setting that a custom page draws itself, as the search lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SettingSpec<'a> {
+    /// The setting's key: `"cursors.painting"`.
+    pub key: &'a str,
+    /// The translated label the page draws.
+    pub label: &'a str,
+    /// What the setting does, translated.
+    pub description: Option<&'a str>,
+}
+
+impl<'a> SettingSpec<'a> {
+    /// The setting `key` with its label and, where it has one, its description.
+    pub fn new(key: &'a str, label: &'a str, description: Option<&'a str>) -> Self {
+        Self { key, label, description }
     }
 }
 
@@ -217,6 +259,9 @@ pub struct RowSpec<'a> {
     /// The row stands in its group's second column: a group with such rows shows two columns of equal width side by side
     /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
     pub second_column: bool,
+    /// A [`RowKind::Choice`] row drawn as a drop-down: the width of its box, whatever its options ask; without one the
+    /// box is as wide as its widest option asks. Ignored by other kinds and by a segmented choice.
+    pub choice_width: Option<crate::contract::LeastWidth>,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
@@ -237,6 +282,7 @@ impl<'a> RowSpec<'a> {
             pills: None,
             placeholder: None,
             second_column: false,
+            choice_width: None,
             kind,
         }
     }
@@ -310,6 +356,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn second_column(mut self, second: bool) -> Self {
         self.second_column = second;
+        self
+    }
+
+    /// Sets the width of a [`RowKind::Choice`] row's drop-down.
+    #[must_use]
+    pub fn choice_width(mut self, width: crate::contract::LeastWidth) -> Self {
+        self.choice_width = Some(width);
         self
     }
 }
