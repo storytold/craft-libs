@@ -62,6 +62,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
+### craft-ui-patterns, craft-text: a refused `ui.dialog.set` list leaves Save PDF, Export As and Tab Stops as they were
+
+- When one of these dialogs refuses a field of a list, everything the fields before it changed goes back. Save PDF kept
+  the settings of the list's preset and lost the edits made over the opening one, its passwords included. Export As kept
+  the list's path, and wrote the selected row's options into the row the list selected. Tab Stops lost the selection,
+  the positions to be cleared and a position being typed.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
