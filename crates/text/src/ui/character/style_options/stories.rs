@@ -72,3 +72,14 @@ fn basic_paragraph_not_renamable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
     let (families, styles) = (families(), styles());
     TextStyleOptions::new("Paragraph Style Options", &values, &rows, &families, &styles).renamable(false).show(ui).into()
 }
+
+#[story(TextStyleOptions<'static>, covers = [], drive = Drive::Never)]
+fn page_of_a_character_style_dialog(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut values = StyleOptionValues::new("Emphasis", character_values());
+    values.included = vec![StyleAttribute::BaselineShift];
+    let (families, styles) = (families(), styles());
+    TextStyleOptions::new("Character Style Options", &values, &[StyleAttribute::BaselineShift], &families, &styles)
+        .page("Advanced Character Formats")
+        .show(ui)
+        .into()
+}
