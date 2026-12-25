@@ -1113,6 +1113,32 @@ fn a_paragraph_changes_only_part_of_its_styles_frame() {
     assert_eq!((p.drop_cap, p.drop_cap_margin, p.drop_cap_distance, &p.frame), (Some(2), Some(true), Some(2.0), &None));
 }
 
+/// Styles whose names give one id ("boxed", "Boxed"): a paragraph of either takes the first's
+/// formatting, as the document's `StyleSheet::get` finds it.
+#[test]
+fn styles_that_share_an_id_resolve_to_the_first() {
+    let width = |twips: i16| grpprl(&[(0x841A, &twips.to_le_bytes())]);
+    let centred = grpprl(&[(0x8418, &(-4i16).to_le_bytes())]);
+    let spec = RichSpec {
+        text: "a\rb\r",
+        styles: vec![
+            (1, 0x0FFF, "Normal", Vec::new(), Vec::new()),
+            (1, 0, "boxed", width(1440), Vec::new()),
+            (1, 0, "Boxed", width(2880), Vec::new()),
+        ],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 1, centred.clone()), (2, 2, centred)],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let first = doc.styles.get("Boxed").and_then(|s| s.para.frame.as_ref()).and_then(|f| f.w);
+    assert_eq!(first, Some(72.0));
+    for p in doc.body.iter().filter_map(|b| b.as_para()) {
+        let f = p.props.frame.as_ref().expect("framed");
+        assert_eq!((f.x_align.as_deref(), f.w), (Some("center"), first), "{}", p.text);
+    }
+}
+
 /// A document of paragraphs "a", each of the given style (1 and up; 0 is Normal) and grpprl.
 /// Styles are (istdBase, grpprl), based on one another or on none (0x0FFF).
 fn framed_doc(styles: &[(u16, Vec<u8>)], paras: &[(u16, Vec<u8>)]) -> craft_wordmodel::Document {

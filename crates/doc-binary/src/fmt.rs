@@ -6,6 +6,7 @@ use craft_wordmodel::props::{
     VertAlign,
 };
 use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
+use std::collections::HashMap;
 
 use crate::sprm::{self, Prl, Toggle};
 
@@ -684,6 +685,17 @@ pub(crate) fn settle_paragraph(p: &mut ParaProps, style: Option<&ParaProps>, in_
 /// `StyleSheet::resolve_para` and `.docx` files have it.
 fn no_frame() -> TextFrame {
     TextFrame { w: Some(0.0), h: Some(0.0), h_exact: true, x_align: Some("left".into()), ..default_frame() }
+}
+
+/// The styles of `sheet` by id, built once per document so that each paragraph mark finds its style
+/// without scanning the sheet. Of styles that share an id, the first is kept, as `StyleSheet::get`
+/// finds it.
+pub(crate) fn index(sheet: &StyleSheet) -> HashMap<&str, &Style> {
+    let mut by_id = HashMap::with_capacity(sheet.styles.len());
+    for s in &sheet.styles {
+        by_id.entry(s.id.as_str()).or_insert(s);
+    }
+    by_id
 }
 
 /// The stylesheet as the document keeps it, each style's drop cap settled. Paragraphs are read
