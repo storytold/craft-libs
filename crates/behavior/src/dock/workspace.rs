@@ -151,17 +151,19 @@ impl<P> Workspace<P> {
         }
     }
 
-    /// Notes the heights a renderer drew the docked groups at: the whole tree's (`area`), the room between two rows and
-    /// each panel's group, with the least height the group is drawn at. Closing a row below the canvas then gives its height to the canvas, and reopening it takes
-    /// that height back. Not an edit: the revision stays, and the clones of this workspace share the note.
+    /// Notes the heights a renderer drew the docked groups at in the dock area `by`: the whole tree's (`area`), the room
+    /// between two rows and each panel's group, with the least height the group is drawn at. Closing a row below the
+    /// canvas then gives its height to the canvas, and reopening it takes that height back; not while several areas draw
+    /// clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones of this
+    /// workspace share the note.
     #[doc(hidden)]
-    pub fn note_row_heights(&self, area: f32, gap: f32, groups: Vec<(P, f32, f32)>)
+    pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, f32)>)
     where
         P: Clone,
     {
         let least = groups.iter().map(|(panel, _, least)| (panel.clone(), *least)).collect();
         let groups = groups.into_iter().map(|(panel, height, _)| (panel, height)).collect();
-        self.rows.set(RowHeights { area, gap, groups, least });
+        self.rows.set(by, RowHeights { area, gap, groups, least });
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.

@@ -12,10 +12,12 @@ use crate::flow::Axis;
 
 use super::{edit::tree_panels, node::Node, split::SplitSize};
 
-/// The heights the renderer last drew the rows at. The clones of a workspace share the note; an edit gives the edited
-/// workspace a note of its own.
+/// The heights the renderer last drew the rows at, with the dock area that drew them; an edit's own heights have no
+/// area. The clones of a workspace share the note; an edit gives the edited workspace a note of its own.
 #[derive(Clone, Debug)]
-pub(super) struct RowNote<P>(Arc<Mutex<Option<RowHeights<P>>>>);
+pub(super) struct RowNote<P>(Arc<Mutex<Vec<Noted<P>>>>);
+
+type Noted<P> = (Option<u64>, RowHeights<P>);
 
 impl<P> Default for RowNote<P> {
     fn default() -> Self {
@@ -25,17 +27,23 @@ impl<P> Default for RowNote<P> {
 
 impl<P> RowNote<P> {
     pub(super) fn new(heights: Option<RowHeights<P>>) -> Self {
-        Self(Arc::new(Mutex::new(heights)))
+        Self(Arc::new(Mutex::new(heights.into_iter().map(|heights| (None, heights)).collect())))
     }
 
-    pub(super) fn set(&self, heights: RowHeights<P>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(heights);
+    pub(super) fn set(&self, area: u64, heights: RowHeights<P>) {
+        let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        noted.retain(|(by, _)| by.is_some_and(|by| by != area));
+        noted.push((Some(area), heights));
     }
 }
 
 impl<P: Clone> RowNote<P> {
+    /// The heights drawn; `None` when several dock areas drew the workspace, since an edit does not say whose it is.
     pub(super) fn get(&self) -> Option<RowHeights<P>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        match &self.0.lock().unwrap_or_else(PoisonError::into_inner)[..] {
+            [(_, heights)] => Some(heights.clone()),
+            _ => None,
+        }
     }
 }
 
