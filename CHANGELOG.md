@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
+
+- An option that `decorate` gives a `ListRow::depth` stands one indent step past the level above it. The first nested
+  level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
+  is now cut before the indent narrows.
+- `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
 - `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:

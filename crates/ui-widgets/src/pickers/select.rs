@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
-use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget};
+use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget, TreeLeaves};
 use crate::menu::Menu;
 use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
@@ -234,7 +234,7 @@ pub struct Select<'a, T: Value + 'static> {
     /// Shown, muted, and read as the accessible value while the value is mixed; the pickers' "Mixed" without it.
     #[prop(into)]
     mixed_label: Option<Label>,
-    /// Adds the host's content to each entry's row.
+    /// Adds the host's content to each entry's row. `ListRow::depth` nests an entry: each level is one indent step.
     #[prop(func = "Fn(&T, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, T>>,
     /// Paints an entry's picture, given its value: the thumbnail of its row and of the face while it is picked.
@@ -749,7 +749,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let selection = held.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             // While a query narrows the list the lead starts nowhere, so Down lands on the first match and Enter picks it.
             let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
-            let options = List::options(name.clone()).id(list).empty(words.no_matches.clone()).selection(Bind::given(selection)).lead_on_open(lead);
+            let options = List::options(name.clone())
+                .id(list)
+                .tree_leaves(TreeLeaves::NoDisclosure)
+                .empty(words.no_matches.clone())
+                .selection(Bind::given(selection))
+                .lead_on_open(lead);
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };

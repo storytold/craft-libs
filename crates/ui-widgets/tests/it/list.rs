@@ -4283,6 +4283,66 @@ fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
     label_x(NAMES[2]) - label_x(NAMES[1])
 }
 
+/// A list `width` wide of one row named [`NAMES`]`[0]` with what `dress` adds to it, nested `depth` levels, whose rows
+/// have no disclosures.
+fn nested_without_disclosure(width: f32, depth: usize, dress: fn(ListRow<'static>) -> ListRow<'static>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Folders").id(list_id()).rename(true).tree_leaves(craft_ui::list::TreeLeaves::NoDisclosure);
+        let _ = list.show_items(ui, &source, &mut |key, _| dress(ListRow::new(NAMES[*key]).depth(depth)));
+    });
+    fixture.room(Vec2::new(width, 200.0)).settle();
+    fixture
+}
+
+/// Where the name of the row of [`nested_without_disclosure`] is painted.
+fn nested_name(fixture: &Fixture) -> egui::Rect {
+    fixture.texts().iter().find(|text| text.text == NAMES[0]).expect("the row paints its name").rect
+}
+
+/// Under `TreeLeaves::NoDisclosure` a nested name is cut before its indent narrows, and in a row narrower than a
+/// label's standard least width it still ends inside the row.
+#[trial]
+fn a_nested_name_without_disclosures_ends_inside_a_very_narrow_row() {
+    let width = 70.0;
+    let name = nested_name(&nested_without_disclosure(width, 4, |row| row));
+    assert!(name.width() > 0.0 && name.right() <= width, "the name {name:?} ends inside a row {width} wide");
+}
+
+/// The editor that renames a deeply nested row takes room from the indent, so the name can be read while it is typed.
+#[trial]
+fn renaming_a_deep_row_without_disclosures_takes_room_from_the_indent() {
+    let mut fixture = nested_without_disclosure(160.0, 12, |row| row);
+    let shown = nested_name(&fixture);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let editor = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).first().expect("the rename editor").rect;
+    assert!(editor.left() < shown.left(), "the editor {editor:?} starts before the cut name {shown:?}");
+    assert!(editor.width() > 2.0 * shown.width(), "the editor {editor:?} is far wider than the cut name {shown:?}");
+}
+
+/// Wrapped lines, a progress bar and components with or in place of the name need the label's least width, so a deeply
+/// nested row that has one takes the room from its indent.
+#[trial]
+fn a_deep_row_with_more_than_a_name_takes_room_from_the_indent() {
+    use craft_ui::buttons::Button;
+    use craft_ui::display::Text;
+    let plain = nested_name(&nested_without_disclosure(160.0, 12, |row| row)).left();
+    let with_name: [(&str, fn(ListRow<'static>) -> ListRow<'static>); 3] = [
+        ("lines", |row| row.lines("Shared with everyone")),
+        ("progress", |row| row.progress(0.5)),
+        ("below", |row| row.below(Button::new("Open"), |_| {})),
+    ];
+    for (what, dress) in with_name {
+        let name = nested_name(&nested_without_disclosure(160.0, 12, dress)).left();
+        assert!(name < plain, "a name with {what} starts at {name}, before a name alone at {plain}");
+    }
+    let fixture = nested_without_disclosure(160.0, 12, |row| row.label_field(Text::new("Caption"), |_| {}));
+    let caption = fixture.texts().iter().find(|text| text.text == "Caption").expect("the component in the name's place").rect.left();
+    assert!(caption < plain, "the component starts at {caption}, before a name alone at {plain}");
+}
+
 /// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
 /// value (or `TreeIndent::new(0.0)`) a level keeps the size set's step, so no other list changes.
 #[trial]
