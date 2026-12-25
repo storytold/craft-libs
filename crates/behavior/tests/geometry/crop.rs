@@ -48,6 +48,11 @@ fn a_centred_resize_past_the_opposite_side_flips_the_frame() {
             assert!(flipped.part_point(part).unwrap().distance(fixed) < 1e-6, "{part:?} at {angle}: {flipped:?}");
             let out = flipped.center() - fixed;
             assert!(out.dot(fixed - frame.center()) > 0.0, "{part:?} at {angle} lies past the opposite side: {flipped:?}");
+            // The doubled drag is 1.8 times a dragged side, which leaves it 0.8 of its length; the other side keeps its own.
+            let axes = CropBox::upright(page).part_direction(part).unwrap();
+            let side = |full: f64, dragged: f64| if dragged == 0.0 { full } else { 0.8 * full };
+            let (w, h) = (side(page.width(), axes.x), side(page.height(), axes.y));
+            assert!((flipped.rect.width() - w).abs() < 1e-6 && (flipped.rect.height() - h).abs() < 1e-6, "{part:?} at {angle}: {flipped:?}");
         }
     }
 }
