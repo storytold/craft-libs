@@ -4,7 +4,7 @@
 //! product-specific placement options. Format detection, supported import capabilities, reader
 //! selection, unit normalization, and raster codec dispatch live here.
 
-use craft_metafile::{EmfPhysicalSize, Item, Picture, UnitFacts};
+use craft_metafile::{EmfPhysicalSize, Item, Picture, Seg, UnitFacts};
 use kurbo::{Affine, BezPath, PathEl, Point};
 
 pub mod write;
@@ -609,26 +609,50 @@ fn metafile_unit_mm(bytes: &[u8]) -> ((f64, f64), bool) {
             };
             ((width / f64::from(device.pixels.0), height / f64::from(device.pixels.1)), true)
         }
-        // Metric map modes are played at 96 pixels an inch; the same when nothing is said.
+        // The reader plays metric map modes at 96 pixels an inch, so this scale is exact.
+        Some(UnitFacts::WmfMetricMap) => (square(MM_PER_INCH / 96.0), true),
+        // Nothing is said: 96 pixels an inch.
         _ => (square(MM_PER_INCH / 96.0), false),
     }
 }
 
-/// `path` with every figure closed, as a metafile fills it.
+/// `path` as a metafile fills it: every figure closed, without a last line back to its start,
+/// which closing draws anyway.
 fn closed_figures(path: &BezPath) -> BezPath {
-    let mut out = BezPath::new();
-    let mut open = false;
+    let mut out = Vec::with_capacity(path.elements().len() + 1);
+    let mut start = None;
     for &element in path.elements() {
-        if open && matches!(element, PathEl::MoveTo(_)) {
-            out.close_path();
+        match element {
+            PathEl::MoveTo(point) => {
+                close_figure(&mut out, start.replace(point));
+                out.push(element);
+            }
+            PathEl::ClosePath => close_figure(&mut out, start.take()),
+            _ => out.push(element),
         }
-        open = !matches!(element, PathEl::MoveTo(_) | PathEl::ClosePath);
-        out.push(element);
     }
-    if open {
-        out.close_path();
+    close_figure(&mut out, start);
+    BezPath::from_vec(out)
+}
+
+/// Closes the figure at the end of `elements`, which began at `start`; `None` when none is open.
+fn close_figure(elements: &mut Vec<PathEl>, start: Option<Point>) {
+    let Some(start) = start else { return };
+    if elements.last() == Some(&PathEl::LineTo(start)) {
+        elements.pop();
     }
-    out
+    if !matches!(elements.last(), Some(PathEl::MoveTo(_))) {
+        elements.push(PathEl::ClosePath);
+    }
+}
+
+/// Whether `item` is the box an opaque text record fills behind its string: a fill-only rectangle
+/// in the background colour of the text that follows it.
+fn is_text_box(item: &Item, next: Option<&Item>) -> bool {
+    let (Item::Path { segs, fill: Some(fill), stroke: None, .. }, Some(Item::Text(text))) = (item, next) else {
+        return false;
+    };
+    text.background == Some(*fill) && matches!(segs.as_slice(), [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..), Seg::Close])
 }
 
 /// What the reader itself reports as left out of a metafile.
@@ -659,7 +683,11 @@ fn import_metafile(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result
     let mut shapes: Vec<SceneShape> = Vec::new();
     let (mut texts, mut images) = (0u64, u64::from(picture.dropped_images));
     let (mut patterns, mut clipped) = (false, picture.ignored_clips > 0);
-    for item in &picture.items {
+    let mut last_filled = false;
+    for (index, item) in picture.items.iter().enumerate() {
+        if is_text_box(item, picture.items.get(index + 1)) {
+            continue;
+        }
         let (segs, filled, stroke_rgb, region, clips) = match item {
             Item::Path { segs, fill, stroke, region, clips, .. } => (segs, fill.is_some(), stroke.map(|([r, g, b, _], _)| [r, g, b]), region, clips),
             Item::Pattern { segs, region, clips, .. } => {
@@ -678,18 +706,26 @@ fn import_metafile(bytes: &[u8], format: ImportFormat, limits: Limits) -> Result
         clipped |= region.is_some() || !clips.is_empty();
         let path = to_mm * craft_metafile::bez_path(segs);
         let closed = closed_figures(&path);
-        // A fill and its outline are often painted one after the other: one shape, not two cuts.
-        if let Some(last) = shapes.last_mut()
-            && (last.path == path || last.path == closed)
-        {
-            last.stroke_rgb = stroke_rgb.or(last.stroke_rgb);
-            continue;
+        // A fill and its outline are often painted one after the other, in either order, and the
+        // outline may repeat the first point instead of closing: one shape, not two cuts.
+        if let Some(last) = shapes.last_mut() {
+            let either_filled = filled || last_filled;
+            let same = if either_filled { closed_figures(&last.path) == closed } else { last.path == path };
+            if same {
+                if either_filled {
+                    last.path = closed;
+                    last_filled = true;
+                }
+                last.stroke_rgb = stroke_rgb.or(last.stroke_rgb);
+                continue;
+            }
         }
         if shapes.len() >= limits.max_shapes {
             return Err(Error::ShapeLimit);
         }
         let path = if filled { closed } else { path };
         shapes.push(SceneShape { path, tag: None, class: None, stroke: None, stroke_rgb, layer: None });
+        last_filled = filled;
     }
     let mut warnings = metafile_warnings(bytes, &picture);
     if !scale_given {
@@ -843,18 +879,26 @@ mod format_tests {
         use craft_metafile::{Cap, Join};
         use kurbo::Shape;
 
-        // A 1 × 0.5 inch picture: three sides of a square filled, then outlined, and an image
-        // beside it.
-        let mut square = kurbo::BezPath::new();
-        square.move_to((9.0, 9.0));
-        square.line_to((27.0, 9.0));
-        square.line_to((27.0, 27.0));
-        square.line_to((9.0, 27.0));
+        // A 1 × 0.5 inch picture: a square filled, then outlined back to its first point; a
+        // triangle outlined, then filled; and an image.
+        let outline = |points: &[(f64, f64)]| {
+            let mut path = kurbo::BezPath::new();
+            for (index, &point) in points.iter().enumerate() {
+                if index == 0 { path.move_to(point) } else { path.line_to(point) }
+            }
+            path
+        };
+        let square = outline(&[(9.0, 9.0), (27.0, 9.0), (27.0, 27.0), (9.0, 27.0)]);
+        let closing_square = outline(&[(9.0, 9.0), (27.0, 9.0), (27.0, 27.0), (9.0, 27.0), (9.0, 9.0)]);
+        let triangle = outline(&[(58.0, 9.0), (68.0, 9.0), (63.0, 27.0)]);
+        let closing_triangle = outline(&[(58.0, 9.0), (68.0, 9.0), (63.0, 27.0), (58.0, 9.0)]);
         let pen = Pen { rgb: [255, 0, 0], width: 1.0, cap: Cap::Round, join: Join::Round, miter: 10.0, dash: None };
         let image = std::sync::Arc::new(Image { width: 2, height: 2, rgba: vec![255; 16] });
         let ops = [
-            Op::Fill { path: square.clone(), even_odd: false, rgb: [0, 0, 255] },
-            Op::Stroke { path: square, pen },
+            Op::Fill { path: square, even_odd: false, rgb: [0, 0, 255] },
+            Op::Stroke { path: closing_square, pen: pen.clone() },
+            Op::Stroke { path: closing_triangle, pen },
+            Op::Fill { path: triangle, even_odd: false, rgb: [0, 0, 255] },
             Op::Image { image, xf: Affine::translate((40.0, 9.0)) * Affine::scale(8.0), opacity: 1.0 },
         ];
         let page = kurbo::Rect::new(0.0, 0.0, 72.0, 36.0);
@@ -866,9 +910,11 @@ mod format_tests {
             assert_eq!(format_for("drawing.bin", &bytes), Some(ImportFormat::Metafile));
             let Imported::Vector(scene) = import("drawing.bin", &bytes, Limits::default()).unwrap() else { panic!("a vector scene") };
             assert!((scene.width_mm - 25.4).abs() < 0.1 && (scene.height_mm - 12.7).abs() < 0.1, "{} {}", scene.width_mm, scene.height_mm);
-            assert_eq!(scene.shapes.len(), 1, "the fill and its outline are one shape");
-            assert_eq!(scene.shapes[0].stroke_rgb, Some([255, 0, 0]));
-            assert_eq!(scene.shapes[0].path.elements().last(), Some(&PathEl::ClosePath), "filled figures are closed");
+            assert_eq!(scene.shapes.len(), 2, "each fill and its outline are one shape");
+            for shape in &scene.shapes {
+                assert_eq!(shape.stroke_rgb, Some([255, 0, 0]));
+                assert_eq!(shape.path.elements().last(), Some(&PathEl::ClosePath), "filled figures are closed");
+            }
             let bounds = scene.shapes[0].path.bounding_box();
             assert!((bounds.width() - 6.35).abs() < 0.1 && bounds.x1 < scene.width_mm / 2.0, "{bounds:?}");
             assert!(scene.warnings.iter().any(|warning| warning.starts_with("Images left out")), "{:?}", scene.warnings);
