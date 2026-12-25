@@ -177,6 +177,7 @@ struct LabelPressed(Option<(usize, f64)>);
 ///   click on a selected board's label reports `Select` as well, on its release (a locked board's on the press): an app
 ///   may show a board as selected for a layer inside it, and the click picks the board itself. The active board's eight
 ///   handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
+///   Without [`ArtboardRules::multi_select`], several selected boards move together and show no handles.
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -249,8 +250,12 @@ impl<'a> ArtboardOverlay<'a> {
         ArtboardRules { multi_select: own && self.rules.multi_select, open_on_double_click: own && self.rules.open_on_double_click, ..self.rules }
     }
 
+    /// The board the handles are on: the active one, unless it is locked or, without
+    /// [`ArtboardRules::multi_select`], one of several selected ones.
     fn handles_shown(&self) -> Option<usize> {
-        self.boards().active().filter(|&i| !self.items[i].locked)
+        let boards = self.boards();
+        let several = !self.rules.multi_select && boards.selected.len() > 1;
+        boards.active().filter(|&i| !several && !self.items[i].locked)
     }
 
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
@@ -615,8 +620,9 @@ impl Component for ArtboardOverlay<'_> {
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
                 .focusable()
                 .deletes();
+            let part = if self.selected.contains(&index) { part.flags(Flags::SELECTED) } else { part };
             if self.selected.first() == Some(&index) {
-                part.selected().flags(Flags::SELECTED);
+                part.selected();
             }
         }
         if self.rules.move_by_label {

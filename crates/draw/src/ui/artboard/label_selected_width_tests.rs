@@ -116,3 +116,30 @@ fn a_drag_from_the_end_of_a_second_selected_boards_name_is_the_labels() {
         assert!(!events.borrow().is_empty(), "labels only: {labels_only}: the label takes the drag at {from:?}");
     }
 }
+
+/// Photoshop's rules: several selected boards have no handles, so a drag from the active board's right edge resizes
+/// nothing, and a drag of one board's name moves them all (photocraft#33193).
+#[trial]
+fn several_selected_boards_move_together_and_have_no_handles() {
+    let drag = |selected: &[usize], from: fn(&Fixture) -> Pos2| {
+        let (mut fixture, events) = rig_two(selected, false);
+        let from = from(&fixture);
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        fixture.frame(vec![pointer::moved(from + Vec2::new(40.0, 30.0))]);
+        fixture.frame(vec![pointer::release(from + Vec2::new(40.0, 30.0))]);
+        fixture.frame(Vec::new());
+        events.take()
+    };
+    // The active board's right-edge handle: the name starts at the board's left edge, the board is 300 wide.
+    let handle = |fixture: &Fixture| {
+        let name = fixture.texts().iter().find(|text| text.text == NAME).expect("the board's name is drawn").rect;
+        Pos2::new(name.left() + 300.0, name.bottom() + 150.0)
+    };
+    let resizes = |events: &[ArtboardEvent]| events.iter().any(|event| matches!(event, ArtboardEvent::Resize { .. }));
+    assert!(resizes(&drag(&[0], handle)), "one selected board resizes by its handle");
+    assert!(!resizes(&drag(&[0, 1], handle)), "two selected boards have no handles");
+    let moved = drag(&[0, 1], |fixture| second_name_end(fixture) - Vec2::new(20.0, 0.0));
+    let moves = |event: &ArtboardEvent| matches!(event, ArtboardEvent::Move { indices, .. } if indices[..] == [0, 1]);
+    assert!(!moved.is_empty() && moved.iter().all(moves), "the drag moves both boards and selects nothing else: {moved:?}");
+}
