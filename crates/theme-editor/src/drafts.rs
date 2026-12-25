@@ -148,6 +148,8 @@ impl Record {
 struct Written {
     doc: u64,
     revision: u64,
+    /// The lane's generation as the write was started.
+    generation: u64,
     result: Result<(), String>,
 }
 
@@ -157,36 +159,27 @@ const NOT_FINISHED: &str = "the background write did not finish";
 const PANICKED: &str = "the background write stopped unexpectedly";
 
 /// Reports how a write job went. Dropped without a result (the host could not start the job, or the job panicked
-/// outside the write), it reports the write as failed, so the timer writes the draft again; a job that a discard or a
-/// flush replaced reports nothing, as when it runs.
+/// outside the write), it reports the write as failed, so the timer writes the draft again. [`Drafts::collect`] does not
+/// tell the timer about a job that a discard or a flush has replaced.
 struct WriteReport {
-    lane: Arc<Lane>,
-    /// The lane's generation as the job was started.
-    started: u64,
     doc: u64,
     revision: u64,
+    generation: u64,
     /// None once the result is sent.
     sent: Option<Sender<Written>>,
 }
 
 impl WriteReport {
-    /// Whether a discard or a flush has replaced the write since it was started.
-    fn is_replaced(&self) -> bool {
-        self.lane.generation.load(Ordering::SeqCst) != self.started
-    }
-
     fn send(&mut self, result: Result<(), String>) {
         if let Some(sent) = self.sent.take() {
-            let _ = sent.send(Written { doc: self.doc, revision: self.revision, result });
+            let _ = sent.send(Written { doc: self.doc, revision: self.revision, generation: self.generation, result });
         }
     }
 }
 
 impl Drop for WriteReport {
     fn drop(&mut self) {
-        if !self.is_replaced() {
-            self.send(Err(NOT_FINISHED.to_owned()));
-        }
+        self.send(Err(NOT_FINISHED.to_owned()));
     }
 }
 
@@ -201,10 +194,16 @@ pub struct Drafts {
     written: Receiver<Written>,
     /// The revision of the last write job of each document.
     started: BTreeMap<u64, u64>,
+    /// The lane's generation of each document's write job that has not reported yet.
+    running: BTreeMap<u64, u64>,
+    /// When the host looks at how the running write jobs went; none while there are none.
+    look: Option<Instant>,
+    /// What the last write of each document said when it failed; a retry that fails the same way is not noted again.
+    failing: BTreeMap<u64, String>,
     /// The documents whose last removal failed, or was left to a write that was running.
     unremoved: BTreeSet<u64>,
-    /// What the last failed write or removal said, for the host to show once.
-    note: Option<String>,
+    /// What the last failed write or removal said, for the host to show once, and the document when a write job said it.
+    note: Option<(Option<u64>, String)>,
 }
 
 impl Drafts {
@@ -236,6 +235,9 @@ impl Drafts {
             sent,
             written,
             started: BTreeMap::new(),
+            running: BTreeMap::new(),
+            look: None,
+            failing: BTreeMap::new(),
             unremoved: BTreeSet::new(),
             note: None,
         }
@@ -257,6 +259,7 @@ impl Drafts {
     /// Removes the record of `doc` without waiting: a write of it that is running removes it as it finishes, and one
     /// that has not started writes nothing. It takes the place of an earlier removal that failed.
     fn remove(&mut self, doc: u64) {
+        self.failing.remove(&doc);
         if self.lane(doc).remove(&self.store, doc) {
             self.unremoved.remove(&doc);
             self.timer.discarded(doc, Ok(()));
@@ -274,16 +277,28 @@ impl Drafts {
         let failed: Vec<(u64, String)> = self.lanes.iter().filter_map(|(&doc, lane)| Some((doc, lane.failed().take()?))).collect();
         self.store.collecting();
         while let Ok(written) = self.written.try_recv() {
+            if self.running.get(&written.doc) == Some(&written.generation) {
+                self.running.remove(&written.doc);
+            }
             if written.result.is_ok() {
                 // The written record replaced the one a failed removal left.
                 self.unremoved.remove(&written.doc);
+                self.failing.remove(&written.doc);
             }
-            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result) {
-                self.note = Some(note);
+            if self.lanes.get(&written.doc).is_none_or(|lane| lane.generation.load(Ordering::SeqCst) != written.generation) {
+                // The discard or the flush that replaced the write ended it for the timer, which may be waiting for a
+                // later write of the same revision.
+                continue;
+            }
+            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result)
+                && self.failing.get(&written.doc) != Some(&note)
+            {
+                self.failing.insert(written.doc, note.clone());
+                self.set_note(Some(written.doc), note);
             }
         }
         for (doc, error) in failed {
-            self.note = Some(format!("A theme draft could not be removed: {error}"));
+            self.set_note(None, format!("A theme draft could not be removed: {error}"));
             self.unremoved.insert(doc);
             self.timer.discarded(doc, Err(error));
         }
@@ -304,7 +319,7 @@ impl Drafts {
                 } else {
                     "A theme draft could not be restored"
                 };
-                self.note = Some(note.to_owned());
+                self.set_note(None, note.to_owned());
                 continue;
             };
             if restored.iter().any(|kept| kept.key() == session.key()) {
@@ -323,7 +338,8 @@ impl Drafts {
 
     /// Writes the drafts the timer says are due, on `jobs`, and discards the records of drafts that turned clean.
     /// A write that fails, also because its job could not start or panicked, is noted by the tick that reads it, and its
-    /// draft is written again at the next interval. Returns when the next write is due, for the host's `tick`.
+    /// draft is written again at the next interval; a retry that fails the same way is not noted again. Returns when the next write is due, or when to look at how a running
+    /// one went, for the host's `tick`: a write job does not wake the host.
     pub fn tick(&mut self, now: Instant, sessions: &Sessions, jobs: &dyn Jobs) -> Option<Instant> {
         self.collect();
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
@@ -331,6 +347,8 @@ impl Drafts {
             .iter()
             .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.revision(), dirty: session.is_dirty() })
             .collect();
+        // A draft that is clean or closed has no write to try again.
+        self.failing.retain(|&doc, _| docs.iter().any(|d| d.id == doc && d.dirty));
         // The timer drops a removal to make again while the draft is dirty; it is asked for again once the edit is undone.
         for &doc in &self.unremoved {
             if !docs.iter().any(|d| d.id == doc && d.dirty) {
@@ -345,24 +363,25 @@ impl Drafts {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
                 continue;
             };
+            let lane = self.lane(doc);
+            let generation = lane.generation.load(Ordering::SeqCst);
+            let mut report = WriteReport { doc, revision, generation, sent: Some(self.sent.clone()) };
             let bytes = match record_bytes(session) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    let _ = self.sent.send(Written { doc, revision, result: Err(error) });
+                    report.send(Err(error));
                     continue;
                 }
             };
             let (name, key) = (session.id().as_str().to_owned(), record_key(session));
             let store = Arc::clone(&self.store);
-            let lane = self.lane(doc);
-            let started = lane.generation.load(Ordering::SeqCst);
-            let mut report = WriteReport { lane: Arc::clone(&lane), started, doc, revision, sent: Some(self.sent.clone()) };
             self.started.insert(doc, revision);
+            self.running.insert(doc, generation);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
                     let held = lane.hold(&store, doc);
-                    if report.is_replaced() {
+                    if lane.generation.load(Ordering::SeqCst) != generation {
                         lane.let_go(held, &store, doc);
                         return;
                     }
@@ -376,7 +395,10 @@ impl Drafts {
             );
         }
         self.collect();
-        self.timer.deadline()
+        // A write that a discard or a flush has replaced has nothing left to look at.
+        self.running.retain(|doc, generation| self.lanes.get(doc).is_some_and(|lane| lane.generation.load(Ordering::SeqCst) == *generation));
+        self.look = (!self.running.is_empty()).then(|| self.look.filter(|&at| at > now).unwrap_or(now + INTERVAL));
+        self.timer.deadline().into_iter().chain(self.look).min()
     }
 
     /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
@@ -425,6 +447,7 @@ impl Drafts {
             match result {
                 Ok(()) => {
                     self.unremoved.remove(&doc);
+                    self.failing.remove(&doc);
                     self.timer.mark_autosaved(doc, revision);
                 }
                 Err(error) => {
@@ -433,7 +456,7 @@ impl Drafts {
                     if let Some(&started) = self.started.get(&doc) {
                         let _ = self.timer.finished(doc, started, Err(error.clone()));
                     }
-                    self.note = Some(error);
+                    self.set_note(None, error);
                 }
             }
         }
@@ -451,7 +474,17 @@ impl Drafts {
 
     /// What the last failed write or removal said, once.
     pub fn take_note(&mut self) -> Option<String> {
-        self.note.take()
+        self.note.take().map(|(_, note)| note)
+    }
+
+    /// Sets the note, said by a write job of `doc` or by something else. The failure of another document's write that the
+    /// host has not read is lost with the note it replaces, so its next retry notes it again.
+    fn set_note(&mut self, doc: Option<u64>, note: String) {
+        if let Some((Some(lost), _)) = self.note.replace((doc, note))
+            && doc != Some(lost)
+        {
+            self.failing.remove(&lost);
+        }
     }
 }
 
