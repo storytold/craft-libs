@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme: text contrast counts the alpha of a translucent color
+
+- `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
+  moves from the opaque color it shows as, just far enough; it was returned translucent and too faint. A color that reads
+  as it shows, and one that is fully transparent, are returned unchanged. A moved color no longer keeps its alpha.
+- In a theme with translucent text colors, colored ranges in text fields, data-colored labels, tinted menus and dimmed
+  graph nodes now reach the text minimum. A faint caption and the muted text after a check box fall back to the stronger
+  text color where the quieter one does not read. The built-in themes look the same.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
@@ -32,6 +41,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
+
+### craft-ui-contract: the rows of a disabled list look disabled
+
+- `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it
+  does in a container. Rows and column headers show the disabled ink, tiles fade, and at high contrast each row has the
+  broken outline. Before this the rows looked enabled.
+- A control inside a row, a header cell, the empty state or the body below the rows takes no press while the collection
+  is disabled. A row's own button still ran before.
+- A disabled collection drops a `request_rename`, and disabling one ends its open rename with
+  `CancelReason::HostChanged`. Call `commit_rename` in the frame that disables it to keep the typed name.
+- A disabled `CellGrid` or `NodeGraph` still shows what is selected.
+- A table inside a disabled container also shows its column headers in the disabled ink.
 
 ### craft-ui-patterns and craft-menu: a shared What's New list
 
@@ -77,6 +98,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the settings of the list's preset and lost the edits made over the opening one, its passwords included. Export As kept
   the list's path, and wrote the selected row's options into the row the list selected. Tab Stops lost the selection,
   the positions to be cleared and a position being typed.
+
+### craft-ui-contract: a field in a `Row` leaves the control beside it its room
+
+- A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
+  sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
+  took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
 
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
@@ -1350,6 +1377,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
 
+### craft-cdr: arrowheads of versions 3 to 5 and of `.cmx` files are read
+
+- `Shape::arrowheads` holds the arrowheads of `.cdr` drawings of versions 3 to 5 and of `.cmx` files, as it did from
+  version 6. Lines of versions 4 and 5 lost them without a warning, and those of version 3 and of `.cmx` files with
+  `Warning::Arrowheads`.
+- `Warning::Arrowheads` now means that an open path names an arrowhead the file does not hold. A shape without an open
+  subpath no longer gives it.
+- `write` refuses a drawing with arrowheads, as before, so one of versions 3 to 5 or from a `.cmx` file that names them
+  on a line is refused until the caller clears `Shape::arrowheads`. `write_cmx` leaves them out and sets
+  `Written::left_out`.
+
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 
 - `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
@@ -1359,6 +1397,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the corner of the shape's box after the move.
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
+
+### craft-cdr: tile fills have a memory limit of their own
+
+- The pictures of tile fills count toward the new `Limits::tile_bytes` (320 MiB, 160 MiB on wasm32) and no longer toward
+  `Limits::bitmap_bytes`. Big fills no longer cause the bitmap objects after them to be left out. A picture that a fill
+  and a bitmap object share is decoded once and counts toward the limit of the one read first; when that limit refuses
+  it, the other can still read it.
+- One read may decode up to `tile_bytes` more than before. Fills whose pictures together take more than `tile_bytes`
+  lose the later ones, also when the drawing holds no bitmap objects. A caller that does not draw tiles sets it to 0:
+  no picture is then decoded for a tile fill alone, and such a fill reads as no fill, with `Warning::TooDeep`. A fill
+  whose picture a bitmap object has read first still shows it.
+- Breaking: `Limits` gains a public field. A struct literal adds `tile_bytes` or ends with `..Limits::default()`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
