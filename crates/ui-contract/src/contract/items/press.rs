@@ -145,6 +145,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 } else if !secondary_on_toggle && (primary || !props.primary_picks) {
                     let mods = crate::runtime::pointer::frame_raw(&ctx).mods;
                     let key = self.source.key(at);
+                    if primary {
+                        self.row_press = Some((key.clone(), start));
+                    }
                     let column = if Self::selects_cells(comp) { layout.column_at(local(start.origin), offset) } else { None };
                     // By default a plain press on a selected row of a multiple selection leaves the selection whole, so a drag
                     // carries all of it; the release as a click narrows it to the row. In a single selection that
@@ -300,6 +303,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && click
                     && let Some(at) = self.index_of(&key)
                 {
+                    self.row_pick = Some(start);
                     self.click_pick(comp, at, false, false, click_mods);
                 }
                 if click

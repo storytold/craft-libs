@@ -93,13 +93,24 @@ pub struct DockScene<'a, P> {
     locked: bool,
     permissions: &'a dyn Fn(&P) -> Permissions,
     floated: &'a [(P, Location<P>)],
+    unpruned: Option<&'a Layout<P>>,
 }
 
 impl<'a, P> DockScene<'a, P> {
     /// A scene over `layout`. `locked` is `WorkspaceSet::locked`; `permissions` is what the host passes to
     /// `Workspace::apply_all`.
     pub fn new(layout: &'a Layout<P>, space: &'a FloatSpace<P>, locked: bool, permissions: &'a dyn Fn(&P) -> Permissions) -> Self {
-        DockScene { layout, space, source: None, locked, permissions, floated: &[] }
+        DockScene { layout, space, source: None, locked, permissions, floated: &[], unpruned: None }
+    }
+
+    /// The workspace's layout before a host hid panels from `layout`, which the actions apply to. Minimize reads its
+    /// row under the canvas there: hiding a neighbour can leave a group alone in its row on screen that still has the
+    /// neighbour beside it in the workspace, and the action is refused for it. It reads there as well whether the group
+    /// is minimized, as a maximized frame shows a minimized group open. Without it Minimize reads `layout`.
+    #[must_use]
+    pub fn unpruned(mut self, layout: &'a Layout<P>) -> Self {
+        self.unpruned = Some(layout);
+        self
     }
 
     /// The docked places floating panels left (`Workspace::floated`), which Dock Panel returns them to.
@@ -202,7 +213,7 @@ pub fn actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, command: DockComm
         DockCommands::StepGroupDown => one(Action::step_group(panel.clone(), false)),
         DockCommands::ToggleMinimized => {
             shown()?;
-            one(Action::set_minimized(panel.clone(), !minimized(layout, panel)))
+            one(Action::set_minimized(panel.clone(), !scene.unpruned.unwrap_or(layout).minimized(panel)))
         }
         DockCommands::CollapseToIcons => {
             let place = layout.place(panel).ok_or(DockError::MissingPanel)?;
@@ -283,19 +294,6 @@ pub fn move_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragU
     }
 }
 
-/// Whether the group or accordion section of `panel` is minimized to its tab strip. An accordion entry is minimized
-/// while it is closed. A panel the layout does not hold is not.
-fn minimized<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> bool {
-    let Some(place) = layout.place(panel) else { return false };
-    match layout.group(&place) {
-        Some(group) => group.minimized,
-        None => match layout.node_of(&place) {
-            Some(Node::Stack { entries, .. }) => entries.iter().any(|entry| &entry.panel == panel && !entry.open),
-            _ => false,
-        },
-    }
-}
-
 /// Whether `column` may collapse to icons: every panel in it collapses ([`Permissions::collapses`]).
 fn collapses<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, column: &Column<P>) -> bool {
     column.panels().all(|panel| scene.policy(panel).collapses)
@@ -347,7 +345,8 @@ impl DockCommandNames {
 /// The state of each panel command for `panel`: enabled as its permissions and place allow. Float and Float Tab Group
 /// are off for a panel or group that already floats alone in its window. Collapse to Icons applies to every column,
 /// docked or floating, checked while it is iconic, and is off for a column that holds a panel that does not collapse.
-/// Minimize applies to a group of a column and to an accordion section, not to a tab group of the split tree.
+/// Minimize applies to a group of a column, to an accordion section and to a row under the canvas with another row below
+/// it ([`Layout::minimizes`]).
 /// Maximize Frame applies to a frame of the docked layout, never to a floating one. `DockArea` publishes them in the
 /// panel's group scope.
 pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
@@ -361,8 +360,6 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
     let collapsible = column.is_some_and(|column| column.iconic || collapses(scene, column));
     let enabled = |on: bool| CommandState::new().enabled(on);
     let shown = place.is_some();
-    // Only a group of a column and an accordion section have a minimized state (`Action::SetMinimized`).
-    let minimizes = place.as_ref().is_some_and(|place| layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. })));
     let floating = matches!(place, Some(PanelPlace::Floating { .. }));
     let movable = allowed.movable && !layout.move_targets(panel, policy).is_empty();
     vec![
@@ -381,7 +378,7 @@ pub fn dock_states<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, panel: &P) ->
         (DockCommands::CloseGroup, enabled(shown && allowed.closable)),
         (DockCommands::StepGroupUp, enabled(layout.can_step_group(panel, true, policy))),
         (DockCommands::StepGroupDown, enabled(layout.can_step_group(panel, false, policy))),
-        (DockCommands::ToggleMinimized, enabled(minimizes)),
+        (DockCommands::ToggleMinimized, enabled(scene.unpruned.unwrap_or(layout).minimizes(panel, policy))),
         (DockCommands::CollapseToIcons, CommandState::new().enabled(collapsible).checked(iconic.unwrap_or(false))),
         (DockCommands::ToggleMaximize, enabled(shown && !floating)),
         (DockCommands::AutoCollapse, enabled(true)),

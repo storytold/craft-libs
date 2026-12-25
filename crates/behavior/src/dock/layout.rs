@@ -310,12 +310,13 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     }
 
     /// Hidden, open behind another tab or in a collapsed container, or showing. In a column, docked or floating,
-    /// a panel shows when it is its group's active tab, the group is not minimized and the column not collapsed.
+    /// a panel shows when it is its group's active tab, the group is not minimized and the column not collapsed; in a
+    /// row under the canvas, when it is the active tab and the row is not minimized.
     pub fn panel_state(&self, panel: &P) -> PanelState {
         let showing = match self.place(panel) {
             None => return PanelState::Hidden,
             Some(place @ PanelPlace::Node(_)) => match self.node_of(&place) {
-                Some(Node::Tabs { panels, active }) => panels.get(*active) == Some(panel),
+                Some(Node::Tabs { panels, active, minimized }) => !minimized && panels.get(*active) == Some(panel),
                 Some(Node::Stack { entries }) => entries.iter().any(|e| &e.panel == panel && e.open),
                 _ => false,
             },
@@ -426,7 +427,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
             }
         } else if proposed.root.is_none() {
-            proposed.root = Some(Node::Tabs { panels: vec![panel.clone()], active: 0 });
+            proposed.root = Some(Node::tabs(vec![panel.clone()], 0));
         } else {
             return Err(DockError::MissingTarget);
         }
@@ -449,7 +450,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     pub fn open_at_edge(&mut self, panel: P) -> Result<(), DockError> {
         let mut proposed = self.clone();
         if self.root.is_none() {
-            proposed.root = Some(Node::Tabs { panels: vec![panel], active: 0 });
+            proposed.root = Some(Node::tabs(vec![panel], 0));
         } else {
             let anchor = self
                 .panels()

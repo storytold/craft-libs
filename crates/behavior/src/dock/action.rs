@@ -262,7 +262,10 @@ pub enum Action<P> {
         /// The panel the action applies to.
         panel: P,
     },
-    /// Minimize the panel's group to its tab strip, docked or floating. On an accordion entry, closes it.
+    /// Minimize the panel's group to its tab strip, docked or floating. On an accordion entry, closes it. In the split
+    /// tree only a row under the canvas with another row below it minimizes
+    /// ([`Layout::minimizes`](super::Layout::minimizes)); elsewhere refused
+    /// ([`DockError::InvalidPlacement`](super::DockError::InvalidPlacement)).
     #[non_exhaustive]
     SetMinimized {
         /// The panel the action applies to.

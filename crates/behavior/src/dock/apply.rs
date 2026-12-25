@@ -121,7 +121,9 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         }
         let closed = self.closed_by(&action)?;
         let mut proposed = self.clone();
-        proposed.apply_inner(action, &|p| permissions(p).is_protected())?;
+        let canvas = |p: &P| permissions(p).is_protected();
+        proposed.apply_inner(action, &canvas)?;
+        proposed.open_former_rows(&canvas);
         proposed.validate()?;
         if !proposed.breaks_columns_beyond(self, &permissions) {
             *self = proposed;

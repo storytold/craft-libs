@@ -2003,7 +2003,7 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
 /// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command.
 fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
     let permissions = |panel: &P| scene.permissions(panel);
-    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), panel);
+    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated).unpruned(scene.unpruned), panel);
     let held = |(command, state): (DockCommands, CommandState)| {
         let state = if panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
         (command, state)
@@ -2142,13 +2142,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn leaf(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, node: &Node<P>, rect: Rect) {
         let scene = self.scene;
         match node {
-            Node::Tabs { panels: members, active, .. } => {
+            Node::Tabs { panels: members, active, minimized, .. } => {
                 self.group(
                     ui,
                     body,
                     members,
                     *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false, bare: false },
+                    Look { id: None, minimized: *minimized, section: None, in_window: false, flyout: false, named: false, bare: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -2199,7 +2199,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let scene = self.scene;
         let permissions = |panel: &P| scene.permissions(panel);
         // The area's permissions are narrowed for a locked workspace already.
-        let mut commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated);
+        let mut commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated).unpruned(scene.unpruned);
         if let Some(size) = source {
             commands = commands.source(size);
         }
@@ -2426,6 +2426,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                     .swatch(spec.swatch)
                                     .documents(documents)
                                     .hide_lone_tab(spec.hide_lone_tab)
+                                    .tab_double_click_minimizes(spec.tab_double_click_minimizes)
                             })
                             .collect(),
                     )
@@ -2539,6 +2540,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if scene.config.wheel_selects_tabs {
                 group = group.wheel_selects_tabs();
+            }
+            if scene.config.tab_double_click_minimizes {
+                group = group.tab_double_click_minimizes();
             }
             group
         };
@@ -2760,12 +2764,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(shown, item);
         }
         self.run_shown(shown, output.commands, source);
-        // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
-        if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
+        // A double click on the grip, the empty tab strip or a tab runs Minimize, so the host's hold stops it too, and a
+        // group that has no minimized state takes none.
+        if output.toggle_minimized
+            && !self.held(shown, DockCommands::ToggleMinimized)
+            && scene.unpruned.minimizes(shown, |panel| scene.permissions(panel))
+        {
             self.report.actions.push(
                 match look.section {
                     Some(open) => Action::set_stack_open(shown.clone(), !open),
-                    None => Action::set_minimized(shown.clone(), !look.minimized),
+                    // A maximized frame draws a minimized group open (`look`): the workspace has its state.
+                    None => Action::set_minimized(shown.clone(), !scene.unpruned.minimized(shown)),
                 }
                 .into(),
             );
@@ -3152,7 +3161,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.feed_node(key, first, open, claim, body_only)?;
                 self.feed_node(key, second, open, claim, body_only)
             }
-            Node::Tabs { panels, active, .. } => {
+            Node::Tabs { panels, active, minimized, .. } => {
+                key.feed_hash(minimized);
                 let active = (*active).min(panels.len().saturating_sub(1));
                 let apart = self.panels.borrow().group_view_apart(panels, active);
                 // The placement is in the key, so a group that turns apart or back runs the tree that places it.

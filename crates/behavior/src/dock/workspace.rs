@@ -380,6 +380,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             }
         }
         restored.layout.apply(Action::Activate { panel: panel.clone() })?;
+        // A panel back beside a minimized row leaves the row under the canvas no more: it opens, as after a drop.
+        restored.layout.open_former_rows(&|p| permissions(p).is_protected());
         self.layout = restored.layout;
         self.hidden = restored.hidden;
         Ok(true)
@@ -579,6 +581,8 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             }
         }
         self.repair_columns(&permissions);
+        // Panels put back or moved by the repair beside a minimized row open it.
+        self.layout.open_former_rows(&|p| permissions(p).is_protected());
         let mut excess = self.hidden.len().saturating_sub(MAX_PANELS);
         self.hidden.retain(|(p, _)| {
             let drop = excess > 0 && !registered(p);

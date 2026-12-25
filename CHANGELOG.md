@@ -658,8 +658,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
   short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
   panel menu button still opens. Groups beside or above the canvas are unchanged.
-- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+- `dock_states` disables Minimize for a tab group of the split tree that has no minimized state. It was enabled there,
   and the action was refused.
+
+### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
+
+- `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
+  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
+  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
+  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
+  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
+  a click on a tab that slid under the pointer after a close only shows it. A double click with Shift, Cmd/Ctrl or Alt
+  does not minimize. A double press that turns into a drag also drags the tab, as on the empty room.
+- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
+  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
+  as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
+  `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
+- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press,
+  `CollectionResponse::picked_by` the plain press whose release as a click picked its row, and
+  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
+  took, so a component can tell whether two presses came one right after the other.
+
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a row under the canvas minimizes to its tab strip
+
+- `Action::SetMinimized` takes a tab group in a row under the canvas that has another row below it. The row shows only
+  its tab strip, the canvas takes the height it gives up and the other rows keep theirs. The layout keeps the split
+  sizes of the open row, so it opens again at the height it had. The lowest row and every other group of the split tree
+  still refuse it. The Minimize command and menu row, and a double click on the tab strip (or on a tab, with
+  `DockConfig::tab_double_click_minimizes`), do the same, and do nothing where the action is refused.
+- `Node::Tabs` has the state as `minimized`, which a saved layout holds only while it is set.
+  `Layout::minimized` says whether a panel's group is minimized, `Layout::minimizes` whether it can be.
+- `tree::frames`, `drag_sizes`, `drag_range` and `frees` need `P: Clone`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 

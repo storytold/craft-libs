@@ -1093,3 +1093,86 @@ fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
     let mut inverted = docked();
     assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }
+
+/// A canvas (9) with the rows 1 and 2 under it, and what makes 9 the canvas.
+fn rows_under_canvas() -> (Layout<u32>, impl Fn(&u32) -> Permissions + Copy) {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![1, 3], 0), Node::tabs(vec![2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![9], 0), rows);
+    (Layout::new(Some(root), Vec::new()), |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL })
+}
+
+/// A row under the canvas with another row below it minimizes, is saved so and opens again as it was. The lowest row
+/// and the canvas have no minimized state (storytold/photocraft#28302).
+#[test]
+fn a_row_under_the_canvas_minimizes_over_another_row() {
+    let (mut layout, rights) = rows_under_canvas();
+    let open = layout.clone();
+    for panel in [2, 9] {
+        assert_eq!(layout.apply_with_permissions(Action::set_minimized(panel, true), rights), Err(DockError::InvalidPlacement));
+    }
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    assert!(layout.minimized(&1));
+    assert_eq!(layout.panel_state(&1), PanelState::Open, "only its tab shows");
+    let saved = serde_json::to_string(&layout).unwrap();
+    assert_eq!(serde_json::from_str::<Layout<u32>>(&saved).unwrap(), layout);
+    // Without the row below it, it stays minimized and still opens.
+    let mut alone = layout.clone();
+    alone.apply_with_permissions(Action::close(2), rights).unwrap();
+    assert!(alone.minimized(&1));
+    alone.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert!(!alone.minimized(&1));
+    // A panel dropped beside it leaves no row to minimize.
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_beside(3, 1, DockPlacement::Split(DockSide::End)), rights).unwrap();
+    assert!(!beside.minimized(&1));
+    layout.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert_eq!(layout, open);
+}
+
+/// A minimized row dropped at another row position under the canvas stays minimized; one dropped beside another panel
+/// opens.
+#[test]
+fn a_minimized_row_moved_to_another_row_position_keeps_its_state() {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[1], 0), Node::split(Axis::Y, SplitSize::Ratio(0.5), tabs(&[2], 0), tabs(&[3], 0)));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    for placement in [DockPlacement::Split(DockSide::Top), DockPlacement::Split(DockSide::Bottom)] {
+        let mut moved = layout.clone();
+        moved.apply_with_permissions(Action::move_group(1, Target::at(3, placement)), rights).unwrap();
+        assert!(moved.minimized(&1), "the row keeps its state at its new place");
+    }
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_group(1, Target::at(3, DockPlacement::Split(DockSide::End))), rights).unwrap();
+    assert!(!beside.minimized(&1), "beside another panel it is no row");
+}
+
+/// A hidden panel that comes back beside a minimized row opens the row, as a drop beside it does.
+#[test]
+fn a_panel_reopened_beside_a_minimized_row_opens_it() {
+    let upper = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(&[1], 0), tabs(&[3], 0));
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), upper, tabs(&[2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), tabs(&[9], 0), rows);
+    let rights = |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL };
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    workspace.set_visible(3, false, None, false, rights).unwrap();
+    workspace.apply(Action::set_minimized(1, true), false, rights).unwrap();
+    assert!(workspace.layout().minimized(&1));
+    workspace.set_visible(3, true, None, false, rights).unwrap();
+    assert!(workspace.layout().contains(&3));
+    assert!(!workspace.layout().minimized(&1), "the row has a panel beside it again");
+}
+
+/// A panel that shares no column, saved as a tab of a minimized row, goes beside the row when reconcile gives it a
+/// frame of its own: the row opens, as after a drop there.
+#[test]
+fn a_row_that_reconcile_puts_a_panel_beside_opens() {
+    let (mut layout, rights) = rows_under_canvas();
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    let alone = |panel: &u32| if *panel == 3 { Permissions::ALL.shares_column(false) } else { rights(panel) };
+    let mut saved = Workspace::new(layout.clone());
+    saved.reconcile(|_| true, alone, &Workspace::new(layout));
+    assert_ne!(saved.layout().place(&3), saved.layout().place(&1), "the panel has a frame of its own");
+    assert!(!saved.layout().minimized(&1), "beside it the group is no row under the canvas");
+}
