@@ -279,6 +279,33 @@ fn a_bevelled_button_keeps_its_bevel() {
     }
 }
 
+/// An outline toggle that is on keeps its pressed bevel too: the line in place of its outer ring stays in its fill's
+/// color.
+#[trial]
+fn a_bevelled_toggle_that_is_on_has_no_line_over_its_bevel() {
+    let mut on = Fixture::new(|ui| {
+        let _ = ToggleButton::new(NAME, Bind::given(true)).active_look(ActiveLook::Pressed).show(ui);
+    });
+    on.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+    let (rects, _) = rects(&mut on);
+    let fill = Env::of_root(on.ctx()).tokens.color.state.pressed;
+    assert!(!shows(&on, fill), "the fill is close to the panel");
+    let lines: Vec<_> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).collect();
+    assert!(lines.iter().all(|line| Rgba::from(line.stroke.color) == fill), "{lines:?}");
+}
+
+/// An icon-only toggle is flat, with no bevel at any time, so while it is on the added edge shows its bounds.
+#[trial]
+fn a_flat_toggle_that_is_on_has_an_edge_in_a_bevel_theme() {
+    let mut on = Fixture::new(|ui| {
+        let _ = ToggleButton::new(NAME, Bind::given(true)).icon(IconId::new("copy")).icon_only().active_look(ActiveLook::Pressed).show(ui);
+    });
+    on.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+    let (rects, bounds) = rects(&mut on);
+    let at = edge(&rects, bounds).unwrap_or_else(|| panic!("an edge: {rects:?}"));
+    assert!(shows(&on, Rgba::from(rects[at].stroke.color)), "{:?}", rects[at]);
+}
+
 /// A bevel is deeper than a line: the hover fill lies inside the face it frames.
 #[trial]
 fn a_bevelled_split_buttons_hovered_part_leaves_the_bevel() {

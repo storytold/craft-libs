@@ -6,8 +6,8 @@ use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
 use crate::style::{
-    ComponentStyle as _, DataColor, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens,
-    VariantParts,
+    ComponentStyle as _, DataColor, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, TextLook, TypeRole,
+    UiTokens, VariantParts,
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
@@ -398,6 +398,22 @@ fn shows_bounds(cx: &StyleCx<'_>) -> bool {
     cx.contrast() == Contrast::High && !cx.on_fill() && cx.env::<ControlPlace>() != ControlPlace::SideMenu
 }
 
+/// Whether the variant is flat: a ghost, or a custom look with no fill or edge at rest.
+fn flat(cx: &StyleCx<'_>) -> bool {
+    match cx.variant {
+        Variant::Look { emphasis, .. } => emphasis == Emphasis::Ghost,
+        _ => {
+            let variant = cx.variant.resolve(cx.tokens);
+            matches!(cx.variant, Variant::Custom(_)) && variant.edge.is_none() && variant.fill.rest.a() == 0
+        }
+    }
+}
+
+/// Whether a bevel shows the button's bounds: the theme draws a raised surface with one, and the variant is not flat.
+fn bevelled(cx: &StyleCx<'_>) -> bool {
+    !flat(cx) && matches!(cx.surface(SurfaceKind::Raised).edge, SurfaceEdge::Bevel { .. })
+}
+
 /// The surfaces a button stands on.
 fn grounds(cx: &StyleCx<'_>) -> [Rgba; 2] {
     let surface = &cx.tokens.color.surface;
@@ -405,9 +421,11 @@ fn grounds(cx: &StyleCx<'_>) -> [Rgba; 2] {
 }
 
 /// `parts` with an edge where they need one (`needs_edge`): the neutral outline button's, moved in lightness where the
-/// theme's own color for it is too faint on a panel. A disabled button keeps its own edge, or none.
+/// theme's own color for it is too faint on a panel. A disabled button keeps its own edge, or none, and a bevel already
+/// shows the bounds.
 fn edged(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
     if needs_edge(cx, &parts)
+        && !bevelled(cx)
         && let Some(mut edge) = cx.with_variant(Variant::SECONDARY).variant_look().edge
     {
         let grounds = grounds(cx);
@@ -416,8 +434,8 @@ fn edged(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
             let line = over(Rgba::from(line.egui()), grounds[0]);
             cx.color(identifiable_outline(line, line, &grounds, true))
         };
-        edge.off = States::new(shown(edge.off.rest), shown(edge.off.hover), shown(edge.off.pressed), edge.off.disabled);
-        edge.off.disabled = parts.edge.map_or(cx.color(Rgba::TRANSPARENT), |own| own.off.disabled);
+        let disabled = parts.edge.map_or(cx.color(Rgba::TRANSPARENT), |own| own.off.disabled);
+        edge.off = States::new(shown(edge.off.rest), shown(edge.off.hover), shown(edge.off.pressed), disabled);
         parts.edge = Some(edge);
     }
     parts
@@ -431,25 +449,18 @@ pub(super) fn metrics_of(cx: &StyleCx<'_>, parts: &VariantParts, arrangement: Ar
     }
 }
 
-/// The surface of a button from its variant: raised unless flat (ghost, or a custom look with no fill or edge at
-/// rest), the variant's fill and edge.
+/// The surface of a button from its variant: raised unless `flat`, the variant's fill and edge.
 pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     let mut look = SurfaceLook::new(parts.fill.clone()).radius(parts.radius);
-    let variant = cx.variant.resolve(cx.tokens);
-    let flat = match cx.variant {
-        Variant::Look { emphasis, .. } => emphasis == Emphasis::Ghost,
-        _ => matches!(cx.variant, Variant::Custom(_)) && variant.edge.is_none() && variant.fill.rest.a() == 0,
-    };
+    let flat = flat(cx);
     if !flat {
         look = look.kind(SurfaceKind::Raised).kind_down(SurfaceKind::Pressed);
     }
     // A variant without an edge draws none in any state: the kind's own edge would frame a disabled solid button, and
     // a border in a clear colour would still leave an anti-aliased trace at the corners.
-    // A neutral outline, a filled tile or a variant whose only edge is the one high contrast adds (`edged`) takes the
-    // raised kind's edge (its bevel under a bevel theme); a toned outline keeps its tone ring, which is the variant's
-    // identity, and so does every other variant.
-    let kind_edge = variant.edge.is_none()
-        || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
+    // A neutral outline or a filled tile takes the raised kind's edge (its bevel under a bevel theme); a toned outline
+    // keeps its tone ring, which is the variant's identity, and so does every other variant.
+    let kind_edge = matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
         || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Outline, tone: Tone::Neutral, .. });
     match parts.edge.clone() {
         Some(edge) if kind_edge && !flat => look.border(cx.kind_edge(SurfaceKind::Raised, edge), cx.tokens.stroke.thin).border_replaces_edge(),
@@ -485,18 +496,14 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
     look.fill = off.fill.clone().on(on.fill.off);
     // At high contrast the on look's edge shows on a button without an edge while off. Until it is on, the edge is in the
     // color of an opaque fill, and clear around a translucent one, which a line in its color would darken.
-    let bare = off.edge.is_none() && on.edge.is_some() && shows_bounds(cx);
+    let bare = off.edge.is_none() && on.edge.is_some() && shows_bounds(cx) && !bevelled(cx);
     let own = off.edge.clone().or_else(|| {
         bare.then(|| if off.fill.off.rest.egui().a() == u8::MAX { off.fill.clone() } else { Stateful::new(cx.color(Rgba::TRANSPARENT)) })
     });
     if own.is_some() {
         look.border_width = cx.tokens.stroke.thin;
     }
-    look.border = own.map(|edge| {
-        let edge = edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off));
-        // A bevel already shows the bounds, so the edge high contrast adds gives way to it.
-        if bare || needs_edge(cx, &cx.variant_look()) { cx.kind_edge(SurfaceKind::Raised, edge) } else { edge }
-    });
+    look.border = own.map(|edge| edge.on(on.edge.as_ref().map_or(on.fill.off, |edge| edge.off)));
     if cx.contrast() == Contrast::High {
         let clear = cx.color(Rgba::TRANSPARENT);
         look.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, on.text.off.disabled)));
