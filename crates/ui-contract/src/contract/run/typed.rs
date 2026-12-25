@@ -468,6 +468,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.shows_label()
     }
 
+    fn tooltip_anchor(&self) -> Option<Rect> {
+        self.comp.tooltip_anchor(self.cx)
+    }
+
     fn activated(&self) -> bool {
         self.comp.activated(self.cx)
     }

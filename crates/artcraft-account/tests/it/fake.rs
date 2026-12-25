@@ -5,7 +5,7 @@ use craft_artcraft_account::{AccountConfig, ArtCraftAccount, CancelToken, Clock,
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub const SESSION: &str = "needle-session.signed_value";
 pub const DEVICE: &str = "needle-device-0123456789abcdefghijklmnopqrs";
@@ -19,19 +19,43 @@ pub const CREDITS: &str = "/v1/credits/namespace/artcraft";
 
 type Answer = Box<dyn FnOnce() -> Reply + Send>;
 
-/// Time that moves only when the code under test pauses.
-#[derive(Default)]
-pub struct TestClock(Mutex<Duration>);
+/// The date when a [`TestClock`] starts, in Unix seconds: 2026-12-23 10:00.
+pub const START: u64 = 1_798_020_000;
+
+/// Time that moves only when the code under test pauses, or when a test moves the date.
+pub struct TestClock {
+    now: Mutex<Duration>,
+    /// Added to `now`, in seconds.
+    date: Mutex<i64>,
+}
+
+impl Default for TestClock {
+    fn default() -> Self {
+        Self { now: Mutex::default(), date: Mutex::new(START.cast_signed()) }
+    }
+}
+
+impl TestClock {
+    /// Moves the date alone, as while the computer sleeps or when its clock is set.
+    #[cfg(feature = "generate")]
+    pub fn move_date(&self, seconds: i64) {
+        *self.date.lock().unwrap() += seconds;
+    }
+}
 
 impl Clock for TestClock {
     fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
+        *self.now.lock().unwrap()
     }
 
     fn pause(&self, time: Duration, cancel: Option<&CancelToken>) {
         if !cancel.is_some_and(CancelToken::is_cancelled) {
-            *self.0.lock().unwrap() += time;
+            *self.now.lock().unwrap() += time;
         }
+    }
+
+    fn date(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(self.date.lock().unwrap().unsigned_abs()) + self.now()
     }
 }
 

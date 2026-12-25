@@ -1,6 +1,7 @@
 //! Reading face records from font files: the table directory and the `name`, `OS/2` and `fvar`
 //! tables, never the whole file.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use skrifa::MetadataProvider;
@@ -80,7 +81,8 @@ pub struct FaceInfo {
     pub legacy_family: Option<String>,
     /// The legacy style (ID 2) that goes with [`FaceInfo::legacy_family`].
     pub legacy_style: Option<String>,
-    /// The family's names in other languages (`ヒラギノ角ゴシック`).
+    /// The family's names in other languages (`ヒラギノ角ゴシック`), the typographic ones first. A name that two
+    /// languages share is listed for each.
     pub localized_families: Vec<LocalizedName>,
     /// The full name (ID 4) of the face itself; `None` for a named instance.
     pub full_name: Option<String>,
@@ -522,12 +524,18 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     let family_records = if has_typo_family { &typo_family } else { &legacy_family };
     // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
     let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
-    let mut localized_families: Vec<LocalizedName> = Vec::new();
-    for (language, n) in family_records.iter().chain(legacy_only) {
-        if *n != family && !localized_families.iter().any(|l| l.name == *n) {
-            localized_families.push(LocalizedName { language: language.clone(), name: n.clone() });
-        }
-    }
+    // Beside an English typographic family, the English legacy names are those of one weight (`Roboto Light`), also in
+    // the other languages the font repeats them for: they are no names of the family there.
+    let english = |(language, _): &&(Option<String>, String)| language.as_deref().is_some_and(|l| l == "en" || l.starts_with("en-"));
+    let names_family = typo_family.iter().any(|record| english(&record));
+    let weight_names: HashSet<&str> = legacy_family.iter().filter(|r| names_family && english(r)).map(|(_, n)| n.as_str()).collect();
+    // `localized` lists a name once in a language, and the two lists share no language.
+    let localized_families: Vec<LocalizedName> = family_records
+        .iter()
+        .chain(legacy_only.filter(|(_, n)| !weight_names.contains(n.as_str())))
+        .filter(|(_, n)| *n != family)
+        .map(|(language, n)| LocalizedName { language: language.clone(), name: n.clone() })
+        .collect();
     let mut families: Vec<String> = std::iter::once(family.as_str()).chain(family_records.iter().map(|(_, f)| f.as_str())).map(norm).collect();
     // A legacy style names the face beside its legacy family only when the font has a
     // typographic style: every weight of `Hiragino Sans` is `Regular` in its own legacy family.

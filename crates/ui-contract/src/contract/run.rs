@@ -646,6 +646,8 @@ pub(crate) trait ErasedPass<'a> {
     /// The binding's validity message when it warns or refuses, and whether it warns.
     fn validity(&self) -> Option<(&crate::runtime::env::Message, bool)>;
     fn shows_label(&self) -> bool;
+    /// `Component::tooltip_anchor`.
+    fn tooltip_anchor(&self) -> Option<Rect>;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -1680,9 +1682,16 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
             owns: e.roving().map(|_| steps::body_group(id)),
         },
     );
-    let shows_label = e.shows_label();
-    let tip_in =
-        tooltip::TipIn { ui: &*ui, env, rich: p.tip.take(), parts: &h.parts.decls, shows_label, canvas_control: facts.canvas_control, message };
+    let tip_in = tooltip::TipIn {
+        ui: &*ui,
+        env,
+        rich: p.tip.take(),
+        parts: &h.parts.decls,
+        shows_label: e.shows_label(),
+        canvas_control: facts.canvas_control,
+        anchor: e.tooltip_anchor(),
+        message,
+    };
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.
