@@ -162,7 +162,9 @@ struct ClassicEnd {
 /// physical, so comparing the two is not enough after a stub.
 ///
 /// A readable classic directory is authoritative and no candidate is adopted over it, as
-/// in `zip::parse`. Otherwise the window is read once and every candidate in it is checked
+/// in `zip::parse`. If the bulk window read fails, the adjacent record before the
+/// locator is still tried on its own. Otherwise the window is read once and every
+/// candidate in it is checked
 /// from those bytes; only a declared record outside the window costs its own read.
 /// Agreeing candidates' directories are read as one union (at most the directory size plus
 /// the window), however many decoys agree, so acceptance does not depend on candidate
@@ -193,18 +195,23 @@ fn unsaturated_zip64_record(
             .map(|(relative, _)| first + relative as u64)
             .filter(|&candidate| candidate != declared)
             .collect(),
-        None => Vec::new(),
+        // The bulk read failed somewhere in the window; the adjacent record may still
+        // be readable alone, as in the saturated path.
+        None => {
+            let adjacent = locator_at - ZIP64_RECORD;
+            if adjacent == declared { Vec::new() } else { vec![adjacent] }
+        }
     };
     let mut agreeing = Vec::new();
     for record_at in std::iter::once(declared).chain(window_candidates) {
         let owned;
         let record: &[u8] = if in_window(record_at) {
-            let at = usize::try_from(record_at - first).unwrap_or(usize::MAX);
+            let Ok(at) = usize::try_from(record_at - first) else { continue };
             match window.as_deref().and_then(|window| window.get(at..at.saturating_add(ZIP64_RECORD as usize))) {
                 Some(record) => record,
                 None => continue,
             }
-        } else if record_at == declared {
+        } else {
             match read_at(file, record_at, ZIP64_RECORD) {
                 Ok(record) => {
                     owned = record;
@@ -212,8 +219,6 @@ fn unsaturated_zip64_record(
                 }
                 Err(_) => continue,
             }
-        } else {
-            continue;
         };
         if !record.starts_with(b"PK\x06\x06") {
             continue;
@@ -251,18 +256,12 @@ fn unsaturated_zip64_record(
         return None;
     }
     let total = u64::from(classic.total);
-    let mut walker = zip::DirectoryWalker::new(usize::try_from(locator_at + 20).unwrap_or(usize::MAX));
+    let mut walker = zip::DirectoryWalker::new(locator_at.saturating_add(20));
     // A readable classic directory wins over every candidate, as in `zip::parse`; a
     // classic directory that cannot be read does not block a genuine record.
     if let Some(start) = (locator_at + 20).checked_sub(size)
         && let Ok(bytes) = read_at(file, start, size)
-        && walker.walks_with_trailing(
-            &bytes,
-            usize::try_from(start).unwrap_or(usize::MAX),
-            usize::try_from(start).unwrap_or(usize::MAX),
-            usize::try_from(locator_at + 20).unwrap_or(usize::MAX),
-            total,
-        )
+        && walker.walks_with_trailing(&bytes, start, start, locator_at.saturating_add(20), total)
     {
         return None;
     }
@@ -277,25 +276,9 @@ fn unsaturated_zip64_record(
                 let union_end = agreeing.iter().filter(|&&at| in_window(at)).max().copied()?;
                 read_at(file, union_start, union_end - union_start).ok().map(|bytes| (union_start, bytes))
             });
-            union.as_ref().is_some_and(|(union_start, bytes)| {
-                walker.walks_to_end(
-                    bytes,
-                    usize::try_from(*union_start).unwrap_or(usize::MAX),
-                    usize::try_from(start).unwrap_or(usize::MAX),
-                    usize::try_from(record_at).unwrap_or(usize::MAX),
-                    total,
-                )
-            })
+            union.as_ref().is_some_and(|(union_start, bytes)| walker.walks_to_end(bytes, *union_start, start, record_at, total))
         } else {
-            read_at(file, start, size).is_ok_and(|directory| {
-                walker.walks_to_end(
-                    &directory,
-                    usize::try_from(start).unwrap_or(usize::MAX),
-                    usize::try_from(start).unwrap_or(usize::MAX),
-                    usize::try_from(record_at).unwrap_or(usize::MAX),
-                    total,
-                )
-            })
+            read_at(file, start, size).is_ok_and(|directory| walker.walks_to_end(&directory, start, start, record_at, total))
         };
         if walks {
             return Some(record_at);
@@ -306,15 +289,7 @@ fn unsaturated_zip64_record(
     if matches!(union, Some(None)) {
         for record_at in agreeing.iter().copied().filter(|&at| in_window(at)) {
             let Some(start) = record_at.checked_sub(size) else { continue };
-            let walks = read_at(file, start, size).is_ok_and(|directory| {
-                walker.walks_to_end(
-                    &directory,
-                    usize::try_from(start).unwrap_or(usize::MAX),
-                    usize::try_from(start).unwrap_or(usize::MAX),
-                    usize::try_from(record_at).unwrap_or(usize::MAX),
-                    total,
-                )
-            });
+            let walks = read_at(file, start, size).is_ok_and(|directory| walker.walks_to_end(&directory, start, start, record_at, total));
             if walks {
                 return Some(record_at);
             }
@@ -978,5 +953,132 @@ mod tests {
             stubbed.extend_from_slice(&zip64);
             assert_eq!(read(&stubbed, "META-INF/MANIFEST.MF").unwrap().as_deref(), Some(MANIFEST), "saturated {saturate:?}, after a stub");
         }
+    }
+    /// A stubbed unsaturated ZIP64 archive whose bulk recovery-window read fails on a byte
+    /// only that read touches: the adjacent physical record is still readable and adopted.
+    #[test]
+    fn a_failing_recovery_window_read_still_tries_the_adjacent_zip64_record() {
+        struct Failing {
+            inner: Cursor<Vec<u8>>,
+            pos: u64,
+            fail: (u64, u64),
+        }
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos < self.fail.1 && self.pos + buf.len() as u64 > self.fail.0 {
+                    return Err(std::io::Error::other("failing range"));
+                }
+                let n = self.inner.read(buf)?;
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+        impl Seek for Failing {
+            fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
+                self.pos = self.inner.seek(at)?;
+                Ok(self.pos)
+            }
+        }
+        let data = [7u8; 200];
+        let archive = crate::lenient::testkit::zip_stored(&[("a.bin", &data)]);
+        let zip64 = as_zip64(&archive, &[]);
+        let mut stubbed = vec![0u8; 70000];
+        stubbed.extend_from_slice(&zip64);
+        let locator_at = (stubbed.len() - 22 - 20) as u64;
+        // The tail read starts 21 bytes after the recovery window, so this byte is
+        // touched only by the bulk window read.
+        let window_first = locator_at - zip::ZIP64_RECOVERY_SEARCH as u64;
+        let mut failing = Failing { inner: Cursor::new(stubbed), pos: 0, fail: (window_first, window_first + 1) };
+        assert_eq!(read_named_entry(&mut failing, "a.bin", 1 << 20).unwrap().as_deref(), Some(&data[..]));
+    }
+
+    /// The readable-classic construction: a classic entry whose comment (or trailing
+    /// bytes) holds an agreeing ZIP64 pair, the implied ZIP64 directory also walking
+    /// exactly.  puts another central record after the counted classic entry;
+    /// / make the classic entry itself unreadable at entry level.
+    fn classic_vs_agreeing_zip64(trailing: bool, disk: bool, bad_extra: bool) -> Vec<u8> {
+        let data = b"classic data";
+        let archive = crate::lenient::testkit::zip_stored(&[("classic.bin", data)]);
+        let end = archive.len() - 22;
+        let offset = Reader::new(&archive).u32_le(end + 16).unwrap() as usize;
+        let classic_header = archive[offset..offset + 46].to_vec();
+        let size = if trailing { 184u64 } else { 133 };
+        let mut fake_header = classic_header.clone();
+        fake_header[28..30].copy_from_slice(&((size - 46) as u16).to_le_bytes());
+        let mut classic = classic_header.clone();
+        classic[32..34].copy_from_slice(&(if trailing { 0u16 } else { 76 }).to_le_bytes());
+        if disk {
+            classic[34..36].copy_from_slice(&1u16.to_le_bytes());
+        }
+        if bad_extra {
+            classic[30..32].copy_from_slice(&4u16.to_le_bytes());
+            classic[32..34].copy_from_slice(&72u16.to_le_bytes());
+        }
+        let mut out = archive[..offset].to_vec();
+        out.extend_from_slice(&fake_header);
+        out.extend_from_slice(&[102u8; 30]);
+        out.extend_from_slice(&classic);
+        out.extend_from_slice(b"classic.bin");
+        if trailing {
+            let mut trail = classic_header;
+            trail[28..30].copy_from_slice(&5u16.to_le_bytes());
+            out.extend_from_slice(&trail);
+            out.extend_from_slice(b"trail");
+        }
+        let stub = 100usize;
+        let fake_at = out.len() as u64 + stub as u64;
+        out.extend_from_slice(&fake_record(44, 1, size, offset as u64 + 76));
+        out.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+        out.extend_from_slice(&fake_at.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let mut eocd = archive[end..].to_vec();
+        eocd[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+        eocd[16..20].copy_from_slice(&((offset + 76) as u32).to_le_bytes());
+        out.extend_from_slice(&eocd);
+        let mut stubbed = vec![0u8; stub];
+        stubbed.extend_from_slice(&out);
+        stubbed
+    }
+
+    /// Classic precedence needs a readable classic entry, not only framing: a classic
+    /// entry with an unsupported disk or malformed extra fields does not discard the
+    /// genuine ZIP64 record whose directory does parse.
+    #[test]
+    fn an_unreadable_classic_entry_does_not_discard_the_zip64_record() {
+        for (disk, bad_extra) in [(true, false), (false, true)] {
+            let bytes = classic_vs_agreeing_zip64(false, disk, bad_extra);
+            let parsed = zip::parse(&bytes, 10).unwrap();
+            assert!(parsed.zip64, "disk {disk} bad_extra {bad_extra}");
+            assert_eq!(parsed.entries.len(), 1);
+            assert_eq!(read(&bytes, "classic.bin").unwrap(), None, "disk {disk} bad_extra {bad_extra}");
+        }
+    }
+
+    /// Trailing bytes after the counted classic entries may hold another central
+    /// record; the listing ignores them, so the classic directory stays authoritative.
+    #[test]
+    fn a_trailing_central_record_after_the_counted_classic_entry_is_ignored() {
+        let bytes = classic_vs_agreeing_zip64(true, false, false);
+        let parsed = zip::parse(&bytes, 10).unwrap();
+        assert!(!parsed.zip64);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].name, "classic.bin");
+        assert_eq!(zip::read_entry(&bytes, &parsed.entries[0], 1 << 20).unwrap(), b"classic data");
+        assert_eq!(read(&bytes, "classic.bin").unwrap().as_deref(), Some(b"classic data".as_slice()));
+    }
+
+    /// Absolute walk positions past 4 GiB stay distinct, as on a 32-bit target where
+    /// they do not fit `usize`.
+    #[test]
+    fn directory_walks_past_four_gibibytes() {
+        let mut record = vec![0u8; 47];
+        record[..4].copy_from_slice(b"PK\x01\x02");
+        record[28..30].copy_from_slice(&1u16.to_le_bytes());
+        record[46] = b'a';
+        let base = (1u64 << 32) + 100;
+        let mut walker = zip::DirectoryWalker::new(base + 47);
+        assert!(walker.walks_to_end(&record, base, base, base + 47, 1));
+        assert!(walker.walks_with_trailing(&record, base, base, base + 47, 1));
+        assert!(!walker.walks_to_end(&record, base, base, base + 46, 1));
     }
 }

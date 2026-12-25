@@ -190,20 +190,22 @@ fn recover_zip64_record(
 /// it instead of re-stepping the shared suffix, while a wider slice that could continue
 /// the walk never sees the truncated answer.
 pub(crate) struct DirectoryWalker {
-    bound: usize,
-    memo: std::collections::HashMap<usize, (u64, usize)>,
-    truncated_memo: std::collections::HashMap<(usize, usize, usize), (u64, usize)>,
+    bound: u64,
+    memo: std::collections::HashMap<u64, (u64, u64)>,
+    truncated_memo: std::collections::HashMap<(u64, u64, u64), (u64, u64)>,
 }
 
 impl DirectoryWalker {
-    pub(crate) fn new(bound: usize) -> Self {
+    pub(crate) fn new(bound: u64) -> Self {
         Self { bound, memo: std::collections::HashMap::new(), truncated_memo: std::collections::HashMap::new() }
     }
 
     /// Steps and final position walking records from `start` until no record follows.
-    fn walk(&mut self, data: &[u8], base: usize, start: usize) -> (u64, usize) {
+    /// Positions are `u64` throughout: a seekable archive can sit past 4 GiB, where a
+    /// 32-bit `usize` would clamp distinct absolute positions together.
+    fn walk(&mut self, data: &[u8], base: u64, start: u64) -> (u64, u64) {
         let r = Reader::new(data);
-        let extent = (base, base.saturating_add(data.len()));
+        let extent = (base, base.saturating_add(data.len() as u64));
         let mut path = Vec::new();
         let mut pos = start;
         let (mut steps, final_pos, truncated) = loop {
@@ -216,7 +218,7 @@ impl DirectoryWalker {
             if let Some(&known) = self.truncated_memo.get(&(pos, extent.0, extent.1)) {
                 break (known.0, known.1, true);
             }
-            let Some(at) = pos.checked_sub(base) else { break (0, pos, true) };
+            let Some(at) = pos.checked_sub(base).and_then(|at| usize::try_from(at).ok()) else { break (0, pos, true) };
             if at >= data.len() {
                 break (0, pos, pos < self.bound);
             }
@@ -226,7 +228,7 @@ impl DirectoryWalker {
             let (Some(name_len), Some(extra_len), Some(comment_len)) = (r.u16_le(at + 28), r.u16_le(at + 30), r.u16_le(at + 32)) else {
                 break (0, pos, true);
             };
-            let Some(next) = pos.checked_add(46 + usize::from(name_len) + usize::from(extra_len) + usize::from(comment_len)) else {
+            let Some(next) = pos.checked_add(46 + u64::from(name_len) + u64::from(extra_len) + u64::from(comment_len)) else {
                 break (0, pos, false);
             };
             path.push(pos);
@@ -250,26 +252,81 @@ impl DirectoryWalker {
     /// candidate ZIP64 record implies the directory starts without the records after it
     /// being a directory at all, so a candidate must frame its directory exactly; damaged
     /// trailing bytes after the counted entries are indistinguishable from that framing.
-    pub(crate) fn walks_to_end(&mut self, data: &[u8], base: usize, start: usize, end: usize, total: u64) -> bool {
+    pub(crate) fn walks_to_end(&mut self, data: &[u8], base: u64, start: u64, end: u64, total: u64) -> bool {
         let (steps, pos) = self.walk(data, base, start);
         if steps != total || pos > end {
             return false;
         }
         let r = Reader::new(data);
         pos == end
-            || pos.checked_sub(base).is_some_and(|at| {
-                r.slice(at, 4) == Some(b"PK\x05\x05") && r.u16_le(at + 4).is_some_and(|len| pos.checked_add(6 + usize::from(len)) == Some(end))
+            || pos.checked_sub(base).and_then(|at| usize::try_from(at).ok()).is_some_and(|at| {
+                r.slice(at, 4) == Some(b"PK\x05\x05") && r.u16_le(at + 4).is_some_and(|len| pos.checked_add(6 + u64::from(len)) == Some(end))
             })
     }
 
-    /// True when `total` records walk from `start` and end at or before `end`, leaving only
-    /// trailing bytes that are not another record. The classic directory needs no exact
-    /// framing to stay authoritative: the listing reads the counted entries and ignores
-    /// what follows them, as it does without any ZIP64 records present.
-    pub(crate) fn walks_with_trailing(&mut self, data: &[u8], base: usize, start: usize, end: usize, total: u64) -> bool {
-        let (steps, pos) = self.walk(data, base, start);
-        steps == total && pos <= end
+    /// True when the counted `total` records from `start` are readable entries ending at
+    /// or before `end`, whatever trailing bytes follow them. The classic directory needs
+    /// no exact framing to stay authoritative: the listing reads the counted entries and
+    /// ignores what follows them, as it does without any ZIP64 records present. Readable
+    /// means entry-level too, as the listing parses them: extra fields frame inside the
+    /// record, a saturated field has its ZIP64 value, and the entry disk is zero. A
+    /// classic entry failing those is not authoritative over a genuine ZIP64 record.
+    pub(crate) fn walks_with_trailing(&mut self, data: &[u8], base: u64, start: u64, end: u64, total: u64) -> bool {
+        let r = Reader::new(data);
+        let mut pos = start;
+        for _ in 0..total {
+            let Some(at) = pos.checked_sub(base).and_then(|at| usize::try_from(at).ok()) else { return false };
+            if r.slice(at, 4) != Some(b"PK\x01\x02") {
+                return false;
+            }
+            let (Some(csize), Some(usize_), Some(name_len), Some(extra_len), Some(comment_len), Some(local), Some(entry_disk)) =
+                (r.u32_le(at + 20), r.u32_le(at + 24), r.u16_le(at + 28), r.u16_le(at + 30), r.u16_le(at + 32), r.u32_le(at + 42), r.u16_le(at + 34))
+            else {
+                return false;
+            };
+            let record_len = 46 + u64::from(name_len) + u64::from(extra_len) + u64::from(comment_len);
+            let Some(next) = pos.checked_add(record_len).filter(|&next| next <= end) else { return false };
+            let Some(extra) = r.slice(at + 46 + usize::from(name_len), usize::from(extra_len)) else { return false };
+            if !entry_extra_readable(extra, usize_, csize, local, entry_disk) {
+                return false;
+            }
+            pos = next;
+        }
+        true
     }
+}
+
+/// Whether one entry's extra fields and disk parse as the listing requires them to.
+fn entry_extra_readable(extra: &[u8], usize_: u32, csize: u32, local: u32, entry_disk: u16) -> bool {
+    let needs_zip64 = usize_ == 0xffff_ffff || csize == 0xffff_ffff || local == 0xffff_ffff || entry_disk == 0xffff;
+    let mut found_zip64 = false;
+    let mut disk = u32::from(entry_disk);
+    let er = Reader::new(extra);
+    let mut x = 0usize;
+    while x.saturating_add(4) <= extra.len() {
+        let (Some(id), Some(len)) = (er.u16_le(x), er.u16_le(x + 2)) else { return false };
+        let body = x + 4;
+        let Some(field) = er.slice(body, usize::from(len)) else { return false };
+        if id == 0x0001 && !found_zip64 {
+            let values = Reader::new(field);
+            let mut f = 0;
+            for saturated in [usize_ == 0xffff_ffff, csize == 0xffff_ffff, local == 0xffff_ffff] {
+                if saturated {
+                    if values.u64_le(f).is_none() {
+                        return false;
+                    }
+                    f += 8;
+                }
+            }
+            if entry_disk == 0xffff {
+                let Some(value) = values.u32_le(f) else { return false };
+                disk = value;
+            }
+            found_zip64 = true;
+        }
+        x = body + usize::from(len);
+    }
+    (!needs_zip64 || found_zip64) && disk == 0
 }
 
 /// Parse the central directory, keeping at most `max_entries`.
@@ -321,7 +378,7 @@ fn parse_directory(
             if r.slice(loc, 4) != Some(b"PK\x06\x07") || r.u32_le(loc + 4) != Some(0) || r.u32_le(loc + 16) != Some(1) {
                 return None;
             }
-            let mut walker = DirectoryWalker::new(eocd);
+            let mut walker = DirectoryWalker::new(eocd as u64);
             // A readable classic directory is authoritative: an agreeing pair inside its
             // last entry's comment is other data even when the directory it implies also
             // walks exactly. The genuine record's directory ends at the record, so the
@@ -331,7 +388,7 @@ fn parse_directory(
                 && usize::try_from(cd_size)
                     .ok()
                     .and_then(|size| eocd.checked_sub(size))
-                    .is_some_and(|start| walker.walks_with_trailing(data, 0, start, eocd, total))
+                    .is_some_and(|start| walker.walks_with_trailing(data, 0, start as u64, eocd as u64, total))
             {
                 return None;
             }
@@ -341,7 +398,7 @@ fn parse_directory(
                         || usize::try_from(cd_size)
                             .ok()
                             .and_then(|cd_size| rec.checked_sub(cd_size))
-                            .is_some_and(|directory| walker.walks_to_end(data, 0, directory, rec, total)))
+                            .is_some_and(|directory| walker.walks_to_end(data, 0, directory as u64, rec as u64, total)))
                     && r.u64_le(rec + 4)
                         .is_some_and(|payload| payload >= 44 && (rec as u64).checked_add(12).and_then(|start| start.checked_add(payload)).is_some())
                     && rec.checked_add(ZIP64_FIXED_SIZE).is_some_and(|end| end <= loc)
