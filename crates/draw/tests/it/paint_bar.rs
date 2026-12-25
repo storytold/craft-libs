@@ -1183,24 +1183,44 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
             fixture.frame(frame);
         }
         fixture.settle();
+        // The draft before the commit: it must hold the text, so a path that discards the input cannot pass by
+        // leaving the starting value.
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"));
+        let draft = fixture.tree().value_of(field.node).map(|text| text.to_string()).unwrap_or_default();
         fixture.key(Key::Enter, Modifiers::NONE);
         fixture.settle();
         let host = host.borrow();
-        if label == "Opacity" { host.values.opacity } else { host.values.flow }
+        (if label == "Opacity" { host.values.opacity } else { host.values.flow }, draft)
     };
-    let paste = || vec![vec![Event::Paste("5,5".to_owned())]];
-    let compose = || {
-        vec![
-            vec![Event::Ime(ImeEvent::Preedit { text: "5,5".to_owned(), active_range_chars: None })],
-            vec![Event::Ime(ImeEvent::Commit("5,5".to_owned()))],
-        ]
+    let paste_of = |text: &'static str| move || vec![vec![Event::Paste(text.to_owned())]];
+    let compose_of = |text: &'static str| {
+        move || {
+            vec![
+                vec![Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })],
+                vec![Event::Ime(ImeEvent::Commit(text.to_owned()))],
+            ]
+        }
     };
+    let paste = paste_of("5,5");
+    let compose = compose_of("5,5");
     for label in ["Opacity", "Flow"] {
         for (how, events) in [("paste", &paste as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose)] {
-            let filtered = entered(label, true, events);
-            let unfiltered = entered(label, false, events);
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5,5"), "{label} {how} of 5,5 never reached the field: {draft:?}");
             assert!((filtered - 0.55).abs() > 1e-9, "{label} {how} of 5,5 was filtered as typed keys: {filtered}");
             assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how}: {filtered} != {unfiltered} without the filter");
+        }
+        // A valid "5.5" must reach the field and change the committed value, so the cases above cannot pass on a
+        // path that discards everything.
+        let paste_valid = paste_of("5.5");
+        let compose_valid = compose_of("5.5");
+        for (how, events) in [("paste", &paste_valid as &dyn Fn() -> Vec<Vec<Event>>), ("composition", &compose_valid)] {
+            let (filtered, draft) = entered(label, true, events);
+            let (unfiltered, _) = entered(label, false, events);
+            assert!(draft.contains("5.5"), "{label} {how} of 5.5 never reached the field: {draft:?}");
+            assert!((filtered - START).abs() > 1e-9, "{label} {how} of 5.5 left the value at {START}: {filtered}");
+            assert!((filtered - unfiltered).abs() < 1e-9, "{label} {how} of 5.5: {filtered} != {unfiltered} without the filter");
         }
         // A host may deliver a composition's text as a typed text in the pass the composition ends (the web host can):
         // that text keeps its separator too and never reads as 55.
@@ -1211,8 +1231,9 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
                 Event::Ime(ImeEvent::Commit("5,5".to_owned())),
             ]]
         };
-        let filtered = entered(label, true, &at_once);
-        let unfiltered = entered(label, false, &at_once);
+        let (filtered, draft) = entered(label, true, &at_once);
+        let (unfiltered, _) = entered(label, false, &at_once);
+        assert!(draft.contains("5,5"), "{label} one-pass composition of 5,5 never reached the field: {draft:?}");
         assert!((filtered - 0.55).abs() > 1e-9, "{label} one-pass composition of 5,5 never reads as 55: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} one-pass composition: {filtered} != {unfiltered} without the filter");
         // The same with an empty end, so the typed text is the composition's only payload.
@@ -1223,8 +1244,9 @@ fn whole_percent_typing_leaves_pasted_and_composed_text_whole() {
                 Event::Ime(ImeEvent::Commit(String::new())),
             ]]
         };
-        let filtered = entered(label, true, &text_only);
-        let unfiltered = entered(label, false, &text_only);
+        let (filtered, draft) = entered(label, true, &text_only);
+        let (unfiltered, _) = entered(label, false, &text_only);
+        assert!(draft.contains("5,5"), "{label} composed text alone never reached the field: {draft:?}");
         assert!((filtered - 0.55).abs() > 1e-9, "{label} composed text alone was filtered as typed keys: {filtered}");
         assert!((filtered - unfiltered).abs() < 1e-9, "{label} composed text alone: {filtered} != {unfiltered} without the filter");
     }
