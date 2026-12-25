@@ -12,7 +12,7 @@ use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBe
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, Permissions, Target};
+use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, Permissions, Target};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::hash::Hash;
@@ -471,7 +471,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
                 };
                 return Some(DockDropped { action, mark, beside, then: Vec::new() });
             }
-            if on_unit(self.layout, &spot, &unit) {
+            if on_unit(self.layout, &spot, &unit) || in_place(self.layout, &spot, &unit, self.permissions) {
                 return None;
             }
         }
@@ -563,6 +563,40 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let after = applied(self.layout, &floated.action, self.permissions)?;
         Some(DockDropped { then: follow(&after), ..floated })
     }
+}
+
+/// Whether a release of `panel` alone at `at` in the dock `dock` lands on the side edge its dock column stands at
+/// already ([`in_place`]): no target takes it, and the panel stays docked instead of being torn off.
+#[doc(hidden)]
+pub fn released_in_place<P: Clone + Eq + Hash + Send + 'static>(
+    ctx: &Context,
+    dock: Id,
+    at: Pos2,
+    layout: &Layout<P>,
+    panel: &P,
+    permissions: &dyn Fn(&P) -> Permissions,
+) -> bool {
+    DockTargets::<P>::resolve(ctx, dock, at).is_some_and(|(spot, _)| in_place(layout, &spot, &DragUnit::Panel(panel.clone()), permissions))
+}
+
+/// Whether `spot` is a side edge the dock column of `unit` stands at already: the model takes the drop and it changes
+/// nothing, so a release there leaves the unit where it is.
+fn in_place<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>, permissions: &dyn Fn(&P) -> Permissions) -> bool {
+    let DockSpot::Edge(side @ (DockSide::Start | DockSide::End)) = spot else {
+        return false;
+    };
+    if !matches!(layout.place(unit.lead()), Some(PanelPlace::Dock { .. })) || !permissions(unit.lead()).movable {
+        return false;
+    }
+    // The action an edge drop makes, as `spot_action` makes it for [`DockSpot::Edge`].
+    let moved = moving_panels(layout, unit);
+    let protected = |panel: &P| permissions(panel).is_protected();
+    let skip = |panel: &P| moved.contains(panel);
+    layout.edge_anchor(layout.edge_narrows(*side, &protected), &protected, &skip).is_some_and(|anchor| {
+        let action = beside(unit, anchor, DockPlacement::Edge(*side));
+        let mut after = layout.clone();
+        after.apply_with_permissions(action, permissions).is_ok() && after.same_arrangement(layout)
+    })
 }
 
 /// Whether `spot` lies on a group that `unit` moves panels out of: a release there that docks nowhere leaves the unit
