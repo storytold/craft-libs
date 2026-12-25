@@ -128,6 +128,14 @@ fn region_records_that_are_not_read_are_counted() {
         assert_eq!(skipped(long.clone()), 0, "{typ}: the rectangles are in the record");
         long[data + 8..data + 12].copy_from_slice(&3u32.to_le_bytes());
         assert_eq!(skipped(long), 1, "{typ}: a rectangle past the record");
+        // A region without rectangles is read when its header of 32 bytes is all there.
+        let empty = region_rec(typ, fields, &[]);
+        assert_eq!(counts(&play(&[blue_brush(), empty.clone()])), (0, 0, 0, 0), "{typ}: no rectangles");
+        for left in [12, 28] {
+            let mut cut = empty[..data + left].to_vec();
+            cut[4..8].copy_from_slice(&((data + left) as u32).to_le_bytes());
+            assert_eq!(skipped(cut), 1, "{typ}: {left} bytes of the header");
+        }
     }
     // A handle without an object, and one of a pen.
     let pen = erec(38, &cat(vec![h32(1), h32(0), e32(1), e32(0), h32(0)]));
@@ -200,6 +208,13 @@ fn wmf_regions_are_filled_framed_and_inverted() {
     // A region object that was not read: its scans run past the record.
     let short = wrec(0x06FF, &ell[6..ell.len() - 6]);
     assert_eq!(counts(&parse(&wmf(&[short, words(0x012B, &[0])], None)).unwrap()), (0, 1, 0, 0));
+    // One without scans is read when the 22 bytes before its scans are all there.
+    let empty = wmf_region(&[]);
+    for (bytes, skipped) in [(22, 0), (20, 1), (12, 1)] {
+        let region = wrec(0x06FF, &empty[6..6 + bytes]);
+        let p = parse(&wmf(&[region, words(0x012B, &[0])], None)).unwrap();
+        assert_eq!(counts(&p), (0, skipped, 0, 0), "{bytes} bytes");
+    }
 }
 
 const RECT_H: u32 = 0;

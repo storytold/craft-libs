@@ -456,10 +456,11 @@ fn pattern_brush(r: Bytes) -> Option<Brush> {
 
 /// CREATEREGION: a region object (MS-WMF 2.2.1.5) with its scan count at 16 and its scans from 28.
 /// A scan (2.2.2.21) is a count of x values, a top and a bottom, the values as left and right pairs,
-/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the scans run
-/// past the record or hold more than [`MAX_REGION_RECTS`] rectangles, or when the two counts of a scan
-/// differ.
+/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the fields before
+/// the scans or the scans run past the record, when the scans hold more than [`MAX_REGION_RECTS`]
+/// rectangles, or when the two counts of a scan differ.
 fn region(r: Bytes) -> Option<Vec<[f64; 4]>> {
+    r.slice(6, 22)?;
     let mut rects = Vec::new();
     let mut at = 28usize;
     for _ in 0..r.u16(16)? {

@@ -148,6 +148,36 @@ fn a_region_of_many_rectangles_clips_to_all_of_them() {
     assert!(shown(&p, (1.5, 5.0)));
 }
 
+#[test]
+fn a_clip_region_that_cannot_be_read_leaves_the_clip_and_is_counted() {
+    let under = |clip: Vec<u8>| {
+        let p = drawn_under(vec![clip]);
+        (shown(&p, (50.0, 50.0)), p.ignored_clips)
+    };
+    // A region without rectangles hides everything drawn after it.
+    let empty = clip_region(&[], 5);
+    assert_eq!(under(empty.clone()), (false, 0));
+    // The region data starts at 16: a header of 32 bytes, then the rectangles.
+    let one = clip_region(&[[0, 0, 10, 10]], 5);
+    assert_eq!(under(one.clone()), (false, 0));
+    for (rec, len) in [(&empty, 28), (&empty, 44), (&one, 60)] {
+        let mut cut = rec[..len].to_vec();
+        cut[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        assert_eq!(under(cut), (true, 1), "a record of {len} bytes");
+    }
+    // A size that does not hold the header, and another type of region.
+    for (at, value) in [(8, 31u32), (20, 2)] {
+        let mut bad = one.clone();
+        bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(under(bad), (true, 1), "{value} at {at}");
+    }
+    // Rectangles that the size does not hold are left out.
+    let mut short = clip_region(&[[40, 40, 60, 60], [70, 70, 80, 80]], 5);
+    short[8..12].copy_from_slice(&48u32.to_le_bytes());
+    let p = drawn_under(vec![short]);
+    assert!(p.ignored_clips == 0 && shown(&p, (50.0, 50.0)) && !shown(&p, (75.0, 75.0)));
+}
+
 /// CREATEREGION with scans `(top, bottom, x values)`.
 pub(super) fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
     let mut b = cat(vec![h16(0), h16(6), h32(0), h16(0), h16(scans.len() as i32), h16(2), h16(0), h16(0), h16(0), h16(0)]);

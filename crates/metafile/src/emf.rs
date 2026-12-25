@@ -254,8 +254,8 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
 const IGNORED: &[u32] = &[1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 65, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 119, 120, 121, 122];
 
 /// EMR_EXTSELECTCLIPRGN: `cbRgnData` bytes of `RGNDATA` (rectangles in logical units) and a region
-/// mode. No region data selects the default clip. A region of more than [`MAX_REGION_RECTS`]
-/// rectangles is not read: the clip stays as it was and is counted in `ignored_clips`.
+/// mode. No region data selects the default clip. With a region that is not read, the clip stays as it
+/// was and is counted in `ignored_clips`.
 fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let cb = r.u32(8)? as usize;
     let mode = r.u32(12)?;
@@ -263,29 +263,26 @@ fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
         cv.reset_clip();
         return Some(());
     }
-    let header = 16;
-    if cb < 32 {
-        return Some(());
+    match held_rects(r, 16, cb) {
+        Some(rects) => cv.select_clip_rects(&rects, mode),
+        None => cv.ignore_clip(),
     }
-    if r.u32(header + 4)? != RDH_RECTANGLES {
-        return Some(());
-    }
-    let n = r.u32(header + 8)? as usize;
-    if n > MAX_REGION_RECTS {
-        cv.ignore_clip();
-        return Some(());
-    }
-    let end = header.checked_add(cb)?;
-    let mut rects = Vec::new();
-    for i in 0..n {
-        let o = header + 32 + i * 16;
-        if o + 16 > end {
-            break;
-        }
-        rects.push(rect32(r, o)?);
-    }
-    cv.select_clip_rects(&rects, mode);
     Some(())
+}
+
+/// The rectangles of a RegionData object (MS-EMF 2.2.24) of `size` bytes at `off`: a header of 32
+/// bytes with the region's type at 4 and its rectangle count at 8, then the rectangles, of which those
+/// past `size` are left out. None when the header does not fit in `size` bytes, when the header or a
+/// rectangle runs past the record, for another type of region and for a count of more than
+/// [`MAX_REGION_RECTS`].
+fn held_rects(r: Bytes, off: usize, size: usize) -> Option<Vec<[f64; 4]>> {
+    let held = size.checked_sub(32)? / 16;
+    r.slice(off, 32)?;
+    let count = r.u32(off + 8)? as usize;
+    if r.u32(off + 4)? != RDH_RECTANGLES || count > MAX_REGION_RECTS {
+        return None;
+    }
+    (0..count.min(held)).map(|i| rect32(r, off + 32 + i * 16)).collect()
 }
 
 /// EMR_FILLRGN (71), EMR_FRAMERGN (72), EMR_INVERTRGN (73) and EMR_PAINTRGN (74): bounds, the size of
@@ -302,15 +299,11 @@ fn paint_region(cv: &mut Canvas, r: Bytes, typ: u32) -> Option<()> {
     Some(())
 }
 
-/// The rectangles of a RegionData object (MS-EMF 2.2.24) of `size` bytes at `off`: a header of 32
-/// bytes with the region's type at 4 and its rectangle count at 8, then the rectangles. None when they
-/// do not fit in `size` bytes or in the record, and for more than [`MAX_REGION_RECTS`].
+/// The rectangles of a region that a record paints, as [`held_rects`] reads them. None also when `size`
+/// does not hold all of them.
 fn region_data(r: Bytes, off: usize, size: usize) -> Option<Vec<[f64; 4]>> {
-    let count = r.u32(off + 8)? as usize;
-    if r.u32(off + 4)? != RDH_RECTANGLES || count > MAX_REGION_RECTS || size < 32 + count * 16 {
-        return None;
-    }
-    (0..count).map(|i| rect32(r, off + 32 + i * 16)).collect()
+    let rects = held_rects(r, off, size)?;
+    (rects.len() == r.u32(off + 8)? as usize).then_some(rects)
 }
 
 /// EMR_GRADIENTFILL (MS-EMF 2.3.5.12): bounds, the number of vertexes, the number of shapes, the mode,

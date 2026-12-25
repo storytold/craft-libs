@@ -112,7 +112,7 @@ pub struct Picture {
     /// without it, for shapes past the README's limits, and once the file has used up its work
     /// budget, a GDI clip stays as it was, an EMF+ union is drawn as the rectangle around both areas
     /// and the other EMF+ modes keep the area they started from. Regions of more rectangles than are
-    /// read, and WMF regions that cannot be read, are counted too. Drawing after a counted change may
+    /// read, and regions that cannot be read, are counted too. Drawing after a counted change may
     /// show more or less than the file asks. A change that cannot alter the clip is not counted.
     pub ignored_clips: u32,
     /// Raster operations that need the pixels already drawn, which a picture does not hold: those
