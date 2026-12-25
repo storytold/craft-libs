@@ -76,6 +76,8 @@ pub struct FakeLayers {
     pub takes_filters: Vec<u32>,
     /// The footer greys New Layer, as in an app whose document mode takes no new layers.
     pub new_layer_blocked: bool,
+    /// The footer greys the layer style button, as in an app whose active layer is locked.
+    pub style_blocked: bool,
 }
 
 impl FakeLayers {
@@ -602,6 +604,7 @@ impl LayerTree for FakeLayers {
             mask_label: active.then(|| String::from("Add Layer Mask")),
             delete_enabled: active,
             adjustment_menu: vec![command("Brightness/Contrast", "brightnessContrast"), command("Levels", "levels"), command("Curves", "curves")],
+            style_enabled: !self.style_blocked,
             style_menu: vec![command("Drop Shadow", "dropShadow"), Entry::separator(), command("Stroke", "stroke")],
             ..LayersFooterState::new("Delete Layer")
         }

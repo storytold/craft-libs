@@ -277,6 +277,7 @@ craft-font-marks = { workspace = true, optional = true }
 craft-artcraft-account = { workspace = true, optional = true }
 craft-artcraft-ui = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
+craft-barcode = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -428,6 +429,8 @@ automation = ["dep:craft-automation", "keymap"]
 automation-agents = ["automation", "craft-automation/agents"]
 
 avid-media-composer = ["dep:craft-avid-media-composer"]
+
+barcode = ["dep:craft-barcode"]
 
 ber = ["dep:craft-ber"]
 
