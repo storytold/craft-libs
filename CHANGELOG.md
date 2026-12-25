@@ -265,6 +265,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
+### craft-ui-shell: a thin dock band for the options bar
+
+- `AppShell::options_dock_band` sets how many points in from an edge a drop still docks the options bar. A thin line along
+  the edge marks it, in place of the area the docked bar takes. Without the call the band stays as high as the bar.
+- A floating options bar can be dropped where the pointer is still over the bar itself, so a short move takes effect.
+
 ### craft-ui-shell: an options bar dragged out of the top band
 
 - A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because

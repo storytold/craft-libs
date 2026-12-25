@@ -6,6 +6,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
+use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
 use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace, ScreenMode};
@@ -30,6 +31,7 @@ struct Window {
     mode: ScreenMode,
     /// Whether the bottom band docks the bar.
     bottom_dock: bool,
+    dock_band: u16,
     fixed_float: bool,
     wide_content: bool,
     padded_bar: bool,
@@ -43,6 +45,7 @@ impl Window {
             place: OptionsBarPlace::default(),
             mode: ScreenMode::Standard,
             bottom_dock: true,
+            dock_band: 0,
             fixed_float: false,
             wide_content: false,
             padded_bar: false,
@@ -51,7 +54,7 @@ impl Window {
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, mode, bottom_dock, fixed_float, wide_content, padded_bar, scale } = self;
+        let Window { frames, place, mode, bottom_dock, dock_band, fixed_float, wide_content, padded_bar, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
@@ -67,6 +70,7 @@ impl Window {
                 .screen_mode(Bind::bound(&mut *mode))
                 .options_place(Bind::bound(&mut *place))
                 .options_bottom_dock(bottom_dock)
+                .options_dock_band(*dock_band)
                 .options_bar(
                     true,
                     |_| None,
@@ -222,6 +226,34 @@ fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar
     window.hold(upper);
     window.drop_at(upper);
     assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
+}
+
+/// storytold/photocraft#31319
+#[trial]
+fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
+    let mut window = Window { fixed_float: true, bottom_dock: false, dock_band: 12, ..Window::new() };
+    window.frames.window(vec2(640.0, 400.0));
+    let edge = window.settle().options.expect("the bar starts in the top slot").top();
+    // Out of the slot, from a place away from the edge, and from one so close to it that the bar covers every drop.
+    for (floating, at) in [(false, [80.0, 120.0]), (true, [80.0, 120.0]), (true, [80.0, 2.0])] {
+        for (below, docks) in [(4.0, true), (13.0, false), (30.0, false)] {
+            window.place = OptionsBarPlace::new(false, floating, Some(at));
+            let to = pos2(320.0, edge + below);
+            window.hold(to);
+            window.pass(Vec::new());
+            let line = match drag::mark(&window.frames.ctx) {
+                Some(DropMark::Line { from, to, .. }) => Some((from, to)),
+                _ => None,
+            };
+            assert_eq!(line.is_some(), docks, "floating {floating} at {at:?}, {below} below the edge: a line shows while a release docks");
+            if let Some((from, to)) = line {
+                assert!(from.y == to.y && (from.y - edge).abs() < 0.5, "the line lies along the top edge: {from:?} to {to:?}");
+            }
+            window.drop_at(to);
+            assert_eq!(window.place.floating, !docks, "floating {floating} at {at:?}, dropped {below} below the edge");
+            assert_eq!(window.place.at == Some(at), docks, "a drop that floats the bar moves it, one that docks it keeps the corner");
+        }
+    }
 }
 
 /// storytold/photocraft#32017
