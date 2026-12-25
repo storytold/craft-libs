@@ -886,9 +886,10 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 }
 
 /// The layer `id` is hidden: when it showed in a popup window that still has the OS focus, the window it was opened
-/// from takes the focus back. A focus still on its way to the popup window, which has not reported one since it opened,
-/// is settled at the end of the frame ([`settle_owed_focus`]). Once per close; a layer that never showed in a popup does
-/// nothing.
+/// from takes the focus back, unless a native dialog holds the input or that window is minimized or hidden by a minimized
+/// one ([`minimized_with_owner`]). A focus still on its way to the popup window, which has not reported one since it
+/// opened, is settled at the end of the frame ([`settle_owed_focus`]). Once per close; a layer that never showed in a
+/// popup does nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
     let now = crate::runtime::egui::pass::now(ctx);
@@ -903,6 +904,10 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     });
     let Some((opener, focused)) = closed.flatten() else { return };
     if focused {
+        // The facts can be older than the native dialog or the minimized window: the popup window has no focus to give back.
+        if crate::runtime::frame::external_modal_open(ctx) || minimized_with_owner(ctx, crate::runtime::egui::root::target(ctx, opener)) {
+            return;
+        }
         act(ctx, opener, WindowAction::Focus);
         shared(ctx, |shared| shared.focus_handoff = Some((Some(opener), now + super::FOCUS_HANDOFF_WAIT)));
     } else if opening {

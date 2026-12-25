@@ -260,6 +260,33 @@ fn a_native_dialog_keeps_the_focus_of_a_closed_submenu() {
     }
 }
 
+/// A submenu closes while its window still reports the focus. The window of its menu asks for the focus back, but not while
+/// a native dialog is open, and not while a minimized main window hides the menu's palette, as on Windows.
+#[trial]
+fn a_closed_submenu_that_reports_the_focus_gives_none_to_a_menu_behind_a_dialog_or_hidden() {
+    for (os, dialog, minimized, asks) in [
+        (Os::Windows, false, false, true),
+        (Os::Windows, true, false, false),
+        (Os::Windows, false, true, false),
+        (Os::Mac, true, false, false),
+        (Os::Mac, false, true, true),
+    ] {
+        let case = format!("{os:?}, dialog: {dialog}, minimized: {minimized}");
+        let (palette, object) = Palette::with_object_open(os);
+        let hide = palette.open_hide(object);
+        palette.windows.focus(hide);
+        assert!(Palette::shows(&palette.run(2), hide), "premise: {case}: the submenu is open");
+        palette.windows.external_modal(dialog);
+        if minimized {
+            palette.windows.root_info(ViewportInfo { focused: Some(false), minimized: Some(true), ..ViewportInfo::default() });
+        }
+        palette.hide_enabled.set(false);
+        let closing = palette.until_closed(object, hide, vec![]);
+        assert!(Palette::shows(&closing, object), "premise: {case}: the menu stays open");
+        assert_eq!(Palette::asks_for_focus(&closing, object), asks, "{case}: whether the menu's window asks for the focus");
+    }
+}
+
 /// Moving from the row of a submenu that has just opened to the row of another leaves the focus to the second one's
 /// window, which is taking it.
 #[trial]
