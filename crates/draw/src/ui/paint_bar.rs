@@ -385,7 +385,8 @@ impl<'a, M: Value> PaintBar<'a, M> {
         }
     }
 
-    /// Reads a leading `+` in Opacity as an absolute sign. Other fields and callers retain relative input.
+    /// Reads a leading `+` in Opacity as an absolute sign. Flow and Smoothing do so when
+    /// [`whole_percent_typing`](Self::whole_percent_typing) is on; otherwise a leading `+` adds to the old value.
     pub fn opacity_leading_plus_absolute(mut self, on: bool) -> Self {
         self.opacity_leading_plus_absolute = on;
         self
@@ -435,11 +436,11 @@ impl<'a, M: Value> PaintBar<'a, M> {
     }
 
     /// Whether Opacity, Flow and Smoothing take only digits, `-`, `%`, the locale's decimal separator and the
-    /// arithmetic signs `+`, `*`, `/`, `(` and `)` as typed, so "50/2" gives 25 while a letter or the other separator
-    /// never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds to 6. A leading `+`
-    /// in Flow and Smoothing is then an absolute sign ("+5" gives 5); for Opacity the host says so with
-    /// [`opacity_leading_plus_absolute`](Self::opacity_leading_plus_absolute). Off by default; the Mixer Brush's fields
-    /// always take any text.
+    /// arithmetic signs `*`, `×`, `/`, `÷`, `(` and `)` as typed, so "50/2" gives 25 while a letter or the other separator
+    /// never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while "5,5" rounds to 6. Flow and
+    /// Smoothing then also take `+`, as an absolute sign when it leads ("+5" gives 5) or for a sum ("50+10"); Opacity
+    /// takes it only with [`opacity_leading_plus_absolute`](Self::opacity_leading_plus_absolute), and a typed `+` is
+    /// dropped there without it. Off by default; the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self

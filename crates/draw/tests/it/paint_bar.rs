@@ -1085,8 +1085,8 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
     }
 }
 
-/// The bar of `tool` over `opacity`, with Opacity, Flow and Smoothing taking only digits, `-`, `%` and the locale's decimal
-/// separator as typed when `whole` is set.
+/// The bar of `tool` over `opacity`, with Opacity, Flow and Smoothing taking only digits, `-`, `%`, the locale's decimal
+/// separator and the arithmetic signs as typed when `whole` is set.
 fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
