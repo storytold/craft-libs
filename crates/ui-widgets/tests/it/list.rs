@@ -4283,9 +4283,12 @@ fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
     label_x(NAMES[2]) - label_x(NAMES[1])
 }
 
+/// What a nesting trial adds to its row.
+type Dress = fn(ListRow<'static>) -> ListRow<'static>;
+
 /// A list `width` wide of one row named [`NAMES`]`[0]` with what `dress` adds to it, nested `depth` levels, whose rows
 /// have no disclosures.
-fn nested_without_disclosure(width: f32, depth: usize, dress: fn(ListRow<'static>) -> ListRow<'static>) -> Fixture {
+fn nested_without_disclosure(width: f32, depth: usize, dress: Dress) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let keys = [0_usize];
         let source = keyed(&keys, |key: &usize| *key);
@@ -4326,10 +4329,13 @@ fn renaming_a_deep_row_without_disclosures_takes_room_from_the_indent() {
 /// nested row that has one takes the room from its indent.
 #[trial]
 fn a_deep_row_with_more_than_a_name_takes_room_from_the_indent() {
+    use craft_behavior::ColumnKey;
     use craft_ui::buttons::Button;
     use craft_ui::display::Text;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const CELL: egui::Rect = egui::Rect { min: egui::Pos2::ZERO, max: egui::Pos2::new(160.0, 24.0) };
     let plain = nested_name(&nested_without_disclosure(160.0, 12, |row| row)).left();
-    let with_name: [(&str, fn(ListRow<'static>) -> ListRow<'static>); 3] = [
+    let with_name: [(&str, Dress); 3] = [
         ("lines", |row| row.lines("Shared with everyone")),
         ("progress", |row| row.progress(0.5)),
         ("below", |row| row.below(Button::new("Open"), |_| {})),
@@ -4338,9 +4344,15 @@ fn a_deep_row_with_more_than_a_name_takes_room_from_the_indent() {
         let name = nested_name(&nested_without_disclosure(160.0, 12, dress)).left();
         assert!(name < plain, "a name with {what} starts at {name}, before a name alone at {plain}");
     }
-    let fixture = nested_without_disclosure(160.0, 12, |row| row.label_field(Text::new("Caption"), |_| {}));
-    let caption = fixture.texts().iter().find(|text| text.text == "Caption").expect("the component in the name's place").rect.left();
-    assert!(caption < plain, "the component starts at {caption}, before a name alone at {plain}");
+    let in_its_place: [(&str, Dress); 2] = [
+        ("label field", |row| row.label_field(Text::new("Caption"), |_| {})),
+        ("cell field", |row| row.cells(&[(NAME, CELL)]).cell_field(NAME, Text::new("Caption"), |_| {})),
+    ];
+    for (what, dress) in in_its_place {
+        let fixture = nested_without_disclosure(160.0, 12, dress);
+        let caption = fixture.texts().iter().find(|text| text.text == "Caption").expect("the component in the name's place").rect.left();
+        assert!(caption < plain, "the {what} starts at {caption}, before a name alone at {plain}");
+    }
 }
 
 /// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
