@@ -374,9 +374,17 @@ impl Mirror {
             }
         }
         attr(e, "role", kind);
-        attr(e, "aria-label", n.label());
         // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
+        // A valid `aria-describedby` reference overrides `aria-description` (an open tooltip adds one), so then the
+        // value follows the name instead.
         let value = n.value().filter(|_| kind == Some("button") && now.is_none());
+        let referenced = !n.described_by().is_empty();
+        match (n.label(), value.filter(|_| referenced)) {
+            (Some(label), Some(value)) => attr(e, "aria-label", Some(&format!("{label}. {value}"))),
+            (None, Some(value)) => attr(e, "aria-label", Some(value)),
+            (label, None) => attr(e, "aria-label", label),
+        }
+        let value = value.filter(|_| !referenced);
         match (value, n.description()) {
             (Some(value), Some(description)) => attr(e, "aria-description", Some(&format!("{value}. {description}"))),
             (value, description) => attr(e, "aria-description", value.or(description)),
