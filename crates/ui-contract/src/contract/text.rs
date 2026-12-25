@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 /// The popup name of a text part's edit menu: step 8b registers it for every text part, and the text control opens
 /// and shows it from its `overlay` hook.
-pub const EDIT_MENU: &str = "edit";
+pub const EDIT_MENU: &str = crate::runtime::memory::EDIT_MENU;
 
 /// The adapter state and the row responsible for its draft share the component's shown lifetime.
 #[derive(Clone, Default)]

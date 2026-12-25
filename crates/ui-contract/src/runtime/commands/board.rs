@@ -1870,7 +1870,7 @@ fn out_of_menu(ctx: &Context, menu: Id) -> Option<Vantage> {
     let out = focus::out_of_menus(ctx, Some(menu))?;
     let rec = focus::stop_rec(ctx, out.to)?;
     let scopes = focus::scope_chain(ctx, &rec);
-    let own_menu = out.root == crate::contract::PopupHandle::new(out.to.0, crate::contract::EDIT_MENU).id();
+    let own_menu = out.root == crate::runtime::memory::popup_id(out.to.0, crate::runtime::memory::EDIT_MENU);
     Some(Vantage { own_menu, ..vantage_under(ctx, out.root, Some((rec, scopes))) })
 }
 
