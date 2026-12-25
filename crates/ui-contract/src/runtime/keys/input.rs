@@ -681,7 +681,8 @@ impl Strip<'_> {
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
-    /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
+    /// another node after a text edit wait unless they only scroll. A Ctrl+Alt press on Windows waits for a Tab before
+    /// it. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
@@ -701,7 +702,11 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                // On Windows AltGr is Ctrl+Alt or typing by what has the focus (`alt_gr_chord`), which a Tab before it moves.
+                let ctrl_alt_after_tab = self.os == Os::Windows && !batch.tabs.is_empty() && input.mods.cmd && input.mods.alt;
+                ctrl_alt_after_tab
+                    || ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {

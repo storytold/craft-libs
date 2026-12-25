@@ -397,9 +397,15 @@ fn windows_alt_gr_without_modifiers_is_ctrl_alt_outside_typing() {
     bare.idle(2, &mut show);
     assert!(ran(&mut bare, &mut show, &field, tap(Key::Num0, Key::Num0)), "a bare 0 runs after the modal took AltGr's release");
 
-    let at = vec![event(Key::Q, Key::Q, true), text("@"), event(Key::Q, Key::Q, false)];
-    assert!(!ran(&mut in_field, &mut show, &field, with_alt_gr(at)), "AltGr+Q in a field runs no Ctrl+Alt+Q");
+    let at = || vec![event(Key::Q, Key::Q, true), text("@"), event(Key::Q, Key::Q, false)];
+    assert!(!ran(&mut in_field, &mut show, &field, with_alt_gr(at())), "AltGr+Q in a field runs no Ctrl+Alt+Q");
     assert_eq!(field.borrow().typed, ["@"], "the field types it");
+    request(&in_field.ctx, FocusTarget::Id(named_id("typed_canvas")));
+    in_field.idle(2, &mut show);
+    let tab_then_at = [tap(Key::Tab, Key::Tab), with_alt_gr(at())].concat();
+    assert!(!ran(&mut in_field, &mut show, &field, tab_then_at), "nor right behind the Tab that moves to the field");
+    assert!(!ran(&mut in_field, &mut show, &field, Vec::new()), "nor in the frame after it");
+    assert_eq!(field.borrow().typed, ["@"], "the field the Tab reached types it");
 
     assert!(ran(&mut bracket, &mut show, &field, with_alt_gr(tap(Key::OpenBracket, Key::Num8))), "`[` typed with AltGr is the `[` key");
 }
