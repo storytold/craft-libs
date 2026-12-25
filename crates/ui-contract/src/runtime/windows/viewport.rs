@@ -842,8 +842,8 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
     if opening && open.spec.takes_focus {
         let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| {
-            shared.focus_opening.retain(|(popup, _)| *popup != viewport);
-            shared.focus_opening.push((viewport, due));
+            shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
+            shared.focus_opening.push((viewport, due, false));
         });
     }
     let mount = ViewportOpen {
@@ -878,18 +878,69 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 }
 
 /// The layer `id` is hidden: when it showed in a popup window that still has the OS focus, the window it was opened
-/// from takes the focus back. Once per close; a layer that never showed in a popup does nothing.
+/// from takes the focus back. A focus still on its way to the popup window, which has not reported one since it opened,
+/// is settled at the end of the frame ([`settle_owed_focus`]). Once per close; a layer that never showed in a popup does
+/// nothing.
 pub(crate) fn close_popup(ctx: &Context, id: Id) {
     let viewport = viewports::viewport_id(id);
-    shared(ctx, |shared| shared.focus_opening.retain(|(popup, _)| *popup != viewport));
+    let now = crate::runtime::egui::pass::now(ctx);
+    let opening = shared(ctx, |shared| {
+        let opening = shared.focus_opening.iter().any(|(popup, due, had)| *popup == viewport && now < *due && !had);
+        shared.focus_opening.retain(|(popup, _, _)| *popup != viewport);
+        opening
+    });
     let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
-        record.opener.take().filter(|_| focused)
+        record.opener.take().map(|opener| (opener, focused))
     });
-    if let Some(opener) = closed.flatten() {
+    let Some((opener, focused)) = closed.flatten() else { return };
+    if focused {
         act(ctx, opener, WindowAction::Focus);
-        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
-        shared(ctx, |shared| shared.focus_handoff = Some(due));
+        shared(ctx, |shared| shared.focus_handoff = Some((Some(opener), now + super::FOCUS_HANDOFF_WAIT)));
+    } else if opening {
+        shared(ctx, |shared| shared.focus_owed.push(opener));
+    }
+}
+
+/// Gives the focus that was on its way to popup windows closed in this frame ([`close_popup`]) to the popup windows they
+/// were opened from (a submenu's to its menu), which would otherwise close as if the user had left the app. `open` are
+/// the app's open windows. The end of the frame decides it, when each window's own pass has read its focus and every
+/// popup window that opens or closes in the frame is known. The focus stays where it is when the opener closed too or is
+/// no popup window, when the user presses another window, when another popup window is taking the focus, when a window the
+/// popup was not opened from has it, or when the system reports the app inactive.
+pub(super) fn settle_owed_focus(ctx: &Context, open: &[ViewportId]) {
+    let owed = shared(ctx, |shared| std::mem::take(&mut shared.focus_owed));
+    if owed.is_empty() || shared(ctx, |shared| shared.system_active == Some(false)) {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    let (opening, pressed) = shared(ctx, |shared| {
+        let waiting = shared.focus_opening.iter().filter(|(popup, due, _)| open.contains(popup) && now < *due);
+        let opening: Vec<ViewportId> = waiting.map(|(popup, _, _)| *popup).collect();
+        // The presses of this root frame and the last.
+        let recent = shared.presses.iter().filter(|(_, _, (at, _))| at + 1 >= frame);
+        let pressed: Vec<ViewportId> = recent.map(|(window, _, _)| *window).collect();
+        (opening, pressed)
+    });
+    // Only an open popup window has an opener.
+    let opener_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.opener).flatten();
+    for opener in owed.into_iter().filter(|opener| open.contains(opener) && opener_of(*opener).is_some()) {
+        let mut openers = Vec::new();
+        let mut next = Some(opener);
+        while let Some(window) = next.filter(|window| !openers.contains(window)) {
+            openers.push(window);
+            next = opener_of(window);
+        }
+        let has_focus = |window: &ViewportId| {
+            PerViewport::<Record>::with_existing(ctx, *window, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+        };
+        let elsewhere = open.iter().any(|window| !openers.contains(window) && (opening.contains(window) || has_focus(window)));
+        if elsewhere || pressed.iter().any(|window| *window != opener && open.contains(window)) {
+            continue;
+        }
+        act(ctx, opener, WindowAction::Focus);
+        shared(ctx, |shared| shared.focus_handoff = Some((None, now + super::FOCUS_HANDOFF_WAIT)));
     }
 }
 
