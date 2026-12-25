@@ -595,8 +595,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### egui pin: double-clicking the first or last letter of a word selects only that word
 
 - Repinned egui at `7bf4bac3795a48b16739fef12becc868c207279d` (storytold/egui#146), matching `craft::egui_fork::REV`. In
-  every text field and selectable label, a double-click on the right half of a word's last letter, or on the left half
-  of its first letter, selects that word. Before, it selected the neighboring word too. The winit pin does not change.
+  egui's double-click word selection (text fields and selectable labels), a double-click on the right half of a word's
+  last letter, or on the left half of its first letter, selects that word. Before, it selected the neighboring word too.
+  A text field with `TextOptions::double_click_selects_all` still selects all of its text instead. The winit pin does
+  not change.
 
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
