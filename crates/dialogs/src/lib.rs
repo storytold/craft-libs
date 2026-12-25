@@ -258,7 +258,9 @@ pub enum Answer {
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
     /// current filter, or the macOS panel's Format menu; rfd reports `None`).
     Saved {
-        /// The name as typed.
+        /// The name as typed. The macOS panel keeps only the last part of an extension with a dot in
+        /// it: `backup` saved as a `tar.gz` type is `backup.gz` here, and `backup.tar.gz` from
+        /// [`FilePanels`](crate::service::FilePanels).
         path: PathBuf,
         /// The index of the picked filter, when the panel reports it.
         filter: Option<usize>,
@@ -276,13 +278,20 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
-    /// The name an unchanged portal stem takes under the picked-type policy.
+    /// The name an unchanged portal stem takes under the picked-type policy, or the one an in-app chooser's answer takes
+    /// under the policy it opened with, or the name to save under where a macOS Save sheet changed only the last part of
+    /// an extension (`backup.gz` for `backup.tar.gz`).
+    /// The answered path itself where the sheet returned the type's extension in another spelling (a decomposed `é`).
     pub(crate) settled_portal_path: Option<PathBuf>,
+    /// The path and the file type (an index into the filters) the user gave a Save panel that opened and then answered
+    /// [`Answer::Unavailable`], for the in-app chooser to start from. The type is the one the panel started on when it
+    /// did not tell the one picked.
+    pub(crate) given: Option<(PathBuf, Option<usize>)>,
 }
 
 impl From<Answer> for DialogAnswer {
     fn from(answer: Answer) -> Self {
-        Self { answer, settled_portal_path: None }
+        Self { answer, settled_portal_path: None, given: None }
     }
 }
 

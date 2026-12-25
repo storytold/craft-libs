@@ -8,6 +8,7 @@
 use craft_behavior::{Granularity, MoveMods, NavMove};
 
 use super::{CharToggle, StyleKey};
+use crate::ui::character::TextAlign;
 
 /// How far a leading, baseline or tracking step moves, in points or thousandths of an em.
 const LEADING_STEP: f32 = 2.0;
@@ -43,6 +44,21 @@ pub enum TextEditorCommand {
     /// Hyphenate the selected paragraphs.
     #[command(label = "Hyphenate", default = "Cmd+Alt+Shift+H")]
     Hyphenate,
+    /// Align every paragraph of the text left.
+    #[command(label = "Align Left", default = "Cmd+Shift+L")]
+    AlignLeft,
+    /// Center every paragraph of the text.
+    #[command(label = "Align Center", default = "Cmd+Shift+C")]
+    AlignCenter,
+    /// Align every paragraph of the text right.
+    #[command(label = "Align Right", default = "Cmd+Shift+R")]
+    AlignRight,
+    /// Justify every paragraph of the text, its last line left.
+    #[command(label = "Justify Last Left", default = "Cmd+Shift+J")]
+    JustifyLeft,
+    /// Justify every line of every paragraph of the text.
+    #[command(label = "Justify All", default = "Cmd+Shift+F")]
+    JustifyAll,
     /// Reduce the leading.
     #[command(label = "Reduce Leading", default = "Alt+Up")]
     LeadingLess,
@@ -101,6 +117,11 @@ impl TextEditorCommand {
             C::FauxItalic => StyleKey::Toggle(CharToggle::FauxItalic),
             C::Strikethrough => StyleKey::Toggle(CharToggle::Strikethrough),
             C::Hyphenate => StyleKey::Hyphenate,
+            C::AlignLeft => StyleKey::Align(TextAlign::Left),
+            C::AlignCenter => StyleKey::Align(TextAlign::Center),
+            C::AlignRight => StyleKey::Align(TextAlign::Right),
+            C::JustifyLeft => StyleKey::Align(TextAlign::JustifyLeft),
+            C::JustifyAll => StyleKey::Align(TextAlign::JustifyAll),
             C::LeadingLess => StyleKey::Leading(-LEADING_STEP),
             C::LeadingMore => StyleKey::Leading(LEADING_STEP),
             C::LeadingLessFar => StyleKey::Leading(-LEADING_STEP * FAR),

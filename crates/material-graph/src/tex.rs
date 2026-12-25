@@ -372,72 +372,6 @@ pub fn par_map<T: Send + Default + Clone, F: Fn(usize) -> T + Sync>(n: usize, f:
     out
 }
 
-#[cfg(test)]
-mod fast_path_tests {
-    use super::*;
-
-    /// Values around every kind of edge: zeros of both signs, halves, integers, the cast's limits, specials, and a sweep.
-    fn edges() -> Vec<f64> {
-        let mut v = vec![
-            0.0,
-            -0.0,
-            0.5,
-            -0.5,
-            1.0,
-            -1.0,
-            1e-300,
-            -1e-300,
-            f64::MIN_POSITIVE,
-            f64::EPSILON,
-            4.5e15,
-            -4.5e15,
-            4.611_686_018_427_388e18,
-            -9.3e18,
-            1e300,
-            -1e300,
-        ];
-        v.extend([f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::MAX, f64::MIN]);
-        for k in -70i32..70 {
-            let p = crate::math::powi(2f64, k);
-            v.extend([p, -p, p + 0.5, -p - 0.5, p.next_up(), p.next_down(), -p.next_up(), -p.next_down()]);
-        }
-        let mut x = 0x1234_5678_9abc_def0u64;
-        for _ in 0..200_000 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            v.push(f64::from_bits(x));
-            v.push((x >> 11) as f64 / (1u64 << 40) as f64 - 4096.0);
-        }
-        v
-    }
-
-    #[test]
-    fn floor64_is_floor_bit_for_bit() {
-        for x in edges() {
-            assert_eq!(floor64(x).to_bits(), x.floor().to_bits(), "{x:e}");
-        }
-    }
-
-    #[test]
-    fn cubic_sampling_a_nan_channel_does_not_panic() {
-        let t = Tex::solid(1, 1, [f32::NAN, 0.5, 0.5, 1.0]);
-        let o = t.sample_cubic(0.3, 0.7);
-        assert!(o[0].is_nan());
-        assert_eq!(o[1], 0.5);
-    }
-
-    #[test]
-    fn tex_at_wraps_as_rem_euclid() {
-        let t = Tex::from_fn(5, 3, |u, v| [u, v, u * v, 1.0]);
-        for y in -7..8i64 {
-            for x in -11..12i64 {
-                assert_eq!(t.at(x, y), t.px[y.rem_euclid(3) as usize * 5 + x.rem_euclid(5) as usize], "{x} {y}");
-            }
-        }
-    }
-}
-
 /// Images read pixel by pixel: [`Image`]s, and grey images held in steps ([`Grey16`]) read as their values. The reads
 /// here are the same arithmetic for every kind.
 pub trait Texels: Sync {
@@ -938,5 +872,71 @@ impl Emit<f32> for ToSteps<'_> {
     type Out = GreyOut;
     fn emit<F: Fn(f32, f32) -> f32 + Sync>(self, w: usize, h: usize, f: F) -> GreyOut {
         grey_from_fn_with(w, h, || (), |_, u, v| f(u, v), self.0)
+    }
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+
+    /// Values around every kind of edge: zeros of both signs, halves, integers, the cast's limits, specials, and a sweep.
+    fn edges() -> Vec<f64> {
+        let mut v = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            1e-300,
+            -1e-300,
+            f64::MIN_POSITIVE,
+            f64::EPSILON,
+            4.5e15,
+            -4.5e15,
+            4.611_686_018_427_388e18,
+            -9.3e18,
+            1e300,
+            -1e300,
+        ];
+        v.extend([f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::MAX, f64::MIN]);
+        for k in -70i32..70 {
+            let p = crate::math::powi(2f64, k);
+            v.extend([p, -p, p + 0.5, -p - 0.5, p.next_up(), p.next_down(), -p.next_up(), -p.next_down()]);
+        }
+        let mut x = 0x1234_5678_9abc_def0u64;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            v.push(f64::from_bits(x));
+            v.push((x >> 11) as f64 / (1u64 << 40) as f64 - 4096.0);
+        }
+        v
+    }
+
+    #[test]
+    fn floor64_is_floor_bit_for_bit() {
+        for x in edges() {
+            assert_eq!(floor64(x).to_bits(), x.floor().to_bits(), "{x:e}");
+        }
+    }
+
+    #[test]
+    fn cubic_sampling_a_nan_channel_does_not_panic() {
+        let t = Tex::solid(1, 1, [f32::NAN, 0.5, 0.5, 1.0]);
+        let o = t.sample_cubic(0.3, 0.7);
+        assert!(o[0].is_nan());
+        assert_eq!(o[1], 0.5);
+    }
+
+    #[test]
+    fn tex_at_wraps_as_rem_euclid() {
+        let t = Tex::from_fn(5, 3, |u, v| [u, v, u * v, 1.0]);
+        for y in -7..8i64 {
+            for x in -11..12i64 {
+                assert_eq!(t.at(x, y), t.px[y.rem_euclid(3) as usize * 5 + x.rem_euclid(5) as usize], "{x} {y}");
+            }
+        }
     }
 }

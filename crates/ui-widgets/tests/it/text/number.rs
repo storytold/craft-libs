@@ -727,6 +727,39 @@ fn whole_entered(host: Option<Arc<Host>>, text: &str, paste: bool, whole: bool, 
     (value.into_inner(), alert.into_inner())
 }
 
+/// The output says a step ran in the pass of an arrow key, and not for typed text, its commit or an idle pass.
+#[trial]
+fn the_output_tells_a_step_from_typed_text() {
+    let mut frames = Frames::new();
+    let value = RefCell::new(Some(50.0));
+    let steps = Cell::new(0);
+    let at = Cell::new(Pos2::ZERO);
+    let id = Cell::new(egui::Id::NULL);
+    let mut show = |ui: &mut Ui| {
+        let out = NumberField::new("Opacity", Bind::bound(&mut *value.borrow_mut())).show(ui);
+        at.set(out.response.rect.center());
+        id.set(out.response.id);
+        steps.set(steps.get() + usize::from(out.stepped));
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text("60".into())], &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(60.0), 0), "typing and Enter are no step");
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(*value.borrow(), Some(61.0));
+    assert!(steps.get() > 0, "the arrow key is a step");
+    steps.set(0);
+    let set = craft_ui::testing::focus::set_value(id.get(), 30.0);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), set], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(30.0), 0), "a value set whole after a step in the same pass is no step");
+}
+
 /// A host whose number format is the region `tag`'s, whatever the machine's region is.
 fn region_host(tag: &str) -> Arc<Host> {
     // English is the source language, not a catalog: one catalog loaded, the format set apart.
@@ -1497,8 +1530,8 @@ enum KeyField {
     NamedOpen,
 }
 
-/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
-/// after.
+/// `key` typed over the whole text of a `kind` field showing 25, in the English number format whatever the machine's
+/// region is: whether the pass refused it, and the text before and after.
 fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
     use craft_behavior::{NumberCodec, Reader};
     use craft_ui::runtime::frame;
@@ -1525,7 +1558,7 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         };
         shown_id.set(shown);
     });
-    fixture.settle();
+    fixture.host(region_host("en")).settle();
     let field = fixture.by_label("Share").expect("the field");
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).settle();
@@ -1544,20 +1577,22 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
     use KeyField::{AbsoluteWholePercent, Named, NamedOpen, SignedZoom, WholePercent, Zoom};
-    let rows: [(KeyField, &str, bool); 17] = [
+    let rows: [(KeyField, &str, bool); 19] = [
         (WholePercent, "7", true),
         (WholePercent, "+", false),
         (AbsoluteWholePercent, "+", true),
         (AbsoluteWholePercent, "+7", true),
-        (AbsoluteWholePercent, ".", false),
+        (AbsoluteWholePercent, ".", true),
+        (AbsoluteWholePercent, ",", false),
         (WholePercent, "-", true),
         (WholePercent, "%", true),
-        (WholePercent, ".", false),
+        (WholePercent, ".", true),
+        (WholePercent, ",", false),
         (WholePercent, "a", false),
         (Zoom, "5", true),
         (Zoom, "%", false),
         (Zoom, "-", false),
-        (Zoom, ".", false),
+        (Zoom, ".", true),
         (SignedZoom, "-", true),
         (Named, "5", true),
         (Named, "m", false),
