@@ -108,6 +108,8 @@ impl WheelInput {
 /// - The wheel scrolls up and down; Shift + wheel scrolls sideways. Cmd/Ctrl + wheel zooms (the zoom modifier's
 ///   wheel arrives as a zoom factor), or scrolls sideways by whole notches with
 ///   [`NavigationOptions::ctrl_wheel_sideways`].
+/// - With [`NavigationOptions::alt_wheel_sideways`], Alt + vertical wheel without Ctrl/Cmd or Shift scrolls
+///   sideways instead of the zoom below (or the vertical scroll under `Zoom` and `Acrobat`).
 /// - Shift + wheel pages the view up or down by its height less one line (production's #12029). macOS keeps Shift + wheel sideways, where the system reports it that
 ///   way itself, and so does a device that reports its scroll as points rather than notches.
 /// - Alt + wheel zooms about the pointer, 1.1 a notch; Shift + Alt + wheel steps the ladder. Alt with the Control
@@ -318,6 +320,19 @@ impl WheelNavigation {
         }
         let scroll_finite = input.scroll.x.is_finite() && input.scroll.y.is_finite();
         let plain = !input.mods.cmd && !input.mods.ctrl;
+        // Alt with a vertical wheel scrolls sideways when asked, before the scheme's Alt zoom or scroll;
+        // Alt with Ctrl/Cmd, Shift, a horizontal wheel and a pinch keep their rules.
+        if options.alt_wheel_sideways
+            && input.mods.alt
+            && plain
+            && !input.mods.shift
+            && scroll_finite
+            && input.scroll.x == 0.0
+            && input.scroll.y != 0.0
+        {
+            self.residual = 0.0;
+            return Some(WheelAction::Pan(Vec2::new(input.scroll.y, 0.0)));
+        }
         // Whether the modifiers zoom, the zoom factor of one line, and whether Shift turns the zoom into ladder steps.
         let (zooms, line_factor, ladder) = match options.wheel {
             WheelScheme::Scroll => (Self::alt_gesture(input.mods, input.os), Self::NOTCH, true),

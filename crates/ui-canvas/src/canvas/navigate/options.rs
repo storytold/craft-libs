@@ -43,6 +43,10 @@ pub struct NavigationOptions {
     /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
     /// zooming; a trackpad and motion finer than a notch still zoom. Off.
     pub ctrl_wheel_sideways: bool,
+    /// Alt + vertical wheel without Ctrl/Cmd or Shift scrolls sideways instead of zooming (or scrolling up and
+    /// down under [`WheelScheme::Zoom`] and [`WheelScheme::Acrobat`]); a pinch, a horizontal wheel and Alt with
+    /// Ctrl/Cmd or Shift keep their rules. Off.
+    pub alt_wheel_sideways: bool,
     /// Under Scroll on Windows/Linux, Ctrl+Shift and a discrete vertical mouse wheel pan one view width minus
     /// 16 screen points. Independent of `ctrl_wheel_sideways`; other gestures retain their existing behavior. Off.
     pub ctrl_shift_wheel_pages: bool,
@@ -142,6 +146,7 @@ impl Default for NavigationOptions {
             touch_gestures: true,
             wheel: WheelScheme::default(),
             ctrl_wheel_sideways: false,
+            alt_wheel_sideways: false,
             ctrl_shift_wheel_pages: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
