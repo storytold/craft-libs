@@ -1,4 +1,7 @@
 //! Standalone browser diagnostics. There is no document or job sender here.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), &'static str> {
     Err("Open cutter-check.html through Trunk on localhost.")
