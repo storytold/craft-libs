@@ -1521,6 +1521,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `turnover::linked_files` lists the external audio files behind a document's media items, also when other audio is
   embedded. What the other functions return is unchanged.
 
+### craft-aaf: a track's own gain and pan
+
+- `Preview::open_with_track_mix` with `Preview::track_mix`, and `turnover::read_with` with `Options::with_track_mix()`
+  (`AudioTrack::mix`), return the gain and pan an editor put on a whole sound track, one value or a line, as the new
+  `model::TrackMix`. Clip gain is then the clip's own alone. `aaf::write_with_track_mix` writes them.
+- What the other functions return is unchanged. `turnover::AudioTrack` is now `#[non_exhaustive]`.
+
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
 - `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
@@ -2257,6 +2264,16 @@ even when the embedding binary disables defaults.
   found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
   kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
   Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
+### craft-aaf: a turnover can return clip gain, dissolves and markers
+
+- `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and
+  the dissolves over its start and end (`Cut::mix`), and the composition's markers (`Turnover::markers`). The cuts stay
+  where they are. The warnings then name only what is still left out, such as pan and plug-ins, and a gain line that is
+  only close to the stored one.
+- `read` and `read_from` return the same edits and warnings as before. `Cut` and `Turnover` are now
+  `#[non_exhaustive]`, so other crates can't build one themselves. SoundCraft, the only app that uses them, doesn't.
+- A time far outside a day in a damaged file no longer overflows while it is converted.
 
 ### craft-audio: waveform overviews saved to disk
 
