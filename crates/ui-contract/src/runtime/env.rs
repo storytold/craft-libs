@@ -9,14 +9,17 @@ pub use label::{Label, Message, Word};
 #[doc(hidden)]
 pub use shell::ShellEntry;
 pub use shell::{BodyMode, PageBandRoom, RevealEdge, ShellCx, ShellRegions, SlotKey, WindowKey};
-pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, UnitKind, UnitWords, Units, ZoomPrecision};
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use units::reader_builds;
+pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, SignSpacing, UnitKind, UnitWords, Units, ZoomPrecision};
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::{pass, repaint, scale, stack, style};
+use crate::runtime::egui::{areas, pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
-use crate::style::{EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
+use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
 use craft_behavior::MotionMode;
 use craft_host::target::{Os, ShellInfo};
 use craft_host::{Host, Jobs};
@@ -25,7 +28,8 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
-use egui::{Context, Id, Ui, ViewportId};
+use egui::emath::TSTransform;
+use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -43,9 +47,9 @@ mod values;
 mod view;
 
 pub use app_values::{AppValues, EnvValue, StyleValue};
-pub use craft_platform::appearance::SystemReader;
+pub use craft_platform::appearance::{CaretBlink, SystemReader};
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -53,7 +57,11 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, RowPressed, Scale, WheelSpeed};
+pub use values::EnterConfirms;
+pub use values::{
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
+    Scale, ScaleChoice, WheelSpeed,
+};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -77,12 +85,72 @@ pub(crate) struct FooterSlotOf {
     pub size: egui::Vec2,
 }
 
+/// The panel a scope sits in, as the scope's layer sees it (`Scoped::panel`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EnclosingPanel {
+    /// The scope's layer.
+    pub layer: areas::Layer,
+    /// The panel's placed rect, in the scope's layer space.
+    pub rect: Rect,
+    /// How long a point of the panel's own layer is in the scope's layer.
+    pub point: f32,
+    /// How long a point of the scope's layer is on the screen.
+    pub scale: f32,
+    /// Whether any of the panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
+    pub shown: bool,
+}
+
+impl EnclosingPanel {
+    /// The panel placed at `rect` in `layer`, which is shown on the screen through `to_screen`.
+    pub(crate) fn placed((layer, rect): (areas::Layer, Rect), to_screen: TSTransform) -> EnclosingPanel {
+        EnclosingPanel { layer, rect, point: 1.0, scale: to_screen.scaling, shown: true }
+    }
+
+    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer`, and the body's
+    /// own layer `layer` through `body`.
+    pub(crate) fn seen_from(self, layer: areas::Layer, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
+        let into = body.inverse();
+        EnclosingPanel { layer, rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling, ..self }
+    }
+}
+
+/// Which control shown in the body of a beside label fills the width the label leaves (`Scoped::cell_fills`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CellFill {
+    /// None: the control keeps its own width.
+    #[default]
+    Own,
+    /// Any control: an inspector's row.
+    Every,
+    /// A select or a text field; a number field, a button or any other control keeps its own width: a form's row
+    /// under `FormControls::Fill`.
+    Fields,
+}
+
+impl CellFill {
+    /// Whether a control of `role` fills the cell.
+    pub(crate) fn reaches(self, role: crate::runtime::access::Role) -> bool {
+        match self {
+            CellFill::Own => false,
+            CellFill::Every => true,
+            CellFill::Fields => {
+                use crate::runtime::access::Role;
+                matches!(role, Role::COMBO_BOX | Role::TEXT_INPUT | Role::MULTILINE_TEXT_INPUT)
+            }
+        }
+    }
+}
+
 /// The flow facts of the body around a memoized view that its content is laid out by: whether that body is a
 /// content-sized or a given column, the axes it sizes from its content, the axis it shares among the children that fill
 /// it, whether the view runs in a least measure, the
 /// axes a scrolling body leaves unbounded, whether it fills a beside label's cell, whether its leaves fit the view's
 /// room (`Scoped::view_fits`), and where the view stands in that body's flow: whether it starts the flow, after a rule
-/// or not (`layout::flow_start`), and the gap a `Stack` body leaves before it (`Scoped::flow_gap`). A measuring run of a
+/// or not (`layout::flow_start`), the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and the width of the
+/// `Grid` cell it takes (`Scoped::view_cell`). For a view whose
+/// content fills the shared axis it also holds the share of one weight the body gives its filling children
+/// (`Flow::with_share`), and for a view whose children take their slots on the row line, the centre and height of that
+/// line (`Flow::on_line`): a new share or a moved line runs the view. A measuring run of a
 /// container or a row lays the view out under other facts than its real run, so they are a fact of the view's place,
 /// which each kind of run compares on its own (`lazy::Place`, `lazy::Measured`), not of its key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,22 +159,108 @@ pub(crate) struct Flow {
     given_column: bool,
     content: (bool, bool),
     shares: Option<craft_behavior::Axis>,
+    /// The bits of the share of one weight the body gives the children that fill it (`Scoped::fill_share`), while it
+    /// shares and the view's content filled the shared axis in its last run (`Flow::with_share`): its filling children
+    /// take it, so a new share, or the body's counting sweep, runs it. `None` for a view whose content fills nothing.
+    share: Option<u32>,
     least: bool,
     unbounded: (bool, bool),
-    cell_fills: bool,
+    room_from_scroll_y: bool,
+    cell_fills: CellFill,
     fits: bool,
     egui_cell: bool,
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
+    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
+    cell: Option<(u32, bool)>,
+    /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
+    grid_row: Option<(u32, u32)>,
+    /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
+    /// (`Flow::on_line`) is settled. A moved or newly settled line runs the view.
+    line: Option<(u32, u32, bool)>,
+    /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
+    /// line of another height runs the view.
+    wrap_line: Option<u32>,
+}
+
+/// The line of a wrapping row a memoized view goes on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewLine {
+    /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
+    /// `None` otherwise and before a pass planned the line.
+    pub height: Option<f32>,
+}
+
+/// The resolved bounds of a memoized view's grid cell and whether its content can widen it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViewCell {
+    pub view: Id,
+    /// The width resolved for the cell before the view's content runs.
+    pub width: f32,
+    /// Whether the column lets the child widen its cell.
+    pub content: bool,
+    /// Whether this view's known content is one Fill child in the grid's own cell.
+    pub fill: bool,
+    /// The settled row in which a Fill child is placed.
+    pub row: Option<egui::Rangef>,
 }
 
 impl Flow {
-    /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`).
-    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), ..self }
+    /// The width of the grid cell whose span the view's direct children take.
+    pub(crate) fn cell_width(self) -> Option<f32> {
+        self.cell.map(|(width, _)| f32::from_bits(width))
     }
+
+    /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
+    /// `Grid` cell it takes (`layout::view_cell`).
+    pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
+        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    pub(crate) fn grid_row(self, room_top: f32) -> Option<egui::Rangef> {
+        self.grid_row.map(|(offset, height)| {
+            let top = room_top + f32::from_bits(offset);
+            egui::Rangef::new(top, top + f32::from_bits(height))
+        })
+    }
+
+    pub(crate) fn on_grid_row(self, placement: Option<(f32, egui::Rangef)>) -> Flow {
+        Flow { grid_row: placement.map(|(room_top, row)| ((row.min - room_top).to_bits(), (row.max - row.min).to_bits())), ..self }
+    }
+
+    /// These facts for a view whose direct children take the height `line` of the wrapping row's line it goes on
+    /// (`layout::view_line`).
+    pub(crate) fn on_wrap_line(self, line: Option<ViewLine>) -> Flow {
+        Flow { wrap_line: line.and_then(|line| line.height).map(f32::to_bits), ..self }
+    }
+
+    /// These facts for a view whose content fills the axis the body shares, with `share` the share of one weight the
+    /// body gives the children that fill it (`layout::fill_share`). A view whose content fills nothing there does not
+    /// compare it.
+    pub(crate) fn with_share(self, share: Option<f32>) -> Flow {
+        Flow { share: share.map(f32::to_bits), ..self }
+    }
+
+    /// These facts for a view whose children take their slots on the row line `line`.
+    pub(crate) fn on_line(self, line: Option<RowLine>) -> Flow {
+        let bits = |value: Option<f32>| value.map_or(u32::MAX, f32::to_bits);
+        Flow { line: line.map(|line| (bits(line.centre), bits(line.height), line.settled)), ..self }
+    }
+}
+
+/// The control size a layer's content starts at (a menu, a pick list, a popover or a dialog). An app sets it once at
+/// its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LayerSize {
+    /// The size of the control that opened it: a pick list opened from a status bar's small select has small rows.
+    #[default]
+    Opener,
+    /// The root (medium) size, as the layer's glyphs take the root role: a menu or a pick list opened from small
+    /// controls has the rows of every other menu. FilmCraft's.
+    Root,
 }
 
 /// The values of an env.
@@ -120,6 +274,10 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
+    /// The nearest enclosing container whose surface is a panel, for `Anchor::Panel` and `Overlay::fill_panel`. Not part
+    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it. That layer notes the read
+    /// (`AppValues::enclosing_panel`), so a memoized view that shows it runs again when the panel changes.
+    pub(crate) panel: Option<EnclosingPanel>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -139,6 +297,8 @@ pub struct Scoped {
     pub read_only: bool,
     /// How wheel takers inside take the wheel (`WheelScope`). A layer opened from inside starts plain.
     pub wheel: WheelScope,
+    /// The visible area of the innermost `WheelScope::Bar` scope, where its focused text fields take the wheel.
+    pub wheel_area: Option<egui::Rect>,
     /// The flow direction: layout order, arrow keys and roving. A container whose axis keeps its order
     /// (`Props::ltr_axis`) sets it to left to right for what is inside. A layer opened from inside starts at
     /// `text_direction`.
@@ -192,6 +352,20 @@ pub struct Scoped {
     /// (`layout::open_view_flow`), and each one follows the gap a `Stack` body left before the view (`stack_gap`), as
     /// the same children shown in that body without the view would.
     pub(crate) view_flow: Option<Id>,
+    /// The width and content sizing of the `Grid` cell a memoized view takes: the scope's direct children take that
+    /// width, widened for their content in a content column (`layout::take_in_flow`).
+    pub(crate) view_cell: Option<ViewCell>,
+    /// The view and optional height of the wrapping row line it goes on, in this pass's measuring run. The scope's
+    /// direct children take the height while all stay on their first line, at its middle when they are one line, as
+    /// they do shown in the row without the view (`layout::place_in_cell`, `layout::view_line`).
+    pub(crate) view_line: Option<ViewLine>,
+    /// The memoized view whose direct children are allocated in this room.
+    pub(crate) memo_child_owner: Option<Id>,
+    /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
+    /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
+    /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -215,9 +389,15 @@ pub struct Scoped {
     /// shares (its `fill_body`'s): a child given that axis to fill tells the view (`layout::fill_size`), which then is
     /// a child that fills that body (`contract::lazy`).
     pub(crate) fill_view: Option<(Id, craft_behavior::Axis)>,
+    /// The memoized view and measuring axis its direct content reports filling, independently of shared layout.
+    pub(crate) content_fill_view: Option<(Id, craft_behavior::Axis)>,
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
+    /// The shrinking `Row` body whose counting sweep (`Shrink::Count`) runs the container whose body the scope is, as
+    /// one of that row's units: a `Row` body here hands that row its ranked units (`layout::run_shrinking`). Each
+    /// container sets it for its body, `None` outside such a sweep; the row's own sweeps clear it for its children.
+    pub(crate) shrink_unit_of: Option<Id>,
     /// The sweep of the content-sized `Stack` column that encloses the scope, as its direct children in flow see it:
     /// a held fill-width child reports the width it measured at, and after the column's second sweep measures and
     /// shows at the width the column settled on (`ColumnSweep`).
@@ -228,19 +408,33 @@ pub struct Scoped {
     /// The width a body that sizes its width from its content was offered this pass, less its padding: the room its
     /// direct children share across a column or along a row, wider than the body's own band before it measured them.
     pub(crate) offered: Option<f32>,
+    /// The least width the content-sized body that encloses the scope is shown at: its container's least width, less
+    /// the regions beside the body and a side label's column. The body's column, measured narrower, is shown across it,
+    /// so it measures its held children at that width (`run_column`).
+    pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
-    /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there. The
-    /// bodies nested inside keep it; a layer or a pane starts without one.
+    /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there, so
+    /// it adds at most this length to the container's width. Once a content-sized column under it settled wider (other
+    /// content made it so), its sweep across that width and its real run raise the length to the column's width, and
+    /// the text lays its lines across the column (`layout::LineBreaks`). The bodies nested inside keep it; a layer or
+    /// a pane starts without one.
     pub(crate) measure: Option<f32>,
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The enclosing strip row's reveal geometry.
+    pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
     /// a child that fills there takes its content size, except the children that fill the main axis of a body that
     /// shares it: they share what the view shows, at least their content size (`layout::view_room`).
     pub(crate) unbounded: (bool, bool),
+    /// The room height of the scope is the share of a y-scrolling view that a body filling its height was handed
+    /// (`layout::view_room`), and no container between that body and the scope set a height of its own (a room height,
+    /// a least line height or a fixed extent). A content-sized container that fills the height here is not capped at
+    /// that room (`BodyHooks::capped`): the view scrolls to whatever it takes.
+    pub(crate) room_from_scroll_y: bool,
     /// The view of the innermost scroll area, for the children that run only in view (`contract::Lazy`).
     pub(crate) lazy: Option<crate::runtime::lazy::View>,
     /// The id of the collection item the scope shows: its root is not a Tab stop (17.3).
@@ -253,9 +447,10 @@ pub struct Scoped {
     /// The inside label of the side label whose control the scope shows (`FieldLayout::Inside`). Only that control
     /// sees it: a component's children and a container's regions start without one.
     pub(crate) inside_label: Option<Held>,
-    /// The scope is the body of a beside label in an inspector (`LabelScheme::Inspector`): the control shown there
-    /// fills the width the label leaves. Only that control sees it, as with `inside_label`.
-    pub(crate) cell_fills: bool,
+    /// Whether the scope is the body of a beside label whose control fills the width the label leaves: an inspector's
+    /// (`LabelScheme::Inspector`), or a form's under `FormControls::Fill`. Only that control sees it, as with
+    /// `inside_label`.
+    pub(crate) cell_fills: CellFill,
     /// The scope lays out in a cell of an `egui::Grid` that egui code made below the body around it: the grid places
     /// each child from its cell's left edge in any direction, and gives the column the width the child takes from the
     /// next frame. `Env::of` sets it where the stack between a `Ui` and its entry holds a grid's `Ui`; a scope that
@@ -298,7 +493,7 @@ pub struct Inherited {
     pub(crate) tab_toggles_chrome: bool,
     /// `RootEnv::escape_leaves_fields`.
     pub(crate) escape_leaves_fields: bool,
-    /// `RootEnv::shortcuts_repeat`: the key stage reads only it, so no view's key covers it.
+    /// `RootEnv::shortcuts_repeat`: the default used when command dispatch has no viewport override.
     pub(crate) shortcuts_repeat: bool,
     /// `RootEnv::cursor_follows_zoom`: painted cursor images follow the interface zoom.
     pub(crate) cursor_follows_zoom: bool,
@@ -318,10 +513,40 @@ pub struct Inherited {
     /// The container instances above that receive scoped commands.
     pub(crate) commands: CommandChain,
     pub(crate) host: Option<Arc<Host>>,
+    /// The app's shipped icon, built once from the host's (`Host::app_icon`).
+    pub(crate) shipped_app_icon: Option<Arc<AppIconArt>>,
     #[doc(hidden)]
     pub values: AppValues,
-    /// The context the env was built in: the accessors of tracked inputs note their reads into its records.
-    pub(crate) ctx: Context,
+    /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
+    owner: crate::runtime::pass_state::ContextOwner,
+    /// The units built from these values, once asked. A clone starts without them, and `Scoped::inherited_mut`
+    /// drops them.
+    units: UnitsOnce,
+}
+
+/// The units an `Inherited` built from its format, words and values. A clone is empty.
+#[derive(Default)]
+struct UnitsOnce(std::sync::OnceLock<Units>);
+
+impl Clone for UnitsOnce {
+    fn clone(&self) -> Self {
+        UnitsOnce::default()
+    }
+}
+
+impl Inherited {
+    /// The scope's units, built on the first read and shared by every later one: their readers are built once.
+    pub(crate) fn shared_units(&self) -> Units {
+        self.units
+            .0
+            .get_or_init(|| {
+                Units::new(self.format.clone(), self.words.set::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
+                    .inches(self.values.get::<InchSpelling>())
+                    .with_zoom_precision(self.values.get::<ZoomPrecision>())
+                    .sign_spacing(self.values.get::<SignSpacing>())
+            })
+            .clone()
+    }
 }
 
 impl Deref for Scoped {
@@ -377,8 +602,9 @@ pub(crate) struct RowLine {
     /// gives `centre` and `height` but is not settled.
     pub(crate) settled: bool,
     /// Whether the children placed in flow under the line take their slots on it and report their lines to the row:
-    /// the row's direct children. The content of a levelled unit stands on the line only to fill it (`fill_size`,
-    /// `line_height`).
+    /// the row's direct children, and the content of a memoized view whose filling children are the row's own
+    /// (`start_view_room`, `children_on_line`). The content of a levelled unit stands on the line only to fill it
+    /// (`fill_size`, `line_height`).
     pub(crate) places: bool,
 }
 
@@ -406,13 +632,18 @@ pub struct ItemFacts {
     /// Each column's alignment and whether its figures are tabular, from its `ColumnSpec`: a row places its cells'
     /// text by them.
     #[doc(hidden)]
-    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool)>,
+    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool, crate::primitives::Wrap)>,
     /// Where the collection holds a press on the row (`RowState::pressed`).
     #[doc(hidden)]
     pub pressed: Option<RowPressed>,
     /// The row's menu is open (`RowState::menu_open`).
     #[doc(hidden)]
     pub menu_open: bool,
+    /// The collection's view of its rows, below its frozen rows, in the rows' space; `Rect::EVERYTHING` outside a
+    /// collection's run. The item's node and its parts report the share of them it shows. It moves with the
+    /// collection, unlike the clip of the code around it (an outer scroll), so a replay at a moved place reports what
+    /// a run there does.
+    pub(crate) view: egui::Rect,
 }
 
 /// The innermost body that owns the scroll of a scope (`Scoped::scroll_owner`).
@@ -437,6 +668,13 @@ impl Scoped {
         self.scroll_owner.is_some_and(|owner| owner.view)
     }
 
+    /// Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll
+    /// owner shows the scope through a view of its own. An uncapped collection here leaves its rows' scroll
+    /// to that owner.
+    pub fn in_vertical_scroll(&self) -> bool {
+        (self.scroll_owner.is_some() && self.unbounded.1) || self.in_view_body()
+    }
+
     /// The height, icon side, padding, gap and field widths of a control of `size`, with the line ratio of this scope.
     pub(crate) fn control(&self, size: craft_theme::ControlSize) -> craft_behavior::ControlMetrics {
         crate::style::control_metrics(&self.tokens, size, self.line_ratio)
@@ -457,7 +695,12 @@ impl Scoped {
     }
 
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
-    /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
+    /// layer is no line of a bar it was opened from and does not stand on the move band of a title bar it was opened
+    /// from (`OnMoveBand`). A layer's content measures and runs in this.
+    ///
+    /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
+    /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
+    /// every other menu, not the bar's.
     ///
     /// The layer is outside its opener's flow: an inside label and a filling cell belong to the beside label's own
     /// control, and the opener's least measure is not the layer's. A tooltip of a control in an inspector cell keeps
@@ -470,26 +713,48 @@ impl Scoped {
         self.direction = self.layer_direction();
         self.start_room();
         self.inside_label = None;
-        self.cell_fills = false;
+        self.cell_fills = CellFill::Own;
         self.least = false;
         self.bracket = None;
+        self.sweep_group = None;
         self.measure = None;
         self.arena = None;
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
+        self.wheel_area = None;
         self.unbounded = (false, false);
+        self.room_from_scroll_y = false;
         self.lazy = None;
+        if self.values.get::<LayerSize>() == LayerSize::Root {
+            self.size = ControlSize::Md;
+        }
         self.glyphs = GlyphRole::Control;
         self.item = None;
         self.row = None;
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
+        // A panel rect is in its layer's space: a layer's content sees only its own panels.
+        self.panel = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(InDialogButtonRow(false));
+        self.inherited_mut().values.set(PressKeepsFocus(false));
+        self.inherited_mut().values.set(EnterConfirms(false));
+        self.inherited_mut().values.set(windows::OnMoveBand(false));
+    }
+
+    /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
+    pub(crate) fn hold_strip_row(&mut self, view: crate::runtime::lazy::View, row: egui::Rect) {
+        if self.scroll_reveal_row.is_none_or(|held| held.owner != view.owner)
+            && let Some(row) = view.reveal_row(row)
+        {
+            self.scroll_reveal_row = Some(row);
+        }
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its
@@ -506,13 +771,19 @@ impl Scoped {
         self.first_line = None;
         self.flow_body = None;
         self.view_flow = None;
+        self.view_cell = None;
+        self.view_line = None;
+        self.memo_child_owner = None;
         self.column_row = false;
         self.fill_body = None;
         self.fill_share = None;
         self.fill_view = None;
+        self.content_fill_view = None;
         self.shrink = None;
+        self.shrink_unit_of = None;
         self.column = None;
         self.offered = None;
+        self.shown_least = None;
         self.egui_cell = false;
     }
 
@@ -527,13 +798,18 @@ impl Scoped {
             || self.first_line.is_some()
             || self.flow_body.is_some()
             || self.view_flow.is_some()
+            || self.view_cell.is_some()
+            || self.view_line.is_some()
             || self.column_row
             || self.fill_body.is_some()
             || self.fill_share.is_some()
             || self.fill_view.is_some()
+            || self.content_fill_view.is_some()
             || self.shrink.is_some()
+            || self.shrink_unit_of.is_some()
             || self.column.is_some()
             || self.offered.is_some()
+            || self.shown_least.is_some()
     }
 
     /// Starts the layout room of a memoized view's content (`start_room`), keeping whether the enclosing body is a
@@ -544,29 +820,55 @@ impl Scoped {
     /// content fit the room the view is given (`Shrink::Fit`).
     ///
     /// In a body that shares an axis among the children that fill it (`fill_body`), a direct child of the content
-    /// given that axis to fill tells the view `view` (`fill_view`): the view is then one of the children that fill the
-    /// body, given its share as its room, as the child shown without the view would be. A view that is a unit of a
+    /// given that axis to fill tells the view `view` (`fill_view`) and is one of the children that fill the body, as
+    /// shown without the view: the body counts it with its weight and gives it its share, so the gaps and the other
+    /// content of the view count among what the body's other children take. A view that is a unit of a
     /// shrinking `Row` that does not share its width sizes from its content along x, as the row counted it: a child
     /// that fills there takes its measured width, not the row's flow region a view the row does not narrow is shown in.
     ///
+    /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
-    /// keep the gap a `Stack` body around the view leaves before it.
-    pub(crate) fn start_view_room(&mut self, view: Id, flow: Option<Id>) {
+    /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
+    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell`): its direct children take that width,
+    /// widened for their content in a content column. `wrap_line` is the line of a wrapping row the view goes on
+    /// (`view_line`, from `layout::view_line`): its direct children take its height while all stay on their first line.
+    /// `on_line` says whether they take their own slots on the line of the row around the view
+    /// (`contract::lazy::children_on_line`).
+    pub(crate) fn start_view_room(
+        &mut self,
+        view: Id,
+        (flow, cell, wrap_line): (Option<Id>, Option<ViewCell>, Option<ViewLine>),
+        fills: Option<craft_behavior::Axis>,
+        on_line: bool,
+    ) {
         let fits = self.view_fits();
         let row_unit = matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_)));
         let shares = self.shares();
+        // The view's direct children that fill the axis the body shares are that body's children that fill it: the body
+        // counts them in its first sweep and gives each its share times its weight after, so the view's other content
+        // and the gaps between its children count among what the others take, as shown without the view.
+        let shared = (self.fill_body, self.fill_share);
         let gap = self.flow_gap();
         let (content_column, given_column, egui_cell) = (self.content_column, self.given_column, self.egui_cell);
         // The view stands on the line of the row around it only to fill it, as a levelled unit does: a fill-width row in
         // it (a bar in a shell slot) takes the line's height and centres on it, as shown without the view; its children
-        // take no slots on the line (photocraft#16405).
-        let line = self.row_line.map(|line| RowLine { places: false, ..line });
+        // take no slots on the line (photocraft#16405). Once its content filled the width of a row that shares it, the
+        // view's children are the row's own children that fill it (below): they take their slots on the line, as shown
+        // without the view.
+        let line = self.row_line.map(|line| RowLine { places: on_line, ..line });
         self.start_room();
         (self.content_column, self.given_column, self.egui_cell) = (content_column, given_column, egui_cell);
         self.row_line = line;
         self.view_flow = flow;
+        self.view_cell = cell;
+        self.view_line = wrap_line;
+        self.memo_child_owner = Some(view);
         self.stack_gap = flow.zip(gap);
         self.fill_view = shares.map(|axis| (view, axis));
+        if shares.is_some() {
+            (self.fill_body, self.fill_share) = shared;
+        }
+        self.content_fill_view = fills.map(|axis| (view, axis));
         if fits {
             self.shrink = Some(Shrink::Fit);
         }
@@ -608,17 +910,24 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions, the OS), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
-    /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
-    /// whether the key follows every input it holds (`MemoKey::follows`).
-    pub(crate) fn scope_key(&self) -> (u128, bool) {
+    /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
+    /// input it holds (`MemoKey::follows`).
+    pub(crate) fn memo_scope_key(&self, ctx: &Context) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
-            let mut key = MemoKey::of_view(&self.ctx);
+            let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
+            // The area a bar scope gives its fields (`wheel_area`): a view under a bar that shrinks runs, so its fields take
+            // the wheel only over what shows now.
+            key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+            // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
+            // compare `EnvKey`, so a size measured for another OS must not match.
+            key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
@@ -640,11 +949,39 @@ impl Scoped {
             (&self.format, &self.dates, &self.host).key(&mut key);
             let value_bytes = self.values.key(&mut key);
             #[cfg(feature = "testing")]
-            crate::runtime::measure::count_memo_key_bytes(&self.ctx, key.bytes() + value_bytes);
+            crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + value_bytes);
             #[cfg(not(feature = "testing"))]
             let _ = value_bytes;
             (key.finish(), key.follows())
         })
+    }
+
+    /// A key for caches that follow the whole scope, including the values keyed when read. What is kept under it stands
+    /// for a run that could read any of them, so the memoized view around reads them all. A scope with an input the key
+    /// cannot follow keeps nothing: what runs there notes its own reads.
+    pub(crate) fn scope_key(&self, ctx: &Context) -> (u128, bool) {
+        let (mut scope, mut follows) = self.memo_scope_key(ctx);
+        if self.values.has_read_keys() {
+            let mut key = crate::contract::MemoKey::of_view(ctx);
+            key.write(&scope.to_le_bytes());
+            self.values.read_key(&mut key, None);
+            (scope, follows) = (key.finish(), follows && key.follows());
+        }
+        if follows {
+            crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
+        }
+        (scope, follows)
+    }
+
+    /// Feeds the geometry a memoized view's kept runs read, by the types in `reads`: the values keyed when read, and the
+    /// panel around the view where a layer in it is placed from its panel ([`AppValues::enclosing_panel`]).
+    pub(crate) fn geometry_key(&self, key: &mut crate::contract::MemoKey, reads: &[std::any::TypeId]) {
+        self.values.read_key(key, Some(reads));
+        if reads.contains(&AppValues::enclosing_panel()) {
+            key.feed_hash(&self.panel.map(|EnclosingPanel { layer, rect, point, scale, shown }| {
+                (layer, shown, [rect.min.x, rect.min.y, rect.max.x, rect.max.y, point, scale].map(f32::to_bits))
+            }));
+        }
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
@@ -655,13 +992,19 @@ impl Scoped {
             given_column: self.given_column,
             content: self.content,
             shares: self.shares(),
+            share: None,
             least: self.least,
             unbounded: self.unbounded,
+            room_from_scroll_y: self.room_from_scroll_y,
             cell_fills: self.cell_fills,
             fits: self.view_fits(),
             egui_cell: self.egui_cell,
             start: None,
             gap: None,
+            cell: None,
+            grid_row: None,
+            line: None,
+            wrap_line: None,
         }
     }
 
@@ -670,9 +1013,12 @@ impl Scoped {
         self.item_facts.as_deref().filter(|facts| facts.item == id)
     }
 
-    /// The inherited values, to change: shared with no other scope from here on.
+    /// The inherited values, to change: shared with no other scope from here on. The units built from the old values
+    /// are dropped.
     pub(crate) fn inherited_mut(&mut self) -> &mut Inherited {
-        Arc::make_mut(&mut self.inherited)
+        let inherited = Arc::make_mut(&mut self.inherited);
+        inherited.units = UnitsOnce::default();
+        inherited
     }
 
     /// Adds `values` over the scope's app values.
@@ -695,6 +1041,19 @@ impl EnvCapture {
 }
 
 impl Env {
+    /// The key of everything the scope hands down to content laid out in it: its style inputs (`Scoped::key`) and what a
+    /// memoized view shown in it inherits beyond them (`Scoped::scope_key`). `None` where the scope holds an input a key
+    /// cannot follow, so a value kept under the key would go stale.
+    #[doc(hidden)]
+    pub fn inherited_key(&self, ctx: &Context) -> Option<u128> {
+        let (scope, follows) = self.scope_key(ctx);
+        follows.then(|| {
+            let mut key = crate::contract::MemoKey::new();
+            key.feed_hash(&(self.key, scope));
+            key.finish()
+        })
+    }
+
     /// The word set `L` in the scope's language.
     pub fn words<L: WordSet + Send + Sync + 'static>(&self) -> Arc<L> {
         self.words.set::<L>()
@@ -717,9 +1076,7 @@ impl Env {
 
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
-        Units::new(self.format.clone(), self.words::<UnitWords>(), self.words.clone(), self.values.get::<PointSize>())
-            .inches(self.values.get::<InchSpelling>())
-            .with_zoom_precision(self.values.get::<ZoomPrecision>())
+        self.shared_units()
     }
 
     /// How long ago `seconds` was, in the scope's language and digits: "Just now", "3 minutes ago", "Yesterday".
@@ -734,17 +1091,22 @@ impl Env {
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
         let inputs = TokenInputs::of(root, resolved, app);
         let tokens = tokens_for(ctx, &inputs);
-        let motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        motion.caret = system::caret_blink(ctx);
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
-        let shell = Arc::new(windows::shell_of(ctx, pass::current_viewport(ctx)));
+        let viewport = pass::current_viewport(ctx);
+        let shell = Arc::new(windows::shell_of(ctx, viewport));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the safe rect and the layout are tracked inputs: a view that read them runs when they change.
+        // The window facts, the focus of the input (`WindowHost::focused`), the safe rect, the layout and the caret blink
+        // are tracked inputs: a view that read them runs when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
+        let focused = crate::runtime::egui::viewports::input_focused(ctx, viewport);
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe, focused));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
@@ -772,20 +1134,24 @@ impl Env {
                     cursor_follows_zoom: root.cursor_follows_zoom,
                     tooltips: root.tooltips,
                     canvas_pattern: root.canvas_pattern,
+                    shipped_app_icon: shipped_app_icon(ctx, host.as_ref()),
                     host,
                     values: root.values.clone(),
-                    ctx: ctx.clone(),
+                    owner: crate::runtime::pass_state::context_owner(ctx),
+                    units: UnitsOnce::default(),
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
+                panel: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
                 read_only: false,
                 wheel: WheelScope::Plain,
+                wheel_area: None,
                 direction: root.direction,
                 text_direction: root.direction,
                 ids_stable: true,
@@ -804,6 +1170,10 @@ impl Env {
                 flow_body: None,
                 stack_gap: None,
                 view_flow: None,
+                view_cell: None,
+                view_line: None,
+                memo_child_owner: None,
+                sweep_group: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
@@ -811,20 +1181,25 @@ impl Env {
                 fill_body: None,
                 fill_share: None,
                 fill_view: None,
+                content_fill_view: None,
                 shrink: None,
+                shrink_unit_of: None,
                 column: None,
                 least: false,
                 offered: None,
+                shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),
+                room_from_scroll_y: false,
                 lazy: None,
                 item: None,
                 row: None,
                 item_facts: None,
                 inside_label: None,
-                cell_fills: false,
+                cell_fills: CellFill::Own,
                 egui_cell: false,
             }),
         }
@@ -898,7 +1273,7 @@ impl Env {
 
     /// A clone of the innermost app value, else `T::root()`. Large values hold an `Arc`.
     pub fn get<T: EnvValue>(&self) -> T {
-        self.values.get::<T>()
+        self.view().get::<T>()
     }
 
     /// The inherited group only; layer-local fields start fresh where the capture is installed.
@@ -1070,4 +1445,22 @@ struct InstalledJobs(Option<Arc<dyn Jobs>>);
 /// `craft_host::default_jobs()`.
 pub(crate) fn install_jobs(ctx: &Context, jobs: Option<Arc<dyn Jobs>>) {
     memory::with::<InstalledJobs, _>(ctx, |installed| installed.0 = jobs);
+}
+
+/// The icon `host` ships, built once per icon: the context keeps the last one with the host's source, compared by
+/// address, so a frame with the same host builds nothing.
+fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIconArt>> {
+    #[derive(Default)]
+    struct Shipped(Option<(craft_host::AppIconSource, Option<Arc<AppIconArt>>)>);
+    let source = *host?.app_icon()?;
+    memory::Service::<Shipped>::run(ctx, |held| {
+        if let Some((kept, art)) = &held.0
+            && kept.same(&source)
+        {
+            return art.clone();
+        }
+        let art = AppIconArt::of_source(&source).map(Arc::new);
+        held.0 = Some((source, art.clone()));
+        art
+    })
 }

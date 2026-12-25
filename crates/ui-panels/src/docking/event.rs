@@ -40,6 +40,16 @@ pub enum DockEvent<P> {
         /// The document's id.
         document: u64,
     },
+    /// The tab of a panel's document was dragged to another place among that panel's documents. The host moves it by
+    /// reordering the panel's spec; the dock never changes the order itself.
+    DocumentMoved {
+        /// The panel whose document it is.
+        panel: P,
+        /// The document's id.
+        document: u64,
+        /// Its new place among the panel's documents, counted from 0.
+        index: usize,
+    },
     /// The close button or a middle click on the tab of a panel's document asked to close it. The host closes it by
     /// removing it from the panel's spec; the layout does not change.
     DocumentClosed {

@@ -292,7 +292,7 @@ impl Decoder {
         check_components(components)?;
         check_buffer(width, height, out.len(), stride)?;
         let (row_in, row_out) = (width as usize * usize::from(components), width as usize * 4);
-        let mut reader = bands.reader();
+        let mut reader = bands.try_reader()?;
         while let Some(band) = reader.next_band()? {
             for (r, src) in band.samples.chunks_exact(row_in).enumerate() {
                 let at = (band.y as usize + r) * stride;

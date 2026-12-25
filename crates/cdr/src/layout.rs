@@ -43,6 +43,25 @@ pub(crate) struct Profile {
     pub(crate) fixed_matrix: bool,
     /// `mcfg` holds 2 bytes and the page's two corners, not its width and height (R38).
     pub(crate) mcfg_corners: bool,
+    /// Bytes between a `bmp ` chunk's image id and its header (R78); `None` before version 6,
+    /// whose bitmaps are not read (R79).
+    pub(crate) bmp_head: Option<usize>,
+    /// How a transparency is laid out (R47); `None` before version 7, where no source says.
+    pub(crate) transparency: Option<TransparencyLayout>,
+}
+
+/// Where the fields of a transparency lie in its record: the body of a tagged record from version
+/// 13, the whole argument before (R47).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransparencyLayout {
+    /// The record's length.
+    pub(crate) len: usize,
+    /// The transparency in percent, an f64.
+    pub(crate) percent: usize,
+    /// The merge mode, a byte.
+    pub(crate) merge: usize,
+    /// The id of the fill it is made of (R69).
+    pub(crate) fill: usize,
 }
 
 /// The layouts of a color.
@@ -105,6 +124,20 @@ const fn profile(from: u16) -> Profile {
         old_master_flags: from < 1400,
         paths: from >= 1000,
         utf16_names: from >= 1200,
+        bmp_head: if from >= 700 {
+            Some(4)
+        } else if !short {
+            Some(0)
+        } else {
+            None
+        },
+        transparency: if from >= 1300 {
+            Some(TransparencyLayout { len: 117, percent: 61, merge: 77, fill: 105 })
+        } else if from >= 700 {
+            Some(TransparencyLayout { len: 120, percent: 64, merge: 80, fill: 112 })
+        } else {
+            None
+        },
     }
 }
 
@@ -169,8 +202,9 @@ mod tests {
         assert!(for_version(1400).is_some_and(|p| p.tagged && !p.f64_rect && !p.old_master_flags));
         assert!(for_version(1500).is_some_and(|p| p.tagged && p.f64_rect && p.mcfg_skip == 12 && p.paths));
         assert!(for_version(2430).is_some_and(|p| p.f64_rect && p.paths && p.utf16_names));
-        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash.is_none()));
-        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == Some(22)));
+        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash.is_none() && p.bmp_head.is_none()));
+        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == Some(22) && p.bmp_head == Some(0)));
+        assert!(for_version(700).is_some_and(|p| p.bmp_head == Some(4)));
         assert!(for_version(801).is_some_and(|p| p.mcfg_skip == 0 && p.marker_after_dash == Some(22)));
         assert!(for_version(999).is_some_and(|p| !p.paths && p.marker_after_dash == Some(22)));
         assert!(for_version(1000).is_some_and(|p| p.mcfg_skip == 4 && p.four_radii && !p.utf16_names && p.paths));

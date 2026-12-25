@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use craft_keymap::chord::foreign::{Flavor, ForeignError};
-use craft_keymap::import::{FailedChange, MAX_IMPORT_ENTRIES, UnmatchedReason, kys};
+use craft_keymap::import::{FailedChange, MAX_IMPORT_ENTRIES, MAX_SUGGESTIONS, UnmatchedReason, kys};
 use craft_keymap::{
     Binding, CommandDef, CommandKind, CommandRef, ContextRule, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportReport, Keymap,
     MAX_COMMANDS, NotRead, Overrides, Platform, Scope, Scopes, plan, reserved,
@@ -445,6 +445,17 @@ fn the_readers_unread_lines_reach_the_report_in_order() {
     assert_eq!(r.not_read.first(), Some(&NotRead::new(Some(0), "line 0")));
     assert_eq!(r.not_read.last(), Some(&NotRead::new(Some(MAX_IMPORT_ENTRIES - 1), format!("line {}", MAX_IMPORT_ENTRIES - 1))));
     assert_eq!(r.truncated, 1, "the line past the cap is counted");
+}
+
+#[test]
+fn the_suggestion_limit_keeps_all_unmatched_entries_in_the_review() {
+    let entries = (0..MAX_SUGGESTIONS + 3).map(|n| win("Edit", &[&format!("Foreign command {n}")], &[("Default", "Ctrl+Alt+E")])).collect();
+    let set = ForeignSet::new(entries);
+    let options = ImportOptions { suggest: true, ..ImportOptions::default() };
+    let report = plan(&set, &keymap(Platform::Windows), &options).report;
+    assert_eq!(report.unmatched.len(), MAX_SUGGESTIONS + 3);
+    assert_eq!(report.truncated, 0, "limiting suggestions does not trim the import");
+    assert_eq!(report.suggestions_omitted, 3);
 }
 
 /// A command's main default key stays its main key, whichever order the set lists its keys in.

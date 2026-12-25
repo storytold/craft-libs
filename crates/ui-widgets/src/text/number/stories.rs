@@ -1,12 +1,13 @@
 //! Stories of `NumberField`.
 
-use super::{NamedOr, NumberField, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
+use super::{NamedOr, NumberFace, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::text::FieldLook;
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
 use egui::{Key, Modifiers, Ui};
@@ -18,6 +19,33 @@ const AUTO: f64 = 0.0;
 const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 /// The range of the Invalid rows: the value 7 lies inside it.
 const COLUMNS: std::ops::RangeInclusive<f64> = 1.0..=12.0;
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit.into()
+}
+
+/// Moves the pointer over the Distance field.
+fn hover_distance(fixture: &mut Fixture) {
+    if let Some(field) = fixture.by_label("Distance") {
+        fixture.frame(vec![pointer::moved(field.center())]);
+    }
+    fixture.idle(2);
+}
+
+/// An inline field under the pointer at the app's [`InlineHover::Plain`](crate::style::InlineHover::Plain): no hover
+/// fill, its text alone under the pointer (FilmCraft's hot numbers).
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(hover_distance), title = "Inline, plain hover")]
+fn number_field_inline_plain_hover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::InlineHover::Plain);
+        },
+        |ui| NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit,
+    )
+    .into()
+}
 
 /// A row of the states story, in the group's form rows.
 fn row(label: &'static str) -> Field<'static> {
@@ -159,6 +187,18 @@ fn number_field_popup_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("slider", Some(SIZE))).range(RANGE).popup_slider(RANGE).show(ui).edit.into()
 }
 
+/// The popup slider as a strip with its opening thumb under the chevron (`PopupSliderPlace::UnderThumb`).
+#[story(NumberField<'static>, covers = [Open], drive = Drive::Custom(open_popup))]
+fn number_field_popup_slider_under_thumb(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Size", data.bind("slider_under_thumb", Some(SIZE)))
+        .range(RANGE)
+        .popup_slider(RANGE)
+        .popup_slider_place(super::PopupSliderPlace::UnderThumb)
+        .show(ui)
+        .edit
+        .into()
+}
+
 #[story(NumberField<'static>, covers = [], drive = Drive::Never)]
 fn number_field_step_arrows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("arrows", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()
@@ -276,8 +316,31 @@ fn run_fields(ui: &mut Ui, data: &mut StoryData, look: NumberLook) -> StoryOutpu
 }
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Type("42"), title = "Inline unit")]
-fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+fn number_field_inline_typed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     run_fields(ui, data, NumberLook::Inline)
+}
+
+/// A pair of inline fields fitted to their values ([`NumberFit::Value`]), as a property row's "960.0 540.0": each takes
+/// the room of its number, not of its range's ends. The drive types a longer number into the first, which widens.
+#[story(NumberField<'static>, covers = [], drive = Drive::Type("12345.5"), title = "Fitted to the value")]
+fn number_field_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = Row::new().show(ui, |ui, _| {
+        let first = NumberField::new("Position X", data.bind("x", Some(960.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui)
+            .edit;
+        NumberField::new("Position Y", data.bind("y", Some(540.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui);
+        first
+    });
+    out.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
 /// Focuses the first field with Tab: its whole run selected.
@@ -340,6 +403,36 @@ fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecisio
     out.flatten().map(StoryOutput::from).unwrap_or_default()
 }
 
+/// Fields at the stepped precision ([`NumberPrecision::Stepped`]): each writes its step's decimals in full.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Stepped precision")]
+fn number_field_stepped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberPrecision::Stepped);
+        },
+        |ui| {
+            FieldGroup::new("Stepped precision")
+                .show(ui, |ui, _| {
+                    let first = row("Tenths").show(ui, |ui, _| {
+                        NumberField::new("Level", data.bind("level", Some(0.0))).range(-96.0..=15.0).step(0.1).unit("dB").show(ui).edit
+                    });
+                    row("Hundredths").show(ui, |ui, _| {
+                        NumberField::new("Ratio", data.bind("ratio", Some(1.0))).range(RANGE).step(0.01).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Floor text")]
+fn number_field_floor_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Level", data.bind("floor", Some(-96.0))).range(-96.0..=15.0).floor_text("−∞").unit("dB").show(ui).edit.into()
+}
+
 /// Lengths in inches under the inch mark ([`InchSpelling::Mark`]), in the inline look: a slide editor's size fields,
 /// "2.5″".
 #[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Inch mark")]
@@ -364,4 +457,85 @@ fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
     );
     out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// The tempo range a split-fraction well is sized for: its widest value is 999.999.
+const TEMPO: std::ops::RangeInclusive<f64> = 20.0..=999.999;
+
+/// A tempo well ([`NumberFace::SplitFraction`]): the whole beats large and the thousandths one type step smaller on
+/// the same baseline, right-aligned before the step arrows; a click shows the plain number to type over.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Split fraction")]
+fn number_field_split_fraction(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Tempo", data.bind("tempo", Some(120.0)))
+        .range(TEMPO)
+        .step(1.0)
+        .fixed_decimals(3)
+        .step_arrows(StepArrows::Trailing)
+        .face(NumberFace::SplitFraction)
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// How far the readout drive drags: a few points straight up, which scrubs the value up.
+const SCRUB_UP: egui::Vec2 = egui::Vec2::new(0.0, -24.0);
+
+/// Drags the readout up by a few points, scrubbing its value up.
+fn scrub_readout(fixture: &mut Fixture) {
+    if let Some(field) = fixture.by_label("Buffer") {
+        fixture.drag_at(field.center(), SCRUB_UP);
+    }
+    fixture.idle(2);
+}
+
+/// A settings dial ([`NumberFace::Readout`]): the value centred in a sunken well with no arrows, raised by an upward
+/// drag (`scrub_axis(Axis::Y)`) and stepped by Up and Down; it never enters text edit.
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(scrub_readout), title = "Readout")]
+fn number_field_readout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Buffer", data.bind("buffer", Some(256.0)))
+        .range(32.0..=4096.0)
+        .step(32.0)
+        .scrub_step(16.0)
+        .fixed_decimals(0)
+        .face(NumberFace::Readout)
+        .scrub_axis(craft_behavior::Axis::Y)
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// A rack readout shares the bar's quiet field surface while retaining focus and drag feedback.
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(scrub_readout), title = "Quiet readout")]
+fn number_field_quiet_readout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Buffer", data.bind("buffer", Some(256.0)))
+        .range(32.0..=4096.0)
+        .step(32.0)
+        .scrub_step(16.0)
+        .fixed_decimals(0)
+        .look(crate::text::FieldLook::Quiet)
+        .face(NumberFace::Readout)
+        .scrub_axis(craft_behavior::Axis::Y)
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// Fields whose shown text is the host's own (`format`): a gain written with its sign and decibels, and the same
+/// format in a split-fraction well. Editing shows the plain number.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Formatted")]
+fn number_field_formatted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = FieldGroup::new("Formatted").show(ui, |ui, _| {
+        let first = row("Gain").show(ui, |ui, _| {
+            NumberField::new("Gain", data.bind("gain", Some(-3.5))).range(-60.0..=12.0).step(0.5).format(|v| format!("{v:+.1} dB")).show(ui).edit
+        });
+        row("Rate").show(ui, |ui, _| {
+            NumberField::new("Rate", data.bind("rate", Some(44.1)))
+                .range(8.0..=192.0)
+                .format(|v| format!("{v:.1} kHz"))
+                .face(NumberFace::SplitFraction)
+                .show(ui);
+        });
+        first.inner
+    });
+    out.inner.flatten().map(StoryOutput::from).unwrap_or_default()
 }

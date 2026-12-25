@@ -229,7 +229,7 @@ impl<'a> HarmonyWheel<'a> {
                 })
                 .unwrap_or_default();
             let value = (f64::from(level) * 100.0).round();
-            let rule = ChannelRule { range: 0.0..=100.0, step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+            let rule = ChannelRule::ALPHA;
             Stack::new().enabled(selected.is_some()).show(ui, |ui, _| {
                 let row = ChannelRow::new(slider_name.clone(), Bind::given(value), rule.clone()).track(track.clone()).show(ui);
                 if let (Some(i), Some(row)) = (selected, row) {
@@ -326,6 +326,8 @@ pub struct HarmonyPanelOutput {
     /// A cell of the strip or the grid was clicked, with the colour the host gave it: the app applies it to the
     /// selection or the current colour. One output per click.
     pub chosen: Option<GuideCell>,
+    /// The cell whose context menu is requested or open, and the table response to attach it to.
+    pub context: Option<(GuideCell, Response)>,
     /// The base swatch was clicked: the app sets the base to its current colour.
     pub set_base: bool,
 }
@@ -413,7 +415,15 @@ impl GuideCache {
     }
 }
 
-/// The host's colour of a guide cell (`HarmonyPanel::cell_color`).
+/// `table` drawing `cells` in the host's colors, when it gave them.
+fn drawing<'t>(table: SwatchTable<'t>, drawn: Option<&'t CellColorFn<'_>>, cells: &'t [GuideCell]) -> SwatchTable<'t> {
+    match drawn {
+        Some(drawn) => table.drawn(move |&at| cells.get(at).map(drawn)),
+        None => table,
+    }
+}
+
+/// The host's colour of a guide cell (`HarmonyPanel::cell_color`, `HarmonyPanel::cell_drawn`).
 type CellColorFn<'a> = Box<dyn Fn(&GuideCell) -> Srgba + 'a>;
 
 /// Color Guide: the base swatch (a click sets the base to the current colour) and the rule `Select`; the harmony strip
@@ -427,15 +437,32 @@ pub struct HarmonyPanel<'a> {
     state: Bind<'a, HarmonyPanelState>,
     picked: Bind<'a, HarmonyPicked>,
     base: Srgba,
+    base_drawn: Option<Srgba>,
     limit: Option<&'a [Srgba]>,
     cell_color: Option<CellColorFn<'a>>,
+    cell_drawn: Option<CellColorFn<'a>>,
+    cell_menu: bool,
     payload: Option<Arc<dyn CellDrag>>,
 }
 
 impl<'a> HarmonyPanel<'a> {
     /// The guide for `base`.
     pub fn new(state: Bind<'a, HarmonyPanelState>, picked: Bind<'a, HarmonyPicked>, base: Srgba) -> Self {
-        HarmonyPanel { state, picked, base, limit: None, cell_color: None, payload: None }
+        HarmonyPanel { state, picked, base, base_drawn: None, limit: None, cell_color: None, cell_drawn: None, cell_menu: false, payload: None }
+    }
+
+    /// The color the base swatch draws in place of the base. Display only: the guide is made from the base.
+    pub fn base_drawn(mut self, color: Srgba) -> Self {
+        self.base_drawn = Some(color);
+        self
+    }
+
+    /// The color each cell draws in place of its own, for a host that previews how a color comes out (its nearest
+    /// printable one). Display only: the cell `drawn` is asked for, the chosen and picked cells, the drag payload and
+    /// the names have the color of the guide or of [`cell_color`](Self::cell_color).
+    pub fn cell_drawn(mut self, drawn: impl Fn(&GuideCell) -> Srgba + 'a) -> Self {
+        self.cell_drawn = Some(Box::new(drawn));
+        self
     }
 
     /// The colour the host shows in each cell (spot tints), drawn instead of the guide's.
@@ -450,6 +477,12 @@ impl<'a> HarmonyPanel<'a> {
         self
     }
 
+    /// Report cell context menus for the host, keeping the current selection on secondary click.
+    pub fn cell_menu(mut self) -> Self {
+        self.cell_menu = true;
+        self
+    }
+
     /// Limit to Library: every colour snaps to the nearest of `palette`.
     pub fn limit(mut self, palette: &'a [Srgba]) -> Self {
         self.limit = Some(palette);
@@ -458,11 +491,12 @@ impl<'a> HarmonyPanel<'a> {
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> HarmonyPanelOutput {
-        let HarmonyPanel { state, picked, base, limit, cell_color, payload } = self;
+        let HarmonyPanel { state, picked, base, base_drawn, limit, cell_color, cell_drawn, cell_menu, payload } = self;
         let words = Env::of(ui).words::<HarmonyWords>();
         let mut held_state = Held::new(state);
         let mut held_picked = Held::new(picked);
         let (mut chosen, mut set_base) = (None, false);
+        let mut context = None;
         let mut shown = Stack::new().show(ui, |ui, cx| {
             let before = held_state.read(cx)?;
             let before_picked = held_picked.read(cx).unwrap_or_default();
@@ -473,8 +507,9 @@ impl<'a> HarmonyPanel<'a> {
 
             let rules: Vec<Entry<Harmony>> = Harmony::ALL.iter().map(|rule| Entry::new(*rule, words.rule_name(*rule).clone())).collect();
             Row::new().show(ui, |ui, _| {
-                set_base |= craft_ui::choice::Swatch::new(words.set_base.clone(), base).tooltip(words.set_base.clone()).show(ui).clicked;
-                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).value().copied() {
+                let swatch = craft_ui::choice::Swatch::new(words.set_base.clone(), base).drawn(base_drawn.unwrap_or(base));
+                set_base |= swatch.tooltip(words.set_base.clone()).show(ui).clicked;
+                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).events.committed().copied() {
                     now.rule = rule;
                 }
             });
@@ -487,12 +522,18 @@ impl<'a> HarmonyPanel<'a> {
             let strip_cells: Vec<GuideCell> = guide.colors.iter().enumerate().map(|(i, c)| colored(GuideCellAt::Strip(i), *c)).collect();
             let strip = entries(&strip_cells);
             let mut strip_selection = Selection::default();
-            let table =
-                SwatchTable::new(words.harmony.clone(), &strip).per_row(strip.len().max(1)).span(true).selection(Bind::bound(&mut strip_selection));
+            let table = SwatchTable::new(words.harmony.clone(), &strip)
+                .per_row(strip.len().max(1))
+                .span(true)
+                .primary_picks(cell_menu)
+                .selection(Bind::bound(&mut strip_selection));
+            let table = drawing(table, cell_drawn.as_ref(), &strip_cells);
             let out = dragging(table, payload.as_ref(), &strip_cells).show_all(ui);
             if let Some(i) = out.selected {
                 chosen = strip_cells.get(i).copied();
             }
+
+            context = out.context.filter(|_| cell_menu).and_then(|i| strip_cells.get(i).map(|cell| (*cell, out.response)));
 
             let columns = guide.grid.first().map_or(1, Vec::len).max(1);
             let centre = guide.centre();
@@ -501,12 +542,18 @@ impl<'a> HarmonyPanel<'a> {
             let mut selection = if before_picked.guide == stamp { before_picked.selection.clone() } else { Selection::default() };
             let table = SwatchTable::new(words.variations.clone(), &flat)
                 .multiple(true)
+                .primary_picks(cell_menu)
                 .per_row(columns)
                 .span(true)
                 .spacing(SwatchSpacing::Spaced)
                 .marks(move |&at| CellMarks::default().edge(at % columns == centre))
                 .selection(Bind::bound(&mut selection));
-            let SwatchTableOutput { selected, chosen: clicked, .. } = dragging(table, payload.as_ref(), &grid_cells).show_all(ui);
+            let table = drawing(table, cell_drawn.as_ref(), &grid_cells);
+            let SwatchTableOutput { selected, chosen: clicked, context: grid_context, response, .. } =
+                dragging(table, payload.as_ref(), &grid_cells).show_all(ui);
+            if let Some(cell) = grid_context.filter(|_| cell_menu).and_then(|i| grid_cells.get(i)) {
+                context = Some((*cell, response));
+            }
             if let Some(i) = selected
                 && clicked.len() == 1
             {
@@ -540,7 +587,7 @@ impl<'a> HarmonyPanel<'a> {
                 held_state.write(cx, &before, now, words.rule.as_str());
             }
         });
-        HarmonyPanelOutput { response: shown.output, chosen, set_base }
+        HarmonyPanelOutput { response: shown.output, chosen, context, set_base }
     }
 }
 

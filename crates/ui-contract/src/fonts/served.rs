@@ -82,6 +82,7 @@ impl Stack {
     fn provide_to(&mut self, file: &Blob, takes: impl Fn(&ServedFace) -> bool) {
         let faces: Vec<ServedFace> = self.served.iter().filter(|face| takes(face)).copied().collect();
         for face in faces {
+            let waiting_for_primary = self.cjk_rows == CjkRows::Fit && self.row_primary().is_none();
             let name = face.name();
             let data = baseline_fallback(egui::FontData::from_blob(Arc::clone(file), face.index));
             let weight = |family: &FontFamily| self.weights.iter().find(|(f, _)| f.family() == *family).map_or(400, |(_, w)| *w);
@@ -109,13 +110,26 @@ impl Stack {
             }
             let mut names: Vec<String> = configured.iter().map(|(name, _)| name.clone()).collect();
             for (name, data) in configured {
+                self.cjk_tweaks.remove(&name);
                 self.definitions.font_data.insert(name, Arc::new(data));
             }
             names.extend(after.iter().map(|(name, _)| name.clone()));
             for (name, data) in after {
+                self.cjk_after_tweaks.remove(&name);
                 self.after_system.insert(&name, data);
             }
             if self.cjk_rows == CjkRows::Fit && EM_SQUARE_SCRIPTS.iter().any(|script| covers(face.scripts, script)) {
+                for name in &names {
+                    if !self.cjk_faces.contains(name) {
+                        self.cjk_faces.push(name.clone());
+                    }
+                }
+                if !waiting_for_primary {
+                    self.fit_into_rows(&names);
+                }
+            }
+            if waiting_for_primary && self.row_primary().is_some() {
+                let names = self.cjk_faces.clone();
                 self.fit_into_rows(&names);
             }
         }

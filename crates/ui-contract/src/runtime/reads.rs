@@ -112,10 +112,12 @@ pub(crate) fn note(ctx: &Context, key: BindKey, reader: Id, measuring: bool, sam
     if measuring && crate::runtime::measure::active(ctx) {
         // The records open around a measuring run (a measure-only child's) hold the read too.
         crate::runtime::replay::note_read(ctx, key);
+        layout_memory::note_read(ctx, key);
         layout_memory::contribute(ctx, Arc::new(MeasuredRead { key, reader, runs, samples }));
     } else {
         let read = Read { key, reader, measuring, runs, samples };
         crate::runtime::replay::note_read(ctx, key);
+        layout_memory::note_read(ctx, key);
         // The reads are a set to what reads them: a run that measures a component again (a kept transcript's check)
         // reads nothing new. A place's address names it in this pass only: a replay in a later pass notes no such read.
         if !matches!(key, BindKey::Place(..)) {

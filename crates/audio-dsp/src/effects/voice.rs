@@ -1023,7 +1023,8 @@ mod tests {
     fn a_formant_shift_moves_the_envelope_and_keeps_the_harmonics() {
         for sr in [44_100.0, 48_000.0, 96_000.0] {
             for f0 in [110.0, 150.0, 220.0] {
-                let x = vowel(f0, 600.0, 2000.0, sr, sr as usize * 2);
+                // The analyzed second ends 1.5 seconds into the signal.
+                let x = vowel(f0, 600.0, 2000.0, sr, sr as usize * 3 / 2);
                 let (p1, p2) = formants(&x, f0, 1.0, sr);
                 for semis in [-4.0f32, 4.0] {
                     let mut f = VoiceFormant::new(sr as f32, 1);

@@ -1,8 +1,9 @@
 //! Stories of the guide dialogs.
 
-use super::{GuideLayoutDialog, GuideLayoutValues, GuideRect, GuideUnits, NewGuideDialog, NewGuideValues};
+use super::{GuideColoring, GuideLayoutDialog, GuideLayoutValues, GuideRect, GuideUnits, NewGuideDialog, NewGuideValues};
+use crate::buttons::Button;
 use crate::canvas_data::{Guide, GuideColor, GuideKey};
-use crate::contract::Bind;
+use crate::contract::{Bind, Show as _, clicked};
 use crate::runtime::env::UnitKind;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::Axis;
@@ -31,6 +32,16 @@ fn new_guide_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let units = units(data);
     let (values, values_at) = data.value_at("values", NewGuideValues::default());
     NewGuideDialog::new(units, values_at.bind(values)).opened(Bind::given(true)).show(ui).into()
+}
+
+#[story(NewGuideDialog<'static>, covers = [], drive = Drive::Never)]
+fn new_guide_dialog_preference_colour(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let units = units(data);
+    let (open, values) = data.value("preference_guide", (false, NewGuideValues::default()));
+    if clicked(&Button::new("Open New Guide").show(ui)) {
+        *open = true;
+    }
+    NewGuideDialog::new(units, Bind::bound(values)).coloring(GuideColoring::Preference).opened(Bind::bound(open)).show(ui).into()
 }
 
 #[story(NewGuideDialog<'static>, covers = [], drive = Drive::Never)]

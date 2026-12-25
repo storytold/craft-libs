@@ -2,18 +2,21 @@
 
 use super::words::BarWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
+use crate::contract::overlay::{Dismiss, Outside};
 use crate::contract::{
-    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role,
-    Show as _, ShowContainer as _, WordSetCx as _,
+    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _,
+    Remember as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _,
 };
-use crate::display::Divider;
+use crate::display::{Divider, Shade, Text};
+use crate::layout_components::Stack;
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
-use crate::runtime::commands::{CommandRef, ResolvedCommand};
+use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Axis, CancelRule, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
 use craft_theme::{Flags, Variant};
 use egui::{Rect, Response, Vec2, pos2};
 
@@ -64,6 +67,10 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// The item's own automation key.
+    pub automation_key: Option<std::sync::Arc<str>>,
+    /// Whether this item can run its command.
+    pub enabled: bool,
     /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
     /// and accessible name.
     pub painted: Option<Label>,
@@ -84,7 +91,17 @@ impl BarItem {
 
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), label: None, icon: None, section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free, painted: None }
+        BarItem {
+            command: command.into(),
+            label: None,
+            icon: None,
+            section: 0,
+            display: ItemDisplay::Icon,
+            keep: FitKeep::Free,
+            automation_key: None,
+            enabled: true,
+            painted: None,
+        }
     }
 
     /// Puts the item in `section`.
@@ -108,12 +125,51 @@ impl BarItem {
         self
     }
 
+    /// Names this item for automation.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Enables or disables this item independently of its command.
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
     /// Paints `text` on a text face in place of the command's label, which stays the tooltip and accessible name.
     #[must_use]
     pub fn painted(mut self, text: impl Into<Label>) -> Self {
         self.painted = Some(text.into());
         self
     }
+}
+
+/// A headed group of icons in the panel "More" opens ([`BarItems::panel`]).
+#[derive(Clone, Debug, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PanelGroup {
+    /// The heading, which also names the group's icons as one group.
+    pub heading: Label,
+    /// The group's items, in order.
+    pub items: Vec<BarItem>,
+}
+
+impl PanelGroup {
+    /// A group of `items` under `heading`.
+    pub fn new(heading: impl Into<Label>, items: Vec<BarItem>) -> Self {
+        PanelGroup { heading: heading.into(), items }
+    }
+}
+
+/// The layer of a "More" panel. The user works in it rather than picks from it: a command run from it and Escape leave
+/// it open, and its opener, a press outside or the keyboard focus leaving it closes it. A pointer that opens it leaves
+/// the focus where it is; opened from the keyboard, it takes the focus.
+fn panel_layer() -> Overlay {
+    let focus = FocusPolicy::POPUP.trap(false).initial(Initial::FirstUnlessPointed).cancel(CancelRule::Ignore);
+    Overlay::popover().focus(focus).dismiss(Dismiss::new().outside(Outside::Absorb).focus_left(true))
 }
 
 /// The style of a bar item strip: the gap between items, the space around the rule of a section change and the
@@ -220,18 +276,20 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
     let toggle = resolved.checked.is_some();
     let face = match (display_of(present), icon) {
         (ItemDisplay::Icon, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
+            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs).enabled(item.enabled)))
         }
-        (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
+        (ItemDisplay::Icon, Some(icon)) => {
+            Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs).enabled(item.enabled)))
+        }
         (ItemDisplay::IconText, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon), item)))
+            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon).enabled(item.enabled), item)))
         }
         (ItemDisplay::IconText, Some(icon)) => {
-            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon), item)))
+            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon).enabled(item.enabled), item)))
         }
-        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()), item))),
-        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()), item))),
-        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST), item))),
+        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).enabled(item.enabled), item))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).enabled(item.enabled), item))),
+        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).enabled(item.enabled), item))),
     };
     let Some(label) = &item.label else { return face };
     match face {
@@ -298,13 +356,27 @@ pub struct BarItems {
     /// What the "More" menu lists.
     #[prop]
     more: MoreMenu,
+    /// Makes "More" open a compact panel of these groups, each a heading over a row of icons, in place of the menu.
+    /// "More" then always shows. An item the strip has no room for that is in no group follows them in a row of its
+    /// own. Every item of a row shows in it, whatever its `keep`; a row wider than the panel scrolls sideways. A
+    /// group's item is disabled where a strip item of its command is. An item the strip has no room for that can run
+    /// where its group's item can't also shows in that last row. A group's item takes the automation key of a hidden
+    /// strip item of its command that is enabled as it is. The panel stays open while its commands run and on Escape;
+    /// "More", a press outside or the focus leaving closes it. Its commands fire as the menu's rows did (from the
+    /// menu, whether clicked or keyed), not as a press of a strip button, so a focused component that claims a
+    /// command's chord is offered it first, and a paste asks for the clipboard first.
+    #[prop]
+    panel: Vec<PanelGroup>,
+    /// The source every command of this strip fires with, in place of where the activation came from: the menu for
+    /// a panel's row, which stands where the menu's rows stood.
+    fire_as: Option<FireSource>,
     laid: Option<Laid>,
 }
 
 impl BarItems {
     /// A strip of `items`, in the order given, running along the horizontal axis.
     pub fn new(items: Vec<BarItem>) -> Self {
-        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, laid: None }
+        BarItems { common: Common::new(), items, axis: Axis::X, more: MoreMenu::Overflow, panel: Vec::new(), fire_as: None, laid: None }
     }
 
     /// The items whose command the registry knows.
@@ -350,7 +422,7 @@ impl BarItems {
 
     /// Whether "More" shows whatever the room.
     fn more_always(&self, present: &[Present]) -> bool {
-        self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
+        !self.panel.is_empty() || self.more == MoreMenu::Every || present.iter().any(|present| present.item.keep == FitKeep::Menu)
     }
 
     /// The groups the strip shows, by index, fitted into `available`.
@@ -387,7 +459,7 @@ impl Component for BarItems {
     /// the whole strip. The strip with one group and no "More" is as long as its items.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let present = self.present(cx);
-        if present.is_empty() {
+        if present.is_empty() && self.panel.is_empty() {
             return Vec2::ZERO;
         }
         let sizes = self.sizes(cx, &present);
@@ -422,7 +494,7 @@ impl Component for BarItems {
         let axis = self.axis;
         let present = self.present(cx);
         let sizes = self.sizes(cx, &present);
-        let (gap, joint, rtl, os) = (cx.gap(), cx.style.joint, cx.flow.is_rtl(), cx.env.shell().os);
+        let (gap, joint, rtl, os) = (cx.gap(), cx.style.joint, cx.flow.is_rtl(), cx.env.os());
         let group_gap = self.group_gap(cx.style, &sizes);
         let more_length = along(axis, sizes.more);
         let groups = self.groups(&sizes, &present, gap);
@@ -450,14 +522,21 @@ impl Component for BarItems {
             MoreMenu::Every => (0..present.len()).collect(),
             MoreMenu::Overflow => (0..present.len()).filter(|index| !on_strip.contains(index)).collect(),
         };
-        let more = (!overflow.is_empty()).then(|| {
+        let more = (!overflow.is_empty() || !self.panel.is_empty()).then(|| {
             let from = if shown.is_empty() { at } else { at + gap };
             slot(rect, axis, rtl, from, more_length)
         });
         for &(index, cell) in &shown {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
+            let enabled = present[index].item.enabled && present[index].resolved.enabled;
             let sense = Sense::CLICK | Sense::FOCUS | Sense::CONTEXT_CLICK;
-            let sense = if present[index].resolved.edit { sense | Sense::KEEP_FOCUS } else { sense };
+            let sense = if !enabled {
+                Sense::HOVER
+            } else if present[index].resolved.edit {
+                sense | Sense::KEEP_FOCUS
+            } else {
+                sense
+            };
             let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 let label = cx.env.resolve(&item_label(&present[index]));
@@ -468,7 +547,10 @@ impl Component for BarItems {
             } else {
                 None
             };
-            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
+            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled);
+            if enabled {
+                part = part.focusable();
+            }
             // A toggle item's face paints on, and its node reads on, from the part's state.
             if present[index].resolved.checked == Some(true) {
                 part = part.flags(Flags::CHECKED);
@@ -478,7 +560,10 @@ impl Component for BarItems {
             }
         }
         if let Some(more) = more {
-            cx.part(MORE, more).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu");
+            // A panel does not give the focus back as a menu does: the press that opens it leaves the focus where it
+            // is, so an edit command in the panel reaches the focused component.
+            let keep = if self.panel.is_empty() { Sense::CLICK } else { Sense::CLICK | Sense::KEEP_FOCUS };
+            cx.part(MORE, more).sense(keep | Sense::FOCUS).focusable().toggles("menu");
         }
         cx.roving(Roving::new(NavShape::Flat));
         self.laid = Some(Laid { present, shown, rules, overflow, more });
@@ -489,17 +574,80 @@ impl Component for BarItems {
         cx.join_roving();
         let Some(laid) = &self.laid else { return };
         for &(index, _) in &laid.shown {
-            if let Some(source) = cx.part_activated(ITEM.at(index as u64)) {
-                cx.fire(laid.present[index].item.command.clone(), source);
+            if laid.present[index].item.enabled
+                && let Some(source) = cx.part_activated(ITEM.at(index as u64))
+            {
+                cx.fire(laid.present[index].item.command.clone(), self.fire_as.unwrap_or(source));
             }
         }
     }
 
-    /// The "More" menu: one command row per item it lists, a rule between sections.
+    /// The "More" menu: one command row per item it lists, a rule between sections. With panel groups, the panel.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let Some(laid) = self.laid.as_ref().filter(|laid| laid.more.is_some()) else { return };
         let popup = cx.popup("menu");
         let (present, overflow) = (&laid.present, &laid.overflow);
+        if !self.panel.is_empty() {
+            let on_strip = |index: usize| laid.shown.iter().any(|&(shown, _)| shown == index);
+            // A group's item can't run where a strip item of its command can't.
+            let mut groups = self.panel.clone();
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                item.enabled &= present.iter().filter(|present| present.item.command == item.command).all(|present| present.item.enabled);
+            }
+            // A group's item stands for the strip's items of its command that are enabled as it is. Any other item the
+            // menu would list, one that can run where the group's can't among them, keeps a button of its own.
+            let stands_for = |grouped: &BarItem, item: &BarItem| grouped.command == item.command && grouped.enabled == item.enabled;
+            let ungrouped = |item: &&BarItem| !groups.iter().flat_map(|group| &group.items).any(|grouped| stands_for(grouped, item));
+            let mut rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(ungrouped).cloned().collect();
+            // A key names one button: the strip's while it shows the item, else the panel's button for that item.
+            let mut keys: Vec<_> = laid.shown.iter().filter_map(|&(index, _)| present[index].item.automation_key.clone()).collect();
+            let mut claim = |key: Option<std::sync::Arc<str>>| {
+                let key = key.filter(|key| !keys.contains(key))?;
+                keys.push(key.clone());
+                Some(key)
+            };
+            for item in &mut rest {
+                item.automation_key = claim(item.automation_key.take());
+            }
+            // A group's item takes the key of a hidden item it stands for.
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                let hidden = present
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, present)| !on_strip(index) && stands_for(item, &present.item))
+                    .find_map(|(_, present)| claim(present.item.automation_key.clone()));
+                item.automation_key = hidden.or_else(|| claim(item.automation_key.take()));
+            }
+            // Every item shows in its row, none behind a "More" of the row's own; a row wider than the panel scrolls
+            // sideways.
+            let row = |ui: &mut egui::Ui, items: &[BarItem], name: Option<&Label>| {
+                Stack::new().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+                    let mut strip = BarItems::new(items.iter().map(|item| item.clone().keep(FitKeep::Free)).collect()).glyphs(cx.style.glyphs);
+                    strip.fire_as = Some(FireSource::Menu);
+                    match name {
+                        Some(name) => strip.label(name.clone()).show(ui),
+                        None => strip.show(ui),
+                    };
+                });
+            };
+            ui.show(popup, panel_layer(), |ui, _| {
+                // A popup's body does not scroll: the rows scroll themselves in a window too short for them.
+                Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                    for (at, group) in groups.iter().enumerate() {
+                        if at > 0 {
+                            Divider::horizontal().show(ui);
+                        }
+                        Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
+                        row(ui, &group.items, Some(&group.heading));
+                    }
+                    if !rest.is_empty() {
+                        Divider::horizontal().show(ui);
+                        row(ui, &rest, None);
+                    }
+                });
+            });
+            return;
+        }
         let name = cx.label();
         ui.show(popup, crate::menu::layer(false), |ui, _| {
             Menu::inline(name.clone()).show(ui, |ui, _| {
@@ -509,7 +657,12 @@ impl Component for BarItems {
                     if previous.is_some_and(|section| section != item.section) {
                         Divider::horizontal().show(ui);
                     }
-                    let mut row = MenuItem::command(item.command.clone());
+                    let mut row = MenuItem::command(item.command.clone()).enabled(item.enabled);
+                    if !laid.shown.iter().any(|(shown, _)| *shown == index)
+                        && let Some(key) = &item.automation_key
+                    {
+                        row = row.automation_key(key.clone());
+                    }
                     if let Some(label) = &item.label {
                         row = row.label(label.clone());
                     }
@@ -527,6 +680,16 @@ impl Component for BarItems {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if cx.resolved.label.is_empty() {
             access.name(Name::Text(cx.words::<BarWords>().items_actions.as_str().to_owned()));
+        }
+        if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
+            access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+        }
+        if let Some(laid) = &self.laid {
+            for &(index, _) in &laid.shown {
+                if let Some(key) = &laid.present[index].item.automation_key {
+                    access.node(ITEM.at(index as u64), Role::BUTTON).full_key(key.clone());
+                }
+            }
         }
     }
 

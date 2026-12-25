@@ -34,8 +34,8 @@ pub enum FindStep {
 pub struct FindBarOutput {
     /// The query or an option changed: search again ([`FindMatches::new`] from the current page).
     pub search: bool,
-    /// Enter, Shift+Enter, the arrows or the [`FindStep`] chords: step through the matches (the bar already called
-    /// [`FindMatches::step`]); the app shows the current match.
+    /// Enter, Shift+Enter, the arrows, the [`FindStep`] chords or the Previous and Next buttons: step through the
+    /// matches (the bar already called [`FindMatches::step`]); the app shows the current match.
     pub stepped: bool,
     /// Esc in the field or the close button.
     pub closed: bool,
@@ -112,7 +112,8 @@ enum BarOption {
 ///   in `{more}` when a page hit its match limit).
 /// - Previous and Next are `IconButton`s bound to the [`FindStep`] commands, so their tooltips show the chords; the
 ///   options button opens a `Menu` of the options (check rows) and shows pressed while an option is on; changing an
-///   option searches again.
+///   option searches again. The [`FindStep`] commands reach the bar only when an app-scope command container (such
+///   as the app shell's root) sits above it.
 /// - With [`replace`](Self::replace), a toggle before the options button shows a second row: the Replace with field
 ///   (Enter presses Replace), Replace (while a match is current) and Replace All (while the query has text). Either
 ///   reports a [`FindRequest`] in [`FindBarOutput::request`].
@@ -173,9 +174,7 @@ impl<'a> FindBar<'a> {
         let mut out = FindBarOutput { search: false, stepped: false, closed: false, request: None, response: ui.response() };
         let mut step: Option<bool> = None;
         let bar = Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
-            while let Some((command, _)) = cx.take_command::<FindStep>() {
-                step = Some(command == FindStep::Previous);
-            }
+            take_steps(cx, &mut step);
             Row::new().show(ui, |ui, _| {
                 let edit = TextField::search(words.find_text.clone(), Bind::given(query.clone()))
                     .clear_button(false)
@@ -205,12 +204,9 @@ impl<'a> FindBar<'a> {
                 if !text.is_empty() {
                     Text::new(text).show(ui);
                 }
-                if clicked(&IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui)) {
-                    step = Some(true);
-                }
-                if clicked(&IconButton::command(IconId::new("chevron_down"), FindStep::Next).show(ui)) {
-                    step = Some(false);
-                }
+                // A press fires the command, which the take below the row turns into a step.
+                IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui);
+                IconButton::command(IconId::new("chevron_down"), FindStep::Next).show(ui);
                 if let Some(open) = open.as_deref_mut()
                     && clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.show_replace.clone()).selected(*open).show(ui))
                 {
@@ -238,6 +234,10 @@ impl<'a> FindBar<'a> {
                     out.closed = true;
                 }
             });
+            // A press on Previous or Next fires its command in this pass, after the take above. Left in the queue it
+            // goes to the app at the frame's end unless a later pass of the frame runs (a layout that settles in one
+            // pass has none), so the bar takes it here.
+            take_steps(cx, &mut step);
             if let (Some(with), Some(true)) = (with.as_deref_mut(), open.as_deref().copied()) {
                 Row::new().show(ui, |ui, _| {
                     let edit = TextField::new(words.replace_with.clone(), Bind::given(with.clone())).submits().select_all(to_with).show(ui);
@@ -272,6 +272,13 @@ impl<'a> FindBar<'a> {
             out.stepped = matches.step(back).is_some();
         }
         out
+    }
+}
+
+/// Takes every Previous or Next command waiting in this pass; the last one sets the step (true steps back).
+fn take_steps(cx: &mut BodyCx<'_>, step: &mut Option<bool>) {
+    while let Some((command, _)) = cx.take_command::<FindStep>() {
+        *step = Some(command == FindStep::Previous);
     }
 }
 

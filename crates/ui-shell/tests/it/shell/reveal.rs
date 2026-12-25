@@ -1,15 +1,16 @@
 //! Tab in a window shell: it hides and shows the chrome, and a screen-mode change clears what it did. A command reveal
 //! pins an edge until the pointer moves, and `chrome_state` reads what the shell left.
 
+use craft_behavior::MotionMode;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{RevealEdge, RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
 use craft_ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
-use craft_ui::shell::{AppShell, ChromeState, ScreenMode, Slot, chrome_state};
+use craft_ui::shell::{AppShell, ChromeState, EDGE_REVEAL_STRIP, ScreenMode, Slot, chrome_state};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, Key, Modifiers, Pos2, Sense, ViewportId, pos2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Sense, ViewportId, pos2};
 
 /// Where the pointer rests, well away from every strip and from the rail a reveal shows.
 const HERE: Pos2 = pos2(300.0, 200.0);
@@ -18,8 +19,11 @@ const THERE: Pos2 = pos2(320.0, 210.0);
 
 /// A window whose root lets a bare Tab toggle the chrome, as an app with a document canvas sets it.
 fn window() -> Frames {
+    window_with_root(RootEnv::default())
+}
+
+fn window_with_root(mut root: RootEnv) -> Frames {
     let mut frames = Frames::new();
-    let mut root = RootEnv::default();
     root.tab_toggles_chrome = true;
     frames.root(root);
     frames
@@ -30,15 +34,24 @@ struct Seen {
     slots: Vec<&'static str>,
     revealed: bool,
     panels_hidden: bool,
+    /// The shell's whole rect, edge strips included.
+    window: Rect,
+    tools: Option<Rect>,
 }
 
 /// One frame of a shell with a tool rail, an options bar its own flag hides and a document canvas in the body, with
 /// nothing focused, so Tab reaches the shell.
 fn pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Seen {
-    let mut seen = Seen { slots: Vec::new(), revealed: false, panels_hidden: false };
+    shell_pass(windows, mode, events, false)
+}
+
+fn shell_pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>, delay_sides: bool) -> Seen {
+    let mut seen = None;
     windows.frame(events, |ui| {
-        let out = AppShell::new(WindowKey::main())
+        let window = ui.max_rect();
+        let shell = AppShell::new(WindowKey::main())
             .screen_mode(Bind::bound(&mut *mode))
+            .delay_side_reveal(delay_sides)
             .start(
                 Slot::new("tools").reveal(),
                 |_| Some(0),
@@ -57,11 +70,28 @@ fn pass(windows: &mut Frames, mode: &mut ScreenMode, events: Vec<Event>) -> Seen
                 let canvas = ui.scope_id().with("document");
                 ui.interact(ui.max_rect(), canvas, Sense::click());
                 host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
-            })
-            .show(ui, &mut ());
-        seen = Seen { slots: out.regions.slots.iter().map(|(key, _)| *key).collect(), revealed: out.revealed, panels_hidden: out.panels_hidden };
+            });
+        let shell = if delay_sides {
+            shell.end(
+                Slot::new("panels").reveal(),
+                |_| Some(0),
+                |ui, _, _| {
+                    Text::new("Panels").show(ui);
+                },
+            )
+        } else {
+            shell
+        };
+        let out = shell.show(ui, &mut ());
+        seen = Some(Seen {
+            slots: out.regions.slots.iter().map(|(key, _)| *key).collect(),
+            revealed: out.revealed,
+            panels_hidden: out.panels_hidden,
+            window,
+            tools: out.regions.slots.iter().find_map(|(key, rect)| (*key == "tools").then_some(*rect)),
+        });
     });
-    seen
+    seen.expect("the window showed the shell")
 }
 
 /// Returns how many slots show and whether a reveal shows them.
@@ -79,10 +109,13 @@ fn settle(windows: &mut Frames, mode: &mut ScreenMode) -> (usize, bool) {
     (seen.slots.len(), seen.revealed)
 }
 
+fn tab_key(pressed: bool) -> Event {
+    Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+}
+
 fn tabbed(windows: &mut Frames, mode: &mut ScreenMode) -> Seen {
-    let key = |pressed| Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    pass(windows, mode, vec![key(true)]);
-    pass(windows, mode, vec![key(false)]);
+    pass(windows, mode, vec![tab_key(true)]);
+    pass(windows, mode, vec![tab_key(false)]);
     settled(windows, mode)
 }
 
@@ -103,6 +136,118 @@ fn reveal_start(windows: &Frames) {
 fn state(windows: &Frames) -> (bool, bool, Option<RevealEdge>) {
     let state = chrome_state(&windows.ctx, ViewportId::ROOT);
     (state.hidden, state.panels_hidden, state.revealed)
+}
+
+struct Delayed {
+    windows: Frames,
+    mode: ScreenMode,
+    window: Rect,
+}
+
+impl Delayed {
+    fn new(mode: ScreenMode) -> Self {
+        // The reveal still follows the input clock; unrelated slot animations must not mask its wake.
+        let windows = window_with_root(RootEnv::default().motion(MotionMode::Off));
+        let mut shell = Self { windows, mode, window: Rect::NOTHING };
+        shell.windows.still_clock();
+        shell.frame(vec![moved(HERE)]);
+        if mode == ScreenMode::Standard {
+            command(&shell.windows, ChromeToggle::Panels);
+        }
+        let hidden = shell.after(0.0);
+        assert!(hidden.slots.is_empty(), "the starting window shows the body only");
+        shell.window = hidden.window;
+        shell
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Seen {
+        shell_pass(&mut self.windows, &mut self.mode, events, true)
+    }
+
+    fn after(&mut self, seconds: f64) -> Seen {
+        self.windows.advance(seconds);
+        (0..3).map(|_| self.frame(vec![])).last().expect("three passes")
+    }
+
+    fn edge(&self, edge: RevealEdge) -> Pos2 {
+        let x = if edge == RevealEdge::Start { self.window.left() + 4.0 } else { self.window.right() - 4.0 };
+        pos2(x, self.window.center().y)
+    }
+
+    fn tab(&mut self) -> Seen {
+        self.frame(vec![tab_key(true)]);
+        self.frame(vec![tab_key(false)]);
+        self.after(0.0)
+    }
+
+    fn expect_timed_repaint(&self, lower: f64, upper: f64) {
+        let wait = self.windows.repaint_delay().expect("a pending reveal schedules a root viewport repaint").as_secs_f64();
+        assert!((lower..=upper).contains(&wait), "the root repaint waits {wait}s, expected {lower}..={upper}s");
+    }
+}
+
+#[trial]
+fn passing_the_edge_cancels_show_and_dwell_is_specific_to_the_edge_and_mode() {
+    let mut shell = Delayed::new(ScreenMode::Standard);
+    let start = shell.edge(RevealEdge::Start);
+    assert!(shell.frame(vec![moved(start)]).slots.is_empty());
+    assert!(shell.after(0.0).slots.is_empty());
+    shell.expect_timed_repaint(0.55, 0.66);
+    assert!(shell.after(0.4).slots.is_empty());
+    shell.frame(vec![moved(HERE)]);
+    assert!(shell.after(0.3).slots.is_empty(), "crossing the rail does not finish a canceled dwell");
+    shell.frame(vec![moved(start)]);
+    assert!(shell.after(0.5).slots.is_empty(), "a fresh visit does not inherit the first visit's time");
+    assert_eq!(shell.after(0.17).slots, ["tools"]);
+
+    for (mode, shown_at_675ms) in [(ScreenMode::Standard, true), (ScreenMode::FullScreen, false)] {
+        let mut shell = Delayed::new(mode);
+        let end = shell.edge(RevealEdge::End);
+        assert!(shell.frame(vec![moved(end)]).slots.is_empty());
+        assert_eq!(shell.after(0.675).slots.contains(&"panels"), shown_at_675ms, "the end edge waits longer in Full Screen");
+        assert_eq!(shell.after(0.045).slots, ["panels"]);
+    }
+}
+
+#[trial]
+fn returning_to_the_panel_cancels_hide_and_a_later_exit_gets_a_full_delay() {
+    let mut shell = Delayed::new(ScreenMode::Standard);
+    let start = shell.edge(RevealEdge::Start);
+    shell.frame(vec![moved(start)]);
+    assert_eq!(shell.after(0.7).slots, ["tools"]);
+    let rail = shell.after(0.2).tools.expect("the revealed rail has settled before exit");
+    let inside = rail.center();
+    assert!(inside.x > shell.window.left() + EDGE_REVEAL_STRIP, "return inside the rail, beyond the edge strip");
+    shell.frame(vec![moved(HERE)]);
+    assert_eq!(shell.after(0.0).slots, ["tools"]);
+    assert_eq!(shell.after(0.2).slots, ["tools"]);
+    shell.expect_timed_repaint(0.55, 0.66);
+    assert_eq!(shell.after(0.5).slots, ["tools"]);
+    shell.frame(vec![moved(inside)]);
+    assert_eq!(shell.after(0.2).slots, ["tools"], "returning inside the rail canceled the original hide");
+    shell.frame(vec![moved(HERE)]);
+    assert_eq!(shell.after(0.8).slots, ["tools"], "a new exit gets its own full delay");
+    assert!(shell.after(0.1).slots.is_empty());
+}
+
+#[trial]
+fn explicit_reveal_remains_immediate_while_pointer_reveal_is_delayed() {
+    let mut shell = Delayed::new(ScreenMode::FullScreen);
+    let start = shell.edge(RevealEdge::Start);
+    shell.frame(vec![moved(start)]);
+    assert!(shell.after(0.1).slots.is_empty());
+    command(&shell.windows, ChromeToggle::Reveal(Some(RevealEdge::End)));
+    assert_eq!(shell.frame(vec![moved(HERE)]).slots, ["panels"], "the explicit command skips the delay");
+    assert_eq!(state(&shell.windows).2, Some(RevealEdge::End));
+    let shown = shell.tab().slots;
+    assert!(
+        shown.len() == 3 && ["tools", "panels", "options"].iter().all(|slot| shown.contains(slot)),
+        "Tab immediately reveals all eligible slots: {shown:?}"
+    );
+    shell.frame(vec![moved(start)]);
+    assert!(shell.tab().slots.is_empty(), "the next Tab immediately hides them");
+    assert!(shell.after(0.6).slots.is_empty(), "the earlier dwell was cleared by the explicit commands");
+    assert_eq!(shell.after(0.1).slots, ["tools"], "the fresh dwell can still reveal the rail");
 }
 
 #[trial]

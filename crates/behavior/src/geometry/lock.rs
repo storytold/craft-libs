@@ -41,22 +41,24 @@ pub fn round_to_direction(angle: f64, directions: Directions) -> f64 {
     (angle / step).round() * step
 }
 
-/// Shift's polygon vertex: `point` moved to the nearest of eight directions from `from`; an axis keeps the
-/// segment's length, a diagonal keeps the shorter offset on both axes. `point` itself for a zero-length or
-/// non-finite offset.
+/// Shift's polygon vertex: `point` moved onto the horizontal, vertical or 45° line through `from`. With the shorter
+/// offset at most half the longer one it goes onto the axis and keeps its coordinate along it; otherwise onto the
+/// diagonal, at the shorter offset on both axes. `point` itself for a zero or non-finite offset.
 pub fn polygon_step(from: Point, point: Point) -> Point {
+    // The reference application's Polygonal Lasso: from 100,100 a Shift-click at 200,150 lands on 200,100 and one at 200,151 on
+    // 151,151 (photocraft#18114).
     let delta = point - from;
-    let length = delta.hypot();
-    if !length.is_finite() || length == 0.0 {
+    if !delta.x.is_finite() || !delta.y.is_finite() || delta == Vec2::ZERO {
         return point;
     }
-    let direction = Vec2::from_angle(round_to_direction(delta.atan2(), Directions::Eight));
-    let (x, y) = (direction.x.round(), direction.y.round());
-    if x == 0.0 || y == 0.0 {
-        return from + Vec2::new(x, y) * length;
+    let (ax, ay) = (delta.x.abs(), delta.y.abs());
+    if ay * 2.0 <= ax {
+        return Point::new(point.x, from.y);
     }
-    // Inside a diagonal's sector both offsets have the diagonal's signs.
-    let shorter = delta.x.abs().min(delta.y.abs());
+    if ax * 2.0 <= ay {
+        return Point::new(from.x, point.y);
+    }
+    let shorter = ax.min(ay);
     from + Vec2::new(shorter.copysign(delta.x), shorter.copysign(delta.y))
 }
 

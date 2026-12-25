@@ -5,14 +5,18 @@ use super::common;
 use std::cell::Cell;
 
 use common::*;
-use craft_doc::{Error, Limits, info, info_with_cancel, outline, outline_with_cancel, renditions, renditions_with_cancel};
+use craft_doc::{
+    Error, Limits, RenditionKind, info, info_with_cancel, outline, outline_with_cancel, rendition, rendition_with_cancel, renditions,
+    renditions_with_cancel,
+};
 
 type Read = fn(&[u8], &Limits, &dyn Fn() -> bool) -> Result<(), Error>;
 
-const READS: [Read; 3] = [
+const READS: [Read; 4] = [
     |bytes, limits, cancel| info_with_cancel(bytes, limits, cancel).map(|_| ()),
     |bytes, limits, cancel| renditions_with_cancel(bytes, limits, cancel).map(|_| ()),
     |bytes, limits, cancel| outline_with_cancel(bytes, limits, cancel).map(|_| ()),
+    |bytes, limits, cancel| rendition_with_cancel(bytes, RenditionKind::Pdf, limits, cancel).map(|_| ()),
 ];
 
 #[test]
@@ -114,6 +118,93 @@ fn controlled_reads_keep_limit_and_malformed_input_errors() {
             assert_eq!(info_with_cancel(&file, &limits, &|| false), info(&file, &limits));
             assert_eq!(renditions_with_cancel(&file, &limits, &|| false), renditions(&file, &limits));
             assert_eq!(outline_with_cancel(&file, &limits, &|| false), outline(&file, &limits));
+            for kind in [RenditionKind::Pdf, RenditionKind::Thumbnail, RenditionKind::Composite] {
+                assert_eq!(rendition_with_cancel(&file, kind, &limits, &|| false), rendition(&file, kind, &limits));
+            }
         }
+    }
+}
+
+#[test]
+fn selected_pdf_read_skips_an_oversized_unrequested_preview() {
+    // Synthetic document and payload bytes authored for this test.
+    // The preview exceeds the entry limit; the requested PDF does not.
+    let json = vectorcraft_json(
+        4,
+        r#""preview":{"mime":"image/png","data":"AQIDBA=="},
+           "pdf":{"mime":"application/pdf","data":"AQID"}"#,
+    );
+    let limits = Limits { max_entry: 3, ..Default::default() };
+
+    for file in [json.as_bytes().to_vec(), gzip(json.as_bytes())] {
+        assert!(matches!(renditions_with_cancel(&file, &limits, &|| false), Err(Error::LimitExceeded(_))));
+
+        let selected = rendition_with_cancel(&file, RenditionKind::Pdf, &limits, &|| false);
+        let expected = rendition(&file, RenditionKind::Pdf, &limits);
+
+        assert!(matches!(&expected, Ok(Some(pdf)) if pdf.bytes == [1, 2, 3]), "{expected:?}");
+        assert_eq!(selected, expected);
+
+        // Skipping the preview must not weaken its own entry limit.
+        assert!(matches!(rendition_with_cancel(&file, RenditionKind::Thumbnail, &limits, &|| false), Err(Error::LimitExceeded(_))));
+    }
+}
+
+#[test]
+fn selected_pdf_read_can_cancel_during_payload_extraction() {
+    // Original synthetic appended payloads. These are opaque bytes:
+    // craft-doc extracts the rendition, but does not parse the PDF.
+    fn document(size: usize) -> Vec<u8> {
+        let json = vectorcraft_json(4, &format!(r#""pdf":{{"mime":"application/pdf","blob":[0,{size}]}}"#));
+        let mut bytes = json.into_bytes();
+        bytes.extend_from_slice(craft_vectorcraft_format::BLOB_MAGIC);
+        bytes.resize(bytes.len() + size, 42);
+        bytes
+    }
+
+    let limits = Limits::default();
+    let small = document(1024);
+    let large_size = 2 << 20;
+    let large = document(large_size);
+
+    for (small, large) in [(small.clone(), large.clone()), (gzip(&small), gzip(&large))] {
+        let small_polls = Cell::new(0);
+
+        let small_result = rendition_with_cancel(&small, RenditionKind::Pdf, &limits, &|| {
+            small_polls.set(small_polls.get() + 1);
+            false
+        });
+
+        assert!(matches!(small_result, Ok(Some(pdf)) if pdf.bytes.len() == 1024));
+
+        let large_polls = Cell::new(0);
+
+        let large_result = rendition_with_cancel(&large, RenditionKind::Pdf, &limits, &|| {
+            large_polls.set(large_polls.get() + 1);
+            false
+        });
+
+        assert!(matches!(
+            large_result,
+            Ok(Some(pdf))
+                if pdf.bytes.len() == large_size
+                && pdf.bytes.iter().all(|&byte| byte == 42)
+        ));
+
+        // A larger payload must provide more opportunities to cancel.
+        // No wall-clock timings or thread scheduling assumptions.
+        assert!(large_polls.get() > small_polls.get() + 2);
+
+        let threshold = small_polls.get() + (large_polls.get() - small_polls.get()) / 2;
+
+        let polls = Cell::new(0);
+
+        let cancelled = rendition_with_cancel(&large, RenditionKind::Pdf, &limits, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == threshold
+        });
+
+        assert_eq!(cancelled, Err(Error::Cancelled));
+        assert_eq!(polls.get(), threshold);
     }
 }

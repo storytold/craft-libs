@@ -47,7 +47,7 @@ fn rig(extra: &[u8]) -> Rig {
         if out.edit_toolbar_row {
             rows.set(rows.get() + 1);
         }
-        if out.edit_toolbar.as_ref().is_some_and(craft_ui::contract::clicked) {
+        if out.edit_toolbar_clicked {
             clicks.set(clicks.get() + 1);
         }
     });
@@ -124,7 +124,7 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_the_extra_tools() {
 }
 
 /// One extra tool still gets the flyout, as the Edit Toolbar row makes two rows; without extra tools the cell is the
-/// plain Edit Toolbar button again, whose click opens the drawer.
+/// Edit Toolbar button again, whose click opens the drawer.
 #[trial]
 fn one_extra_tool_has_a_flyout_and_none_leaves_the_edit_toolbar_button() {
     let mut one = rig(&[CUT]);
@@ -151,4 +151,99 @@ fn a_double_click_on_the_extra_tools_cell_reports_its_tool() {
     rig.fixture.click(&target);
     rig.fixture.idle(3);
     assert_eq!(*rig.doubles.borrow(), [REDO], "the double click reports Redo, the tool the cell selected");
+}
+
+/// Without extra tools the Edit Toolbar button is pressed while the host says its own tool is current
+/// (`edit_toolbar_current`, photocraft#17833), and not pressed otherwise.
+#[trial]
+fn the_edit_toolbar_button_is_pressed_while_its_tool_is_current() {
+    let pressed = |current: bool| {
+        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
+        let extras = Tracked::new(ToolSlot::new(9, tools(&[])));
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &UNDO, &last).extras(&extras).edit_toolbar(EDIT);
+            let rail = if current { rail.edit_toolbar_current() } else { rail };
+            let _ = rail.show_rail(ui, |_, _| {});
+        });
+        fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
+        let button = fixture.by_label(EDIT).expect("the rail shows its Edit Toolbar button");
+        fixture.tree().toggled_of(button.node)
+    };
+    assert_eq!(pressed(true), Some(Mixed::Same(true)), "the button is pressed while its tool is current");
+    assert_eq!(pressed(false), None, "and reports no pressed state otherwise");
+}
+
+/// Without extra tools the cell is a flyout slot of its own (photocraft#17831): a press held past the flyout's hold,
+/// like any slot's, opens a flyout of the one Edit Toolbar row, checked, beside the rail; it stays open after the
+/// release, which opens no drawer and selects nothing.
+#[trial]
+fn without_extra_tools_a_hold_opens_the_edit_toolbar_flyout() {
+    let mut rig = rig(&[]);
+    let target = cell(&rig);
+    rig.fixture.press(&target);
+    rig.fixture.advance(super::HELD);
+    rig.fixture.idle(3);
+    assert!(!rig.fixture.by_role(Role::MENU).is_empty(), "a held press opens the flyout");
+    rig.fixture.release(&target);
+    rig.fixture.idle(3);
+    assert!(!rig.fixture.by_role(Role::MENU).is_empty(), "it stays open after the release");
+    assert_eq!((rig.edit_clicks.get(), rig.edit_rows.get()), (0, 0), "the release ending the hold opens no drawer");
+    assert!(rig.selected.borrow().is_empty(), "and selects no tool");
+
+    let rows = rig.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+    let names: Vec<Option<&str>> = rows.iter().map(|row| rig.fixture.tree().name_of(row.node)).collect();
+    assert_eq!(names, [Some(EDIT)], "the one row is Edit Toolbar");
+    assert!(rig.fixture.by_role(Role::MENU_ITEM).is_empty(), "with no other row");
+    assert_eq!(rig.fixture.tree().toggled_of(rows[0].node), Some(Mixed::Same(true)), "and it is checked, though Undo is current");
+    assert!(rows[0].rect.left() >= target.rect.right() - 0.5, "the flyout opens beside the rail, on its end side");
+
+    rig.fixture.click(&rows[0]);
+    rig.fixture.idle(3);
+    assert_eq!(rig.edit_rows.get(), 1, "the row asks for the drawer");
+    assert!(rig.fixture.by_role(Role::MENU).is_empty(), "and closes the flyout");
+    assert_eq!(rig.current.get(), UNDO, "the current tool is unchanged");
+}
+
+/// Without extra tools a right click opens the Edit Toolbar flyout at once and selects nothing; Escape closes it and
+/// runs nothing.
+#[trial]
+fn without_extra_tools_a_right_click_opens_the_flyout_and_escape_closes_it() {
+    let mut rig = rig(&[]);
+    let at = cell(&rig).center();
+    right_click(&mut rig, at);
+    assert!(!rig.fixture.by_role(Role::MENU).is_empty(), "a right click opens the flyout");
+    assert!(rig.selected.borrow().is_empty(), "and selects no tool");
+    rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    rig.fixture.idle(3);
+    assert!(rig.fixture.by_role(Role::MENU).is_empty(), "Escape closes it");
+    assert_eq!((rig.edit_clicks.get(), rig.edit_rows.get()), (0, 0), "and opens no drawer");
+}
+
+/// Without extra tools, releasing the press that opened the flyout over its row runs the row; releasing it away from
+/// the flyout closes the flyout and runs nothing.
+#[trial]
+fn without_extra_tools_a_hold_drag_runs_the_row_it_ends_on() {
+    let mut onto = rig(&[]);
+    let target = cell(&onto);
+    onto.fixture.press(&target);
+    onto.fixture.advance(super::HELD);
+    onto.fixture.idle(3);
+    let row = onto.fixture.by_role(Role::MENU_ITEM_CHECK_BOX).into_iter().next().expect("the flyout shows the Edit Toolbar row");
+    onto.fixture.frame(vec![moved(row.center())]);
+    onto.fixture.release_at(row.center()).idle(2);
+    assert_eq!((onto.edit_rows.get(), onto.edit_clicks.get()), (1, 0), "releasing over the row runs it, once");
+    assert!(onto.fixture.by_role(Role::MENU).is_empty(), "and closes the flyout");
+
+    let mut off = rig(&[]);
+    let target = cell(&off);
+    off.fixture.press(&target);
+    off.fixture.advance(super::HELD);
+    off.fixture.idle(3);
+    assert!(!off.fixture.by_role(Role::MENU).is_empty(), "the hold opens the flyout");
+    let away = egui::pos2(280.0, 580.0);
+    off.fixture.frame(vec![moved(away)]);
+    off.fixture.release_at(away).idle(3);
+    assert!(off.fixture.by_role(Role::MENU).is_empty(), "releasing away from the flyout closes it");
+    assert_eq!((off.edit_rows.get(), off.edit_clicks.get()), (0, 0), "and runs nothing");
 }

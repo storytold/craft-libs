@@ -9,8 +9,8 @@
 //! Sets the suite writes carry each command's id (`craft-id`, which Photoshop ignores), so they
 //! read back exactly.
 
-use crate::chord::foreign::{Flavor, ForeignError};
-use crate::chord::{Mods, Trigger};
+use crate::chord::foreign::{Flavor, ForeignError, ReadNote};
+use crate::chord::{Chord, Mods};
 use crate::import::{ForeignEntry, ForeignKey, ForeignSet};
 use crate::keymap::{CommandKind, Keymap};
 use craft_xml::{Doctype, Event, Limits, Options};
@@ -176,8 +176,16 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
         for key in &row.keys {
             let mut key = ForeignKey::read(None, key, flavor);
             // Photoshop's tool shortcuts are single keys: one with modifiers is reported as
-            // unreadable and binds nothing, and the tool keeps the key it has.
-            if row.tool && key.trigger.as_ref().is_ok_and(|t| !t.chord.mods.is_none() || t.press != crate::chord::PressKind::Single) {
+            // unreadable and binds nothing, and the tool keeps the key it has. The Shift a
+            // character itself stands for (a bare `>`) is part of that single key; a Shift the row
+            // writes out (`Shift+à`) is not.
+            let own_shift = key.notes.contains(&ReadNote::Azerty) && key.text.trim().chars().count() == 1;
+            if row.tool
+                && key.trigger.as_ref().is_ok_and(|t| {
+                    let mods = if own_shift { Mods { shift: false, ..t.mods() } } else { t.mods() };
+                    !mods.is_none() || t.single_chord().is_none()
+                })
+            {
                 key.trigger = Err(ForeignError::UnsupportedModifier(key.text.clone()));
             }
             entry = entry.with_key(key);
@@ -197,15 +205,15 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
 }
 
 /// A key in the spelling Photoshop's macOS sets use: `Control+Opt+Shift+Cmd+G`.
-fn photoshop_key(trigger: &Trigger) -> String {
-    let Mods { cmd, ctrl, alt, shift } = trigger.chord.mods;
+fn photoshop_key(chord: &Chord) -> String {
+    let Mods { cmd, ctrl, alt, shift } = chord.mods;
     let mut parts: Vec<&str> = Vec::new();
     for (on, word) in [(ctrl, "Control"), (alt, "Opt"), (shift, "Shift"), (cmd, "Cmd")] {
         if on {
             parts.push(word);
         }
     }
-    parts.push(trigger.chord.key.name());
+    parts.push(chord.key.name());
     parts.join("+")
 }
 
@@ -228,8 +236,9 @@ pub fn write(name: &str, keymap: &Keymap) -> String {
             let keys: Vec<String> = keymap
                 .bindings(&b.command)
                 .iter()
-                .filter(|k| k.scope.is_none() && k.trigger.press == crate::chord::PressKind::Single)
-                .map(|k| photoshop_key(&k.trigger))
+                .filter(|k| k.scope.is_none())
+                .filter_map(|k| k.trigger.single_chord())
+                .map(|chord| photoshop_key(&chord))
                 .collect();
             let Some(first) = keys.first() else { continue };
             let label = escape(&b.label.replace('…', "..."));

@@ -24,6 +24,7 @@ type Preview = Arc<dyn RasterSource + Send + Sync>;
 /// The sample tool, the Selection / Image view and the Selection Preview mode are dialog state, not part of the
 /// value: they start at the eyedropper, Selection and None at each open, and automation reaches them as the `tool`,
 /// `view` and `selectionPreview` fields beside the value's own.
+/// Automation can read `recordedColorCount`. Replacing the whole `samples` field clears the recorded colors.
 pub struct HostedColorRange {
     id: DialogId,
     title: Label,
@@ -179,6 +180,7 @@ impl StackDialog for HostedColorRange {
     fn json_fields(&self) -> Option<Value> {
         let mut fields = serde_fields(&self.value)?;
         let map = fields.as_object_mut()?;
+        map.insert("recordedColorCount".into(), json!(self.value.samples.recorded_color_count()));
         map.insert("tool".into(), serde_json::to_value(self.tool).ok()?);
         map.insert("view".into(), json!(if self.show_image { "image" } else { "selection" }));
         map.insert("selectionPreview".into(), serde_json::to_value(self.preview).ok()?);
@@ -187,6 +189,9 @@ impl StackDialog for HostedColorRange {
 
     fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
         let _ = ctx;
+        if field == "recordedColorCount" {
+            return Err(FieldRefusal::ReadOnly.message(field));
+        }
         if !self.takes(field) {
             return Err(FieldRefusal::Inactive.message(field));
         }
@@ -201,7 +206,27 @@ impl StackDialog for HostedColorRange {
                 }
             }
             "selectionPreview" => self.preview = serde_json::from_value(value.clone()).map_err(|_| rejected(&value))?,
-            _ => return set_serde_field(&mut self.value, field, value),
+            _ => {
+                // Rebuilding an unrelated field keeps recorded samples. Replacing the sample set discards them.
+                let recorded = self.value.samples.recorded_color_count();
+                set_serde_field(&mut self.value, field, value)?;
+                if field != "samples" {
+                    self.value.samples.set_recorded_color_count(recorded);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets every field or none. The default rolls back by writing the old fields back one by one, which would
+    /// rebuild `samples` and drop the recorded colors, so this restores the typed state instead.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let (value, tool, show_image, preview) = (self.value.clone(), self.tool, self.show_image, self.preview);
+        for (field, new) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, new.clone()) {
+                (self.value, self.tool, self.show_image, self.preview) = (value, tool, show_image, preview);
+                return Err(refusal);
+            }
         }
         Ok(())
     }

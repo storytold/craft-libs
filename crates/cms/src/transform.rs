@@ -155,9 +155,47 @@ impl Transform {
     }
 
     /// Builds a transform from an arbitrary pipeline over normalised values.
-    pub fn from_pipeline(mut pipeline: Pipeline, opts: TransformOptions) -> Result<Transform, CmsError> {
+    pub fn from_pipeline(pipeline: Pipeline, opts: TransformOptions) -> Result<Transform, CmsError> {
+        Self::build(pipeline, opts, true)
+    }
+
+    /// Like [`Transform::with_options`], without lookup tables: every evaluation runs the exact
+    /// pipeline. For callers that only use [`Transform::eval`], which never reads the tables.
+    pub fn exact_with_options(src: &Profile, dst: &Profile, opts: TransformOptions) -> Result<Transform, CmsError> {
+        let stages = link_stages(src, dst, opts.intent, opts.bpc)?;
+        let mut t = Self::build(Pipeline::new(src.channels(), stages)?, opts, false)?;
+        if opts.intent != Intent::AbsoluteColorimetric {
+            t.keep_white(src.color_space, dst.color_space);
+        }
+        Ok(t)
+    }
+
+    /// Whether this transform holds lookup tables for integer and fast evaluation.
+    pub fn has_tables(&self) -> bool {
+        let core = match &self.core {
+            Core::Shaper { curves8, curves, .. } => !curves8.is_empty() || !curves.is_empty(),
+            Core::Grid(_) => true,
+            Core::Exact => false,
+        };
+        core || self.post.is_some() || !self.grid8.is_empty() || !self.exact8.is_empty()
+    }
+
+    fn build(mut pipeline: Pipeline, opts: TransformOptions, tables: bool) -> Result<Transform, CmsError> {
         pipeline.optimize();
         let (inputs, outputs) = (pipeline.inputs(), pipeline.outputs());
+        if !tables {
+            return Ok(Transform {
+                inputs,
+                outputs,
+                opts,
+                pipeline,
+                core: Core::Exact,
+                post: None,
+                grid8: Vec::new(),
+                exact8: Vec::new(),
+                white: None,
+            });
+        }
         // Split trailing inverse curves into accurate output tables.
         let mut head = pipeline.stages().to_vec();
         let mut post = None;
@@ -782,7 +820,7 @@ fn apply_matrix(m: &Option<(usize, usize, Vec<f32>, Vec<f32>)>, v: &[f32; 16], o
 
 // ------------------------------------------------------------ cache
 
-type Key = (u64, u64, TransformOptions);
+type Key = (u64, u64, TransformOptions, bool);
 
 /// A cached transform with the ICC bytes of the profiles it was built from.
 struct Entry {
@@ -795,18 +833,29 @@ struct Entry {
 /// profiles' 64-bit hashes, which a crafted profile can share with another, so a hit counts only
 /// when the bytes match too; a colliding pair gets its own, uncached transform.
 pub fn cached(src: &Profile, dst: &Profile, opts: TransformOptions) -> Result<Arc<Transform>, CmsError> {
+    cached_in(src, dst, opts, true)
+}
+
+/// Like [`cached`], for transforms built without lookup tables ([`Transform::exact_with_options`]).
+pub fn cached_exact(src: &Profile, dst: &Profile, opts: TransformOptions) -> Result<Arc<Transform>, CmsError> {
+    cached_in(src, dst, opts, false)
+}
+
+fn cached_in(src: &Profile, dst: &Profile, opts: TransformOptions, tables: bool) -> Result<Arc<Transform>, CmsError> {
     static CACHE: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
-    let key = (src.content_hash(), dst.content_hash(), opts);
+    let build =
+        |src: &Profile, dst: &Profile| if tables { Transform::with_options(src, dst, opts) } else { Transform::exact_with_options(src, dst, opts) };
+    let key = (src.content_hash(), dst.content_hash(), opts, tables);
     let (src_bytes, dst_bytes) = (src.to_bytes(), dst.to_bytes());
     let cache = CACHE.get_or_init(Default::default);
     let hit =
         cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).map(|e| (e.src == src_bytes && e.dst == dst_bytes).then(|| e.transform.clone()));
     match hit {
         Some(Some(t)) => return Ok(t),
-        Some(None) => return Ok(Arc::new(Transform::with_options(src, dst, opts)?)),
+        Some(None) => return Ok(Arc::new(build(src, dst)?)),
         None => {}
     }
-    let t = Arc::new(Transform::with_options(src, dst, opts)?);
+    let t = Arc::new(build(src, dst)?);
     let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
     if c.len() > 64 {
         c.clear();

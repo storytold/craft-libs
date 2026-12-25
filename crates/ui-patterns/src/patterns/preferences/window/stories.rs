@@ -4,8 +4,9 @@ use super::{PreferencesLayout, PreferencesMode, PreferencesState, PreferencesWin
 use crate::buttons::Button;
 use crate::contract::{Bind, Entry, Show as _, clicked};
 use crate::patterns::preferences::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, RowKind, RowSpec};
-use crate::runtime::env::{LengthUnits, UnitKind};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use craft_behavior::IconId;
 use craft_theme::Rgba;
 use egui::Ui;
 
@@ -55,6 +56,8 @@ struct Demo {
     saved: Values,
     draft: Values,
     refuse: bool,
+    /// The draft may not be committed: OK and Apply are disabled with the host's reason.
+    blocked: bool,
 }
 
 impl PreferencesModel for Demo {
@@ -66,11 +69,12 @@ impl PreferencesModel for Demo {
                 "general",
                 "General",
                 vec![
-                    RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(draft.snap)),
+                    RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(draft.snap)).tooltip("Moved objects stop on the nearest grid line."),
                     RowSpec::new("general.language", "Language", RowKind::choice(&draft.language, languages)).help("Applies at next launch."),
                     RowSpec::new("general.name", "Name", RowKind::Text(&draft.name)),
                 ],
-            ),
+            )
+            .icon(IconId::new("globe")),
             PageSpec::new(
                 "canvas",
                 "Canvas",
@@ -88,7 +92,8 @@ impl PreferencesModel for Demo {
                     RowSpec::new("canvas.fade", "Preview fade", RowKind::int(draft.fade, 0..=2000).counting(UnitKind::Milliseconds)),
                 ],
             )
-            .footnote("Canvas settings apply to new documents."),
+            .footnote("Canvas settings apply to new documents.")
+            .icon(IconId::new("file")),
             // The host draws the page's own part (nothing here); the group under it is drawn and searched as rows.
             PageSpec::custom("plugins", "Plug-ins").group(GroupSpec::new(
                 Some("Loading"),
@@ -146,6 +151,10 @@ impl PreferencesModel for Demo {
 impl PreferencesDraft for Demo {
     fn differs(&self) -> bool {
         self.draft != self.saved
+    }
+
+    fn ok_blocked(&self) -> Option<Label> {
+        self.blocked.then_some(Label::Static("Two settings use the same shortcut."))
     }
 
     fn apply(&mut self) -> Result<(), String> {
@@ -206,6 +215,12 @@ fn preferences_window_with_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     window(ui, data, state, Demo { refuse: true, ..Demo::default() })
 }
 
+/// A draft the host will not commit: OK and Apply are disabled and the footer shows the host's reason.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_with_a_blocked_draft(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    window(ui, data, PreferencesState::default(), Demo { blocked: true, ..Demo::default() })
+}
+
 /// The cards layout: one scrolling column of cards, short choices as segments.
 #[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
 fn preferences_window_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -217,6 +232,51 @@ fn preferences_window_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn preferences_window_cards_searching(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let state = PreferencesState { search: "size".to_owned(), ..PreferencesState::default() };
     laid_out(ui, data, state, Demo::default(), PreferencesLayout::Cards)
+}
+
+/// The classic layout with its buttons across the foot: framed page list and group boxes, no search field, Help and
+/// Reset… leading the footer, Cancel and OK at its end.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_classic_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut open = *data.value("footer_open", false);
+    if clicked(&Button::new("Open preferences").show(ui)) {
+        open = true;
+    }
+    let mut demo = data.value("footer_demo", Demo::default()).clone();
+    let mut result = StoryOutput::default();
+    if open {
+        let state = data.value("footer_state", PreferencesState::default());
+        let shown = PreferencesWindow::new(Bind::bound(state))
+            .layout(PreferencesLayout::ClassicFooter)
+            .help("https://example.com/help/preferences")
+            .embedded()
+            .show(ui, &mut demo);
+        open = shown.closed.is_none();
+        result = shown.into();
+    }
+    *data.value("footer_open", false) = open;
+    *data.value("footer_demo", Demo::default()) = demo;
+    result
+}
+
+/// Preferences with a Help button leading the footer, which opens the app's help page and keeps the window open.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_with_help(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut open = *data.value("help_open", false);
+    if clicked(&Button::new("Open preferences").show(ui)) {
+        open = true;
+    }
+    let mut demo = data.value("help_demo", Demo::default()).clone();
+    let mut result = StoryOutput::default();
+    if open {
+        let state = data.value("help_state", PreferencesState::default());
+        let shown = PreferencesWindow::new(Bind::bound(state)).help("https://example.com/help/preferences").show(ui, &mut demo);
+        open = shown.closed.is_none();
+        result = shown.into();
+    }
+    *data.value("help_open", false) = open;
+    *data.value("help_demo", Demo::default()) = demo;
+    result
 }
 
 /// Preferences that apply each edit immediately.

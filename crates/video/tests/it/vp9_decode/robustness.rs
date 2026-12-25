@@ -2,8 +2,7 @@
 
 use super::common;
 
-use craft_video::vp9::decode::Decoder;
-use std::time::{Duration, Instant};
+use craft_video::vp9::decode::{Decoder, keyframe_info};
 
 fn xorshift(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
@@ -12,12 +11,51 @@ fn xorshift(seed: &mut u64) -> u64 {
     *seed
 }
 
-fn decode_all(frames: &[Vec<u8>], threads: usize) {
-    let mut dec = Decoder::with_threads(threads);
-    for (i, f) in frames.iter().enumerate() {
-        let _ = dec.decode(f, i as i64);
+/// The frames a chunk can hold: the count in its superframe index, or 1 (an upper bound: the
+/// decoder stops early at a damaged index).
+fn subframes(chunk: &[u8]) -> u64 {
+    match chunk.last() {
+        Some(&last) if last & 0xe0 == 0xc0 => {
+            let num = usize::from(last & 7) + 1;
+            let index_size = 2 + num * (usize::from((last >> 3) & 3) + 1);
+            if chunk.len() >= index_size && chunk[chunk.len() - index_size] == last { num as u64 } else { 1 }
+        }
+        _ => 1,
     }
-    let _ = dec.flush();
+}
+
+/// 8x8 mode-info cells of a `width` x `height` frame: the most blocks one frame codes.
+fn cells(width: u32, height: u32) -> u64 {
+    u64::from(width.div_ceil(8)) * u64::from(height.div_ceil(8))
+}
+
+fn coded_blocks(dec: &Decoder) -> u64 {
+    let stats = dec.stats();
+    stats.intra_blocks + stats.inter_blocks
+}
+
+/// Decode `frames` one chunk at a time. Returns, for each chunk, the blocks the decoder coded
+/// during its call and the frames the chunk can hold, with the cells of the largest frame seen
+/// (the fixture's, a key frame's or an output picture's). With frame threads a block may be
+/// coded during a later call.
+fn decode_counting(frames: &[Vec<u8>], threads: usize, width: u32, height: u32) -> (Vec<(u64, u64)>, u64) {
+    let mut dec = Decoder::with_threads(threads);
+    let mut most = cells(width, height);
+    let mut calls = Vec::with_capacity(frames.len() + 1);
+    for (i, f) in frames.iter().enumerate() {
+        if let Some(k) = keyframe_info(f) {
+            most = most.max(cells(k.width, k.height));
+        }
+        let before = coded_blocks(&dec);
+        let pictures = dec.decode(f, i as i64).unwrap_or_default();
+        calls.push((coded_blocks(&dec) - before, subframes(f)));
+        most = pictures.iter().fold(most, |m, p| m.max(cells(p.width, p.height)));
+    }
+    let before = coded_blocks(&dec);
+    let pictures = dec.flush();
+    calls.push((coded_blocks(&dec) - before, 0));
+    most = pictures.iter().fold(most, |m, p| m.max(cells(p.width, p.height)));
+    (calls, most)
 }
 
 #[test]
@@ -29,7 +67,6 @@ fn corrupted_streams_do_not_panic() {
         let frames: Vec<Vec<u8>> = common::ivf_frames(&data).into_iter().map(|f| f.to_vec()).collect();
         let mut seed = 0x1234_5678_9abc_def0u64 ^ name.len() as u64;
         for round in 0..10 {
-            let t0 = Instant::now();
             let mut d = frames.clone();
             for _ in 0..(1 + round * 4) {
                 let fi = (xorshift(&mut seed) as usize) % d.len();
@@ -44,10 +81,15 @@ fn corrupted_streams_do_not_panic() {
                     _ => fr.truncate(pos),
                 }
             }
-            for threads in [1, 4] {
-                decode_all(&d, threads);
+            // a damaged frame codes each 8x8 cell of its picture at most once, whatever its data:
+            // for each chunk on one thread, and for the whole stream on four
+            let (calls, most) = decode_counting(&d, 1, f.width, f.height);
+            for (i, &(blocks, frames)) in calls.iter().enumerate() {
+                assert!(blocks <= frames * most, "{name} round {round}, chunk {i}: {blocks} blocks, at most {} expected", frames * most);
             }
-            assert!(t0.elapsed() < Duration::from_secs(60), "{name} round {round} too slow");
+            let (calls, most) = decode_counting(&d, 4, f.width, f.height);
+            let (blocks, frames) = calls.iter().fold((0, 0), |(b, n), &(cb, cn)| (b + cb, n + cn));
+            assert!(blocks <= frames * most, "{name} round {round}, 4 threads: {blocks} blocks, at most {} expected", frames * most);
         }
     }
 }

@@ -60,6 +60,22 @@ bitflags! {
         /// of a range). Every other wheel bit the shape senses waits for focus with it. A control that senses no wheel
         /// bit takes no wheel at all, so the wheel over it scrolls the region around it.
         const WHEEL_Y_FOCUSED = 262144;
+        /// A sideways wheel zone: a plain vertical wheel under the pointer goes to the shape ahead of the vertical
+        /// scroll regions inside it, as its horizontal scroll. With Cmd or Ctrl the shape is skipped.
+        const WHEEL_SIDEWAYS = 524288;
+        /// A sideways wheel zone of the Cmd/Ctrl wheel: a vertical wheel with Cmd or Ctrl under the pointer goes to
+        /// the shape ahead of the vertical scroll regions inside it, as its horizontal scroll. Without them the shape is
+        /// skipped.
+        const WHEEL_SIDEWAYS_CMD = 1048576;
+        /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
+        /// shape goes to what is around it (a pad that scales what it drags).
+        const WHEEL_HELD = 2097152;
+        /// With DRAG, keep the desktop click radius (at least six points) on a fine adjustment
+        /// control. A drag that crosses it still measures its full travel from the press.
+        const DESKTOP_DRAG = 4194304;
+        /// A middle press on this shape is not the shape's: it goes to the next shape under it without this bit. For a
+        /// control that covers a canvas and drags with the primary button only, so a middle drag still pans the view.
+        const PASSES_MIDDLE = 8388608;
     }
 }
 
@@ -73,7 +89,10 @@ impl Sense {
         .union(Sense::WHEEL_Y)
         .union(Sense::WHEEL_ZOOM)
         .union(Sense::WHEEL_ZOOMS_VIEW)
-        .union(Sense::WHEEL_Y_FOCUSED);
+        .union(Sense::WHEEL_Y_FOCUSED)
+        .union(Sense::WHEEL_SIDEWAYS)
+        .union(Sense::WHEEL_SIDEWAYS_CMD)
+        .union(Sense::WHEEL_HELD);
 
     /// Whether a press can start on a shape with this sense.
     pub const fn takes_press(self) -> bool {

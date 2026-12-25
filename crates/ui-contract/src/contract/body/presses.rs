@@ -39,6 +39,15 @@ impl BodyCx<'_> {
         crate::primitives::sensing::part_press(self.memory.ctx(), self.resolved.id, part.into()).press
     }
 
+    /// Takes a held primary drag from a child into this container's declared part, to carry on the child's gesture: the
+    /// child hears nothing more of the press, so it neither commits nor cancels what it began. The container must be an
+    /// arena root.
+    pub fn take_part_drag(&mut self, part: impl Into<PartRef>, origin: Pos2) {
+        if !self.memory.is_peek() {
+            crate::primitives::sensing::carry_press_on(self.memory.ctx(), self.resolved.id, part.into(), origin);
+        }
+    }
+
     /// Whether the primary press of this pass went down on the container's own surface, for a root that senses
     /// `Sense::SURFACE`: inside its rect, on its layer, where none of its children or parts and no app's own egui widget
     /// in its body takes the press. The container decides what it means (a dock group focuses its panel, as Photoshop
@@ -130,10 +139,27 @@ impl BodyHooks<'_> {
     }
 
     /// Records for the container's header hooks whether the second press of a double click went down on the move
-    /// band in this pass (`BodyCx::band_double_pressed`).
+    /// band in this pass (`BodyCx::band_double_pressed`). The band senses drags only, so a press on a control over it
+    /// (a button, which takes clicks) still starts its press: the double click is the band's only where no other root
+    /// takes the click and no control that takes no press (disabled, loading) lies on top. A shape that only hovers (a
+    /// title, a label with a tooltip) leaves it the band's.
     pub(super) fn band_double(&self, core: &mut CxCore<'_>) {
         let Some(band) = core.results.get(&(MOVE_BAND, None)) else { return };
-        let double = band.press.double_pressed();
+        let ctx = core.ctx.clone();
+        let double = band.press.double_pressed() && {
+            let pass = pointer::pass_pointer(&ctx);
+            // When the first release and second press share a frame, the press machine reports Down a pass
+            // later. Its own origin still identifies the press even when the current frame has only a release.
+            band.press.phase.start().is_some_and(|press| {
+                let under = pointer::under_at(&ctx, press.origin, pass.press_targets);
+                under.press.click.is_none_or(|(_, root)| root == core.id)
+                    && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))
+            })
+        };
+        // Where the band is the window's caption to the system (Windows), the system takes both presses and the window
+        // procedure reports the double click; its hit test already left the controls over the band to the app.
+        let viewport = crate::runtime::egui::pass::current_viewport(&ctx);
+        let double = double || crate::runtime::windows::band_double_at(&ctx, viewport, band.rect);
         core.memory.shown::<BandDouble>(sub(sub(core.id, "body"), "band_double")).0 = double;
     }
 }

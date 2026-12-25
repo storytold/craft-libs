@@ -31,8 +31,23 @@ pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
             && name == "open_url"
             && receiver.last().is_some_and(|r| r == "context" || r.ends_with("ctx"))
         {
-            cx.flag(out, ID, ID, site, format!("`{}.open_url` opens a URL through egui; use `Cx::open_url`", receiver.join(".")));
+            cx.flag(
+                out,
+                ID,
+                ID,
+                site,
+                format!(
+                    "`{}.open_url` opens a URL through egui; use `Cx::open_url` or `runtime::open::request_open` where only a `Context` is in reach",
+                    receiver.join(".")
+                ),
+            );
         }
     }
-    cx.flag_paths(out, ID, ID, "opens a URL through egui; use `Cx::open_url`", |path| path.iter().any(|segment| segment == "OpenUrl"));
+    cx.flag_paths(
+        out,
+        ID,
+        ID,
+        "opens a URL through egui; use `Cx::open_url` or `runtime::open::request_open` where only a `Context` is in reach",
+        |path| path.iter().any(|segment| segment == "OpenUrl"),
+    );
 }

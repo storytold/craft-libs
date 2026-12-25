@@ -1,8 +1,8 @@
 //! The item step under the layers around it: a multiple selection dragged as one, a row outside it dragged alone, and
-//! a press that shares its frame with a wheel scroll.
+//! a press that shares its frame with a wheel scroll, and the host's lead requests.
 
 use super::kit::{Count, Dismissed, List, ROW_H, Row};
-use craft_behavior::{ItemSource, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragScope, DragSelection,
     PendingDrop, Props as _, ReorderRule, Role, SelectMode, ShowCollection as _,
@@ -70,6 +70,95 @@ impl Collection for PolicyList<'_> {
     }
 }
 
+/// A collection that asks its lead to move to `lead`, driven through the shared item step.
+#[derive(craft_ui::contract::Component)]
+#[component(collection, unregistered)]
+struct LeadToList<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+    selection: Bind<'a, Selection<usize>>,
+    lead: Option<usize>,
+}
+
+impl<'a> LeadToList<'a> {
+    /// A collection whose policy, selection and lead request belong to the trial.
+    fn new(items: CollectionProps, selection: Bind<'a, Selection<usize>>, lead: Option<usize>) -> Self {
+        Self { common: Common::new(), props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill), items, selection, lead }
+    }
+}
+
+impl Component for LeadToList<'_> {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &StyleCx<'_>, _: LeadToListStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for LeadToList<'_> {
+    type Key = usize;
+    type ItemLayout = SpanLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = Row;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn selection(&mut self) -> Option<BindMut<'_, Selection<usize>>> {
+        Some(self.selection.reborrow())
+    }
+
+    fn lead_to(&self) -> Option<&usize> {
+        self.lead.as_ref()
+    }
+
+    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, ROW_H)
+    }
+}
+
+/// `len` rows, some of them disabled and some section headers.
+struct Marked {
+    len: usize,
+    disabled: Vec<usize>,
+    headers: Vec<usize>,
+}
+
+impl DisplayOrder<usize> for Marked {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len).then_some(*key)
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        self.headers.contains(&at)
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        !self.disabled.contains(&at)
+    }
+}
+
+impl ItemSource<usize> for Marked {}
+
 /// What a list reported and where its rows were.
 #[derive(Default)]
 struct Run {
@@ -94,6 +183,10 @@ impl Run {
 
     fn leads(&self) -> Vec<usize> {
         self.events.borrow().iter().filter_map(|event| if let CollectionEvent::LeadMoved { key, .. } = event { Some(*key) } else { None }).collect()
+    }
+
+    fn activated(&self) -> Vec<usize> {
+        self.events.borrow().iter().filter_map(|event| if let CollectionEvent::Activate(key) = event { Some(*key) } else { None }).collect()
     }
 }
 
@@ -356,4 +449,91 @@ fn a_bound_keyboard_lead_follows_the_host_without_resetting_the_rows() {
     frames.frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
     assert!(host.get() > before, "the arrow continues from the host's lead");
     assert_eq!(selected.borrow().lead, host.get());
+}
+
+/// A lead request moves Enter to the item it names, with no lead move reported, and leaves the lead where it is when
+/// it names a disabled item or a section header.
+#[trial]
+fn a_lead_request_skips_disabled_items_and_section_headers() {
+    let run = Run::default();
+    let rows = Marked { len: 6, disabled: vec![1], headers: vec![2] };
+    let selected = RefCell::new(Selection::single(0));
+    let request = Cell::new(None);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut selection = selected.borrow_mut();
+            let props = CollectionProps::new().select(SelectMode::Single);
+            let out = LeadToList::new(props, Bind::bound(&mut selection), request.get()).id_salt("lead-to").show_items(ui, &rows, &mut |key, cx| {
+                run.note(*key, cx.rect);
+                Row::new()
+            });
+            run.take(out);
+        });
+    };
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, run.row(0).center(), &mut show);
+    for (asked, lead) in [(1, 0), (2, 0), (4, 4)] {
+        run.events.borrow_mut().clear();
+        request.set(Some(asked));
+        frames.frame(vec![input::key_press(Key::Enter, Modifiers::NONE)], &mut show);
+        request.set(None);
+        assert_eq!(run.activated(), [lead], "a request for row {asked} leaves Enter on row {lead}");
+        assert!(run.leads().is_empty(), "a lead request reports no lead move: {:?}", run.leads());
+    }
+}
+
+/// A collection that binds its keyboard lead keeps Enter on the bound lead when it also asks for another lead.
+#[trial]
+fn a_bound_keyboard_lead_takes_precedence_over_a_lead_request() {
+    let (run, rows) = (Run::default(), Count(6));
+    let selected = RefCell::new(Selection::single(3));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut selection = selected.borrow_mut();
+            let props = CollectionProps::new().select(SelectMode::Single).keyboard_lead(Some(3_usize));
+            let out = LeadToList::new(props, Bind::bound(&mut selection), Some(1)).id_salt("bound").show_items(ui, &rows, &mut |key, cx| {
+                run.note(*key, cx.rect);
+                Row::new()
+            });
+            run.take(out);
+        });
+    };
+    frames.idle(3, &mut show);
+    pointer::click(&mut frames, run.row(3).center(), &mut show);
+    run.events.borrow_mut().clear();
+    frames.frame(vec![input::key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    assert_eq!(run.activated(), [3], "Enter acts on the bound lead, not the requested one");
+}
+
+/// A cleared keyboard lead ignores a lead request and keeps the previous lead position as the Shift-click anchor.
+#[trial]
+fn a_cleared_keyboard_lead_ignores_a_lead_request_when_selecting_a_range() {
+    let (run, rows) = (Run::default(), Count(6));
+    let selected = RefCell::new(Selection::default());
+    let host = Cell::new(Some(1_usize));
+    let request = Cell::new(None);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut selection = selected.borrow_mut();
+            let props = CollectionProps::new().select(SelectMode::Multi).keyboard_lead(host.get());
+            let out = LeadToList::new(props, Bind::bound(&mut selection), request.get()).id_salt("cleared").show_items(ui, &rows, &mut |key, cx| {
+                run.note(*key, cx.rect);
+                Row::new()
+            });
+            run.take(out);
+        });
+    };
+    frames.idle(3, &mut show);
+    host.set(None::<usize>);
+    request.set(Some(3));
+    frames.hold(Modifiers { shift: true, ..Modifiers::NONE });
+    pointer::click(&mut frames, run.row(5).center(), &mut show);
+    assert_eq!(
+        selected.borrow().items,
+        [1, 2, 3, 4, 5],
+        "Shift-click selects from the previous lead at row 1 through row 5 when the bound lead is cleared"
+    );
 }

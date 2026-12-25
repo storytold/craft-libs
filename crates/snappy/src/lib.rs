@@ -5,9 +5,10 @@
 //! - [`decompress`] expands a stream to the length the caller expects, checked before anything
 //!   is allocated; a damaged stream is an error, never a panic.
 //! - [`uncompressed_len`] reads the length a stream declares.
-//! - [`compress`] writes a stream: greedy matching over a hash of four bytes.
+//! - [`compress`] writes a stream: greedy matching over a hash of four bytes. The format's length
+//!   holds at most 4 GiB less one byte, so longer input is an error.
 
-/// Why a stream couldn't be expanded.
+/// Why a stream couldn't be expanded or written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The stream is cut short, or an element in it is out of range.
@@ -16,6 +17,12 @@ pub enum Error {
     /// The stream declares another length than the caller expects.
     #[error("Snappy data expands to {found} bytes, expected {expected}")]
     Length { found: u64, expected: usize },
+    /// There isn't room in memory for the `expected` bytes.
+    #[error("Snappy data expands to {expected} bytes, more than there is memory for")]
+    TooLarge { expected: usize },
+    /// The input to [`compress`] is longer than a stream's length can say.
+    #[error("{len} bytes are more than a Snappy stream holds (4 GiB less one byte)")]
+    TooLong { len: usize },
 }
 
 /// Decompress `src`, which must expand to exactly `expected` bytes. The length in the preamble is
@@ -36,10 +43,18 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
             return Err(bad());
         }
     }
+    // The format's length holds at most 4 GiB less one byte; more is damage, whatever the caller
+    // expects, and is refused before anything is reserved.
+    if u32::try_from(len).is_err() {
+        return Err(bad());
+    }
     if len != expected as u64 {
         return Err(Error::Length { found: len, expected });
     }
-    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    // A failed reservation is an error, where `with_capacity` would panic past `isize::MAX`
+    // (2 GiB on a 32-bit target) or abort when the allocation fails.
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(expected).map_err(|_| Error::TooLarge { expected })?;
     while pos < src.len() {
         let tag = src[pos];
         pos += 1;
@@ -52,7 +67,8 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
                     n = bytes.iter().rev().fold(0usize, |a, &b| (a << 8) | usize::from(b));
                     pos += extra;
                 }
-                n += 1;
+                // Four extra bytes can hold `usize::MAX` on a 32-bit target.
+                n = n.checked_add(1).ok_or_else(bad)?;
                 let lit = src.get(pos..pos.checked_add(n).ok_or_else(bad)?).ok_or_else(bad)?;
                 if out.len() + n > expected {
                     return Err(bad());
@@ -96,13 +112,14 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The uncompressed length a Snappy stream declares.
+/// The uncompressed length a Snappy stream declares, or `None` if the length is cut short or more
+/// than the format's 4 GiB less one byte.
 pub fn uncompressed_len(src: &[u8]) -> Option<usize> {
     let (mut len, mut shift) = (0u64, 0u32);
     for &b in src.iter().take(5) {
         len |= u64::from(b & 0x7F) << shift;
         if b & 0x80 == 0 {
-            return usize::try_from(len).ok();
+            return u32::try_from(len).ok().and_then(|n| usize::try_from(n).ok());
         }
         shift += 7;
     }
@@ -151,8 +168,12 @@ fn push_copy(out: &mut Vec<u8>, offset: usize, mut len: usize) {
 }
 
 /// Compress `src` into a Snappy stream: greedy matching over a hash of four bytes, offsets up to
-/// 64 KiB.
-pub fn compress(src: &[u8]) -> Vec<u8> {
+/// 64 KiB. Input of 4 GiB or more is [`Error::TooLong`]: the format's length can't say it, and
+/// other decoders refuse such a stream.
+pub fn compress(src: &[u8]) -> Result<Vec<u8>, Error> {
+    if u32::try_from(src.len()).is_err() {
+        return Err(Error::TooLong { len: src.len() });
+    }
     let mut out = Vec::with_capacity(src.len() / 2 + 16);
     let mut n = src.len();
     loop {
@@ -189,7 +210,7 @@ pub fn compress(src: &[u8]) -> Vec<u8> {
         }
     }
     push_literal(&mut out, &src[lit_start..]);
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -217,14 +238,14 @@ mod tests {
             b"abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc".repeat(20),
         ];
         for data in cases {
-            let packed = compress(&data);
+            let packed = compress(&data).expect("compress");
             assert_eq!(decompress(&packed, data.len()).expect("decompress"), data, "len {}", data.len());
         }
     }
 
     #[test]
     fn repetitive_data_gets_smaller() {
-        assert!(compress(&vec![5u8; 50_000]).len() < 3_000);
+        assert!(compress(&vec![5u8; 50_000]).expect("compress").len() < 3_000);
     }
 
     #[test]
@@ -251,10 +272,25 @@ mod tests {
         assert!(decompress(&[4, 0x0C, b'a'], 4).is_err());
         // Overlong varint.
         assert!(decompress(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0).is_err());
+        // A literal length of 2^32 - 1 in four extra bytes, the most a 32-bit `usize` holds.
+        assert!(decompress(&[0, 0xFC, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
+        // A declared 2 GiB, more than a 32-bit target can reserve.
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(decompress(&[0x80, 0x80, 0x80, 0x80, 0x08], 1 << 31), Err(Error::TooLarge { expected: 1 << 31 }));
         // Output past the stated length.
         assert!(decompress(&[2, 0x0C, b'a', b'b', b'c', b'd'], 2).is_err());
         // Too short.
         assert!(decompress(&[4, 0x00, b'a'], 4).is_err());
         assert!(decompress(&[], 0).is_err());
+    }
+
+    #[test]
+    fn declared_lengths_past_the_format_limit_are_damaged() {
+        // 2^32 - 1, the most a stream's length holds, and 2^32, one more.
+        let (most, past) = ([0xFF, 0xFF, 0xFF, 0xFF, 0x0F], [0x80, 0x80, 0x80, 0x80, 0x10]);
+        assert_eq!(uncompressed_len(&most), usize::try_from(u32::MAX).ok());
+        assert_eq!(uncompressed_len(&past), None);
+        // Damaged whatever the caller expects, not a length mismatch.
+        assert_eq!(decompress(&past, 0), Err(Error::Damaged));
     }
 }

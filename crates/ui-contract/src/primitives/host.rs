@@ -52,7 +52,7 @@ impl HostStyle {
             return last.out;
         }
         let mut child = alloc::child(ui, UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()).scope_id(id));
-        let out = self.run(&mut child, run);
+        let out = layout_memory::boundary(&ctx, true, || self.run(&mut child, run));
         let rect = child.min_rect();
         // The child writes its widget rect when it drops.
         drop(child);

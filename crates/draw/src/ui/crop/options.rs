@@ -10,8 +10,10 @@ use craft_ui::runtime::env::{UnitKind, Units};
 use super::bar_words::CropBarWords;
 use super::session::CropDocument;
 
-/// The largest number a ratio side keeps: 99,999 (PhotoCraft's ratio fields).
-pub const RATIO_MAX: f64 = 99_999.0;
+/// The smallest number a ratio field takes when typed: 1 (photocraft#19769). An empty field (0) is no value.
+pub const RATIO_MIN: f64 = 1.0;
+/// The largest number a ratio side keeps: 300,000 (photocraft#19769).
+pub const RATIO_MAX: f64 = 300_000.0;
 /// What one arrow press on a ratio field adds to its side.
 pub const RATIO_STEP: f64 = 1.0;
 /// Decimals a ratio side keeps and shows: 3, so 1.414 : 1 (ISO A sizes) survives (#6487).
@@ -109,6 +111,11 @@ pub struct CropSizeFields {
     pub resolution: String,
     /// The unit of `resolution`.
     pub resolution_unit: ResolutionUnit,
+    /// The unit an empty W shows and reads a bare number in, as picked from its units menu; `None` is pixels. A set
+    /// W keeps its own unit ([`CropLength::unit`]).
+    pub width_unit: Option<UnitKind>,
+    /// The unit an empty H shows and reads a bare number in; see [`width_unit`](Self::width_unit).
+    pub height_unit: Option<UnitKind>,
 }
 
 /// What the area a turned or extending crop uncovers is filled with.
@@ -366,6 +373,7 @@ impl CropSettings {
                         height: Some(preset.height),
                         resolution: preset.resolution.to_owned(),
                         resolution_unit: ResolutionUnit::PixelsPerInch,
+                        ..CropSizeFields::default()
                     };
                 }
             }

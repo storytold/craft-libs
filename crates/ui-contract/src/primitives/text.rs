@@ -1,54 +1,24 @@
 //! `TextRun`, the one description of UI text for measure, layout and paint, and `TextLayout`, its laid-out form.
 
 use crate::fonts::StackFacts;
-use crate::runtime::egui::memory;
+use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
 use egui::epaint::text::FontCacheRevision;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+use unicode_bidi::{BidiClass, bidi_class};
 
-/// How a run fits its room.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Wrap {
-    /// One line at its natural width.
-    #[default]
-    Line,
-    /// Wraps at the room's width.
-    Wrap,
-    /// One line, cut at the room's edge with no ellipsis, as many characters as fit: tabs that shrink to their first
-    /// letters. The full text is the tooltip and accessible name, as for an elided run.
-    Clip,
-    /// One line, cut with an ellipsis at the end: names, titles, labels beside fixed controls.
-    Elide,
-    /// One line, cut with an ellipsis at the start: anything whose end says the most.
-    ElideStart,
-    /// One line, cut with an ellipsis in the middle, the end keeping a quarter of what stays: file names, where the
-    /// extension and version suffix say as much as the start.
-    ElideMiddle,
-    /// One line, a folder or file path that drops leading folders first (`…/Pictures/Library`, `…\Pictures`), so the
-    /// name at its end stays; a last name too long by itself is cut at its end.
-    ElidePath,
-    /// Wraps at the room's width and is cut with an ellipsis at the end of the given number of lines (at least 1).
-    Clamp(u8),
-}
-
-impl Wrap {
-    /// Whether the run is one line cut to its room.
-    pub const fn cuts(self) -> bool {
-        matches!(self, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
-    }
-}
+pub use super::wrap::Wrap;
 
 /// Where the lines of a multi-line run sit within the run's width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -127,7 +97,7 @@ impl<'a> TextRun<'a> {
         self.role = role;
         if role.letter_case() == LetterCase::Upper {
             for span in &mut self.spans {
-                span.text = Cow::Owned(span.text.to_uppercase());
+                span.text = Cow::Owned(craft_i18n::to_display_upper(&span.text));
             }
         }
         self
@@ -282,6 +252,50 @@ pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
     }
 }
 
+/// The first row of `galley` that ends inside a word: a letter or digit of a spaced script on each side of the row's
+/// end, and no line break between them. Word wrapping splits a word that way only when it is wider than the room. The
+/// character before the end is the base of the row's last character cluster, before any combining marks on it.
+/// The check reads the next character from the original text.
+fn word_cut_row(galley: &Galley) -> Option<usize> {
+    let mut text = galley.job.text.chars();
+    galley.rows.windows(2).position(|pair| {
+        for _ in 0..pair[0].row.glyphs.len() {
+            let _ = text.next();
+        }
+        if pair[0].ends_with_newline {
+            let _ = text.next();
+            return false;
+        }
+        let before = pair[0].row.glyphs.iter().rev().map(|glyph| glyph.chr).find(|&c| bidi_class(c) != BidiClass::NSM);
+        let (Some(before), Some(after)) = (before, text.clone().next()) else { return false };
+        spaced_word_char(before) && spaced_word_char(after)
+    })
+}
+
+/// A letter or digit of a script that separates its words with spaces. Chinese, Japanese, Korean, Yi, Thai, Lao,
+/// Tibetan, Myanmar and Khmer text may wrap between any two of its characters, so those scripts are left out.
+fn spaced_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+        && !matches!(
+            c,
+            '\u{0E00}'..='\u{0FFF}'
+                | '\u{1000}'..='\u{109F}'
+                | '\u{1100}'..='\u{11FF}'
+                | '\u{1780}'..='\u{17FF}'
+                | '\u{2E80}'..='\u{A4CF}'
+                | '\u{A960}'..='\u{A97F}'
+                | '\u{A9E0}'..='\u{A9FF}'
+                | '\u{AA60}'..='\u{AA7F}'
+                | '\u{AC00}'..='\u{D7FF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FF66}'..='\u{FF9F}'
+                | '\u{FFA0}'..='\u{FFDC}'
+                | '\u{116D0}'..='\u{116FF}'
+                | '\u{1AFF0}'..='\u{1B16F}'
+                | '\u{20000}'..='\u{3FFFF}'
+        )
+}
+
 /// What a layout reads from the env: the tokens, the direction and the ink colour.
 #[derive(Clone, Copy)]
 pub(crate) struct TextEnv<'a> {
@@ -317,6 +331,8 @@ struct LayoutKey {
 
 /// A lookup borrows the spans; only a new cache entry copies their text.
 struct LayoutQuery<'a> {
+    /// [`LayoutQuery::content_hash`], computed once when the query is built.
+    hash: u64,
     run: &'a TextRun<'a>,
     tokens: u64,
     token_values: &'a UiTokens,
@@ -325,6 +341,9 @@ struct LayoutQuery<'a> {
     fonts: StackFacts,
     width: u32,
     scale: u32,
+    /// How many times [`LayoutQuery::content_hash`] has hashed this query.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+    hashes: std::cell::Cell<u32>,
 }
 
 struct CachedText {
@@ -349,7 +368,8 @@ const EVICT_TO_BYTES: usize = BUDGET_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct TextMemo {
-    entries: HashMap<u64, Vec<CachedText>>,
+    /// Keyed by [`LayoutQuery::content_hash`], which is a hash already.
+    entries: FastMap<u64, Vec<CachedText>>,
     /// The sum of the entries' `bytes`.
     bytes: usize,
     /// The current pass, as of the last access.
@@ -399,7 +419,9 @@ fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
 
 impl LayoutQuery<'_> {
     // Hash the text and the common discriminators. Equality checks the remaining fields and resolves collisions.
-    fn hash(&self) -> u64 {
+    fn content_hash(&self) -> u64 {
+        #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+        self.hashes.set(self.hashes.get() + 1);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         for span in &self.run.spans {
             span.text.hash(&mut hash);
@@ -433,6 +455,7 @@ impl LayoutQuery<'_> {
                 italic: span.italic,
                 tabular: span.tabular,
                 mono: span.mono,
+                role_size: span.role_size,
                 muted: span.muted,
                 shortcut: span.shortcut,
                 highlight: span.highlight,
@@ -470,7 +493,7 @@ impl TextMemo {
     /// The entry for `key`, marked as used in this pass.
     fn get(&mut self, key: &LayoutQuery<'_>) -> Option<&CachedText> {
         let pass = self.pass;
-        let entry = self.entries.get_mut(&key.hash())?.iter_mut().find(|entry| key.matches(&entry.key))?;
+        let entry = self.entries.get_mut(&key.hash)?.iter_mut().find(|entry| key.matches(&entry.key))?;
         entry.used = pass;
         Some(entry)
     }
@@ -480,7 +503,7 @@ impl TextMemo {
         if key.run.spans.len() > 1024 || key.run.spans.iter().fold(0usize, |len, span| len.saturating_add(span.text.len())) > 16 * 1024 {
             return;
         }
-        let hash = key.hash();
+        let hash = key.hash;
         let pass = self.pass;
         if let Some(entry) = self.entries.get_mut(&hash).and_then(|bucket| bucket.iter_mut().find(|entry| key.matches(&entry.key))) {
             if layout.is_some() {
@@ -541,7 +564,8 @@ impl TextMemo {
 impl TextRun<'_> {
     /// All inputs read by `job`, the cutting and row-alignment steps.
     fn layout_key<'a>(&'a self, ctx: &Context, env: &'a TextEnv<'_>, max_width: f32) -> LayoutQuery<'a> {
-        LayoutQuery {
+        let mut query = LayoutQuery {
+            hash: 0,
             run: self,
             tokens: env.tokens.key(),
             token_values: env.tokens,
@@ -551,7 +575,11 @@ impl TextRun<'_> {
             // A `Line` run lays out at infinite width whatever the room (`job`), so every room shares one entry.
             width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width }.to_bits(),
             scale: ctx.pixels_per_point().to_bits(),
-        }
+            #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+            hashes: std::cell::Cell::new(0),
+        };
+        query.hash = query.content_hash();
+        query
     }
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
@@ -563,31 +591,7 @@ impl TextRun<'_> {
         if let Some(layout) = cached {
             return (*layout).clone();
         }
-        // Only a custom cut needs the joined text: other jobs already own the full text.
-        let full = self.wrap.cuts().then(|| self.full_text_cow());
-        // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
-        // readable characters.
-        let (galley, flags) = match &full {
-            Some(full) => self.layout_cut(ctx, env, full, max_width),
-            None => {
-                let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
-                let galley = text_layout::layout(ctx, job.clone());
-                if matches!(self.wrap, Wrap::Wrap | Wrap::Clamp(_)) && galley.size().x > max_width {
-                    // A single unbroken word can be wider than the room even after word wrapping.
-                    let mut job = job;
-                    job.wrap.break_anywhere = true;
-                    (text_layout::layout(ctx, job), flags)
-                } else {
-                    (galley, flags)
-                }
-            }
-        };
-        let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
-        let elided = galley.elided || changed;
-        let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
-        let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
-        layout.rotation = self.rotation;
-        layout.flags = flags;
+        let layout = self.layout_uncached(ctx, env, max_width);
         with_memo(ctx, |memo| {
             if memo.generation == generation {
                 memo.put(&key, Some(Arc::new(layout.clone())), None);
@@ -596,34 +600,65 @@ impl TextRun<'_> {
         layout
     }
 
+    /// Builds a layout without consulting or writing the framework memo.
+    fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+        // Only a custom cut needs the joined text: other jobs already own the full text.
+        let full = self.wrap.cuts().then(|| self.full_text_cow());
+        // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
+        // readable characters.
+        let (galley, flags) = match &full {
+            Some(full) => self.layout_cut(ctx, env, full, max_width),
+            None => {
+                let (mut job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
+                let mut galley = text_layout::layout(ctx, job.clone());
+                if let Wrap::Clamp(_) = self.wrap
+                    && let Some(row) = word_cut_row(&galley)
+                {
+                    // A word wider than the room ends its row with the ellipsis instead of going on to the next row.
+                    job.wrap.max_rows = row + 1;
+                    galley = text_layout::layout(ctx, job.clone());
+                }
+                if matches!(self.wrap, Wrap::Wrap | Wrap::Clamp(_)) && galley.size().x > max_width {
+                    // A single unbroken word can be wider than the room even after word wrapping.
+                    job.wrap.break_anywhere = true;
+                    galley = text_layout::layout(ctx, job);
+                }
+                (galley, flags)
+            }
+        };
+        let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
+        let elided = galley.elided || changed;
+        let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
+        let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
+        layout.rotation = self.rotation;
+        layout.flags = flags;
+        layout
+    }
+
     /// The whole layout and the width at its readable least, sharing the cached unbounded layout.
     pub(crate) fn least(&self, ctx: &Context, env: &TextEnv<'_>) -> LeastLayout {
-        let whole = self.layout(ctx, env, f32::INFINITY);
-        let width = self.least_width(ctx, env);
+        let key = self.layout_key(ctx, env, f32::INFINITY);
+        let (cached_layout, cached_least, generation) = with_memo(ctx, |memo| {
+            let cached = memo.get(&key).map(|entry| (entry.layout.clone(), entry.least));
+            let (layout, least) = cached.unwrap_or_default();
+            (layout, least, memo.generation)
+        });
+        let missing_layout = cached_layout.is_none();
+        let whole = cached_layout.map_or_else(|| self.layout_uncached(ctx, env, f32::INFINITY), |layout| (*layout).clone());
+        let width = cached_least.unwrap_or_else(|| self.compute_least_width(ctx, env, whole.size().x));
+        if missing_layout || cached_least.is_none() {
+            with_memo(ctx, |memo| {
+                if memo.generation == generation {
+                    memo.put(&key, missing_layout.then(|| Arc::new(whole.clone())), cached_least.is_none().then_some(width));
+                }
+            });
+        }
         LeastLayout { width, whole }
     }
 
-    /// The width of the run at its readable least: cut where its wrap says, keeping
-    /// [`READABLE_CHARACTERS`](Self::READABLE_CHARACTERS) and the ellipsis, or whole when it has no more than one
-    /// character beyond them.
-    pub(crate) fn least_width(&self, ctx: &Context, env: &TextEnv<'_>) -> f32 {
-        let key = self.layout_key(ctx, env, f32::INFINITY);
-        let (cached, generation) = with_memo(ctx, |memo| (memo.get(&key).and_then(|entry| entry.least), memo.generation));
-        if let Some(least) = cached {
-            return least;
-        }
-        let least = self.compute_least_width(ctx, env);
-        with_memo(ctx, |memo| {
-            if memo.generation == generation {
-                memo.put(&key, None, Some(least));
-            }
-        });
-        least
-    }
-
-    fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>) -> f32 {
+    /// The width of the run at its readable least, using the whole layout already found by `least`.
+    fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
         let full = self.full_text_cow();
-        let whole = self.layout(ctx, env, f32::INFINITY).size().x;
         let ends: Vec<usize> = full.char_indices().map(|(at, _)| at).chain([full.len()]).collect();
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
@@ -659,19 +694,7 @@ impl TextRun<'_> {
         parts: impl Iterator<Item = (&'s Span<'s>, &'s str, bool)>,
         max_width: f32,
     ) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
-        let elide = self.wrap.cuts();
-        let clip = self.wrap == Wrap::Clip;
-        let wrap = TextWrapping {
-            max_width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width },
-            max_rows: match self.wrap {
-                Wrap::Clamp(lines) => usize::from(lines.max(1)),
-                _ if elide || clip => 1,
-                _ => usize::MAX,
-            },
-            break_anywhere: elide || clip,
-            overflow_character: if clip { None } else { TextWrapping::default().overflow_character },
-        };
-        let mut job = paragraph_job(env.direction, self.ltr, wrap);
+        let mut job = paragraph_job(env.direction, self.ltr, line_wrapping(self.wrap, max_width));
         let base = self.color.map_or(env.ink, StyleColor::egui);
         let text = &env.tokens.color.text;
         let to_color = |c: craft_theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
@@ -711,11 +734,13 @@ impl TextRun<'_> {
     }
 
     /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits.
+    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
+    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
+    /// (a status message whose count changed from 3 to 8) does not cut it.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
         let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
         let whole = text_layout::layout(ctx, job);
-        if whole.size().x <= max_width {
+        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
             return (whole, flags);
         }
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
@@ -724,7 +749,12 @@ impl TextRun<'_> {
             let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
             (text_layout::layout(ctx, job), flags)
         };
-        if self.wrap == Wrap::ElidePath {
+        Self::cut_to(&layout, full, self.wrap, max_width)
+    }
+
+    /// The cut of `full`, too wide for `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
+    fn cut_to(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, wrap: Wrap, max_width: f32) -> Cut {
+        if wrap == Wrap::ElidePath {
             // Leading folders go first, up to the separator before the last name, then the name itself is cut.
             let (name, separator) = path_name(full);
             for (at, _) in full.match_indices(['/', '\\']).filter(|(at, _)| *at > 0 && separator.is_some_and(|last| *at <= last)) {
@@ -733,9 +763,9 @@ impl TextRun<'_> {
                     return galley;
                 }
             }
-            return Self::fit(&layout, full, name, Wrap::Elide, max_width);
+            return Self::fit(layout, full, name, Wrap::Elide, max_width);
         }
-        Self::fit(&layout, full, 0..full.len(), self.wrap, max_width)
+        Self::fit(layout, full, 0..full.len(), wrap, max_width)
     }
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
@@ -798,6 +828,92 @@ const RTL_ELLIPSIS: &str = "\u{2026}\u{200f}";
 /// A laid-out cut of a text and the tone of each of its ranges.
 type Cut = (Arc<Galley>, Vec<(Range<usize>, Tone)>);
 
+/// The wrapping of a text laid out at `max_width` under `wrap`: a cut or clipped text keeps one row and breaks
+/// anywhere, and only a clipped one shows no overflow mark. A run's job and a text field's line both take it, so the two
+/// cut alike.
+pub(crate) fn line_wrapping(wrap: Wrap, max_width: f32) -> TextWrapping {
+    let one_line = cuts_line(wrap);
+    TextWrapping {
+        max_width: if wrap == Wrap::Line { f32::INFINITY } else { max_width },
+        max_rows: match wrap {
+            Wrap::Clamp(lines) => usize::from(lines.max(1)),
+            _ if one_line => 1,
+            _ => usize::MAX,
+        },
+        break_anywhere: one_line,
+        overflow_character: if wrap == Wrap::Clip { None } else { TextWrapping::default().overflow_character },
+    }
+}
+
+/// Whether `wrap` keeps one line and cuts it to its room, with an ellipsis or at the edge.
+pub(crate) fn cuts_line(wrap: Wrap) -> bool {
+    wrap.cuts() || wrap == Wrap::Clip
+}
+
+/// The single line `job`, laid out by `layout` and cut to `max_width` at `wrap`'s place as a run with that wrap is cut:
+/// a `Clip` at the room's edge, a cutting wrap ([`Wrap::cuts`]) with one ellipsis that keeps the most characters that
+/// fit, in the format of the text it stands before. `rtl_paragraph` is the line's paragraph direction. The flag is true
+/// when the line was cut; a line that fits, or a `wrap` that does not cut, is laid out whole.
+pub(crate) fn cut_line_job(
+    job: &LayoutJob,
+    wrap: Wrap,
+    max_width: f32,
+    rtl_paragraph: bool,
+    layout: &dyn Fn(LayoutJob) -> Arc<Galley>,
+) -> (Arc<Galley>, bool) {
+    let whole = layout(job.clone());
+    if !cuts_line(wrap) || !max_width.is_finite() || whole.size().x <= max_width {
+        return (whole, false);
+    }
+    if wrap == Wrap::Clip {
+        let mut clipped = job.clone();
+        clipped.wrap = line_wrapping(wrap, max_width);
+        return (layout(clipped), true);
+    }
+    let full = job.text.as_str();
+    // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, as a run's cut does.
+    let rtl_text = !rtl_paragraph && craft_i18n::base_direction(full) == Some(Direction::Rtl);
+    let cut = |pieces: &[Piece]| -> Cut { (layout(job_of_pieces(job, pieces, rtl_text)), Vec::new()) };
+    (TextRun::cut_to(&cut, full, wrap, max_width).0, true)
+}
+
+/// The job of `pieces` of `job`'s text: each kept range in the formats of the sections it covers, each ellipsis in the
+/// format of the section the text resumes in (the last one at the end), followed by a right-to-left mark with
+/// `rtl_text`.
+fn job_of_pieces(job: &LayoutJob, pieces: &[Piece], rtl_text: bool) -> LayoutJob {
+    let mut out = job.clone();
+    out.text.clear();
+    out.sections.clear();
+    for (index, piece) in pieces.iter().enumerate() {
+        match piece {
+            Piece::Keep(range) => {
+                for section in &job.sections {
+                    let bytes = section.byte_range.start.0..section.byte_range.end.0;
+                    let (from, to) = (range.start.max(bytes.start), range.end.min(bytes.end));
+                    if let Some(text) = job.text.get(from..to).filter(|text| !text.is_empty()) {
+                        out.append(text, 0.0, section.format.clone());
+                    }
+                }
+            }
+            Piece::Ellipsis => {
+                let next = match pieces.get(index + 1) {
+                    Some(Piece::Keep(range)) => range.start,
+                    _ => job.text.len().saturating_sub(1),
+                };
+                let section = job
+                    .sections
+                    .iter()
+                    .find(|section| (section.byte_range.start.0..section.byte_range.end.0).contains(&next))
+                    .or(job.sections.last());
+                if let Some(section) = section {
+                    out.append(if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS }, 0.0, section.format.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A piece of a cut run: a byte range of its text kept, or the ellipsis.
 enum Piece {
     Keep(Range<usize>),
@@ -841,10 +957,10 @@ pub struct LayoutRun {
     pub widths: Vec<f32>,
 }
 
-/// Records that the galley of `layout` was painted, and its full text when the layout cut text.
-pub(crate) fn note_painted(ctx: &Context, layout: &TextLayout) {
+/// Records that the galley of `layout` was painted on `layer`, and its full text when the layout cut text.
+pub(crate) fn note_painted(ctx: &Context, layer: crate::runtime::egui::LayerId, layout: &TextLayout) {
     if layout.elided {
-        crate::runtime::egui::painted::note_elided(ctx, &layout.galley, layout.full());
+        crate::runtime::egui::painted::note_elided(ctx, layer, &layout.galley, layout.full());
     }
 }
 
@@ -1040,7 +1156,7 @@ pub(crate) mod memo_tests {
     fn tokens() -> UiTokens {
         let appearance =
             Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-        UiTokens::new(Arc::new(resolve(&builtins()[0], appearance, None).tokens), Contrast::Standard, Size::Compact)
+        UiTokens::new(Arc::new(resolve(&builtins()[0], appearance, None).tokens), Mode::Dark, Contrast::Standard, Size::Compact)
     }
 
     fn env(tokens: &UiTokens) -> TextEnv<'_> {
@@ -1055,6 +1171,44 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    #[trial]
+    fn an_uncached_least_lays_out_the_whole_run_once() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        // Over the per-entry text limit: the framework memo cannot hide a repeated whole request.
+        let text = "x".repeat(16 * 1024 + 1);
+        let run = TextRun::new(text.as_str());
+        pass(&ctx, |ctx| {
+            let least = run.least(ctx, &env);
+            assert!(least.width > 0.0 && least.whole.size().x >= least.width);
+            assert_eq!(entries(ctx), 0, "the oversized run bypasses the framework memo");
+        });
+        // This counter counts every text_layout::layout call, including an egui galley-cache hit.
+        // One unbounded whole layout and one cut layout are required.
+        assert_eq!(crate::runtime::measure::last_pass_text_layouts(&ctx), 2);
+    }
+
+    #[trial]
+    fn a_tabular_run_gives_every_digit_the_same_advance() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let width = |text, tabular| {
+                let span = Span::new(text);
+                let span = if tabular { span.tabular() } else { span };
+                TextRun::spans(vec![span]).layout(ctx, &env, f32::INFINITY).size().x
+            };
+            let plain = (width("11:11", false), width("88:08", false));
+            let tabular = (width("11:11", true), width("88:08", true));
+            assert!(plain.0 < plain.1, "the interface face has proportional digits: {plain:?}");
+            let tolerance = f32::EPSILON * tabular.0.max(tabular.1).max(1.0);
+            assert!((tabular.0 - tabular.1).abs() <= tolerance, "tabular digits have equal advances: {tabular:?}");
+        });
     }
 
     #[trial]
@@ -1078,6 +1232,24 @@ pub(crate) mod memo_tests {
     }
 
     #[trial]
+    fn a_query_hashes_its_text_once_for_a_miss_a_store_and_a_hit() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        let run = TextRun::new("a label hashed once per layout");
+        pass(&ctx, |ctx| {
+            let key = run.layout_key(ctx, &env, 100.0);
+            assert_eq!(key.hashes.get(), 1, "building the query hashes its text");
+            with_memo(ctx, |memo| {
+                assert!(memo.get(&key).is_none(), "the memo starts without the run");
+                memo.put(&key, None, Some(1.0));
+                assert!(memo.get(&key).is_some_and(|entry| entry.least.is_some()), "the stored entry is found again");
+            });
+            assert_eq!(key.hashes.get(), 1, "the lookups and the store reuse the query's hash");
+        });
+    }
+
+    #[trial]
     fn layouts_reuse_equal_inputs_and_font_updates_invalidate_them() {
         let tokens = tokens();
         let env = env(&tokens);
@@ -1097,7 +1269,7 @@ pub(crate) mod memo_tests {
             assert_eq!(again.runs(), first.runs());
             let before = entries(ctx);
             let _ = run.layout(ctx, &env, 120.0);
-            let _ = run.least_width(ctx, &env);
+            let _ = run.least(ctx, &env).width;
             let least_key = run.layout_key(ctx, &env, f32::INFINITY);
             with_memo(ctx, |memo| {
                 assert_eq!(memo.len(), before + 2, "a new room and the least width each add an entry");
@@ -1174,15 +1346,16 @@ pub(crate) mod memo_tests {
                 assert_eq!(entries(ctx), before + 1);
             }
             let mut changed_tokens = (**tokens.tokens()).clone();
-            let equal_tokens = UiTokens::new(Arc::new(changed_tokens.clone()), Contrast::Standard, Size::Compact);
+            let equal_tokens = UiTokens::new(Arc::new(changed_tokens.clone()), Mode::Dark, Contrast::Standard, Size::Compact);
             let equal_env = TextEnv { tokens: &equal_tokens, ..env };
             let equal_key = run.layout_key(ctx, &equal_env, 80.0);
             with_memo(ctx, |memo| assert!(memo.get(&equal_key).is_some(), "equal token values from distinct Arcs may reuse the entry"));
             changed_tokens.color.text.muted = craft_theme::Rgba([12, 34, 56, 255]);
-            let changed_tokens = UiTokens::new(Arc::new(changed_tokens), Contrast::Standard, Size::Compact);
+            let changed_tokens = UiTokens::new(Arc::new(changed_tokens), Mode::Dark, Contrast::Standard, Size::Compact);
             let styled = TextEnv { tokens: &changed_tokens, ..env };
             let mut collision = run.layout_key(ctx, &styled, 80.0);
             collision.tokens = tokens.key();
+            collision.hash = collision.content_hash();
             with_memo(ctx, |memo| assert!(memo.get(&collision).is_none(), "a token-hash collision must not reuse a different token set"));
             let before = entries(ctx);
             let _ = run.layout(ctx, &styled, 80.0);
@@ -1242,7 +1415,7 @@ pub(crate) mod memo_tests {
             for room in (101..150).map(|room| room as f32) {
                 assert!(Arc::ptr_eq(&line.layout(ctx, &env, room).galley, &first.galley), "a Line run hits at room {room}");
             }
-            let _ = line.least_width(ctx, &env);
+            let _ = line.least(ctx, &env).width;
             assert_eq!(entries(ctx), before, "the label's rooms and its least width share one entry");
             for room in [100.0, 120.0, 140.0] {
                 let _ = wrapped.layout(ctx, &env, room);

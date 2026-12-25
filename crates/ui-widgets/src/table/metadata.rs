@@ -3,6 +3,7 @@
 
 use super::Table;
 use super::words::MetadataWords;
+use crate::contract::ActivateOn;
 use crate::contract::{
     Bind, CollectionEvent, CollectionResponse, ColumnSpec, Gap, NoValue, Outcome, Pad, Pattern, Props, Remember as _, RowHeight, SelectMode,
     Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
@@ -126,7 +127,9 @@ impl Outcome for MetadataTableOutput {
 /// A key and value table in groups: a search field over the rows keeps the fields whose name or value matches the
 /// typed text, and a check column marks the keys the app shows as columns. The search field drives the rows: ArrowDown moves
 /// the lead to the first row and Enter activates it, while focus stays in the field. The name column is as wide as its
-/// widest name, at most a third of the table; the values take the rest and wrap.
+/// widest name, at most a third of the table; the values take the rest and wrap. A table whose fields all have empty
+/// values (a field picker) shows the names alone, the column as wide as the widest name. With the check column each
+/// field is a row to pick from, an item row high (`size.row.item`); without it each row is a text line.
 ///
 /// ```ignore
 /// let out = MetadataTable::new("All metadata", &groups).filter(Bind::bound(&mut dialog.search)).show(ui);
@@ -139,9 +142,16 @@ pub struct MetadataTable<'a> {
     #[prop]
     filter: Option<Bind<'a, String>>,
     /// The keys of the chosen fields; a check column shows before each field while it is set. Checking appends the
-    /// key and unchecking removes it. A locked field shows checked whatever the list holds.
+    /// key and unchecking removes it; a plain click on a field's row flips its check, as a check box's label does. A
+    /// locked field shows checked whatever the list holds.
     #[prop]
     choose: Option<Bind<'a, Vec<String>>>,
+    /// The most rows the table shows: past them it is as tall as that many rows and scrolls the rest (the
+    /// collection's `max_rows`). Unset, it is as tall as all its rows.
+    #[prop]
+    max_rows: Option<u16>,
+    /// The whole keys the host gives field rows ([`MetadataTable::field_key`]).
+    field_keys: Vec<(FieldKey, Arc<str>)>,
 }
 
 /// The search field's text and whether it changed, which the header leaves for the body.
@@ -205,12 +215,24 @@ impl ItemSource<FieldKey> for Fields<'_> {
 impl<'a> MetadataTable<'a> {
     /// A table of `groups` named `label`, with no search field and no check column.
     pub fn new(label: impl Into<Label>, groups: &'a [MetadataGroup]) -> Self {
-        MetadataTable { label: label.into(), groups, filter: None, choose: None }
+        MetadataTable { label: label.into(), groups, filter: None, choose: None, max_rows: None, field_keys: Vec::new() }
+    }
+
+    /// Keys the row of `field` (a [`FieldKey::Field`]) with the whole key `key`, as a host keys a list row's parts
+    /// (`ListRow::thumb_key`). A later key for the same field replaces the earlier one; a title row takes none.
+    #[must_use]
+    pub fn field_key(mut self, field: FieldKey, key: impl Into<Arc<str>>) -> Self {
+        let key = key.into();
+        match self.field_keys.iter_mut().find(|(at, _)| *at == field) {
+            Some((_, held)) => *held = key,
+            None => self.field_keys.push((field, key)),
+        }
+        self
     }
 
     /// Shows the table and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> MetadataTableOutput {
-        let MetadataTable { label, groups, mut filter, mut choose } = self;
+        let MetadataTable { label, groups, mut filter, mut choose, max_rows, field_keys } = self;
         let env = Env::of(ui);
         let words = env.words::<MetadataWords>();
         let rows = ui.scope_id().with("rows");
@@ -258,19 +280,36 @@ impl<'a> MetadataTable<'a> {
             }
             let empty = if groups.iter().all(|group| group.rows.is_empty()) { words.none.clone() } else { words.no_match.clone() };
 
-            let mut columns = vec![
-                ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
-                ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
-            ];
+            // A table of names alone (a field picker, whose fields carry no values) has one names column as wide as its
+            // widest name, uncapped: in a column sized from its content the table asks for that width, so no name is cut.
+            let valued = groups.iter().any(|group| group.rows.iter().any(|row| !row.value.is_empty()));
+            let mut columns = if valued {
+                vec![
+                    ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
+                    ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
+                ]
+            } else {
+                vec![ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content)]
+            };
             if checks {
                 columns.insert(0, ColumnSpec::toggle(SHOW, words.show.clone(), ToggleColumn::sweepable()));
             }
             let source = Fields { keys, entries, chosen: held.as_deref() };
-            let table = Table::<FieldKey>::new(label.clone(), columns)
+            let table = Table::<FieldKey>::new(label.clone(), columns);
+            let table = match max_rows {
+                Some(most) => table.max_rows(most),
+                None => table,
+            };
+            // A picker's row is its field's check box: each click on it flips the check (`choose`).
+            let table = if checks { table.activate(ActivateOn::Click) } else { table };
+            // A check column makes each field a row to pick from, an item row; a listing of values is read, a text row
+            // apiece.
+            let (size, row_height) = if checks { (ControlSize::Md, RowHeight::Control) } else { (ControlSize::Sm, RowHeight::Text) };
+            let table = table
                 .id(rows)
                 .select(SelectMode::Single)
-                .size(ControlSize::Sm)
-                .row_height(RowHeight::Text)
+                .size(size)
+                .row_height(row_height)
                 .striped(true)
                 .header(false)
                 .rows_stamp(query_stamp(query.as_str()))
@@ -284,6 +323,11 @@ impl<'a> MetadataTable<'a> {
                             .cell_muted(NAME)
                             .cell_lines(VALUE, row.value.clone())
                             .cell_selectable(VALUE);
+                        let field = source.keys[icx.at];
+                        let line = match field_keys.iter().find(|(at, _)| *at == field) {
+                            Some((_, key)) => line.automation_key(key.clone()),
+                            None => line,
+                        };
                         if checks {
                             line.toggle(ToggleCell::check(SHOW, ToggleState::of(source.toggled(icx.at, &SHOW)), words.show_field.clone()))
                         } else {
@@ -298,14 +342,29 @@ impl<'a> MetadataTable<'a> {
         let mut checked = Vec::new();
         if let (Some(mut choose), Some(before), Some(table)) = (choose, held, &table) {
             let mut chosen = before.clone();
+            // A field's check flips by its check cell, and by a plain click anywhere on its row, as a check box flips by
+            // its label: the row is the field's check box. A click on the cell itself flips it once.
+            let cells: Vec<FieldKey> = table
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    CollectionEvent::Toggle(edit) => edit.value().map(|toggle| toggle.key),
+                    _ => None,
+                })
+                .collect();
             for event in &table.events {
-                let CollectionEvent::Toggle(edit) = event else { continue };
-                let Some(toggle) = edit.value() else { continue };
-                let FieldKey::Field(group, row) = toggle.key else { continue };
+                let toggle = match event {
+                    CollectionEvent::Toggle(edit) => edit.value().map(|toggle| (toggle.key, Some(toggle.on))),
+                    // Every primary click on a row activates it (`ActivateOn::Click`), as Enter on the lead does.
+                    CollectionEvent::Activate(key) if !cells.contains(key) => Some((*key, None)),
+                    _ => None,
+                };
+                let Some((FieldKey::Field(group, row), on)) = toggle else { continue };
                 let row = &groups[group].rows[row];
                 let key = row.picker_key();
                 let at = chosen.iter().position(|candidate| candidate == key);
-                if row.locked || at.is_some() == toggle.on {
+                let on = on.unwrap_or(at.is_none());
+                if row.locked || at.is_some() == on {
                     continue;
                 }
                 match at {
@@ -314,7 +373,7 @@ impl<'a> MetadataTable<'a> {
                     }
                     None => chosen.push(key.to_owned()),
                 }
-                checked.push(Checked { key: key.to_owned(), on: toggle.on });
+                checked.push(Checked { key: key.to_owned(), on });
             }
             if chosen != before {
                 let name: Arc<str> = Arc::from(label.as_str());

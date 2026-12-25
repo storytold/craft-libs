@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 pub(crate) mod crop_grid_cell;
 pub(crate) mod crop_overlay_line_look;
+#[path = "../../../src/canvas/crop/handle_drag_lines_tests.rs"]
+pub(crate) mod handle_drag_lines_tests;
 
 // Real input through the canvas: a frame per event batch, the view and the shown options held by the rig.
 
@@ -40,6 +42,7 @@ struct Setup {
     fills_uncovered: bool,
     hidden: bool,
     bounds: Option<Rect>,
+    snap: Option<Snap>,
     snap_x: Option<f64>,
     snap_y: Option<f64>,
     straighten: bool,
@@ -69,6 +72,7 @@ impl Setup {
             fills_uncovered: false,
             hidden: false,
             bounds: None,
+            snap: None,
             snap_x: None,
             snap_y: None,
             straighten: false,
@@ -109,6 +113,7 @@ impl Setup {
 struct Seen {
     applied: Option<CropApply>,
     discarded: bool,
+    revealed: bool,
     straightened: Option<f64>,
     snapped: Vec<SnapLine>,
     picked: Option<BoxPart>,
@@ -151,6 +156,9 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
 /// keep theirs (photocraft#16823).
 /// A change to a test setup.
 type Tweak = fn(&mut Setup);
+
+#[path = "../../../src/canvas/crop/draw_start_snap_tests.rs"]
+pub(crate) mod draw_start_snap_tests;
 
 #[trial]
 fn where_a_press_draws_a_frame_the_cursor_carries_the_tools_icon() {
@@ -210,7 +218,7 @@ impl Rig {
             if let Some(y) = s.snap_y {
                 targets.add(SnapTarget::new(Axis::X, y, SnapKind::Guide));
             }
-            let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+            let snap = s.snap.unwrap_or_else(|| Snap::new(Arc::new(targets), SnapOptions::default()));
             let _ = Canvas::new("Document").view(s.view).snap(snap).precise_cursors(s.precise).show(ui, |ui, body| {
                 let mut value = c.borrow_mut();
                 let mut overlay = CropOverlay::new("Crop", Bind::bound(&mut *value)).guide_show(s.guide_show).outside(s.outside);
@@ -280,6 +288,7 @@ impl Rig {
                 }
                 seen.applied = out.apply.or(seen.applied);
                 seen.discarded |= out.discard;
+                seen.revealed |= out.reveal;
                 seen.straightened = out.straightened.or(seen.straightened);
                 seen.snapped = out.snapped;
                 seen.picked = out.picked;
@@ -384,6 +393,23 @@ impl Rig {
 
     fn move_to(&mut self, to: Pos2) {
         self.frame(vec![pointer::moved(to)]);
+    }
+
+    /// What the frame that moves the pointer to `to` paints: the pass that took the move, not the one after it.
+    fn move_look(&mut self, to: Pos2) -> Look {
+        self.frames.record_paint();
+        self.move_to(to);
+        fn flat(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(nested) => nested.into_iter().for_each(|shape| flat(shape, out)),
+                other => out.push(other),
+            }
+        }
+        let mut shapes = Vec::new();
+        for clipped in self.frames.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+            flat(clipped.shape, &mut shapes);
+        }
+        Look::of(&shapes)
     }
 
     fn release(&mut self, at: Pos2) {
@@ -778,6 +804,22 @@ fn escape_ends_an_armed_straighten_before_it_discards_the_crop() {
     assert_eq!(rig.seen.borrow().straighten_ended, 0);
 }
 
+// A click reveals only when its press found the frame hidden: a frame the host hides under the held button stays hidden.
+#[trial]
+fn a_click_reveals_only_a_frame_that_was_hidden_at_its_press() {
+    for hidden_at_press in [false, true] {
+        let mut setup = Setup::new();
+        setup.hidden = hidden_at_press;
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let at = rig.at(200.0, 150.0);
+        rig.press(at);
+        rig.setup.borrow_mut().hidden = true;
+        rig.frame(Vec::new());
+        rig.release(at);
+        assert_eq!(rig.seen.borrow().revealed, hidden_at_press, "hidden at the press: {hidden_at_press}");
+    }
+}
+
 #[trial]
 fn a_default_turn_keeps_the_frame_inside_the_turned_image() {
     let image = Rect::new(0.0, 0.0, 400.0, 300.0);
@@ -1075,6 +1117,26 @@ fn a_document_crop_moved_past_its_bounds_takes_in_the_area_there() {
             "image mode, auto centre {auto_center}: a turned frame keeps its size: {:?}",
             rig.rect()
         );
+    }
+}
+
+/// Image mode moves the view with the frame, and the host takes that view a pass later: the frame painted in the pass
+/// of each drag step stays put on screen, where it painted before the press, instead of jumping by the step for a pass.
+#[trial]
+fn an_image_mode_move_paints_the_frame_where_it_stays_in_every_step() {
+    for auto_center in [false, true] {
+        let mut rig = Rig::new(CropBox::upright(RECT), Setup::image(0.0, auto_center));
+        let before = rig.look().outline.expect("the started frame shows its outline");
+        let from = rig.at(200.0, 150.0);
+        rig.press(from);
+        for step in 1..=3u8 {
+            let to = from + Vec2::new(25.0, 10.0) * f32::from(step);
+            let q = rig.move_look(to).outline.expect("the frame shows while it moves");
+            let off = (0..4).map(|i| q[i].distance(before[i])).fold(0.0, f32::max);
+            assert!(off < 0.5, "auto centre {auto_center}, step {step}: the frame moved {off} on screen: {q:?} against {before:?}");
+        }
+        assert!(rig.rect().x0 < RECT.x0 - 1.0, "auto centre {auto_center}: the image moved under the frame: {:?}", rig.rect());
+        rig.release(from + Vec2::new(75.0, 30.0));
     }
 }
 

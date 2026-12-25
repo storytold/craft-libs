@@ -45,3 +45,19 @@ fn page_range_scopes_pick_pages_then_apply_the_subset() {
     assert_eq!(range(PageScope::Range, 7, Some(9), Subset::All).pages(4, 0, &[]), Vec::<usize>::new(), "`from` past the document is no pages");
     assert_eq!(range(PageScope::Range, 1, Some(6), Subset::Odd).pages(9, 0, &[]), vec![0, 2, 4], "Odd keeps pages 1, 3 and 5 of the range");
 }
+
+#[trial]
+fn print_page_spans_follow_whole_job_bounds() {
+    use crate::range::print_page_span;
+    assert_eq!(print_page_span(5, None, None), Ok(0..5));
+    assert_eq!(print_page_span(5, Some(4), Some(2)), Ok(1..4));
+    assert_eq!(print_page_span(5, None, Some(2)), Ok(0..2));
+    assert_eq!(print_page_span(5, Some(3), None), Ok(2..5));
+    assert_eq!(print_page_span(5, Some(2), Some(12)), Ok(1..5));
+    assert_eq!(print_page_span(5, Some(12), Some(2)), Ok(1..5));
+    assert_eq!(print_page_span(5, Some(12), None), Err(12));
+    assert_eq!(print_page_span(5, None, Some(0)), Err(0));
+    assert_eq!(print_page_span(0, None, None), Ok(0..0));
+    assert_eq!(print_page_span(0, Some(1), None), Err(1));
+    assert_eq!(print_page_span(usize::MAX, Some(usize::MAX), None), Ok(usize::MAX - 1..usize::MAX));
+}

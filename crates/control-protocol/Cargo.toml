@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-jsonrpc = { workspace = true }
 serde_json = { workspace = true }
 subtle = "2"
 

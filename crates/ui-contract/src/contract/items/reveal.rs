@@ -1,7 +1,7 @@
 //! Bringing a row into view: a requested reveal and the scroll that does it.
 
 use super::measure::{Known, RowMeasure};
-use super::{ItemsHooks, key_hash, rows};
+use super::{ItemsHooks, Revealing, rows};
 use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
 use crate::runtime::lazy;
@@ -26,24 +26,30 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Brings row `at` into view: the collection's own scroll moves before the rows are built (`place_reveal`), or,
-    /// without one, the page's scroll owner is asked at the end of the item step (`page_reveal`).
+    /// without one, the page's scroll owner is asked at the end of the item step (`page_reveal`). A collection in a
+    /// view's body scrolls nothing, so the view pans to the row, wires and all.
     pub(super) fn reveal_with(&mut self, layout: &C::ItemLayout, at: usize) {
         if !layout.shown(at) {
             return;
         }
-        if self.scrolls {
-            self.revealing = Some(at);
+        if self.scrolls && !self.in_view {
+            // A span of the body below the rows that a control asked to show in the last pass was taken once this
+            // pass: it stays, so the row does not drop it. A row asked for earlier in the pass gives way to this one.
+            if !matches!(self.revealing, Some(Revealing::Tail(..))) {
+                self.revealing = Some(Revealing::Row(at));
+            }
         } else {
             self.page_reveal = Some(at);
         }
     }
 
-    /// Scrolls the row this pass reveals into the rows' view `view`, before the rows are built. A row the pass builds
-    /// for the first time takes its measured height when built and moves the rows after it, so the auto rows that
-    /// share the view with the revealed row, up to it, and have no kept height are built and measured first, under the
-    /// rows' env `installed`, until the scroll that shows the row places it by measured heights only. The build takes
-    /// those heights (they are this pass's measure) and does not measure the rows again. The rows are measured with
-    /// the state `known` the pass leaves them in; returns them.
+    /// Scrolls what this pass reveals (a row, or a span of the body below the rows) into the rows' view `view`, before
+    /// the rows are built. A row the pass builds for the first time takes its measured height when built and moves the
+    /// rows after it, the body below them included, so the auto rows that share the view with the revealed row, up to
+    /// it, or with the revealed span, and have no kept height are built and measured first, under the rows' env
+    /// `installed`, until the scroll that shows the row or the span places it by measured heights only. The build
+    /// takes those heights (they are this pass's measure) and does not measure the rows again. The rows are measured
+    /// with the state `known` the pass leaves them in; returns them.
     pub(super) fn place_reveal(
         &mut self,
         comp: &C,
@@ -53,29 +59,53 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         view: Rect,
     ) -> Vec<usize> {
         let mut measured = Vec::new();
-        let Some(at) = self.revealing.take().filter(|&at| layout.shown(at)) else { return measured };
+        let Some(target) = self.revealing.take() else { return measured };
+        if let Revealing::Row(at) = target
+            && !layout.shown(at)
+        {
+            return measured;
+        }
         let ctx = ui.ctx().clone();
         let (striped, tree) = (comp.items().striped, matches!(layout.nav(), craft_behavior::NavShape::Tree));
+        let height_key = layout.height_cache_key();
         loop {
-            self.aim_reveal(layout, at, view.height());
+            // The rows measured ahead: those up to the revealed row, or every row in view above the body.
+            let last = match target {
+                Revealing::Row(at) => {
+                    let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
+                    self.aim_reveal(layout, at, view.height(), center);
+                    Some(at)
+                }
+                Revealing::Tail(top, bottom) => {
+                    let start = self.tail_top(comp, &ctx, id, layout);
+                    self.aim_span(start + top, start + bottom, view.height());
+                    None
+                }
+            };
             let mut in_view = Vec::new();
             layout.visible(ScrollPos { x: self.offset_x, y: self.offset }, view.size(), &mut in_view);
             let source = &*self.source;
-            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+            let candidates: Vec<(usize, u64)> = super::members::with_item_hashes(&ctx, id, |hash| {
                 in_view
                     .into_iter()
-                    .chain([at])
-                    .filter(|&row| row <= at && layout.is_auto(row) && !source.section_stop(row))
-                    .filter(|row| !measured.contains(row) && height(rows::measured_id(id, &source.key(*row))).is_none())
+                    .chain(last)
+                    .filter(|&row| last.is_none_or(|at| row <= at) && layout.is_auto(row) && !source.section_stop(row) && !measured.contains(&row))
+                    .map(|row| (row, hash(&source.key(row))))
                     .collect()
+            });
+            let unmeasured: Vec<usize> = rows::measured_heights(&ctx, id, |height| {
+                candidates.into_iter().filter(|&(_, hash)| height(rows::measured_id(id, hash, height_key)).is_none()).map(|(row, _)| row).collect()
             });
             if unmeasured.is_empty() {
                 // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
                 // back above the view) do not move it out of view again. The anchor's place is at the offset the pass
-                // read, as the anchor rule takes the reveal's own move off it.
-                let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
-                let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
+                // read, as the anchor rule takes the reveal's own move off it. The body below the rows names no row:
+                // the anchor rule names the first row in view.
+                if let Some(at) = last {
+                    let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
+                    let child = super::members::item_id(&ctx, id, &self.source.key(at));
+                    self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
+                }
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);
@@ -94,32 +124,55 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         (measure(Proposal::Width(rect.width())).0, fits)
                     })
                 });
-                let key = self.source.key(row);
-                let height_id = rows::measured_id(id, &key);
+                // After the measure, which took the row's place among the keys of its hash.
+                let item_hash = super::members::item_hash(&ctx, id, &self.source.key(row));
+                let height_id = rows::measured_id(id, item_hash, height_key);
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_measure(&ctx, height_id);
                 rows::record_measure(&ctx, id, height_id, Vec2::new(rect.width(), size.y));
                 Arc::make_mut(layout).set_height(row, size.y);
                 let fit = fits.then_some(size.x);
-                if rows::keep_fit(&ctx, id, key_hash(&key), fit) {
+                if rows::keep_fit(&ctx, id, item_hash, fit) {
                     Arc::make_mut(layout).set_fit(row, fit);
                 }
                 measured.push(row);
             }
-            let content = layout.content_size();
-            self.content = Vec2::new(content.x as f32, content.y as f32);
+            self.take_extent(comp, &ctx, id, &**layout);
         }
     }
 
-    /// Moves the offset so that row `at` shows wholly in a view `view` high, from the nearer edge, by the layout's
-    /// extents.
-    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32) {
+    /// Moves the offset so that row `at` shows wholly in a view `view` high, centred if requested, otherwise from the nearer edge.
+    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32, center: bool) {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
-        if rect.min.y < 0.0 {
+        if center && rect.height() <= view {
+            self.offset += f64::from(rect.center().y - view * 0.5);
+            self.follows_end = false;
+        } else if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
+            self.follows_end = false;
         } else if rect.max.y > view {
             self.offset += f64::from(rect.max.y - view);
         }
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        self.offset = self.in_range(self.offset, view);
+    }
+
+    /// Moves the offset so that the span `top..bottom` of the rows' content shows wholly in a view `view` high, from
+    /// the nearer edge.
+    fn aim_span(&mut self, top: f32, bottom: f32, view: f32) {
+        let (top, bottom) = (f64::from(top) - self.offset, f64::from(bottom) - self.offset);
+        if top < 0.0 {
+            self.offset += top;
+            self.follows_end = false;
+        } else if bottom > f64::from(view) {
+            self.offset += bottom - f64::from(view);
+        }
+        self.offset = self.in_range(self.offset, view);
+    }
+
+    /// Where the body below the rows starts in the rows' content, by `layout`: under the last row, or, in an empty
+    /// collection, under the empty state, as the content step places it.
+    pub(super) fn tail_top(&self, comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> f32 {
+        let empty = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, ctx, id)).max(0.0) } else { 0.0 };
+        (layout.content_size().y as f32).max(empty)
     }
 }

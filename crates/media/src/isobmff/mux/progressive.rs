@@ -18,6 +18,8 @@ fn advance(pos: u64, bytes: usize) -> Result<u64> {
 pub struct Mp4Writer<W: Write + Seek> {
     w: W,
     opts: WriterOptions,
+    /// Seconds since 1904, 0 for unknown.
+    creation_time: u64,
     tracks: Vec<WTrack>,
     /// The writer's position when the file was begun: chunk offsets count from here, the first
     /// byte of the file, wherever in the writer that is.
@@ -47,7 +49,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let pos = start.checked_add(b.len() as u64).ok_or_else(|| Error::Mux("the writer's position leaves no room for a file".into()))?;
         let (pad_pos, mdat_pos) = (start + pad, start + mdat);
         w.write_all(&b.buf)?;
-        Ok(Mp4Writer { w, opts, tracks: Vec::new(), start, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
+        Ok(Mp4Writer { w, opts, creation_time: 0, tracks: Vec::new(), start, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
+    }
+
+    /// Set the creation and modification time of the movie and its tracks (`mvhd`, `tkhd`, `mdhd`),
+    /// in seconds since 1904-01-01 00:00 UTC: Unix time plus
+    /// [`SECONDS_FROM_1904_TO_1970`](crate::isobmff::SECONDS_FROM_1904_TO_1970). `None`, the
+    /// default, writes 0, for unknown.
+    pub fn set_creation_time(&mut self, created: Option<u64>) {
+        self.creation_time = created.unwrap_or(0);
     }
 
     /// Add a track; returns its index (track ids are index + 1).
@@ -264,9 +274,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let ts = self.opts.movie_timescale.max(1);
         let mut b = BoxBuf::new();
         let m = b.start(b"moov");
-        write_mvhd(&mut b, ts, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
+        write_mvhd(&mut b, ts, self.creation_time, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
         for t in &self.tracks {
-            write_trak(&mut b, t, ts, qt, shift, force_co64)?;
+            write_trak(&mut b, t, ts, self.creation_time, qt, shift, force_co64)?;
         }
         write_udta(&mut b, &self.opts.metadata, &self.chapters, ts);
         b.end(m);
@@ -286,7 +296,26 @@ impl<W: Write + Seek> Mp4Writer<W> {
 impl<W: Read + Write + Seek> Mp4Writer<W> {
     /// Finish with `moov` in front of `mdat` ("fast start"): media data is shifted forward in place.
     pub fn finish_faststart(mut self) -> Result<W> {
+        self.move_index_to_front(|_, _| true)?;
+        Ok(self.w)
+    }
+
+    /// Finish with the index in front, reporting `(bytes_moved, total_bytes)` before moving
+    /// media data and after each chunk. The counts cover the bytes shifted in place.
+    ///
+    /// Return `false` from `progress` to stop. `Ok(None)` means the output is incomplete and
+    /// must be discarded. I/O and muxing errors are still returned as errors.
+    pub fn finish_faststart_with_progress(mut self, progress: impl FnMut(u64, u64) -> bool) -> Result<Option<W>> {
+        self.move_index_to_front(progress).map(|finished| finished.then_some(self.w))
+    }
+
+    fn move_index_to_front(&mut self, mut progress: impl FnMut(u64, u64) -> bool) -> Result<bool> {
         self.finish_mdat()?;
+        let (start, end) = (self.pad_pos, self.pos);
+        let total = end - start;
+        if !progress(0, total) {
+            return Ok(false);
+        }
         let mut moov = self.build_moov(0, false)?;
         let mut force = false;
         loop {
@@ -301,8 +330,6 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
             moov = next;
         }
         let shift = moov.len() as u64;
-        let start = self.pad_pos;
-        let end = self.pos;
         let mut buf = vec![0u8; 1 << 20];
         let mut cur = end;
         while cur > start {
@@ -312,11 +339,14 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
             self.w.read_exact(&mut buf[..n])?;
             self.w.seek(SeekFrom::Start(cur + shift))?;
             self.w.write_all(&buf[..n])?;
+            if !progress(end - cur, total) {
+                return Ok(false);
+            }
         }
         self.w.seek(SeekFrom::Start(start))?;
         self.w.write_all(&moov)?;
         self.w.seek(SeekFrom::Start(end + shift))?;
         self.w.flush()?;
-        Ok(self.w)
+        Ok(true)
     }
 }

@@ -1,9 +1,12 @@
 //! Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 
+pub(crate) mod app_icon_art;
+pub use app_icon_art::{AppIconSlot, check_app_icon_drawing};
 mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;
 mod content;
+mod disabled_outline;
 mod draw;
 mod face;
 mod faces;
@@ -35,23 +38,26 @@ pub(crate) mod text_adapter;
 mod text_input;
 pub mod textures;
 mod tool;
+mod wrap;
 
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
-pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
+pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, MeshShapes, MixedMark, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
 pub use face::FacePaint;
 pub use faces::FacesCx;
 pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
+#[cfg(feature = "suite")]
+pub(crate) use icon::LayerInks;
 pub(crate) use icon::SvgIcon;
-pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, paint_icon};
+pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon};
 pub use ime_surface::ImeSurface;
 pub use kit::{
     Checker, CheckerArea, GridAxis, GridCrowding, GridInk, GridLines, GridLook, GridStroke, MAX_LINES, RulerFace, Tick, TickEdge, TickRank, dashed,
-    drop_mark, ellipse, fill_polygon, grid_lines, grid_lines_with, marching_ants, outline, outline_with, ramp, swath, ticks,
+    drop_mark, ellipse, fill_polygon, fill_swept_disc, grid_lines, grid_lines_with, marching_ants, outline, outline_with, ramp, swath, ticks,
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;
@@ -59,19 +65,22 @@ pub use pointer_art::{DrawingCursorLook, painted_image};
 pub use reset_mark::ResetMark;
 pub use rule::{RectSide, Rule, RuleKind};
 pub use scroll_bar::{HiddenContent, ScrollBar};
-pub use sensing::{PartResult, TextOutcome, cancel_press_of, member_gesture_running};
+pub use sensing::{PartResult, TextOutcome, cancel_press_of, hand_over_press, member_gesture_running};
 pub use state_layer::{StateLayer, StateLayerKind};
-pub(crate) use surface::{Frames as SurfaceFrames, SurfaceSlot, fit_to_frame};
+#[cfg(feature = "suite")]
+pub(crate) use surface::surface_limit;
+pub(crate) use surface::{Frames as SurfaceFrames, Limits as SurfaceLimits, SurfaceSlot, fit_to_frame, limit_surfaces};
 pub use surface::{Surface, frame_surfaces};
-pub use surround::paint_surround;
+pub use surround::{SurroundTile, paint_surround, surround_tessellator};
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Layer;
-pub use svg_set::{AppIcons, register_app_icons};
+pub use svg_set::{AppIconNames, AppIcons, CatalogDrawing, app_icon_names, check_icon_svg, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
-    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, SubmitKey, TabKey, TextKey, TextOptions,
+    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
+    TextKey, TextOptions,
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;
@@ -80,15 +89,19 @@ pub use tool::ToolIcon;
 pub use textures::FakeThumbSource;
 pub use textures::{
     CachedTexture, LoadFailure, LoadResult, LoadedPicture, LoaderOptions, MAX_TEXTURE, Priority, Revision, Serials, StateLook, TextureBudget,
-    TextureKey, TextureLoader, TextureState, TextureStatistics, TextureStore, TextureStoreOptions, TextureWords, ThumbFit, ThumbJob, ThumbPaint,
-    ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_image, fit_rect, reduce_image, texture_factor, texture_side,
-    thumb_image,
+    TextureKey, TextureLedger, TextureLoader, TextureState, TextureStatistics, TextureStore, TextureStoreOptions, TextureWords, ThumbFit, ThumbJob,
+    ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_image, fit_rect, reduce_image, texture_factor,
+    texture_side, thumb_image,
 };
 
+pub(crate) use disabled_outline::DisabledOutline;
 pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
 pub(crate) use draw::surface_look_shapes;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use draw::take_kept_mesh_builds;
 #[doc(hidden)]
 pub use record::PaintRecord;
 pub(crate) use record::{Adopted, FaceRecord, face_id};

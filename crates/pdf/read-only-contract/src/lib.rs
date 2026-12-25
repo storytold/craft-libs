@@ -3,6 +3,10 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+// `craft-pdf` is a normal dependency, as in a shipping app, so `cargo tree --edges normal` shows
+// the graph under test (README.md); the library links it as such an app does.
+use craft_pdf as _;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

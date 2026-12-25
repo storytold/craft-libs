@@ -2,7 +2,7 @@
 //! row read no label column while the window measures them, then start in the control column: their help lines wrap
 //! there, under a check box with its label after it and under a control beside a label narrower than the widest.
 
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
@@ -114,4 +114,56 @@ fn every_line_of_a_rows_help_shows() {
             assert!(cut.is_empty(), "help lines cut off at {width} points, {ppp} pixels per point: {cut:#?}");
         }
     }
+}
+
+const SAVE_HELP: &str = "Writes the file in the background.";
+const SAVE_TIP: &str = "Hover sentence of the save row.";
+
+/// A page with a text row, which gives the page a label column, and a check box row with help and hover text.
+struct Mixed;
+
+impl PreferencesModel for Mixed {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let rows = vec![
+            RowSpec::new("folder", "Recovery folder", RowKind::Text("")),
+            RowSpec::new("save", "Enable Background Save", RowKind::Bool(true)).help(SAVE_HELP).tooltip(SAVE_TIP),
+        ];
+        vec![PageSpec::new("files", "Files", rows)]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Mixed {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// A check box row's help line starts under the check box, in the control column, and the check box's description
+/// carries the hover sentence and the help line.
+#[trial]
+fn a_check_boxes_help_line_sits_under_the_check_box() {
+    let mut state = PreferencesState::default();
+    state.selected = "files".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).size(vec2(900.0, 600.0)).show(ui, &mut Mixed);
+    });
+    fixture.room(vec2(1200.0, 900.0)).settle();
+    let check = fixture.by_role(Role::CHECK_BOX).into_iter().next().expect("the check box");
+    let help = fixture.texts().iter().find(|run| run.text == SAVE_HELP).expect("the help line").rect;
+    assert!((help.left() - check.rect.left()).abs() <= ROUNDING, "help at {help:?} starts where the check box {:?} does", check.rect);
+    assert!(check.rect.left() > 0.0);
+    let description = fixture.tree().description_of(check.node).expect("the check box's description");
+    assert!(description.contains(SAVE_TIP) && description.contains(SAVE_HELP), "the description keeps both: {description:?}");
 }

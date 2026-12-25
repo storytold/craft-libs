@@ -3,7 +3,8 @@
 use super::capture::{CaptureView, CaptureWindow};
 use super::{LOUPE_ZOOM, ScreenColorPicker, ScreenPick, Snapshot, StillCapture, capture};
 use craft_platform::screen::{Capture, ScreenImage};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, ShowContainer as _, clicked};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Rect, Ui, pos2, vec2};
@@ -46,6 +47,22 @@ fn captures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(ScreenColorPicker<'static>, covers = [Default], drive = Drive::Never)]
 fn screen_color_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     captures(ui, data)
+}
+
+/// A button that arms a pick: the eyedropper is then the pointer over the window, and the pointer leaving every window
+/// shows the capture windows of a small monitor.
+#[story(ScreenColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn screen_picker_armed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shared = data.value("pick", SharedPick(Arc::new(Mutex::new(ScreenPick::new())))).0.clone();
+    let mut pick = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let arm = Button::new("Arm").show(ui);
+    if clicked(&arm) {
+        pick.arm("story");
+    }
+    let image = monitor([0, 0], [96, 72], 1);
+    pick.tick_with(ui.ctx(), 1, &move || Box::new(StillCapture::new(Ok(Capture::Images(vec![image.clone()])))));
+    ScreenColorPicker::new(&mut pick, "Story").show(ui);
+    arm.into()
 }
 
 #[story(CaptureWindow, covers = [Default], drive = Drive::Never)]

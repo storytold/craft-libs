@@ -113,6 +113,10 @@ fn subset_sfnt(font: &[u8], codepoints: &BTreeSet<u32>, instance: &Instance) -> 
     face.subset(&input).ok_or(Error::Subset)
 }
 
+/// Version of the bytes produced by [`cut_face`], used in interface-font cache keys.
+/// Bump this when its options, implementation, or HarfBuzz dependency change the output.
+pub const CUT_FACE_VERSION: u32 = 1;
+
 /// Face `index` of `font` (0 for a single font) with the glyphs `codepoints` map to and the glyphs its layout
 /// tables reach from them (vertical forms, ligatures, marks). Every layout feature and script is kept, and so is the
 /// hinting; the name table keeps IDs 0–6 in US English. Variations stay; nothing is renamed. The same input gives the

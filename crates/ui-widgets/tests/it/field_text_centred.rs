@@ -39,3 +39,31 @@ fn a_single_line_is_centred_in_its_control() {
         assert!((above - below).abs() < above.min(below), "{name}: {above} above the text, {below} below it");
     }
 }
+
+/// A centred plain text field keeps its editable string in the middle in either direction,
+/// while an ordinary text field keeps the default start alignment.
+#[trial]
+fn a_plain_text_field_can_centre_its_editable_value() {
+    for direction in [craft_i18n::Direction::Ltr, craft_i18n::Direction::Rtl] {
+        let fields: Rc<RefCell<Vec<egui::Rect>>> = Rc::default();
+        let recorded = fields.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut boxes = recorded.borrow_mut();
+            boxes.clear();
+            let mut value = String::from("17");
+            let (a, _) = ui.allocate_exact_size(egui::vec2(180.0, 32.0), egui::Sense::hover());
+            boxes.push(TextField::new("Centred", Bind::bound(&mut value)).centred().show_at(ui, a).response.rect);
+            let (b, _) = ui.allocate_exact_size(egui::vec2(180.0, 32.0), egui::Sense::hover());
+            boxes.push(TextField::new("Default", Bind::bound(&mut value)).show_at(ui, b).response.rect);
+        });
+        fixture.direction(direction).settle();
+        fixture.idle(3);
+        let rects = fields.borrow();
+        let text =
+            |r: egui::Rect| fixture.texts().iter().find(|t| t.text == "17" && r.contains_rect(t.rect)).expect("the field paints its value").rect;
+        let centered = text(rects[0]);
+        let default = text(rects[1]);
+        assert!((centered.center().x - rects[0].center().x).abs() <= 1.0, "{direction:?}: {centered:?} in {:?}", rects[0]);
+        assert!((default.center().x - rects[1].center().x).abs() > 5.0, "default remains start-aligned: {direction:?}");
+    }
+}

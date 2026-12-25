@@ -3,9 +3,9 @@
 use crate::contract::label;
 use crate::contract::{Container, Resolved, Show, SideLabel};
 use crate::runtime::env::{Env, EnvView, Label, Message};
-use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
+use crate::runtime::memory::{self, MemoryStage, Slot, StageAccess, sealed};
 use crate::runtime::overlay::CloseReason;
-use egui::{Id, Rect, Ui};
+use egui::{Context, Id, Rect, Ui};
 use std::any::Any;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -31,10 +31,14 @@ pub struct BodyCx<'a> {
     exiting: bool,
     footer_across: bool,
     footer_retry: bool,
+    header_room: Option<f32>,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
     /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
     memory_base: Option<Id>,
+    /// The container whose body this is: the owner of the scroll area its reads of the scroll position and the child
+    /// starts name. Not `env.lazy`, which names the enclosing area outside the body's own scroll region.
+    pub(crate) container: Id,
 }
 
 impl<'a> BodyCx<'a> {
@@ -48,6 +52,7 @@ impl<'a> BodyCx<'a> {
         open: &'a mut bool,
         gate: Option<&'a mut bool>,
         shared: Option<RegionShare<'a>>,
+        container: Id,
     ) -> Self {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
@@ -65,9 +70,11 @@ impl<'a> BodyCx<'a> {
             exiting: false,
             footer_across: false,
             footer_retry: false,
+            header_room: None,
             field_message,
             owner,
             memory_base: None,
+            container,
         }
     }
 
@@ -84,10 +91,17 @@ impl<'a> BodyCx<'a> {
         std::mem::replace(&mut self.memory_base, base)
     }
 
+    /// Sets a shown slot and calls `on_change` before the next frame if this pass supplies the presented output.
+    /// Call once per slot per pass.
+    #[doc(hidden)]
+    pub fn remember_when_shown<T: Slot + PartialEq>(&mut self, part: impl Hash + Debug, value: T, on_change: impl FnOnce(&Context) + Send + 'static) {
+        memory::remember_when_shown(self, part, value, on_change);
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
     /// `Link` uses. The footer's closure gets this context too.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
-        crate::runtime::egui::output::open_url(self.memory.ctx(), url, new_tab);
+        crate::runtime::open::request_open(self.memory.ctx(), crate::runtime::open::OpenRequest::url(url, new_tab));
     }
 
     /// The host file service's answer to the picker `ticket`, taken once. A measuring run gets none and leaves
@@ -108,6 +122,18 @@ impl<'a> BodyCx<'a> {
         self.footer_across = across;
         self.footer_retry = retry;
         self
+    }
+
+    pub(crate) fn with_header_room(mut self, room: Option<f32>) -> Self {
+        self.header_room = room;
+        self
+    }
+
+    /// In the header hook and the header's trailing controls hook, the room a ruled stacked header keeps above its row
+    /// and again under it this pass, in points: its `HeaderRoom` share of the padding, less where the container's room
+    /// is too short for it. `None` for any other header, and outside those two hooks.
+    pub fn header_room(&self) -> Option<f32> {
+        self.header_room
     }
 
     /// Whether a footer placed in the end region lays its buttons out in a row this pass, because the end region's
@@ -153,6 +179,22 @@ impl<'a> BodyCx<'a> {
         matches!(band.press.phase, craft_behavior::PressPhase::DragStart { .. } | craft_behavior::PressPhase::Drag { .. })
     }
 
+    /// Whether the container's own scroll area glides to a revealed `Lazy` child this pass (`Lazy::reveal`): from the
+    /// pass that takes the reveal, before the glide has its aim, until the offset reaches it. A wheel, drag or other move
+    /// of the area ends the glide in the pass that takes it. A strip that keeps a choice while the view rests reads it
+    /// to hold that choice while the view is still on its way. `false` for a container that does not scroll.
+    pub fn gliding(&self) -> bool {
+        crate::contract::body::scroll::gliding(self.memory.ctx(), self.container)
+    }
+
+    /// Reveal a native egui widget within this body's scroll area. Call with the widget's
+    /// response after showing it, for example when the response gains keyboard focus.
+    pub fn reveal_widget(&self, response: &egui::Response) {
+        if !self.memory.is_peek() {
+            crate::contract::steps::scroll_owner::queue_native_reveal(self.memory.ctx(), self.container, response);
+        }
+    }
+
     /// Whether the body is open.
     pub fn is_open(&self) -> bool {
         *self.open
@@ -167,6 +209,12 @@ impl<'a> BodyCx<'a> {
     /// step 15 applies a change. Under a gate that is off the body is disabled.
     pub fn gate(&mut self) -> Option<&mut bool> {
         self.gate.as_deref_mut()
+    }
+
+    /// The open state and the gate's shown copy at once, for a title row that binds both ([`open`](Self::open),
+    /// [`gate`](Self::gate)).
+    pub fn open_and_gate(&mut self) -> (&mut bool, Option<&mut bool>) {
+        (&mut *self.open, self.gate.as_deref_mut())
     }
 
     /// Whether the gate's value is mixed: `gate` then reads off, and a title row's check box shows the mixed face.

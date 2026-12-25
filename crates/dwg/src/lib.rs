@@ -30,8 +30,16 @@
 #![forbid(unsafe_code)]
 
 /// DWG version codes we can write.
-pub const VERSIONS: &[(&str, &str)] =
-    &[("AC1015", "2000"), ("AC1018", "2004"), ("AC1021", "2007"), ("AC1024", "2010"), ("AC1027", "2013"), ("AC1032", "2018")];
+pub const VERSIONS: &[(&str, &str)] = &[
+    ("AC1012", "R13"),
+    ("AC1014", "R14"),
+    ("AC1015", "2000"),
+    ("AC1018", "2004"),
+    ("AC1021", "2007"),
+    ("AC1024", "2010"),
+    ("AC1027", "2013"),
+    ("AC1032", "2018"),
+];
 
 /// True when the bytes look like a DWG file (`AC10xx` magic).
 pub fn is_dwg(bytes: &[u8]) -> bool {
@@ -47,17 +55,490 @@ pub fn version(bytes: &[u8]) -> Option<String> {
 /// several times larger (about 6x in our tests: a 10 MB DWG becomes about 60 MB of DXF), so
 /// the limits are generous for real drawings. They exist because a damaged file, or one the reader
 /// misreads, can make the DWG reader produce a drawing thousands of times larger than the file.
+///
+/// These are fixed limits. Limits that follow the machine's free memory, and what they know of it,
+/// are a [`LimitOptions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Largest DWG file read at all (checked before reading starts).
     pub max_dwg_bytes: usize,
-    /// Largest DXF rendition of a DWG (checked while it is written).
+    /// Largest DXF rendition of a DWG (checked while it is written), and largest DXF converted
+    /// to DWG (checked before the conversion starts).
     pub max_dxf_bytes: usize,
 }
 
+/// What a [`LimitOptions`] knows of the machine's free memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeMemory {
+    /// The limit doesn't follow the memory ([`LimitOptions::fixed`], which [`Limits::DEFAULT`] is):
+    /// an exceeded limit says the file is probably damaged.
+    Fixed,
+    /// The limit follows the memory, but this system's free memory isn't read (it is read only on
+    /// Linux) and [`MEMORY_ENV`] isn't set, so the limit is [`Limits::DEFAULT`]'s.
+    NotRead,
+    /// Bytes of free memory read from the operating system (for saving, with what the process
+    /// holds).
+    Read(u64),
+    /// Bytes of free memory set with [`MEMORY_ENV`].
+    Set(u64),
+    /// What a save may take ([`LimitOptions::for_saving`]): the free memory plus what this process holds.
+    /// Not free memory itself, so a message doesn't call it that.
+    Budget(u64),
+}
+
+/// Environment variable giving the free memory to assume, in gigabytes (a positive number), for
+/// [`LimitOptions::for_machine`] and [`LimitOptions::for_saving`]: for machines whose free memory this crate
+/// can't read (it reads it only on Linux), or to assume another figure than the one read. A figure
+/// under [`Limits::DEFAULT_MEMORY`] gives the default limit, as on a machine with less free.
+pub const MEMORY_ENV: &str = "CADCRAFT_MEMORY_GB";
+
 impl Limits {
-    /// 512 MB of DWG, 1 GB of DXF (more than the DXF reader's group-code limit fills).
+    /// Bytes of memory opening a DWG takes per byte of its DXF rendition: the rendition, its tag
+    /// list, the entities staged while blocks are built and the finished drawing. Measured on two
+    /// architects' plans of 238 MB: 8.6 (a 1.65 GB rendition, 14.2 GB resident) and 15.8 (a
+    /// 1.61 GB rendition, 25.5 GB resident); 16 covers both.
+    pub const MEMORY_PER_DXF_BYTE: u64 = 16;
+
+    /// The free memory [`Self::DEFAULT`] assumes: 16 GB, for its 1 GB of DXF.
+    pub const DEFAULT_MEMORY: u64 = 16 << 30;
+
+    /// The most DXF a rendition may take however much memory is free: 8 GB, which assumes
+    /// 128 GB, over three times what the largest plan measured so far needs (2.4 GB). On a
+    /// machine with a great deal free (a shared server), a damaged or hostile file's rendition,
+    /// and so the DXF reader's work on it, stops there. The DWG reader's own drawing is built
+    /// before the rendition is written, so this doesn't bound what that takes.
+    pub const MAX_DXF_BYTES: u64 = 8 << 30;
+
+    /// 512 MB of DWG, 1 GB of DXF (more than the DXF reader's group-code limit fills), assuming
+    /// 16 GB of free memory. These are the limits of [`LimitOptions::fixed`] for the default, and
+    /// what a machine with less free memory gets ([`LimitOptions::for_machine`]).
     pub const DEFAULT: Limits = Limits { max_dwg_bytes: 512 << 20, max_dxf_bytes: 1 << 30 };
+}
+
+/// The limits a DWG conversion runs under: the byte [`Limits`], and what they know of the machine's
+/// free memory. Only limits that follow the memory ([`Self::for_machine`], [`Self::for_saving`])
+/// say that memory was what ran short when the DXF limit is exceeded, and they say what was known
+/// of it; [`Self::fixed`] limits say the file is probably damaged. Build one with a constructor and
+/// read it with the accessors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitOptions {
+    limits: Limits,
+    memory: FreeMemory,
+    max_tags: usize,
+}
+
+/// The DXF reader's default group-code budget: `craft_dxf::MAX_TAGS`. A build without the bridge
+/// doesn't link the reader, so it states the same figure here.
+#[cfg(not(no_dwg_bridge))]
+const READER_DEFAULT_TAGS: usize = craft_dxf::MAX_TAGS;
+
+/// The DXF reader's default group-code budget (`craft_dxf::MAX_TAGS`), stated here because a build
+/// without the bridge doesn't link the reader.
+#[cfg(no_dwg_bridge)]
+const READER_DEFAULT_TAGS: usize = 100_000_000;
+
+/// The operator's group-code budget in this build: the figure of `CADCRAFT_MAX_DXF_TAGS` when it is
+/// a valid positive integer ([`craft_dxf::configured_max_tags`]), else `None`. A build without the
+/// bridge doesn't link the reader, so it reads no such variable and has no configured budget; it
+/// reads no DWG either.
+#[cfg(not(no_dwg_bridge))]
+fn configured_tags() -> Option<usize> {
+    craft_dxf::configured_max_tags()
+}
+
+/// See the bridge build's [`configured_tags`]: this build reads no DWG and no operator budget.
+#[cfg(no_dwg_bridge)]
+fn configured_tags() -> Option<usize> {
+    None
+}
+
+/// The group-code budget for reading a DXF of at most `max_dxf_bytes` bytes. A valid operator budget
+/// (`configured`) is used as it is, whether it is above or below the default, so a lower one is a
+/// real cap. Without one, the budget is [`derived_tags`]. The byte limit and this budget are
+/// independent ceilings: neither is raised to admit exactly what the other admits.
+fn tag_budget(max_dxf_bytes: usize, configured: Option<usize>) -> usize {
+    configured.unwrap_or_else(|| derived_tags(max_dxf_bytes))
+}
+
+/// The derived group-code budget: [`READER_DEFAULT_TAGS`] at or below [`Limits::DEFAULT`]'s DXF
+/// limit, and above it that budget scaled in proportion to the byte limit, rounded down
+/// (`READER_DEFAULT_TAGS * max_dxf_bytes / Limits::DEFAULT.max_dxf_bytes`). The scaling saturates
+/// rather than overflows, so any `max_dxf_bytes` gives a value without panicking.
+fn derived_tags(max_dxf_bytes: usize) -> usize {
+    let default_bytes = Limits::DEFAULT.max_dxf_bytes;
+    if max_dxf_bytes <= default_bytes {
+        return READER_DEFAULT_TAGS;
+    }
+    // Widened to u128 so the product of two usize-sized numbers cannot overflow; the saturation is
+    // a guard for the arithmetic, not a reachable case.
+    let scaled = (max_dxf_bytes as u128).saturating_mul(READER_DEFAULT_TAGS as u128) / (default_bytes as u128);
+    usize::try_from(scaled).unwrap_or(usize::MAX)
+}
+
+impl LimitOptions {
+    /// Options with `limits` and what they know of the memory, and the tag budget those limits give:
+    /// the operator's valid budget ([`configured_tags`]) when there is one, else [`derived_tags`] of
+    /// the DXF limit.
+    fn new(limits: Limits, memory: FreeMemory) -> LimitOptions {
+        LimitOptions { limits, memory, max_tags: tag_budget(limits.max_dxf_bytes, configured_tags()) }
+    }
+
+    /// The limits as given, which don't follow the memory: an exceeded DXF limit says the file is
+    /// probably damaged. A [`Limits`] passed to the entry points that take one is these.
+    pub fn fixed(limits: Limits) -> LimitOptions {
+        Self::new(limits, FreeMemory::Fixed)
+    }
+
+    /// The limits for a machine with `free` bytes of memory to spare: the DXF may take what that
+    /// holds at [`Limits::MEMORY_PER_DXF_BYTE`], never less than [`Limits::DEFAULT`]'s 1 GB (what a
+    /// machine with less free memory got before) and never more than [`Limits::MAX_DXF_BYTES`]. So
+    /// a damaged or hostile file's rendition can take what the machine has free, up to that cap,
+    /// and a plain 238 MB architect's plan, whose rendition is 2.4 GB, opens on a workstation. A
+    /// 32-bit build keeps [`Limits::DEFAULT`]: its 4 GB of address space can't hold a larger
+    /// rendition at that rate. The figure is the caller's, not one read here, so the limits are
+    /// [`FreeMemory::Fixed`].
+    pub fn for_memory(free: u64) -> LimitOptions {
+        Self::for_memory_in(free, usize::BITS)
+    }
+
+    /// [`Self::for_memory`] in a build whose addresses have `pointer_bits` bits.
+    fn for_memory_in(free: u64, pointer_bits: u32) -> LimitOptions {
+        let free = assumed_memory(free, pointer_bits);
+        let max_dxf_bytes = usize::try_from(free / Limits::MEMORY_PER_DXF_BYTE).unwrap_or(Limits::DEFAULT.max_dxf_bytes);
+        Self::new(Limits { max_dxf_bytes, ..Limits::DEFAULT }, FreeMemory::Fixed)
+    }
+
+    /// The limits for this machine, for opening a DWG: [`Self::for_memory`] of its free memory
+    /// ([`free_memory`]), or [`Limits::DEFAULT`]'s where that isn't known.
+    pub fn for_machine() -> LimitOptions {
+        Self::following(known_memory(set_memory(), os_free_memory()))
+    }
+
+    /// The limits for converting a drawing this process already holds, as saving it as DWG does:
+    /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
+    /// `VmRSS` in `/proc/self/status`). The drawing being saved is part of what the process holds,
+    /// and [`Limits::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
+    /// peaked at 12.5 bytes per byte of DXF with the open drawing included), so a drawing gets at
+    /// least the limit it opened under unless something else has taken memory since. With a
+    /// worker the conversion runs in a child that needs memory of its own while this process
+    /// keeps the drawing, so there the figure is optimistic: a child that runs short is stopped
+    /// and the save reported as failed, with the drawing still open, unless a memory limit this
+    /// process shares with the child (a cgroup) stops both. A set [`MEMORY_ENV`] is taken
+    /// as it is, as on opening, and where the free memory isn't known the limit is
+    /// [`Limits::DEFAULT`]'s.
+    pub fn for_saving() -> LimitOptions {
+        Self::following(saving_memory(set_memory(), os_free_memory(), held_memory()))
+    }
+
+    /// [`Self::for_memory`] of the free memory `memory` gives, or [`Limits::DEFAULT`]'s limits
+    /// without a figure, carrying what was known.
+    fn following(memory: FreeMemory) -> LimitOptions {
+        let limits = match memory {
+            FreeMemory::Read(free) | FreeMemory::Set(free) | FreeMemory::Budget(free) => Self::for_memory(free).limits(),
+            FreeMemory::Fixed | FreeMemory::NotRead => Limits::DEFAULT,
+        };
+        Self::new(limits, memory)
+    }
+
+    /// The byte limits, without what they know of the memory.
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// The group-code budget for reading a rendition of a DWG these options allow, for
+    /// [`craft_dxf::parse_with_limit`]. A valid `CADCRAFT_MAX_DXF_TAGS` sets it, whether higher or
+    /// lower than the default, and it is then a real cap. Without a valid one it is the default
+    /// (`craft_dxf::MAX_TAGS`) at or below the default DXF byte limit ([`Limits::DEFAULT`]), and
+    /// grows in proportion to [`Self::max_dxf_bytes`] above that. The budget and the byte limit are
+    /// independent ceilings: a rendition within one may be refused by the other. The default reader
+    /// budget is not raised for [`craft_dxf::parse`].
+    pub fn max_tags(&self) -> usize {
+        self.max_tags
+    }
+
+    /// The largest DWG file read at all.
+    pub fn max_dwg_bytes(&self) -> usize {
+        self.limits.max_dwg_bytes
+    }
+
+    /// The largest DXF rendition of a DWG, and the largest DXF converted to DWG.
+    pub fn max_dxf_bytes(&self) -> usize {
+        self.limits.max_dxf_bytes
+    }
+
+    /// What the limits know of the machine's free memory.
+    pub fn memory(&self) -> FreeMemory {
+        self.memory
+    }
+}
+
+/// The most memory a DXF limit may assume in a build whose addresses have `pointer_bits` bits:
+/// what [`Limits::MAX_DXF_BYTES`] takes, or [`Limits::DEFAULT_MEMORY`] in a 32-bit build.
+const fn most_memory(pointer_bits: u32) -> u64 {
+    if pointer_bits < 64 { Limits::DEFAULT_MEMORY } else { Limits::MAX_DXF_BYTES * Limits::MEMORY_PER_DXF_BYTE }
+}
+
+/// The memory a limit assumes for `free` bytes free: never less than [`Limits::DEFAULT_MEMORY`],
+/// never more than [`most_memory`].
+fn assumed_memory(free: u64, pointer_bits: u32) -> u64 {
+    free.clamp(Limits::DEFAULT_MEMORY, most_memory(pointer_bits))
+}
+
+/// What is known of the free memory: the figure `set` with [`MEMORY_ENV`], else the one `read`
+/// from the operating system, else that it isn't read.
+fn known_memory(set: Option<u64>, read: Option<u64>) -> FreeMemory {
+    set.map(FreeMemory::Set).or_else(|| read.map(FreeMemory::Read)).unwrap_or(FreeMemory::NotRead)
+}
+
+/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports where a
+/// file says it (Linux: `MemAvailable` in `/proc/meminfo`, the memory a program can take without
+/// swapping, and no more than this process's cgroup v2 group leaves, which is placed in the mounted
+/// hierarchy; in a cgroup v2 group that no mount holds, nothing), else nothing. So on Windows and
+/// macOS the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
+pub fn free_memory() -> Option<u64> {
+    set_memory().or_else(os_free_memory)
+}
+
+/// The memory [`MEMORY_ENV`] says to assume, if it is set to a positive number.
+fn set_memory() -> Option<u64> {
+    std::env::var(MEMORY_ENV).ok().and_then(|v| memory_gb(&v))
+}
+
+/// The memory [`LimitOptions::for_saving`] knows: the set figure as it is, else the free memory plus
+/// what the process holds (only the free memory where that isn't known) as the save budget, else
+/// that it isn't read.
+fn saving_memory(set: Option<u64>, free: Option<u64>, held: Option<u64>) -> FreeMemory {
+    set.map(FreeMemory::Set).or_else(|| free.map(|f| FreeMemory::Budget(f.saturating_add(held.unwrap_or(0))))).unwrap_or(FreeMemory::NotRead)
+}
+
+/// [`MEMORY_ENV`]'s value in bytes: a positive number of gigabytes, else nothing (also for one so
+/// small that it is no whole byte).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is finite, positive and below 1e9 GB, so the byte count fits a u64; the fraction of a byte is dropped"
+)]
+fn memory_gb(value: &str) -> Option<u64> {
+    let gb: f64 = value.trim().parse().ok()?;
+    (gb.is_finite() && gb > 0.0 && gb < 1e9).then(|| (gb * f64::from(1u32 << 30)) as u64).filter(|&bytes| bytes > 0)
+}
+
+#[cfg(target_os = "linux")]
+fn os_free_memory() -> Option<u64> {
+    proc_memory::free()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn os_free_memory() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn held_memory() -> Option<u64> {
+    proc_memory::held()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_memory() -> Option<u64> {
+    None
+}
+
+/// Free and held memory from Linux's `/proc` and cgroup files.
+#[cfg(target_os = "linux")]
+mod proc_memory {
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// `MemAvailable`, and no more than this process's cgroup leaves: inside a container
+    /// `/proc/meminfo` shows the host's memory, and a process that takes more than its cgroup
+    /// allows is killed, not refused. `None` when the process's cgroup membership can't be read,
+    /// its cgroup v2 group isn't in a mounted hierarchy this can resolve, or a group's limit or a
+    /// limited group's usage can't be read: the room under any of them can't be established, so
+    /// the host's memory alone is not used for it.
+    pub(super) fn free() -> Option<u64> {
+        free_in(|p| std::fs::read_to_string(p))
+    }
+
+    /// [`free`] with the `/proc` and cgroup files read by `read`. Its error tells a file that isn't
+    /// there ([`io::ErrorKind::NotFound`]) from one that is but can't be read: only the first is
+    /// evidence that a group has no `memory.max` (see [`cgroup_room`]).
+    pub(super) fn free_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<u64> {
+        let available = kb_field(&read(Path::new("/proc/meminfo")).ok()?, "MemAvailable")?;
+        // A membership that can't be read is not the absence of one.
+        let proc_self_cgroup = read(Path::new("/proc/self/cgroup")).ok()?;
+        // An unreadable mountinfo holds no mount, so a cgroup v2 membership stays unresolved.
+        let mountinfo = read(Path::new("/proc/self/mountinfo")).unwrap_or_default();
+        match locate(&proc_self_cgroup, &mountinfo) {
+            Location::NoV2 => Some(available),
+            Location::Unresolved => None,
+            Location::Mounted { dir, mount, whole } => match cgroup_room(&dir, &mount, whole, &read) {
+                Room::Unlimited => Some(available),
+                Room::Left(room) => Some(room.min(available)),
+                Room::Unknown => None,
+            },
+        }
+    }
+
+    /// The memory this process holds: its resident set (`VmRSS` in `/proc/self/status`).
+    pub(super) fn held() -> Option<u64> {
+        kb_field(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS")
+    }
+
+    /// A field in kilobytes of a `/proc` text (`MemAvailable:   104857600 kB` in `/proc/meminfo`,
+    /// `VmRSS:     2048 kB` in `/proc/self/status`), in bytes.
+    pub(super) fn kb_field(text: &str, field: &str) -> Option<u64> {
+        let kb = text.lines().find_map(|l| l.strip_prefix(field)?.strip_prefix(':'))?.trim().trim_end_matches("kB").trim();
+        kb.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// Where this process's cgroup v2 group is, in the mounted hierarchy.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Location {
+        /// No cgroup v2 membership (a machine with only cgroup v1: its `/proc/self/cgroup` has no
+        /// `0::` line), so no group bounds the process here.
+        NoV2,
+        /// A cgroup v2 membership that no mounted cgroup2 hierarchy holds: its limits can't be
+        /// found, so the free memory is unknown rather than taken from the host alone.
+        Unresolved,
+        /// The group's directory, the mount point the walk up to it stops at, and whether that
+        /// mount shows the whole hierarchy (its mount root is `/`), so its mount point is the root
+        /// group, or the root of the process's cgroup namespace, which can be another group on the
+        /// host with a limit of its own.
+        Mounted { dir: PathBuf, mount: PathBuf, whole: bool },
+    }
+
+    /// Where the process's cgroup v2 group is, from `/proc/self/cgroup` (`0::/user.slice/…`) and
+    /// the mounts in `/proc/self/mountinfo`: of the cgroup2 mounts whose mount root holds the
+    /// group's path (a subtree mount holds only the groups below its root), the one with the
+    /// shortest root gives the directory, the mount point plus the path below that root. Every
+    /// cgroup2 mount shows the same hierarchy, so that broadest mount sees each group a narrower
+    /// one does and the groups above them, whose limits bound the process too; the order of the
+    /// mounts doesn't matter. Only the groups from that mount point up are visible, so the walk
+    /// stops there.
+    pub(super) fn locate(proc_self_cgroup: &str, mountinfo: &str) -> Location {
+        let Some(path) = membership(proc_self_cgroup) else { return Location::NoV2 };
+        mounts(mountinfo)
+            .into_iter()
+            .filter_map(|m| {
+                let below = Path::new(path).strip_prefix(&m.root).ok()?;
+                let dir = below.iter().fold(m.point.clone(), |d, c| d.join(c));
+                Some((m.root.components().count(), Location::Mounted { dir, mount: m.point, whole: m.root == Path::new("/") }))
+            })
+            .min_by_key(|(depth, _)| *depth)
+            .map_or(Location::Unresolved, |(_, location)| location)
+    }
+
+    /// The path of the cgroup v2 membership in `/proc/self/cgroup`, `None` when there is none.
+    fn membership(proc_self_cgroup: &str) -> Option<&str> {
+        Some(proc_self_cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.trim_end_matches('\r'))
+    }
+
+    /// A cgroup2 mount from `/proc/self/mountinfo`: the path of the hierarchy it shows (its root,
+    /// `/` unless it is a subtree mount) and the directory it is mounted on.
+    struct Mount {
+        root: PathBuf,
+        point: PathBuf,
+    }
+
+    /// The cgroup2 mounts of a `/proc/self/mountinfo` text, in order. A line is `id parent
+    /// major:minor root point options [optional fields…] - fstype source superoptions`; the root
+    /// and the mount point are escaped (see [`unescape`]), and the optional fields, which are
+    /// absent or several, end at a lone `-`.
+    fn mounts(mountinfo: &str) -> Vec<Mount> {
+        mountinfo
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split(' ').collect();
+                let dash = 6 + fields.get(6..)?.iter().position(|f| *f == "-")?;
+                if *fields.get(dash + 1)? != "cgroup2" {
+                    return None;
+                }
+                Some(Mount { root: PathBuf::from(unescape(fields.get(3)?)), point: PathBuf::from(unescape(fields.get(4)?)) })
+            })
+            .collect()
+    }
+
+    /// `field` with the octal escapes the kernel writes for a space, tab, newline or backslash in
+    /// `/proc/self/mountinfo` (`\040`, `\011`, `\012`, `\134`) turned back into their bytes. A
+    /// backslash not followed by three octal digits, or an escape above `\377`, is kept as it is.
+    fn unescape(field: &str) -> String {
+        let mut out = Vec::with_capacity(field.len());
+        let mut rest = field.as_bytes();
+        while let Some((&byte, tail)) = rest.split_first() {
+            let octal = tail
+                .get(..3)
+                .and_then(|d| std::str::from_utf8(d).ok())
+                .filter(|d| d.bytes().all(|c| (b'0'..=b'7').contains(&c)))
+                .and_then(|d| u8::from_str_radix(d, 8).ok());
+            match (byte, octal) {
+                (b'\\', Some(value)) => {
+                    out.push(value);
+                    rest = &tail[3..];
+                }
+                _ => {
+                    out.push(byte);
+                    rest = tail;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// What the cgroup limits of a process leave: the room, if some group has a limit, or that
+    /// none does, or that the room can't be established.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Room {
+        /// No group above the process has a limit: `memory.max` reads `max`, or it isn't there
+        /// because the group has no memory controller (its `cgroup.controllers` doesn't list
+        /// `memory`) or is the root of the whole hierarchy, which has no `memory.max`.
+        Unlimited,
+        /// The least room under the limited groups.
+        Left(u64),
+        /// A group's limit, or a limited group's usage, can't be read, so the room is unknown: a
+        /// missing or unreadable file is not a group without a limit, nor an empty one.
+        Unknown,
+    }
+
+    /// The memory left under the limits of the group `dir` and the groups above it, up to the mount
+    /// point `mount` (groups above it are not in this hierarchy): the least of each limited group's
+    /// `memory.max` less its `memory.current`, saturating at zero. `memory.current` includes the
+    /// file cache, and none of it is credited back: the kernel may reclaim some, but no separate
+    /// sample of that part is taken, so the room is never more than the limit less the usage.
+    /// `whole` says the mount point is the top of the whole hierarchy (see [`Location::Mounted`]).
+    /// `read` reads a file, telling one that isn't there from one that can't be read (see
+    /// [`free_in`]).
+    pub(super) fn cgroup_room(dir: &Path, mount: &Path, whole: bool, read: impl Fn(&Path) -> io::Result<String>) -> Room {
+        let mut least: Option<u64> = None;
+        for d in dir.ancestors().take_while(|d| d.starts_with(mount)) {
+            let max = match read(&d.join("memory.max")) {
+                Ok(text) if text.trim() == "max" => continue,
+                Ok(text) => match text.trim().parse::<u64>() {
+                    Ok(max) => max,
+                    Err(_) => return Room::Unknown,
+                },
+                // Only a memory.max that isn't there is no limit: the root group has none, and nor
+                // has a group without the memory controller. The top of a whole mount can be the
+                // root of a cgroup namespace, another group on the host with a limit of its own, so
+                // a memory.max there that can't be read is unknown like any other.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if whole && d == mount {
+                        continue;
+                    }
+                    match read(&d.join("cgroup.controllers")) {
+                        Ok(controllers) if !controllers.split_whitespace().any(|c| c == "memory") => continue,
+                        _ => return Room::Unknown,
+                    }
+                }
+                Err(_) => return Room::Unknown,
+            };
+            let Some(current) = read(&d.join("memory.current")).ok().and_then(|c| c.trim().parse::<u64>().ok()) else {
+                return Room::Unknown;
+            };
+            let room = max.saturating_sub(current);
+            least = Some(least.map_or(room, |l| l.min(room)));
+        }
+        least.map_or(Room::Unlimited, Room::Left)
+    }
 }
 
 /// A byte count in megabytes for messages ("9.9 MB", "1024 MB").
@@ -75,8 +556,8 @@ fn mb(n: u64) -> String {
 pub mod worker;
 #[cfg(not(no_dwg_bridge))]
 pub use worker::{
-    WORKER_ARG, allow_in_process, crash_worker_for_test, decode, encode_as, encode_kept_noted, encode_noted, serve_if_asked, use_own_worker,
-    use_worker,
+    WORKER_ARG, allow_in_process, crash_worker_for_test, decode, decode_options, encode_as, encode_kept_noted, encode_kept_noted_options,
+    encode_kept_noted_with, encode_noted, serve_if_asked, use_own_worker, use_worker,
 };
 #[cfg(not(no_dwg_bridge))]
 mod proxy_transport;
@@ -87,7 +568,78 @@ mod native {
     use std::io::{Cursor, Write};
     use std::panic::AssertUnwindSafe;
 
-    use super::{Limits, mb};
+    use super::{FreeMemory, LimitOptions, Limits, MEMORY_ENV, assumed_memory, mb, most_memory};
+
+    /// A byte count in gigabytes for messages ("10.0 GB", "0.5 GB").
+    #[expect(clippy::cast_precision_loss, reason = "gigabytes are rounded to a tenth for display")]
+    fn gb(n: u64) -> String {
+        format!("{:.1} GB", n as f64 / f64::from(1u32 << 30))
+    }
+
+    /// Why an exceeded limit stopped a conversion when the limit follows the free memory, for the
+    /// message, worded for what was known of the memory: read, set with [`MEMORY_ENV`], under the
+    /// least any limit assumes, or not read at all. `None` for a fixed limit and at the cap, where
+    /// the size, not the memory, is what's wrong.
+    fn memory_note(options: LimitOptions) -> Option<String> {
+        memory_note_in(options.memory(), usize::BITS)
+    }
+
+    /// [`memory_note`] in a build whose addresses have `pointer_bits` bits.
+    pub(super) fn memory_note_in(memory: FreeMemory, pointer_bits: u32) -> Option<String> {
+        let most = most_memory(pointer_bits);
+        let (known, set, budget) = match memory {
+            FreeMemory::Fixed => return None,
+            FreeMemory::NotRead => (None, false, false),
+            FreeMemory::Read(free) => (Some(free), false, false),
+            FreeMemory::Set(free) => (Some(free), true, false),
+            FreeMemory::Budget(bytes) => (Some(bytes), false, true),
+        };
+        let assumed = assumed_memory(known.unwrap_or(0), pointer_bits);
+        if assumed >= most {
+            return None;
+        }
+        let (least, per_byte, most) = (gb(Limits::DEFAULT_MEMORY), Limits::MEMORY_PER_DXF_BYTE, gb(most));
+        Some(match known {
+            None => format!(
+                "free memory isn't read on this system, so this limit assumes {least}; \
+                 set {MEMORY_ENV} to the gigabytes free to allow more (up to {most})"
+            ),
+            Some(free) if free < Limits::DEFAULT_MEMORY && set => {
+                format!(
+                    "{MEMORY_ENV} sets {}, less than the {least} even the smallest limit assumes; set it above that to allow more (up to {most})",
+                    gb(free)
+                )
+            }
+            Some(free) if free < Limits::DEFAULT_MEMORY && budget => {
+                format!(
+                    "a save may take only {} (the free memory plus what this process holds), less than the {least} even the smallest limit assumes; \
+                     close other programs to free memory",
+                    gb(free)
+                )
+            }
+            Some(free) if free < Limits::DEFAULT_MEMORY => {
+                format!(
+                    "only {} of memory is free, less than the {least} even the smallest limit assumes; close other programs to free memory",
+                    gb(free)
+                )
+            }
+            Some(free) if set => format!(
+                "that is as much as the {} set in {MEMORY_ENV} allows at {per_byte} bytes per byte of drawing data; \
+                 set it higher to allow more (up to {most})",
+                gb(free)
+            ),
+            Some(free) if budget => format!(
+                "that is as much as the {} a save may take (the free memory plus what this process holds) allows at {per_byte} bytes per byte \
+                 of drawing data; close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                gb(free)
+            ),
+            Some(free) => format!(
+                "that is as much as the {} of free memory allows at {per_byte} bytes per byte of drawing data; \
+                 close other programs to free memory, or set {MEMORY_ENV} to the gigabytes to assume (up to {most})",
+                gb(free)
+            ),
+        })
+    }
 
     /// Read DWG bytes and return an ASCII DXF rendition, within [`Limits::DEFAULT`].
     ///
@@ -118,6 +670,17 @@ mod native {
     ///
     /// Returns an error when the input exceeds `limits`, decoding fails, or the DXF output exceeds `limits`.
     pub fn dwg_to_dxf_noted(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), String> {
+        dwg_to_dxf_noted_options(bytes, LimitOptions::fixed(limits))
+    }
+
+    /// [`dwg_to_dxf_noted`] within `options`. Where the DXF limit follows the free memory
+    /// ([`LimitOptions::for_machine`]), an exceeded limit says what was known of the memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the input exceeds the limits, decoding fails, or the DXF output exceeds them.
+    pub fn dwg_to_dxf_noted_options(bytes: &[u8], options: LimitOptions) -> Result<(Vec<u8>, Vec<String>), String> {
+        let limits = options.limits();
         if bytes.len() > limits.max_dwg_bytes {
             return Err(format!(
                 "DWG: the file is {}, larger than the {} accepted by this bridge",
@@ -153,19 +716,627 @@ mod native {
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
-            mtext_contents(&doc, &mut out)
+            mtext_contents(&doc, &mut out)?;
+            table_style_xdata_to_dxf(&doc, &mut out)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
-            return Err(format!(
-                "DWG: converting this {} file produced more than {} of drawing data (the limit); \
-                 the file is probably damaged, or uses objects the DWG reader misreads",
-                mb(bytes.len() as u64),
-                mb(limits.max_dxf_bytes as u64)
-            ));
+            // A drawing whose ASCII DXF passes the limit (a site plan held in huge
+            // block definitions) is tried again as binary DXF, which holds the same data in far
+            // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
+            // take this path, so they read exactly as before.
+            out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+            let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
+                table_style_xdata_to_binary_dxf(&doc, &mut out)
+            }))
+            .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
+            if !out.exceeded {
+                written.map_err(|e| format!("DWG→DXF: {e}"))?;
+                notes.push(format!(
+                    "DWG: read through binary DXF ({}), its text form being larger than the {} limit",
+                    mb(out.buf.len() as u64),
+                    mb(limits.max_dxf_bytes as u64)
+                ));
+                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+            }
+        }
+        // Only when the binary form passes the limit too does the conversion stop.
+        if out.exceeded {
+            let (size, limit) = (mb(bytes.len() as u64), mb(limits.max_dxf_bytes as u64));
+            return Err(match memory_note(options) {
+                Some(note) => format!("DWG: converting this {size} file takes more than {limit} of drawing data, as binary DXF too; {note}"),
+                None => format!(
+                    "DWG: converting this {size} file produced more than {limit} of drawing data (the limit); \
+                     the file is probably damaged, or uses objects the DWG reader misreads"
+                ),
+            });
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
+    }
+
+    /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
+    const CADCRAFT_APP: &str = "CADCRAFT";
+
+    /// CADCraft's xdata strings on table styles (custom cell styles, #3132). acadrust 0.6.6's DXF
+    /// reader keeps a TABLESTYLE's xdata only in its raw groups, which its DWG writer ignores, so
+    /// before a DWG is written the strings after `1001 CADCRAFT` are made the style's object xdata.
+    ///
+    /// A DWG's EED string is at most 255 bytes in its code page before R2007, and acadrust writes
+    /// an application's block only when it is at most 32 767 bytes, silently leaving it out
+    /// otherwise. A DWG before AutoCAD 2004 has no table styles (its writer leaves them out), so
+    /// nothing is checked or stored for one. So each string is re-split by its encoded length (the strings are joined when
+    /// read, so the split points don't matter), and a block that would not be written is an error.
+    ///
+    /// The DWG keeps the strings as a DXF of R2007 or later writes them, which acadrust reads
+    /// without decoding `\U+` and `\M+` escapes. `decoded` indicates that acadrust read a DXF
+    /// before R2007 or that [`decode_escapes`] ran before the read. In either case, the DWG stores
+    /// a backslash that would start an escape as `\U+005C`.
+    fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument, decoded: bool) -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version < MIN_DWG_VERSION {
+            return Ok(());
+        }
+        let wide = doc.version >= acadrust::DxfVersion::AC1021;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut records = Vec::new();
+        for o in doc.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let Some(codes) = &s.raw_dxf_codes else { continue };
+            let mut ours = false;
+            let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+            let mut size = 0usize;
+            'codes: for (code, value) in codes {
+                match code {
+                    1001 => ours = value.trim() == CADCRAFT_APP,
+                    1000 if ours => {
+                        // A value of more than 4 bytes for each byte the block can hold has more
+                        // characters than that, at least one byte each: it is over the limit
+                        // before its escapes are protected.
+                        if decoded && value.len() > 4 * usize::from(i16::MAX.unsigned_abs()) {
+                            size = usize::from(i16::MAX.unsigned_abs()) + 1;
+                            break 'codes;
+                        }
+                        let value = if decoded { protect_escapes(value) } else { std::borrow::Cow::Borrowed(value.as_str()) };
+                        let mut rest: &str = &value;
+                        while !rest.is_empty() {
+                            let mut end = 0;
+                            let mut bytes = 0;
+                            // An escape stays in one string: the DWG reader decodes each on its own.
+                            while let Some(tail) = rest.get(end..).filter(|t| !t.is_empty()) {
+                                let unit = escape_unit(tail);
+                                let n = if wide { 0 } else { encode_legacy_string(tail.get(..unit).unwrap_or_default(), encoding).len() };
+                                if !wide && bytes + n > usize::from(u8::MAX) {
+                                    break;
+                                }
+                                bytes += n;
+                                end += unit;
+                            }
+                            // A character that alone is over the limit cannot happen (an escape is 7 bytes).
+                            let (chunk, tail) = rest.split_at(end.max(rest.chars().next().map_or(0, char::len_utf8)));
+                            size += if wide { 3 + 2 * chunk.encode_utf16().count() } else { 4 + bytes };
+                            // Past the limit the block is an error: stop building it.
+                            if size > usize::from(i16::MAX.unsigned_abs()) {
+                                break 'codes;
+                            }
+                            record.add_value(XDataValue::String(chunk.to_string()));
+                            rest = tail;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if size > usize::from(i16::MAX.unsigned_abs()) {
+                return Err(format!(
+                    "DWG: the custom cell styles of table style \"{}\" take more than the {} bytes a DWG can keep for one object; \
+                     remove some cell styles or shorten their names",
+                    s.name,
+                    i16::MAX
+                ));
+            }
+            if !record.is_empty() {
+                records.push((s.handle, record));
+            }
+        }
+        for (handle, record) in records {
+            doc.set_object_xdata_record(handle, record);
+        }
+        Ok(())
+    }
+
+    /// The other half of [`table_style_xdata_from_dxf`]: acadrust 0.6.6 reads a TABLESTYLE's
+    /// xdata from DWG into the object xdata, but its DXF writer writes a table style's xdata only
+    /// from raw groups, which a style read from DWG has none of. The CADCraft strings are added
+    /// after the style's groups in the DXF it wrote; every other group stays byte-for-byte.
+    fn table_style_xdata_to_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::DxfTextWriter;
+        let strings = table_style_strings(doc);
+        if strings.is_empty() {
+            return Ok(());
+        }
+        let dxf = std::mem::take(&mut out.buf);
+        let mut lines = dxf.split_inclusive(|b| *b == b'\n');
+        let (mut style, mut pending): (bool, Option<&Vec<&str>>) = (false, None);
+        while let Some(code) = lines.next() {
+            let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
+            match code.trim_ascii() {
+                b"0" => {
+                    if let Some(values) = pending.take() {
+                        let mut writer = DxfTextWriter::new(&mut *out);
+                        let encoding = (doc.version < acadrust::DxfVersion::AC1021)
+                            .then(|| acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page))
+                            .flatten();
+                        if let Some(encoding) = encoding {
+                            writer.set_encoding(encoding);
+                        }
+                        write_cadcraft_strings(&mut writer, values, encoding, doc.version < acadrust::DxfVersion::AC1021)?;
+                    }
+                    style = value.trim_ascii() == b"TABLESTYLE";
+                }
+                b"5" if style => {
+                    pending =
+                        std::str::from_utf8(value.trim_ascii()).ok().and_then(|s| u64::from_str_radix(s, 16).ok()).and_then(|h| strings.get(&h));
+                    style = false;
+                }
+                _ => {}
+            }
+            out.write_all(code)?;
+            out.write_all(value)?;
+        }
+        Ok(())
+    }
+
+    /// [`table_style_xdata_to_dxf`] for acadrust's binary DXF, which the bridge writes when the
+    /// ASCII DXF is over the limit: the same strings after each table style's groups, as two-byte
+    /// group codes and null-terminated UTF-8 strings (acadrust writes binary DXF as R2007 or
+    /// later). Every other group stays byte-for-byte, and data without the binary sentinel is left
+    /// unchanged. The groups are inserted into the buffer in place, so a drawing near the limit is
+    /// not held twice.
+    fn table_style_xdata_to_binary_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, GroupCodeValueType};
+        const SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+        let strings = table_style_strings(doc);
+        if strings.is_empty() || !out.buf.starts_with(SENTINEL) {
+            return Ok(());
+        }
+        let incomplete = || std::io::Error::other("incomplete DWG bridge binary DXF group");
+        let decoded = doc.version < acadrust::DxfVersion::AC1021;
+        let body = out.buf.get(SENTINEL.len()..).unwrap_or_default();
+        // Every style's groups, one after another, capped at what the limit leaves (and the room
+        // for one writer's sentinel, removed after each style).
+        let room = out.limit.saturating_sub(out.buf.len());
+        let mut groups = CappedWriter { buf: Vec::new(), limit: room.saturating_add(SENTINEL.len()), exceeded: out.exceeded };
+        // Where each style's groups go (an offset in `out.buf`), and how many bytes they take.
+        let mut inserts: Vec<(usize, usize)> = Vec::new();
+        let (mut at, mut style, mut pending): (usize, bool, Option<&Vec<&str>>) = (0, false, None);
+        while at < body.len() {
+            let start = at;
+            let code = body.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok()).ok_or_else(incomplete)?;
+            let code = i32::from(i16::from_le_bytes(code));
+            at += 2;
+            let len = match GroupCodeValueType::from_raw_code(code) {
+                GroupCodeValueType::Double | GroupCodeValueType::Point3D | GroupCodeValueType::Int64 => 8,
+                GroupCodeValueType::Int32 => 4,
+                GroupCodeValueType::Int16 | GroupCodeValueType::Byte => 2,
+                GroupCodeValueType::Bool => 1,
+                GroupCodeValueType::BinaryData => 1 + usize::from(*body.get(at).ok_or_else(incomplete)?),
+                // Strings, handles and unknown codes are null-terminated, as acadrust reads them.
+                _ => 1 + body.get(at..).and_then(|b| b.iter().position(|&c| c == 0)).ok_or_else(incomplete)?,
+            };
+            let value = body.get(at..at + len).ok_or_else(incomplete)?;
+            at += len;
+            let text = value.strip_suffix(b"\0").unwrap_or(value);
+            match code {
+                0 => {
+                    if let Some(values) = pending.take() {
+                        let before = groups.buf.len();
+                        let written = DxfBinaryWriter::new(&mut groups).and_then(|mut w| write_cadcraft_strings(&mut w, values, None, decoded));
+                        if groups.exceeded {
+                            out.exceeded = true;
+                        }
+                        written?;
+                        groups.buf.drain(before..before + SENTINEL.len());
+                        inserts.push((SENTINEL.len() + start, groups.buf.len() - before));
+                    }
+                    style = text == b"TABLESTYLE";
+                }
+                5 if style => {
+                    pending = std::str::from_utf8(text).ok().and_then(|s| u64::from_str_radix(s.trim(), 16).ok()).and_then(|h| strings.get(&h));
+                    style = false;
+                }
+                _ => {}
+            }
+        }
+        let added = groups.buf.len();
+        if out.exceeded || added > room {
+            out.exceeded = true;
+            return Err(std::io::Error::other("DXF size limit reached").into());
+        }
+        // Grow the buffer once and fill it from the end, so every byte after the first style
+        // moves once however many styles there are.
+        let old = out.buf.len();
+        out.buf.resize(old + added, 0);
+        let (mut end, mut shift, mut from) = (old, added, added);
+        for (at, len) in inserts.into_iter().rev() {
+            out.buf.copy_within(at..end, at + shift);
+            shift -= len;
+            from -= len;
+            let (Some(dst), Some(src)) = (out.buf.get_mut(at + shift..at + shift + len), groups.buf.get(from..from + len)) else {
+                return Err(incomplete().into());
+            };
+            dst.copy_from_slice(src);
+            end = at;
+        }
+        Ok(())
+    }
+
+    /// The CADCraft xdata strings of each table style, by the style's handle.
+    fn table_style_strings(doc: &acadrust::CadDocument) -> std::collections::HashMap<u64, Vec<&str>> {
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::XDataValue;
+        doc.objects
+            .iter()
+            .filter(|(_, o)| matches!(o, ObjectType::TableStyle(_)))
+            .filter_map(|(h, _)| {
+                let record = doc.object_xdata.get(h)?.get_record(CADCRAFT_APP)?;
+                let values: Vec<&str> = record
+                    .values
+                    .iter()
+                    .filter_map(|v| match v {
+                        XDataValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!values.is_empty()).then_some((h.value(), values))
+            })
+            .collect()
+    }
+
+    /// Write `1001 CADCRAFT` and `values` as groups 1000. A group 1000 holds at most 255 bytes as
+    /// written (the ASCII escapes and the code page included): a longer string is split, and the
+    /// pieces join again when read, each on its own, so an escape stays in one group.
+    ///
+    /// The strings are the group values of the DXF the DWG was made from, which acadrust reads
+    /// without decoding `\U+` and `\M+` escapes: a `\U+005C` that `craft_dxf` wrote for a literal
+    /// backslash is still in them. A DWG before R2007 decodes the escapes in its EED strings when
+    /// read, so for one (`decoded`) a backslash that would start an escape is written as
+    /// `\U+005C` again, as `craft_dxf` writes it.
+    fn write_cadcraft_strings(
+        writer: &mut impl acadrust::io::dxf::DxfStreamWriter,
+        values: &[&str],
+        encoding: Option<acadrust::io::dxf::code_page::LegacyEncoding>,
+        decoded: bool,
+    ) -> acadrust::Result<()> {
+        let binary = writer.is_binary();
+        writer.write_string(1001, CADCRAFT_APP)?;
+        for &v in values {
+            let v = if decoded { protect_escapes(v) } else { std::borrow::Cow::Borrowed(v) };
+            let v = if binary && v.contains('\0') { std::borrow::Cow::Owned(v.replace('\0', "\\U+0000")) } else { v };
+            let mut rest: &str = &v;
+            while !rest.is_empty() {
+                let (mut end, mut bytes) = (0, 0);
+                while let Some(tail) = rest.get(end..).filter(|t| !t.is_empty()) {
+                    let unit = escape_unit(tail);
+                    let mut n = 0;
+                    for ch in tail.get(..unit).unwrap_or_default().chars() {
+                        let mut buf = [0u8; 4];
+                        // Binary DXF strings are written as they are; ASCII DXF escapes these.
+                        let escaped: &str = match ch {
+                            '^' if !binary => "^ ",
+                            '\r' if !binary => "^M",
+                            '\n' if !binary => "^J",
+                            '\t' if !binary => "^I",
+                            _ => ch.encode_utf8(&mut buf),
+                        };
+                        n += encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
+                    }
+                    if bytes + n > 255 && end > 0 {
+                        break;
+                    }
+                    bytes += n;
+                    end += unit;
+                }
+                let (chunk, tail) = rest.split_at(end);
+                writer.write_xrecord_string(1000, chunk)?;
+                rest = tail;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the backslash at the start of each well-formed `\U+` or `\M+` escape with
+    /// `\U+005C`. The function borrows `text` when there are no well-formed escapes.
+    fn protect_escapes(text: &str) -> std::borrow::Cow<'_, str> {
+        let mut escapes = text.match_indices('\\').filter(|&(at, _)| text.get(at..).is_some_and(|tail| escape_unit(tail) > 1)).peekable();
+        if escapes.peek().is_none() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len() + 12);
+        let mut start = 0;
+        for (at, _) in escapes {
+            out.push_str(text.get(start..at).unwrap_or_default());
+            out.push_str("\\U+005C");
+            start = at + 1;
+        }
+        out.push_str(text.get(start..).unwrap_or_default());
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// The length in bytes of the start of `text` that has to stay in one string when a string is
+    /// split: a `\U+XXXX` escape (a surrogate pair of them when the two make one character), a
+    /// `\M+nXXXX` escape (`n` from 1 to 5), or else one character. A reader decodes each string
+    /// on its own, so a split escape would read back as other text.
+    fn escape_unit(text: &str) -> usize {
+        let hex = |s: Option<&str>| {
+            s.and_then(|s| s.get(..4)).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u16::from_str_radix(h, 16).ok())
+        };
+        let unit16 = |s: Option<&str>| hex(s.and_then(|s| s.strip_prefix("\\U+")));
+        if let Some(high) = unit16(Some(text)) {
+            let low = unit16(text.get(7..));
+            return if (0xD800..0xDC00).contains(&high) && low.is_some_and(|l| (0xDC00..0xE000).contains(&l)) { 14 } else { 7 };
+        }
+        if let Some(m) = text.strip_prefix("\\M+")
+            && matches!(m.as_bytes().first(), Some(b'1'..=b'5'))
+            && hex(m.get(1..)).is_some()
+        {
+            return 8;
+        }
+        text.chars().next().map_or(0, char::len_utf8)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_goes_after_the_styles_groups_only() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String("CELLSTYLES".into()));
+        record.add_value(XDataValue::String("{\"v\":1}".into()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        // Another style (5 2B) and the style's own groups are left as they are.
+        let style = b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n100\r\nAcDbTableStyle\r\n";
+        let rest = b"  0\r\nTABLESTYLE\r\n  5\r\n2B\r\n  0\r\nENDSEC\r\n";
+        let mut out = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 4096, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let xdata = b"1001\r\nCADCRAFT\r\n1000\r\nCELLSTYLES\r\n1000\r\n{\"v\":1}\r\n";
+        assert_eq!(out.buf, [style.as_slice(), xdata, rest].concat());
+        let mut limited = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 1, exceeded: false };
+        assert!(table_style_xdata_to_dxf(&doc, &mut limited).is_err());
+        assert!(limited.exceeded);
+        Ok(())
+    }
+
+    /// The binary DXF counterpart: the strings go after the groups of the 2A and 2C styles,
+    /// every value type before them is stepped over whole, and the 2B style and every group stay
+    /// byte-for-byte. One byte less than the result needs is the size error.
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_goes_after_the_styles_groups_in_binary_dxf() -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = acadrust::CadDocument::new();
+        for (handle, values) in [(0x2A, vec!["CELLSTYLES", "^{\"v\":1}"]), (0x2B, vec![]), (0x2C, vec!["C"])] {
+            let mut style = TableStyle::new("Costs");
+            style.handle = acadrust::Handle::new(handle);
+            doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+            if values.is_empty() {
+                continue;
+            }
+            let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+            for v in values {
+                record.add_value(XDataValue::String(v.into()));
+            }
+            doc.set_object_xdata_record(acadrust::Handle::new(handle), record);
+        }
+        let sentinel = b"AutoCAD Binary DXF\r\n\x1a\0".len();
+        // Each record's groups, without the sentinel the writer starts with.
+        let record = |handle: u64, more: bool| -> acadrust::Result<Vec<u8>> {
+            let mut w = DxfBinaryWriter::new(Vec::new())?;
+            w.write_string(0, "TABLESTYLE")?;
+            w.write_handle(5, acadrust::Handle::new(handle))?;
+            if more {
+                // A double, integers of each width, a bool and binary data whose bytes include a 0.
+                w.write_string(100, "AcDbTableStyle")?;
+                w.write_double(40, 0.06)?;
+                w.write_i16(70, 0)?;
+                w.write_i32(90, 0)?;
+                w.write_i64(160, 0)?;
+                w.write_bool(290, false)?;
+                w.write_binary(310, &[0, 0, 5])?;
+            }
+            Ok(w.into_inner().split_off(sentinel))
+        };
+        let head = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+        let (a, b, c) = (record(0x2A, true)?, record(0x2B, false)?, record(0x2C, true)?);
+        let end = b"\0\0ENDSEC\0".to_vec();
+        let input = [head.as_slice(), &a, &b, &c, &end].concat();
+        let mut out = CappedWriter { buf: input.clone(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+        let xa = b"\xe9\x03CADCRAFT\0\xe8\x03CELLSTYLES\0\xe8\x03^{\"v\":1}\0".as_slice();
+        let xc = b"\xe9\x03CADCRAFT\0\xe8\x03C\0".as_slice();
+        assert_eq!(out.buf, [head.as_slice(), &a, xa, &b, &c, xc, &end].concat());
+        let mut limited = CappedWriter { buf: input, limit: out.buf.len() - 1, exceeded: false };
+        assert!(table_style_xdata_to_binary_dxf(&doc, &mut limited).is_err());
+        assert!(limited.exceeded);
+        // ASCII DXF is left as it is.
+        let ascii = b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n";
+        let mut text = CappedWriter { buf: ascii.to_vec(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut text)?;
+        assert_eq!(text.buf, ascii);
+        Ok(())
+    }
+
+    /// A NUL ends a binary DXF string, so one in a value is written as `\U+0000`, kept in one group.
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_escapes_nul_in_binary_dxf() -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1032, &[]);
+        let handle = acadrust::Handle::new(0x2A);
+        let prefix = "x".repeat(252);
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(format!("{prefix}\0end")));
+        doc.set_object_xdata_record(handle, record);
+
+        let mut writer = DxfBinaryWriter::new(Vec::new())?;
+        writer.write_string(0, "TABLESTYLE")?;
+        writer.write_handle(5, handle)?;
+        let head = writer.into_inner();
+        let end = b"\0\0ENDSEC\0";
+        let mut out = CappedWriter { buf: [head.as_slice(), end].concat(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+        assert_eq!(out.buf, [head.as_slice(), b"\xe9\x03CADCRAFT\0\xe8\x03", prefix.as_bytes(), b"\0\xe8\x03\\U+0000end\0", end].concat());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn protect_escapes_only_protects_well_formed_escapes() {
+        let text = r"é \U+0041 \M+58BF0 \U+D83D\U+DE00 \M+x \U+12 \U+";
+        let expected = r"é \U+005CU+0041 \U+005CM+58BF0 \U+005CU+D83D\U+005CU+DE00 \M+x \U+12 \U+";
+        assert_eq!(protect_escapes(text), expected);
+
+        let malformed = r"\M+x \U+12 \U+";
+        assert!(matches!(protect_escapes(malformed), std::borrow::Cow::Borrowed(text) if text == malformed));
+    }
+
+    /// Only a well-formed escape is kept whole: a malformed prefix is one character, so the escape
+    /// after it starts a unit of its own.
+    #[cfg(test)]
+    #[test]
+    fn escape_units() {
+        for (text, unit) in [
+            ("\\U+0041x", 7),
+            ("\\U+D83D\\U+DE00x", 14),
+            ("\\U+D83D\\U+0041", 7),
+            ("\\U+DE00\\U+D83D", 7),
+            ("\\M+58BF0x", 8),
+            ("\\M+98BF0", 1),
+            ("\\U+\\U+0041", 1),
+            ("\\U++041", 1),
+            ("\\M+5\\U+0041", 1),
+            ("é", 2),
+            ("", 0),
+        ] {
+            assert_eq!(escape_unit(text), unit, "{text}");
+        }
+    }
+
+    #[cfg(test)]
+    fn doc_with_cadcraft_strings(version: acadrust::DxfVersion, strings: &[String]) -> acadrust::CadDocument {
+        use acadrust::objects::{ObjectType, TableStyle};
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = version;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        let mut codes = vec![(1001, CADCRAFT_APP.to_string())];
+        codes.extend(strings.iter().map(|s| (1000, s.clone())));
+        style.raw_dxf_codes = Some(codes);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        doc
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_strings_fit_the_legacy_string_limit() -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::xdata::XDataValue;
+        // 80 characters the code page lacks: each is a 7-byte `\U+XXXX` escape, 560 bytes in all.
+        let long = "中".repeat(80);
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, std::slice::from_ref(&long));
+        table_style_xdata_from_dxf(&mut doc, false)?;
+        let record = doc.object_xdata.get(&acadrust::Handle::new(0x2A)).and_then(|x| x.get_record(CADCRAFT_APP)).ok_or("no record")?;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut joined = String::new();
+        for v in &record.values {
+            let XDataValue::String(s) = v else { return Err("not a string".into()) };
+            assert!(encode_legacy_string(s, encoding).len() <= 255, "chunk of {} bytes", encode_legacy_string(s, encoding).len());
+            joined.push_str(s);
+        }
+        assert!(record.values.len() > 1);
+        assert_eq!(joined, long);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_too_big_for_a_dwg_is_an_error() {
+        let strings = vec!["x".repeat(255); 140];
+        for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
+            let mut doc = doc_with_cadcraft_strings(version, &strings);
+            let err = table_style_xdata_from_dxf(&mut doc, false).err().unwrap_or_default();
+            assert!(err.contains("Costs"), "{version:?}: {err:?}");
+            assert!(doc.object_xdata.is_empty(), "{version:?}: nothing is stored for a style that cannot be written");
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_too_big_to_protect_escapes_is_an_error() {
+        let value = "\\U+0041".repeat(20_000);
+        for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
+            let mut doc = doc_with_cadcraft_strings(version, std::slice::from_ref(&value));
+            let err = table_style_xdata_from_dxf(&mut doc, true).err().unwrap_or_default();
+            assert!(err.contains("table style \"Costs\" take more than the 32767 bytes"), "{version:?}: {err:?}");
+            assert!(doc.object_xdata.is_empty(), "{version:?}: {err:?}");
+        }
+    }
+
+    /// A block of exactly 32 767 bytes is kept; one more byte is an error; before AutoCAD 2004 (no
+    /// table styles in the DWG) nothing is checked (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_size_limit_is_inclusive_and_only_for_versions_with_table_styles() {
+        // 126 strings of 255 bytes at 4 bytes of overhead each, and one of 129 or 130 bytes.
+        let strings = |last: usize| {
+            let mut v = vec!["x".repeat(255); 126];
+            v.push("x".repeat(last));
+            v
+        };
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(129));
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_ok(), "32 767 bytes fit");
+        assert!(!doc.object_xdata.is_empty());
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_err(), "32 768 bytes don't");
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1015, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_ok(), "R2000 writes no table styles");
+        assert!(doc.object_xdata.is_empty());
+    }
+
+    /// A string over 255 bytes (R2007 and later keep them whole) is written to the DXF as groups
+    /// of at most 255 bytes that join to the string, after one `1001 CADCRAFT` (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn long_table_style_strings_are_split_into_groups_of_255_bytes() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let long = format!("{}^{}", "a".repeat(300), "é".repeat(200));
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(long.clone()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        let mut out = CappedWriter { buf: b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n".to_vec(), limit: 1 << 20, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let text = String::from_utf8(out.buf).map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(text.matches("1001\r\nCADCRAFT\r\n").count(), 1);
+        let groups: Vec<&str> = text.split("1000\r\n").skip(1).map(|g| g.split("\r\n").next().unwrap_or_default()).collect();
+        assert!(groups.len() > 1);
+        assert!(groups.iter().all(|g| g.len() <= 255), "{:?}", groups.iter().map(|g| g.len()).collect::<Vec<_>>());
+        assert_eq!(groups.concat().replace("^ ", "^"), long);
+        Ok(())
     }
 
     /// acadrust 0.6.6's ASCII writer treats a caret followed by a literal space as already
@@ -377,14 +1548,30 @@ mod native {
     /// acadrust's DXF writer writes a cell style's height (group 140) whenever the cell has a
     /// style record, even a default 0.18 with no override flag, and CADCraft reads a 140 as an
     /// override (#2501). The override is the cell style's TEXT_HEIGHT property flag or the
-    /// content's format override bit 128; without either the height is cleared (0 is no
-    /// override), so the table style's height applies.
+    /// content's format override bit 128; without either the row style's override is used, and
+    /// with none at all the height is cleared (0 is no override), so the table style's applies.
     fn table_cell_heights(doc: &mut acadrust::CadDocument) {
-        use acadrust::entities::table::CellStylePropertyFlags;
+        use acadrust::entities::table::{CellStyle, CellStylePropertyFlags};
         const CONTENT_TEXT_HEIGHT: i32 = 128;
+        // The DXF writer's own numbering: with any override flag set, it writes group 140 only
+        // when this one is set too (#4579).
+        const DXF_TEXT_HEIGHT: i32 = 0x20;
+        let write_height = |style: &mut CellStyle| {
+            if style.override_flags != 0 {
+                style.override_flags |= DXF_TEXT_HEIGHT;
+            }
+        };
         for e in doc.entities_mut() {
             let acadrust::entities::EntityType::Table(t) = e else { continue };
-            for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+            for (row_height, cell) in t.rows.iter_mut().flat_map(|r| {
+                let height = r
+                    .style
+                    .as_ref()
+                    .filter(|s| s.sets(CellStylePropertyFlags::TEXT_HEIGHT))
+                    .map(|s| s.text_height)
+                    .filter(|h| h.is_finite() && *h > 0.0);
+                r.cells.iter_mut().map(move |c| (height, c))
+            }) {
                 // The first content's own height (group 144) when its format override sets bit 128.
                 // CADCraft keeps one height for the cell's text, so a later content's override
                 // must not stand in for the first content's.
@@ -396,16 +1583,25 @@ mod native {
                     .filter(|h| h.is_finite() && *h > 0.0);
                 if let Some(h) = content_height {
                     // CADCraft reads only the style's height (group 140), so carry it there.
-                    cell.style.get_or_insert_with(acadrust::entities::table::CellStyle::new).text_height = h;
+                    let style = cell.style.get_or_insert_with(CellStyle::new);
+                    style.text_height = h;
+                    write_height(style);
                     continue;
                 }
                 // A style overrides through its property flags or, in newer files, its override
                 // flags; anything else is the writer's default and is cleared.
-                if let Some(style) = cell.style.as_mut()
-                    && !style.property_flags.contains(CellStylePropertyFlags::TEXT_HEIGHT)
-                    && style.override_flags & CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32 == 0
-                {
-                    style.text_height = 0.0;
+                match (cell.style.as_mut(), row_height) {
+                    (Some(style), _) if style.sets(CellStylePropertyFlags::TEXT_HEIGHT) => write_height(style),
+                    (Some(style), Some(h)) => {
+                        style.text_height = h;
+                        write_height(style);
+                    }
+                    (Some(style), None) => style.text_height = 0.0,
+                    (None, Some(h)) => {
+                        // Only the height, so the new style overrides nothing else.
+                        cell.style = Some(CellStyle { text_height: h, override_flags: DXF_TEXT_HEIGHT, ..CellStyle::new() });
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -419,13 +1615,65 @@ mod native {
         table_merges(doc);
         table_cell_heights(doc);
         table_style_rows(doc, false);
+        drop_built_rows(doc);
         keep_sort_handles(doc);
+        jog_angles(doc);
         drop_orphaned_dgn_components(doc)
+    }
+
+    /// Dimension styles' jog angles in a DWG older than 2007 (AC1021), whose DIMSTYLE objects
+    /// have no DIMJOGANG (ODA DWG specification, DIMSTYLE: R2007+). acadrust 0.6.6 leaves 0
+    /// there, and its DXF writer then gives every style a group 50 of 5° (0 clamped to the
+    /// shortest jog) that isn't in the file. Its default, 45°, is left out of the DXF instead, so
+    /// a style's jog angle comes from its xdata or the reader's default.
+    fn jog_angles(doc: &mut acadrust::CadDocument) {
+        if doc.version >= acadrust::DxfVersion::AC1021 {
+            return;
+        }
+        for s in doc.dim_styles.iter_mut() {
+            s.dimjogang = std::f64::consts::FRAC_PI_4;
+        }
     }
 
     /// Runs `f`, turning a panic into an error (the reader and writer are guarded the same way).
     fn guarded<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> Result<R, ()> {
         std::panic::catch_unwind(f).map_err(|_| ())
+    }
+
+    /// Drop only rows which the DXF-to-DWG conversion can regenerate byte-for-byte.
+    /// Real named cell styles, including modified built-in rows, remain in the DXF.
+    fn drop_built_rows(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        if doc.version < acadrust::DxfVersion::AC1024
+            || !doc.objects.values().any(|object| matches!(object, ObjectType::TableStyle(style) if style.modern_overrides.iter().any(|(_, row)| ROW_NAMES.contains(&row.name.as_str()))))
+        {
+            return;
+        }
+        let mut rebuilt = acadrust::CadDocument::new();
+        rebuilt.version = doc.version;
+        rebuilt.text_styles = doc.text_styles.clone();
+        rebuilt.objects = doc
+            .objects
+            .iter()
+            .filter_map(|(h, o)| {
+                let ObjectType::TableStyle(style) = o else { return None };
+                let mut style = style.clone();
+                style.modern_overrides.retain(|(_, row)| !ROW_NAMES.contains(&row.name.as_str()));
+                Some((*h, ObjectType::TableStyle(style)))
+            })
+            .collect();
+        if table_style_row_margins(&mut rebuilt).is_err() {
+            return;
+        }
+        for (h, object) in &mut doc.objects {
+            let ObjectType::TableStyle(style) = object else { continue };
+            let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
+            let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
+            style.modern_overrides.retain(|(key, row)| {
+                !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
+                    || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
+            });
+        }
     }
 
     /// The version a proxy record of a DWG of `version` names its format by (Open Design
@@ -749,6 +1997,45 @@ mod native {
         }
     }
 
+    /// Application name of the record version xdata on a pre-R2010 MLEADERSTYLE.
+    pub(super) const MLEADER_VERSION_APP: &str = "ACAD_MLEADERVER";
+
+    /// Every multileader style written before 2010 (AC1024) gets the `ACAD_MLEADERVER` xdata
+    /// (1070 = 2) that AutoCAD and ZWCAD write on it. A style read from DXF has none, and ZWCAD
+    /// 2025 AUDIT drops such a 2004 (AC1018) style as an invalid, doubly owned dictionary entry,
+    /// then clears `CMLEADERSTYLE` (#2875). acadrust adds it itself from hakanaktt/acadrust#351;
+    /// this fix-up can go when CADCraft moves to a release with it.
+    pub(super) fn mleader_style_versions(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version >= acadrust::DxfVersion::AC1024 {
+            return;
+        }
+        // The APPID goes in whenever there is a style: one read with the xdata but no APPID would
+        // otherwise lose the record in the DWG.
+        if !doc.objects.values().any(|o| matches!(o, ObjectType::MultiLeaderStyle(_))) {
+            return;
+        }
+        let styles: Vec<acadrust::Handle> = doc
+            .objects
+            .iter()
+            .filter(|(h, o)| {
+                matches!(o, ObjectType::MultiLeaderStyle(_)) && doc.object_xdata.get(h).and_then(|x| x.get_record(MLEADER_VERSION_APP)).is_none()
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        if !doc.app_ids.contains(MLEADER_VERSION_APP) {
+            let mut app = acadrust::tables::AppId::new(MLEADER_VERSION_APP);
+            app.handle = doc.allocate_handle();
+            let _ = doc.app_ids.add(app);
+        }
+        for h in styles {
+            let mut record = ExtendedDataRecord::new(MLEADER_VERSION_APP);
+            record.add_value(XDataValue::Integer16(2));
+            doc.object_xdata.entry(h).or_default().add_record(record);
+        }
+    }
+
     /// The DWG dimension flags byte. Its bit 1 is DXF group 70's bit 32 (ODA DWG specification,
     /// common dimension data), which acadrust keeps no copy of from DXF: it is set here as
     /// CADCraft's DXF writer always sets it (#1094). Bit 0, the opposite of group 70's bit 128,
@@ -816,12 +2103,153 @@ mod native {
         orphans.len()
     }
 
+    /// The old fixed-property layout cannot be written faithfully as DWG 2007 (#3240).
+    /// Inspect the original tags: an explicitly present zero 176/177 group is still modern.
+    pub(super) fn fixed_visualstyles(dxf: &[u8], doc: &acadrust::CadDocument) -> Result<std::collections::HashSet<acadrust::Handle>, String> {
+        use acadrust::objects::ObjectType;
+        let mut fixed = std::collections::HashSet::new();
+        if doc.version != acadrust::DxfVersion::AC1021 || !doc.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(_))) {
+            return Ok(fixed);
+        }
+        let keep = |record: &VisualStyleRecord, fixed: &mut std::collections::HashSet<_>| {
+            if record.candidate
+                && record.fixed
+                && !record.modern
+                && let Some(handle) = record.handle.filter(|h| matches!(doc.objects.get(h), Some(ObjectType::VisualStyle(_))))
+            {
+                fixed.insert(handle);
+            }
+        };
+        let mut in_section = false;
+        let mut section_name = false;
+        let mut objects = false;
+        let mut record = VisualStyleRecord::default();
+        // Every encoded tag takes at least one input byte. Inspect each tag once without
+        // retaining geometry or a second drawing-wide tag list beside the decoded document.
+        craft_dxf::visit_with_limit(dxf, dxf.len(), |tag| {
+            if section_name {
+                objects = tag.code == 2 && tag.str_ref().is_some_and(|name| name.trim_end() == "OBJECTS");
+                in_section = true;
+                section_name = false;
+                return;
+            }
+            if !in_section {
+                section_name = tag.code == 0 && tag.str_ref().is_some_and(|name| name.trim_end() == "SECTION");
+                return;
+            }
+            if tag.code == 0 && tag.str_ref().is_some_and(|name| matches!(name.trim_end(), "ENDSEC" | "EOF")) {
+                keep(&record, &mut fixed);
+                record = VisualStyleRecord::default();
+                in_section = false;
+            } else if objects {
+                if tag.code == 0 {
+                    keep(&record, &mut fixed);
+                    record = VisualStyleRecord { candidate: tag.str_ref() == Some("VISUALSTYLE"), ..VisualStyleRecord::default() };
+                } else {
+                    record.read(&tag);
+                }
+            }
+        })
+        .map_err(|e| format!("DXF: the VISUALSTYLE layout couldn't be read ({e})"))?;
+        keep(&record, &mut fixed);
+        Ok(fixed)
+    }
+
+    #[derive(Default)]
+    struct VisualStyleRecord {
+        candidate: bool,
+        handle: Option<acadrust::Handle>,
+        handle_seen: bool,
+        visual_style: bool,
+        fixed: bool,
+        modern: bool,
+    }
+
+    impl VisualStyleRecord {
+        fn read(&mut self, tag: &craft_dxf::Tag) {
+            if !self.candidate {
+                return;
+            }
+            if tag.code == 5 && !self.handle_seen {
+                self.handle_seen = true;
+                self.handle = tag.str_ref().and_then(|h| u64::from_str_radix(h.trim(), 16).ok().map(acadrust::Handle::new));
+            }
+            if tag.code == 100 {
+                self.visual_style = tag.str_ref() == Some("AcDbVisualStyle");
+            } else if self.visual_style {
+                self.fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
+                self.modern |= matches!(tag.code, 176 | 177);
+            }
+        }
+    }
+
+    fn clear_style_handle(handle: &mut acadrust::Handle, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.contains(handle) {
+            *handle = acadrust::Handle::NULL;
+        }
+    }
+
+    fn clear_style_common(common: &mut acadrust::entities::EntityCommon, removed: &std::collections::HashSet<acadrust::Handle>) {
+        for handle in [&mut common.full_visual_style_handle, &mut common.face_visual_style_handle, &mut common.edge_visual_style_handle] {
+            if handle.is_some_and(|h| removed.contains(&h)) {
+                *handle = None;
+            }
+        }
+    }
+
+    fn clear_style_object(object: &mut acadrust::objects::ObjectType, removed: &std::collections::HashSet<acadrust::Handle>) {
+        use acadrust::objects::ObjectType;
+        match object {
+            ObjectType::Dictionary(d) => {
+                let mut keys: std::collections::HashSet<String> =
+                    d.entries.iter().filter(|(_, h)| removed.contains(h)).map(|(key, _)| key.to_ascii_lowercase()).collect();
+                d.entries.retain(|(_, h)| !removed.contains(h));
+                // A duplicate key can still have a retained entry. Do not change unrelated
+                // ownership metadata, including metadata that was already orphaned.
+                for (key, _) in &d.entries {
+                    keys.remove(&key.to_ascii_lowercase());
+                }
+                d.hard_owner_entries.retain(|key| !keys.contains(&key.to_ascii_lowercase()));
+            }
+            ObjectType::DictionaryWithDefault(d) => {
+                clear_style_handle(&mut d.default_handle, removed);
+                d.entries.retain(|(_, h)| !removed.contains(h));
+            }
+            ObjectType::Layout(layout) => clear_style_handle(&mut layout.visual_style_handle, removed),
+            ObjectType::PlotSettings(settings) => clear_style_handle(&mut settings.visual_style_handle, removed),
+            ObjectType::TableContent(table) => clear_style_common(&mut table.common, removed),
+            _ => {}
+        }
+    }
+
+    fn clear_style_references(doc: &mut acadrust::CadDocument, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.is_empty() {
+            return;
+        }
+        for object in doc.objects.values_mut() {
+            clear_style_object(object, removed);
+        }
+        for view in doc.views.iter_mut() {
+            clear_style_handle(&mut view.visual_style_handle, removed);
+        }
+        for vport in doc.vports.iter_mut() {
+            clear_style_handle(&mut vport.visual_style_handle, removed);
+        }
+        for entity in doc.entities_mut() {
+            clear_style_common(entity.common_mut(), removed);
+            if let acadrust::entities::EntityType::Viewport(viewport) = entity {
+                clear_style_handle(&mut viewport.visual_style_handle, removed);
+                clear_style_handle(&mut viewport.shade_plot_handle, removed);
+            }
+        }
+    }
+
     /// Leave out what acadrust can't write as this DWG version: other programs' custom entities
     /// and objects without raw DWG data of that version. acadrust 0.6.4 refuses the whole file
     /// for one of them (0.6.3 left them out); CADCraft already tells the user which entity types
     /// a DWG doesn't keep (`not_saved`), so the rest of the drawing is written. Returns how many
     /// records of each DXF type were left out, so a save can say so.
-    fn drop_unwritable(doc: &mut acadrust::CadDocument) -> super::Unwritten {
+    pub(super) fn drop_unwritable(doc: &mut acadrust::CadDocument, fixed_styles: &std::collections::HashSet<acadrust::Handle>) -> super::Unwritten {
         let version = doc.version;
         let mut dropped = super::Unwritten::new();
         let mut count = |name: &str| {
@@ -847,6 +2275,10 @@ mod native {
             .objects
             .iter()
             .filter_map(|(h, o)| match o {
+                acadrust::objects::ObjectType::VisualStyle(_) if version == acadrust::DxfVersion::AC1021 && fixed_styles.contains(h) => {
+                    count("VISUALSTYLE");
+                    Some(*h)
+                }
                 acadrust::objects::ObjectType::Unknown { type_name, raw_dwg_data, raw_dwg_version, .. }
                     if raw_dwg_data.is_none() || raw_dwg_version.is_some_and(|v| v != version) || version == acadrust::DxfVersion::AC1009 =>
                 {
@@ -856,9 +2288,11 @@ mod native {
                 _ => None,
             })
             .collect();
+        let removed_styles = objects.iter().filter(|h| fixed_styles.contains(h)).copied().collect();
         for h in &objects {
             doc.objects.remove(h);
         }
+        clear_style_references(doc, &removed_styles);
         dropped
     }
 
@@ -899,6 +2333,205 @@ mod native {
         dxf
     }
 
+    /// Dynamic block purge preventers (`ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION`, in a dynamic
+    /// block record's extension dictionary) into the DXF. acadrust 0.6.5's DXF writer left them
+    /// out, entry and object (0.6.9 writes them, and then nothing is added), though its DXF reader
+    /// and DWG writer handle them; without them a DWG
+    /// saved by CADCraft lets AutoCAD's PURGE remove a dynamic block's representations after a
+    /// round trip through an older version. Each goes back (groups after the DXF Reference's
+    /// common object groups: 70 version, 340 block record) with its entry in its dictionary (before
+    /// the dictionary's xdata, when it has any: entries come before the 1001 groups); one whose
+    /// handle is already there, or already restored by this call, is left alone. A name that isn't a
+    /// plain DXF name, or a key with a line break, is left out, and so is what would take the text
+    /// past `limit` bytes (a later, smaller one still goes back). A key is written in the drawing's
+    /// code page before AC1021, with a caret escaped as an XRECORD string is, so the DXF reader's
+    /// `^ ` decoding gives the key back. The OBJECTS section is indexed once.
+    fn add_purge_preventers(mut dxf: Vec<u8>, doc: &acadrust::CadDocument, limit: usize) -> Vec<u8> {
+        use acadrust::objects::{DynamicBlockData, ObjectType};
+        let preventer = |name: &str| {
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let n: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+            plain && n.starts_with("ACDBDYNAMICBLOCKPURGEPREVENTER")
+        };
+        let mut found: Vec<(acadrust::Handle, &str, &acadrust::objects::DynamicBlockObject)> = Vec::new();
+        for (h, o) in &doc.objects {
+            let ObjectType::Dictionary(d) = o else { continue };
+            for (key, e) in &d.entries {
+                if let Some(ObjectType::DynamicBlock(p)) = doc.objects.get(e)
+                    && preventer(&p.dxf_name)
+                    && !key.contains(['\r', '\n'])
+                    && p.owner == *h
+                {
+                    found.push((*h, key.as_str(), p));
+                }
+            }
+        }
+        if found.is_empty() {
+            return dxf;
+        }
+        let find = |dxf: &[u8], pat: &[u8], from: usize| dxf.get(from..).and_then(|t| t.windows(pat.len()).position(|w| w == pat)).map(|p| p + from);
+        // The section's own header: a layer or block named OBJECTS has a group 2 of that value too.
+        let Some(objects) = find(&dxf, b"  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n", 0) else { return dxf };
+        let Some(objects_end) = find(&dxf, b"  0\r\nENDSEC\r\n", objects) else { return dxf };
+        let index = ObjectIndex::of(&dxf, objects, objects_end);
+        // (where, groups): dictionary entries, then the objects at the section's end.
+        let mut inserts: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut restored = std::collections::HashSet::new();
+        let mut records = String::new();
+        let mut added = 0usize;
+        let hex = |h: acadrust::Handle| format!("{:X}", h.value());
+        for (dict, key, p) in found {
+            let DynamicBlockData::Representation(r) = &p.data else { continue };
+            let handle = hex(p.handle);
+            // Two keys naming one preventer restore it once, under the first.
+            if index.handles.contains(&handle) || restored.contains(&handle) {
+                continue;
+            }
+            let Some(&at) = index.dictionaries.get(&hex(dict)) else { continue };
+            let mut entry = Vec::new();
+            {
+                use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
+                let mut writer = DxfTextWriter::new(&mut entry);
+                if doc.version < acadrust::DxfVersion::AC1021
+                    && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
+                {
+                    writer.set_encoding(encoding);
+                }
+                if writer.write_xrecord_string(3, key).is_err() {
+                    continue;
+                }
+            }
+            entry.extend_from_slice(format!("360\r\n{handle}\r\n").as_bytes());
+            let reactors: String = p.reactors.iter().map(|h| format!("330\r\n{}\r\n", hex(*h))).collect();
+            let reactors = if reactors.is_empty() { String::new() } else { format!("102\r\n{{ACAD_REACTORS\r\n{reactors}102\r\n}}\r\n") };
+            // Its extension dictionary, when the output holds that object.
+            let xdictionary = match p.xdictionary_handle.map(hex) {
+                Some(x) if index.handles.contains(&x) => format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{x}\r\n102\r\n}}\r\n"),
+                _ => String::new(),
+            };
+            let record = format!(
+                "  0\r\n{name}\r\n  5\r\n{h}\r\n{reactors}{xdictionary}330\r\n{owner}\r\n100\r\nAcDbDynamicBlockPurgePreventer\r\n 70\r\n{flags}\r\n340\r\n{block}\r\n",
+                name = p.dxf_name,
+                h = hex(p.handle),
+                owner = hex(p.owner),
+                flags = r.flags,
+                block = hex(r.block),
+            );
+            let grown = added.saturating_add(entry.len()).saturating_add(record.len());
+            if dxf.len().saturating_add(grown) > limit {
+                continue;
+            }
+            added = grown;
+            restored.insert(handle);
+            inserts.push((at, entry));
+            records.push_str(&record);
+        }
+        // First among insertions at the same place (stable sort; one spliced later goes before it):
+        // an entry for the section's last dictionary stays in it, ahead of the new objects.
+        inserts.insert(0, (objects_end, records.into_bytes()));
+        inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (at, text) in inserts {
+            dxf.splice(at..at, text);
+        }
+        dxf
+    }
+
+    /// The records of an ASCII DXF's OBJECTS section, read once: every record's own handle, and
+    /// for each DICTIONARY where a new entry goes: at the start of its xdata (its first 1001
+    /// group) when it has any, else at the end of its record (upper-case hex).
+    struct ObjectIndex {
+        handles: std::collections::HashSet<String>,
+        dictionaries: std::collections::HashMap<String, usize>,
+    }
+
+    impl ObjectIndex {
+        /// Index the records between `from` and `to` (the section's `ENDSEC` record).
+        fn of(dxf: &[u8], from: usize, to: usize) -> ObjectIndex {
+            let mut index = ObjectIndex { handles: Default::default(), dictionaries: Default::default() };
+            // The record being read: (kind, own handle, where its xdata starts).
+            let mut open: Option<(String, Option<String>, Option<usize>)> = None;
+            let close = |open: Option<(String, Option<String>, Option<usize>)>, end: usize, index: &mut ObjectIndex| {
+                if let Some((kind, Some(h), xdata)) = open {
+                    if kind == "DICTIONARY" {
+                        index.dictionaries.entry(h.clone()).or_insert(xdata.unwrap_or(end));
+                    }
+                    index.handles.insert(h);
+                }
+            };
+            let body = dxf.get(from..to).unwrap_or(&[]);
+            let mut at = 0;
+            let line = |at: usize| -> Option<(&[u8], usize)> {
+                let rest = body.get(at..)?;
+                let n = rest.windows(2).position(|w| w == b"\r\n")?;
+                Some((rest.get(..n)?, at + n + 2))
+            };
+            while let Some((code, next)) = line(at)
+                && let Some((value, after)) = line(next)
+            {
+                let value = String::from_utf8_lossy(value).trim().to_ascii_uppercase();
+                match String::from_utf8_lossy(code).trim() {
+                    "0" => {
+                        close(open.take(), from + at, &mut index);
+                        open = Some((value, None, None));
+                    }
+                    "5" => {
+                        if let Some((_, h @ None, _)) = &mut open {
+                            *h = Some(value);
+                        }
+                    }
+                    "1001" => {
+                        if let Some((_, _, x)) = &mut open {
+                            x.get_or_insert(from + at);
+                        }
+                    }
+                    _ => {}
+                }
+                at = after;
+            }
+            close(open, to, &mut index);
+            index
+        }
+    }
+
+    /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
+    /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
+    /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
+    /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
+    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+        const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
+        const END: &[u8] = b"\0\0ENDSEC\0";
+        if !dxf.starts_with(START) {
+            return dxf;
+        }
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
+        let section = dxf.get(..end).unwrap_or_default();
+        let mut add = Vec::new();
+        for (name, code, value) in unwritten_header_vars(h) {
+            let mut key = vec![9u8, 0];
+            key.extend_from_slice(name.as_bytes());
+            key.push(0);
+            if section.windows(key.len()).any(|w| w == key.as_slice()) {
+                continue;
+            }
+            let Ok(v) = value.parse::<f64>() else { continue };
+            let bytes = match code {
+                // Integer codes hold whole values in range; anything else is not written.
+                70 if v.fract() == 0.0 && (f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&v) => {
+                    i16::try_from(v as i64).ok().map(|n| n.to_le_bytes().to_vec())
+                }
+                70 => None,
+                _ if v.is_finite() => Some(v.to_le_bytes().to_vec()),
+                _ => None,
+            };
+            let (Some(bytes), Ok(code)) = (bytes, u16::try_from(code)) else { continue };
+            add.extend_from_slice(&key);
+            add.extend_from_slice(&code.to_le_bytes());
+            add.extend_from_slice(&bytes);
+        }
+        dxf.splice(end..end, add);
+        dxf
+    }
+
     /// Collects the DXF text and fails the write once it would grow past `limit`.
     struct CappedWriter {
         buf: Vec<u8>,
@@ -931,7 +2564,7 @@ mod native {
     ///
     /// Returns an error when the DXF cannot be decoded or the DWG cannot be written, including oversized input.
     pub fn dxf_to_dwg(dxf: &[u8]) -> Result<Vec<u8>, String> {
-        convert(dxf, None, None).map(|(dwg, _)| dwg)
+        convert(dxf, None, None, LimitOptions::fixed(Limits::DEFAULT)).map(|(dwg, _)| dwg)
     }
 
     /// Convert DXF bytes into a DWG file of `version`, a code from [`super::VERSIONS`] ("AC1032"),
@@ -948,7 +2581,38 @@ mod native {
     /// DXF type it can't write (other programs' custom entities and objects that the DWG reader
     /// didn't read from a DWG of this version), empty when the DWG keeps everything.
     pub fn dxf_to_dwg_noted(dxf: &[u8], version: &str) -> Result<(Vec<u8>, super::Unwritten), String> {
-        convert(dxf, Some(writable(version)?), None)
+        dxf_to_dwg_noted_with(dxf, version, None, Limits::DEFAULT)
+    }
+
+    /// [`dxf_to_dwg_noted`] or, with a `kept` version, [`dxf_to_dwg_kept_noted`], within `limits`:
+    /// the DXF may be as large as `limits.max_dxf_bytes`. A fixed limit: see
+    /// [`dxf_to_dwg_noted_options`] for limits that follow the memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported version, a DXF over `limits`, invalid DXF, or a DWG
+    /// write failure.
+    pub fn dxf_to_dwg_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, super::Unwritten), String> {
+        dxf_to_dwg_noted_options(dxf, version, kept, LimitOptions::fixed(limits))
+    }
+
+    /// [`dxf_to_dwg_noted_with`] within `options`. Saving a drawing as DWG takes
+    /// [`LimitOptions::for_saving`], which counts the memory the open drawing holds, so a plan whose
+    /// rendition was over the default 1 GB can be saved as DWG where it could be opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported version, a DXF over the DXF limit of `options`, invalid
+    /// DXF, or a DWG write failure.
+    pub fn dxf_to_dwg_noted_options(
+        dxf: &[u8],
+        version: &str,
+        kept: Option<&str>,
+        options: LimitOptions,
+    ) -> Result<(Vec<u8>, super::Unwritten), String> {
+        let kept = kept.map(|k| acadrust::DxfVersion::from_version_string(k.trim().to_ascii_uppercase().as_str()));
+        let kept = kept.filter(|k| *k != acadrust::DxfVersion::Unknown);
+        convert(dxf, Some(writable(version)?), kept, options)
     }
 
     /// Like [`dxf_to_dwg_as`], for a DXF that declares an older version than the groups it carries
@@ -967,14 +2631,14 @@ mod native {
     /// [`dxf_to_dwg_kept_as`], also returning what the DWG writer left out, as
     /// [`dxf_to_dwg_noted`] does.
     pub fn dxf_to_dwg_kept_noted(dxf: &[u8], version: &str, kept: &str) -> Result<(Vec<u8>, super::Unwritten), String> {
-        let kept = acadrust::DxfVersion::from_version_string(kept.trim().to_ascii_uppercase().as_str());
-        let kept = (kept != acadrust::DxfVersion::Unknown).then_some(kept);
-        convert(dxf, Some(writable(version)?), kept)
+        dxf_to_dwg_noted_with(dxf, version, Some(kept), Limits::DEFAULT)
     }
 
     /// The DWG version for a code from [`super::VERSIONS`].
     fn writable(version: &str) -> Result<acadrust::DxfVersion, String> {
         Ok(match version.trim().to_ascii_uppercase().as_str() {
+            "AC1012" => acadrust::DxfVersion::AC1012,
+            "AC1014" => acadrust::DxfVersion::AC1014,
             "AC1015" => acadrust::DxfVersion::AC1015,
             "AC1018" => acadrust::DxfVersion::AC1018,
             "AC1021" => acadrust::DxfVersion::AC1021,
@@ -988,8 +2652,9 @@ mod native {
     /// The ASCII DXF with its `$ACADVER` set to `kept` when that is newer than the version it
     /// declares, or `None` to read it as it is (binary, no `$ACADVER`, or non-ASCII text without a
     /// `$DWGCODEPAGE` to decode it by). From AutoCAD 2007 (AC1021) a DXF is UTF-8, so other bytes
-    /// are first decoded with the code page the DXF declares; `\U+XXXX` escapes read the same in
-    /// every version, and CADCraft's R2000 DXF is ASCII with such escapes.
+    /// are first decoded with the code page the DXF declares. The code-page escapes an older DXF
+    /// writes (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes) stay: `convert`
+    /// decodes them once its own scans are done ([`decode_escapes`]).
     pub(super) fn declare_version(dxf: &[u8], kept: acadrust::DxfVersion) -> Option<Vec<u8>> {
         if dxf.starts_with(b"AutoCAD Binary DXF") {
             return None;
@@ -1022,6 +2687,40 @@ mod native {
         out.extend_from_slice(text.get(..at)?);
         out.extend_from_slice(code.as_bytes());
         out.extend_from_slice(text.get(at.checked_add(value.len())?..)?);
+        Some(out)
+    }
+
+    /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
+    /// reader decodes them in a DXF before 2007, or `None` when it has none.
+    ///
+    /// acadrust's reader decodes a line's code-page escapes and then its caret escapes (`^J`,
+    /// `^M`, `^I`, `^ `), and drops a carriage return that ends the line. A line feed that an
+    /// escape stands for is written as `^J`, and a carriage return that ends the decoded line as
+    /// `^M`, so no value is cut in two and the reader of a later DXF reads the same text. Each of
+    /// those escapes is at least 7 bytes, so the text does not get longer.
+    pub(super) fn decode_escapes(s: &str) -> Option<String> {
+        use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
+        if !has_legacy_escape(s) {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        for line in s.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\r', '\n']);
+            if !has_legacy_escape(body) {
+                out.push_str(line);
+                continue;
+            }
+            let decoded = decode_legacy_escapes(body);
+            let mut chars = decoded.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\n' => out.push_str("^J"),
+                    '\r' if chars.peek().is_none() => out.push_str("^M"),
+                    c => out.push(c),
+                }
+            }
+            out.push_str(line.get(body.len()..).unwrap_or_default());
+        }
         Some(out)
     }
 
@@ -1402,6 +3101,27 @@ mod native {
         Ok(())
     }
 
+    /// Table style rows' text style handles from their names, else Standard. acadrust 0.6.6
+    /// writes a pre-R2010 row without a handle as null, which ZWCAD's AUDIT reports (#2871).
+    pub(super) fn table_style_text_styles(doc: &mut acadrust::CadDocument) {
+        // Names uppercased as acadrust's tables key them; the first style of a name wins.
+        let handles: std::collections::HashSet<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut by_name = std::collections::HashMap::new();
+        for ts in doc.text_styles.iter() {
+            by_name.entry(ts.name.to_uppercase()).or_insert(ts.handle);
+        }
+        let standard = by_name.get("STANDARD").copied();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&mut s.data_row_style, &mut s.header_row_style, &mut s.title_row_style] {
+                if row.text_style_handle.is_some_and(|h| handles.contains(&h)) {
+                    continue;
+                }
+                row.text_style_handle = by_name.get(&row.text_style_name.to_uppercase()).copied().or(standard);
+            }
+        }
+    }
+
     /// The DXF names of an ASCII DXF's CLASS records, in CLASSES order: a proxy's class number
     /// (group 91) is 500 plus its class's place here (DXF Reference, ACAD_PROXY_OBJECT). Empty for
     /// one without a CLASSES section. `None` for a binary DXF, whose classes this doesn't read:
@@ -1558,39 +3278,64 @@ mod native {
     }
 
     /// `kept`: the version the DXF's carried-over groups were read from ([`dxf_to_dwg_kept_as`]).
-    fn convert(dxf: &[u8], version: Option<acadrust::DxfVersion>, kept: Option<acadrust::DxfVersion>) -> Result<(Vec<u8>, super::Unwritten), String> {
+    fn convert(
+        dxf: &[u8],
+        version: Option<acadrust::DxfVersion>,
+        kept: Option<acadrust::DxfVersion>,
+        options: LimitOptions,
+    ) -> Result<(Vec<u8>, super::Unwritten), String> {
+        let limits = options.limits();
         // Reject a pathologically large DXF before handing it to the third-party decoder, which
         // allocates tables and section buffers from the input's declared sizes and cannot be
         // interrupted once it starts (CWE-789). This bounds the large-input variant; the decoder
         // runs inside `catch_unwind` so a decode failure is reported rather than crashing.
-        if dxf.len() > Limits::DEFAULT.max_dxf_bytes {
-            return Err(format!(
-                "DXF: the input is {}, larger than the {} accepted for DWG conversion",
-                mb(dxf.len() as u64),
-                mb(Limits::DEFAULT.max_dxf_bytes as u64)
-            ));
+        let too_large = |size: usize, as_what: &str| {
+            let refusal = format!(
+                "DXF: the input is {}{as_what}, larger than the {} accepted for DWG conversion",
+                mb(size as u64),
+                mb(limits.max_dxf_bytes as u64)
+            );
+            match memory_note(options) {
+                Some(note) => format!("{refusal}; {note}"),
+                None => refusal,
+            }
+        };
+        if dxf.len() > limits.max_dxf_bytes {
+            return Err(too_large(dxf.len(), ""));
         }
+        let older = header_value(dxf, b"$ACADVER")
+            .and_then(|(_, v)| std::str::from_utf8(v).ok())
+            .is_some_and(|v| acadrust::DxfVersion::from_version_string(v) < acadrust::DxfVersion::AC1021);
         // Decoding a code page to UTF-8 can grow the text, so the limit applies again.
         let (data, legacy) = match kept.and_then(|k| declare_version(dxf, k).map(|d| (k, d))) {
-            Some((_, d)) if d.len() > Limits::DEFAULT.max_dxf_bytes => {
-                return Err(format!(
-                    "DXF: the input is {} as UTF-8, larger than the {} accepted for DWG conversion",
-                    mb(d.len() as u64),
-                    mb(Limits::DEFAULT.max_dxf_bytes as u64)
-                ));
+            Some((_, d)) if d.len() > limits.max_dxf_bytes => {
+                return Err(too_large(d.len(), " as UTF-8"));
             }
             // Read as 2007 or later, the DXF's own fields lose their formats: restored after.
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
-        let (classes, source, legacy) = guarded(AssertUnwindSafe(|| {
+        // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
+        // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
+        let escapes = legacy && older;
+        let (classes, source, legacy, numbers) = guarded(AssertUnwindSafe(|| {
             let legacy = if legacy { legacy_field_formats(&data) } else { Vec::new() };
-            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy)
+            let numbers = super::proxy_transport::file_class_numbers(&data);
+            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
+        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        let read_version = doc.version;
+        // The reader gives handles too (to records without group 5, and one past the largest), and
+        // wraps without checking in a release build, so a count at or below the largest handle
+        // it kept means it wrapped during the read.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -1599,10 +3344,13 @@ mod native {
             None if doc.version < MIN_DWG_VERSION => doc.version = MIN_DWG_VERSION,
             None => {}
         }
+        let fixed_styles = guarded(AssertUnwindSafe(|| fixed_visualstyles(dxf, &doc)))
+            .map_err(|()| "the DXF visual style inspection failed on this file".to_string())??;
         // The fix-ups run on the third-party reader's document, so a panic in one is an error, not a crash.
         let mut margin_error: Option<String> = None;
         let unwritten = guarded(AssertUnwindSafe(|| {
             super::fail_in_test("convert");
+            super::proxy_transport::keep_file_class_numbers(&mut doc, &numbers);
             // From 2013 the DWG takes the source classes as they are, duplicates and metadata
             // included; otherwise (before 2013, a binary DXF, classes that can't be written back)
             // proxies are matched to classes by name or left out.
@@ -1618,8 +3366,11 @@ mod native {
             table_style_rows(&mut doc, true);
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
+            mleader_style_versions(&mut doc);
+            table_style_xdata_from_dxf(&mut doc, older || read_version < acadrust::DxfVersion::AC1021)?;
             dimension_flags(&mut doc);
-            let mut unwritten = drop_unwritable(&mut doc);
+            heavy_polylines(&mut doc);
+            let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
                 *total = total.saturating_add(n);
@@ -1627,17 +3378,141 @@ mod native {
             current_dimstyle(&mut doc);
             add_variable_dictionary(&mut doc);
             current_text_style(&mut doc);
+            table_style_text_styles(&mut doc);
             current_layer(&mut doc);
-            unwritten
+            Ok::<_, String>(unwritten)
         }))
-        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())?;
+        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())??;
         if let Some(e) = margin_error {
             return Err(e);
+        }
+        // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
+        // handles wraps it back towards zero in a release build and the writer renumbers records
+        // that clash (cadcraft#4018). A count at or below the largest handle it kept means that
+        // happened.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
         }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Handles kept free below `u64::MAX` for the records the reader and the fix-ups add. It is
+    /// the room CADCraft's own DXF writer reserves above its handle seed for generated records.
+    pub(super) const HANDLE_HEADROOM: u64 = 0x1000;
+
+    const HANDLES_EXHAUSTED: &str =
+        "DWG: this drawing's object handles are too close to the largest possible handle to add the records a DWG needs; save as DXF";
+
+    /// Refuses a DXF whose record handles (groups 5 and 105) leave less than [`HANDLE_HEADROOM`]
+    /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
+    /// checking: at the top of the range that wraps to zero in a release build and the DWG
+    /// writer renumbers the records that clash, so the save would succeed with changed handles
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    ///
+    /// The header's `$HANDSEED` counts toward the headroom like a record handle.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+        let mut highest = 0u64;
+        let mut seed = 0u64;
+        let mut in_seed = false;
+        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+            if tag.code == 9 {
+                in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
+            } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
+                && let Ok(handle) = u64::from_str_radix(hex.trim(), 16)
+            {
+                if tag.code == 5 && in_seed {
+                    seed = seed.max(handle);
+                } else {
+                    highest = highest.max(handle);
+                }
+                in_seed = false;
+            }
+        });
+        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
+        Ok(())
+    }
+
+    /// The highest handle among the records acadrust keeps at document level, which is what its
+    /// allocator rises above (`synchronize_handle_allocator`). A handle that only appears in the
+    /// file, such as a polyline's VERTEX or SEQEND or an INSERT's ATTRIB, is not counted by
+    /// acadrust, so the allocator may be below it without having wrapped. The allocator must stay
+    /// above this bound: a count at or below it means a wrap.
+    fn highest_kept_handle(doc: &acadrust::CadDocument) -> u64 {
+        use acadrust::tables::TableEntry;
+        let mut highest = 0u64;
+        let mut keep = |handle: acadrust::Handle| highest = highest.max(handle.value());
+        macro_rules! table {
+            ($table:expr) => {
+                keep($table.handle());
+                for entry in $table.iter() {
+                    keep(entry.handle());
+                }
+            };
+        }
+        table!(doc.layers);
+        table!(doc.line_types);
+        table!(doc.text_styles);
+        table!(doc.dim_styles);
+        table!(doc.app_ids);
+        table!(doc.views);
+        table!(doc.vports);
+        table!(doc.ucss);
+        table!(doc.vx_table);
+        table!(doc.block_records);
+        for record in doc.block_records.iter() {
+            keep(record.block_entity_handle);
+            keep(record.block_end_handle);
+            record.entity_handles.iter().for_each(|h| keep(*h));
+        }
+        doc.entities().for_each(|e| keep(e.common().handle));
+        for (handle, object) in &doc.objects {
+            keep(*handle);
+            keep(object.intrinsic_handle());
+        }
+        highest
+    }
+
+    /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
+    /// versions have, with the same handle, vertices, bulges, widths, elevation, thickness and
+    /// extrusion, as craft-dxf writes it before R14 (`heavy` in `craft-dxf`'s `model/write.rs`).
+    fn heavy_polylines(doc: &mut acadrust::CadDocument) {
+        use acadrust::entities::{EntityType, Polyline2D, PolylineFlags, Vertex2D};
+        if doc.version >= acadrust::DxfVersion::AC1014 {
+            return;
+        }
+        for entity in doc.entities_mut() {
+            let EntityType::LwPolyline(p) = entity else { continue };
+            let plinegen = if p.plinegen { PolylineFlags::LINETYPE_CONTINUOUS.bits() } else { 0 };
+            let flags = PolylineFlags::from_bits(u16::from(p.is_closed) | plinegen);
+            let vertices = p
+                .vertices
+                .iter()
+                .map(|v| {
+                    let mut vertex = Vertex2D::new(acadrust::types::Vector3::new(v.location.x, v.location.y, p.elevation));
+                    vertex.bulge = v.bulge;
+                    vertex.start_width = v.start_width;
+                    vertex.end_width = v.end_width;
+                    vertex
+                })
+                .collect();
+            let heavy = Polyline2D {
+                common: p.common.clone(),
+                flags,
+                start_width: p.constant_width,
+                end_width: p.constant_width,
+                thickness: p.thickness,
+                elevation: p.elevation,
+                normal: p.normal,
+                vertices,
+                ..Polyline2D::new()
+            };
+            *entity = EntityType::Polyline2D(heavy);
+        }
     }
 
     /// `AutoCAD`'s entry name for the drawing variables dictionary (the DXF Reference calls it the
@@ -1660,22 +3535,17 @@ mod native {
     /// dictionary, with the variables it keeps there, when the drawing has none (#1813).
     /// Vectric Aspire 10.5 reads a 2004 (AC1018) DWG without it as empty ("No data was imported
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
-    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
-    /// read there without it, so newer output is left as it was, and a dictionary the drawing
-    /// does have keeps its own entries and values.
+    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. ZWCAD 2025's AUDIT reports
+    /// an AC1032 DWG without it as an error, so every version gets it. A dictionary the drawing
+    /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
+    /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
-        use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
-        if doc.version >= acadrust::DxfVersion::AC1032 {
+        use acadrust::objects::ObjectType;
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
+        if let Some(handle) = root.get(VARIABLE_DICTIONARY)
+            && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
+        {
             return;
-        }
-        let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -1689,21 +3559,9 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
+        // Makes the dictionary when there is none and adds each variable to it.
         for (name, value) in variables {
-            let handle = doc.allocate_handle();
-            let mut variable = DictionaryVariable::new(name, &value);
-            variable.handle = handle;
-            variable.owner_handle = dictionary_handle;
-            dictionary.add_entry(name, handle);
-            doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
-        }
-        doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
-            root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
+            doc.set_drawing_variable(name, &value);
         }
     }
 
@@ -1733,9 +3591,223 @@ mod native {
     }
 
     #[cfg(test)]
+    mod purge_preventer_tests {
+        use acadrust::objects::{BlockRepresentationData, DynamicBlockData, DynamicBlockObject, ObjectType};
+        use acadrust::{CadDocument, DxfVersion};
+
+        const NAME: &str = "ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION";
+
+        /// acadrust's DXF of `doc`, as an acadrust that leaves the purge preventer's record out writes
+        /// it: acadrust 0.6.9 writes the record itself, so it is cut out here, and these tests hold for
+        /// either version of the writer.
+        fn dxf_without_preventer(doc: &CadDocument) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(doc).write_to_writer(&mut dxf)?;
+            let head = format!("  0\r\n{NAME}\r\n");
+            let Some(start) = dxf.windows(head.len()).position(|w| w == head.as_bytes()) else { return Ok(dxf) };
+            let from = start + head.len();
+            let end = dxf[from..].windows(5).position(|w| w == b"  0\r\n").map_or(dxf.len(), |n| from + n);
+            let record = String::from_utf8_lossy(&dxf[start..end]).into_owned();
+            dxf.drain(start..end);
+            // Its dictionary entries (`3` key, `360` handle) go too, as acadrust 0.6.6 leaves them out.
+            let handle = record.split("\r\n").skip_while(|l| l.trim() != "5").nth(1).ok_or("the record's handle")?.to_string();
+            let mut text = String::from_utf8(dxf)?;
+            let tail = format!("360\r\n{handle}\r\n");
+            while let Some(at) = text.find(&tail) {
+                let key_start = text[..at].trim_end_matches("\r\n").rfind("\r\n").ok_or("the entry's key")? + 2;
+                let group = text[..key_start - 2].rfind("\r\n").map_or(0, |n| n + 2);
+                text.replace_range(group..at + tail.len(), "");
+            }
+            Ok(text.into_bytes())
+        }
+
+        /// A document whose model space extension dictionary holds a purge preventer named `name`,
+        /// and its DXF without the preventer's record.
+        fn source(name: &str) -> Result<(CadDocument, Vec<u8>), Box<dyn std::error::Error>> {
+            let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+            let ms = doc.block_records.get("*Model_Space").ok_or("model space")?.handle;
+            let xd = doc.ensure_extension_dictionary(ms);
+            let h = doc.allocate_handle();
+            let mut p = DynamicBlockObject::new(name, "AcDbDynamicBlockPurgePreventer");
+            p.handle = h;
+            p.owner = xd;
+            p.reactors = vec![xd];
+            p.data = DynamicBlockData::Representation(BlockRepresentationData { flags: 1, block: ms });
+            doc.objects.insert(h, ObjectType::DynamicBlock(p));
+            let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&xd) else { return Err("extension dictionary".into()) };
+            d.entries.push(("AcDbDynamicBlockRoundTripPurgePreventer".into(), h));
+            let dxf = dxf_without_preventer(&doc)?;
+            Ok((doc, dxf))
+        }
+
+        /// How many times `pat` occurs in `dxf`.
+        fn count(dxf: &[u8], pat: &str) -> usize {
+            dxf.windows(pat.len()).filter(|w| *w == pat.as_bytes()).count()
+        }
+
+        /// A preventer goes back into the DXF once; a second pass leaves the text alone.
+        #[test]
+        fn a_preventer_goes_back_once() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(NAME)?;
+            assert_eq!(count(&dxf, &format!("  0\r\n{NAME}\r\n")), 0, "the record is out");
+            let once = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&once, &format!("  0\r\n{NAME}\r\n")), 1);
+            assert_eq!(count(&once, "AcDbDynamicBlockRoundTripPurgePreventer"), 1);
+            // Already there: left alone.
+            let twice = super::add_purge_preventers(once.clone(), &doc, usize::MAX);
+            assert_eq!(twice, once);
+            Ok(())
+        }
+
+        /// A DXF that has the record already (acadrust 0.6.9 writes it) keeps it once.
+        #[test]
+        fn a_record_acadrust_wrote_is_not_added_again() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, _) = source(NAME)?;
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
+        /// A layer named OBJECTS (its group 2 comes before the OBJECTS section's) doesn't take the
+        /// restored records: they go into the OBJECTS section.
+        #[test]
+        fn a_layer_named_objects_is_not_the_objects_section() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            doc.layers.add(acadrust::tables::Layer::new("OBJECTS"))?;
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            let text = String::from_utf8_lossy(&out);
+            let section = text.find("  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n").ok_or("OBJECTS section")?;
+            let record = text.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
+            let end = text[section..].find("  0\r\nENDSEC\r\n").ok_or("end of the OBJECTS section")? + section;
+            assert!(section < record && record < end, "the record is inside the OBJECTS section");
+            let entry = text.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("dictionary entry")?;
+            assert!(section < entry && entry < record, "the entry is in a dictionary, ahead of the new record");
+            Ok(())
+        }
+
+        /// A dictionary that carries xdata gets its entry before the xdata (the 1001 groups come
+        /// last in a record) and the preventer's record in the section (review on #4974).
+        #[test]
+        fn a_dictionary_with_xdata_gets_its_entry_before_the_xdata() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(NAME)?;
+            let text = String::from_utf8(dxf)?;
+            // Mark the model space's extension dictionary as carrying xdata, after its entries.
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let head = format!("  0\r\nDICTIONARY\r\n  5\r\n{:X}\r\n", xd.value());
+            let start = text.find(&head).ok_or("the dictionary")?;
+            let end = text[start + head.len()..].find("  0\r\n").ok_or("its end")? + start + head.len();
+            let marked = format!("{}1001\r\nCADCRAFT\r\n1000\r\nx\r\n{}", &text[..end], &text[end..]);
+            let out = String::from_utf8(super::add_purge_preventers(marked.into_bytes(), &doc, usize::MAX))?;
+            let entry = out.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("the entry is restored")?;
+            let xdata = out[start..].find("1001\r\nCADCRAFT").ok_or("the xdata")? + start;
+            assert!(start < entry && entry < xdata, "the entry comes before the dictionary's xdata");
+            assert_eq!(out.matches(&format!("  0\r\n{NAME}\r\n")).count(), 1);
+            Ok(())
+        }
+
+        /// Two keys naming one preventer restore it once; a smaller preventer after one that is
+        /// too big for the limit still goes back (review on #4974).
+        #[test]
+        fn one_preventer_is_restored_once_under_two_keys() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let ms = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&ms) else { return Err("dictionary".into()) };
+            let (_, h) = d.entries.last().cloned().ok_or("entry")?;
+            d.entries.push(("AcDbDynamicBlockSecondKey".into(), h));
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
+        /// A key with a caret is written escaped, as the DXF reader decodes `^ ` to `^`; the
+        /// preventer's extension dictionary reference goes back when the output holds it (review on
+        /// #4974).
+        #[test]
+        fn a_caret_key_is_escaped_and_the_extension_dictionary_reference_kept() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            for o in doc.objects.values_mut() {
+                match o {
+                    ObjectType::DynamicBlock(p) => p.xdictionary_handle = Some(xd),
+                    ObjectType::Dictionary(d) => d.entries.iter_mut().for_each(|(k, _)| *k = "A^ B^J".into()),
+                    _ => {}
+                }
+            }
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = String::from_utf8(super::add_purge_preventers(dxf, &doc, usize::MAX))?;
+            assert!(out.contains("  3\r\nA^  B^ J\r\n360\r\n"), "the key's carets are escaped");
+            let record = out.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
+            let tail = &out[record..];
+            let group = format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{:X}\r\n102\r\n}}\r\n", xd.value());
+            let at = tail.find(&group).ok_or("the extension dictionary reference")?;
+            assert!(at < tail.find("100\r\nAcDbDynamicBlockPurgePreventer").ok_or("subclass")?, "before the subclass marker");
+            Ok(())
+        }
+
+        /// A name that would break the DXF structure, or a record past the size limit, is left out.
+        #[test]
+        fn a_name_with_a_line_break_or_past_the_limit_is_left_out() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(&format!("{NAME}\r\n  0\r\nLINE"))?;
+            assert_eq!(super::add_purge_preventers(dxf.clone(), &doc, usize::MAX), dxf);
+            let (doc, dxf) = source(NAME)?;
+            assert_eq!(super::add_purge_preventers(dxf.clone(), &doc, dxf.len()), dxf);
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
     mod post_tests {
         use super::*;
         use acadrust::entities::{CellRange, EntityType, Table};
+
+        #[test]
+        fn generated_rows_are_removed_but_custom_rows_are_kept() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                if let Some((_, row)) = style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_HEADER") {
+                    row.cell_style.content_format.text_height += 1.0;
+                }
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 101, name: "Custom".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                assert_eq!(style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect::<Vec<_>>(), ["_HEADER", "Custom"]);
+            }
+            assert!(checked > 0);
+        }
+
+        #[test]
+        fn built_row_cleanup_preserves_aliases_and_reserved_ids() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 1, name: "Custom".into(), ..Default::default() }));
+                style.modern_overrides.push((102, NamedTableCellStyle { id: 102, name: "_title".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                let names: Vec<_> = style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect();
+                assert!(names.contains(&"_TITLE"));
+                assert!(names.contains(&"_title"));
+                assert!(names.contains(&"Custom"));
+            }
+            assert!(checked > 0);
+        }
 
         fn doc_with_table(rows: usize, cols: usize, ranges: usize) -> acadrust::CadDocument {
             let mut t = Table::new(acadrust::types::Vector3::new(0.0, 0.0, 0.0), rows, cols);
@@ -1743,6 +3815,37 @@ mod native {
             let mut doc = acadrust::CadDocument::new();
             assert!(doc.add_entity(EntityType::Table(Box::new(t))).is_ok());
             doc
+        }
+
+        /// The binary DXF acadrust writes starts with the sentinel (which ends in a null) and the
+        /// two-byte group code 0 before `SECTION`, three nulls after the Ctrl-Z byte, which is the
+        /// pattern `add_header_vars_binary` looks for: a header variable missing from the HEADER
+        /// section of the writer's real bytes is added back there, once (review on #4975).
+        #[test]
+        fn binary_dxf_gets_a_missing_header_variable_back() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut written).unwrap();
+            assert!(written.starts_with(b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0"), "the writer's own start");
+            // The variable as the writer writes it: group 9, name, code 40, a double.
+            let mut var = vec![9u8, 0];
+            var.extend_from_slice(b"$FILLETRAD\0");
+            var.extend_from_slice(&40u16.to_le_bytes());
+            var.extend_from_slice(&2.5f64.to_le_bytes());
+            let at = written.windows(var.len()).position(|w| w == var.as_slice()).expect("the writer writes $FILLETRAD");
+            let mut without = written.clone();
+            without.drain(at..at + var.len());
+            assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
+            let back = add_header_vars_binary(without, &doc.header);
+            assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
+            let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
+            let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
+            assert!(added < endsec, "inside the HEADER section");
+            assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
+            // Nothing is added again, to the writer's own output either.
+            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
+            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
         }
 
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).
@@ -2366,6 +4469,65 @@ mod native {
             assert_eq!(height(0), Some(0.0));
         }
 
+        /// A cell's height reaches the DXF from its content, its style or its row, whatever other
+        /// overrides the cell has, and a cell with no height of its own writes none (#4579).
+        #[test]
+        fn cell_heights_reach_the_dxf() {
+            use acadrust::entities::table::{CellContent, CellStyle, CellStylePropertyFlags, TableCell};
+            const HEIGHT: i32 = CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32;
+            let style = |text_height: f64, override_flags: i32| CellStyle { text_height, override_flags, ..CellStyle::new() };
+            // The heights (group 140) above zero written for a one-cell table.
+            let written = |row: Option<CellStyle>, cell: Option<CellStyle>, content: Option<f64>| {
+                let mut doc = doc_with_table(1, 1, 0);
+                for e in doc.entities_mut() {
+                    let EntityType::Table(t) = e else { continue };
+                    for r in &mut t.rows {
+                        r.style = row.clone();
+                        for c in &mut r.cells {
+                            let contents = content.map(|h| CellContent { text_height: h, format_override_flags: HEIGHT, ..CellContent::new() });
+                            *c = TableCell { style: cell.clone(), contents: contents.into_iter().collect(), ..TableCell::new() };
+                        }
+                    }
+                }
+                table_cell_heights(&mut doc);
+                let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                let text = String::from_utf8(dxf).unwrap();
+                let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                let pairs = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1]));
+                pairs
+                    .skip_while(|p| *p != ("0", "ACAD_TABLE"))
+                    .skip(1)
+                    .take_while(|p| p.0 != "0")
+                    .filter(|p| p.0 == "140")
+                    .map(|p| p.1.parse::<f64>().unwrap())
+                    .filter(|h| *h > 0.0)
+                    .collect::<Vec<_>>()
+            };
+            const OTHER: i32 = 1; // an override that is not the height
+            let cases = [
+                ("content", None, Some(style(0.18, OTHER)), Some(0.5), vec![0.5]),
+                ("cell style", None, Some(style(0.5, HEIGHT)), None, vec![0.5]),
+                ("row", Some(style(0.5, HEIGHT)), None, None, vec![0.5]),
+                ("row, styled cell", Some(style(0.5, HEIGHT)), Some(style(0.18, OTHER)), None, vec![0.5]),
+                ("cell over row", Some(style(0.5, HEIGHT)), Some(style(0.7, HEIGHT)), None, vec![0.7]),
+                ("content over row", Some(style(0.5, HEIGHT)), None, Some(0.7), vec![0.7]),
+                ("no override", Some(style(0.5, OTHER)), Some(style(0.18, OTHER)), None, vec![]),
+                (
+                    "older layout, where the same bit is a border colour",
+                    None,
+                    Some(CellStyle { legacy_override_bits: true, ..style(0.18, HEIGHT) }),
+                    None,
+                    vec![],
+                ),
+            ];
+            let wrong: Vec<_> = cases
+                .into_iter()
+                .map(|(name, row, cell, content, want)| (name, written(row, cell, content), want))
+                .filter(|(_, got, want)| got != want)
+                .collect();
+            assert!(wrong.is_empty(), "(case, written, expected): {wrong:?}");
+        }
+
         /// A panic in the post-read fix-ups is an error, not a crash (#1934).
         #[test]
         fn a_panic_in_post_processing_is_an_error() {
@@ -2499,7 +4661,8 @@ mod native {
 
 #[cfg(not(no_dwg_bridge))]
 pub use native::{
-    dwg_to_dxf, dwg_to_dxf_noted, dwg_to_dxf_with, dxf_to_dwg, dxf_to_dwg_as, dxf_to_dwg_kept_as, dxf_to_dwg_kept_noted, dxf_to_dwg_noted,
+    dwg_to_dxf, dwg_to_dxf_noted, dwg_to_dxf_noted_options, dwg_to_dxf_with, dxf_to_dwg, dxf_to_dwg_as, dxf_to_dwg_kept_as, dxf_to_dwg_kept_noted,
+    dxf_to_dwg_noted, dxf_to_dwg_noted_options, dxf_to_dwg_noted_with,
 };
 
 /// What saving as DWG left out: how many records of each DXF type (upper case) the DWG writer
@@ -2550,6 +4713,10 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), St
     dwg_to_dxf_noted(bytes, limits)
 }
 #[cfg(no_dwg_bridge)]
+pub fn decode_options(bytes: &[u8], options: LimitOptions) -> Result<(Vec<u8>, Vec<String>), String> {
+    dwg_to_dxf_noted_options(bytes, options)
+}
+#[cfg(no_dwg_bridge)]
 pub fn encode_as(dxf: &[u8], version: &str) -> Result<Vec<u8>, String> {
     dxf_to_dwg_as(dxf, version)
 }
@@ -2564,6 +4731,14 @@ pub fn encode_kept_noted(dxf: &[u8], version: &str, kept: Option<&str>) -> Resul
         None => dxf_to_dwg_noted(dxf, version),
     }
 }
+#[cfg(no_dwg_bridge)]
+pub fn encode_kept_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, limits: Limits) -> Result<(Vec<u8>, Unwritten), String> {
+    dxf_to_dwg_noted_with(dxf, version, kept, limits)
+}
+#[cfg(no_dwg_bridge)]
+pub fn encode_kept_noted_options(dxf: &[u8], version: &str, kept: Option<&str>, options: LimitOptions) -> Result<(Vec<u8>, Unwritten), String> {
+    dxf_to_dwg_noted_options(dxf, version, kept, options)
+}
 
 #[cfg(no_dwg_bridge)]
 pub fn dwg_to_dxf(_bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -2571,6 +4746,10 @@ pub fn dwg_to_dxf(_bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 #[cfg(no_dwg_bridge)]
 pub fn dwg_to_dxf_noted(_bytes: &[u8], _limits: Limits) -> Result<(Vec<u8>, Vec<String>), String> {
+    Err(format!("DWG files can't be opened in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
+}
+#[cfg(no_dwg_bridge)]
+pub fn dwg_to_dxf_noted_options(_bytes: &[u8], _options: LimitOptions) -> Result<(Vec<u8>, Vec<String>), String> {
     Err(format!("DWG files can't be opened in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
 }
 #[cfg(no_dwg_bridge)]
@@ -2597,6 +4776,14 @@ pub fn dxf_to_dwg_kept_as(_dxf: &[u8], _version: &str, _kept: &str) -> Result<Ve
 pub fn dxf_to_dwg_kept_noted(_dxf: &[u8], _version: &str, _kept: &str) -> Result<(Vec<u8>, Unwritten), String> {
     Err(format!("DWG files can't be written in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
 }
+#[cfg(no_dwg_bridge)]
+pub fn dxf_to_dwg_noted_with(_dxf: &[u8], _version: &str, _kept: Option<&str>, _limits: Limits) -> Result<(Vec<u8>, Unwritten), String> {
+    Err(format!("DWG files can't be written in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
+}
+#[cfg(no_dwg_bridge)]
+pub fn dxf_to_dwg_noted_options(_dxf: &[u8], _version: &str, _kept: Option<&str>, _options: LimitOptions) -> Result<(Vec<u8>, Unwritten), String> {
+    Err(format!("DWG files can't be written in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -2607,6 +4794,16 @@ mod tests {
     /// The DXF of an empty drawing, enough for the bridge to make a small DWG.
     #[cfg(not(no_dwg_bridge))]
     const MINIMAL_DXF: &str = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+
+    /// A `read` of synthetic `/proc` and cgroup files: the text of `path` in `files`, or not found.
+    #[cfg(target_os = "linux")]
+    fn synthetic<K, V>(files: &std::collections::HashMap<K, V>, path: &std::path::Path) -> std::io::Result<String>
+    where
+        K: std::borrow::Borrow<str> + std::hash::Hash + Eq,
+        V: AsRef<str>,
+    {
+        path.to_str().and_then(|p| files.get(p)).map(|t| t.as_ref().to_string()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
 
     /// Makes `stage` panic on the current thread until dropped.
     #[cfg(not(no_dwg_bridge))]
@@ -2625,6 +4822,44 @@ mod tests {
         fn drop(&mut self) {
             PANIC_IN.with(|p| p.set(None));
         }
+    }
+
+    /// A DXF with a LINE at `handle`, in an otherwise minimal drawing.
+    #[cfg(not(no_dwg_bridge))]
+    fn line_at(handle: u64) -> String {
+        format!(
+            "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  5\n{handle:X}\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n  0\nENDSEC\n  0\nEOF\n"
+        )
+    }
+
+    /// A record at the top of the handle range is refused by name, in release builds too, where
+    /// acadrust's allocator used to wrap and the save renumbered handles (cadcraft#4018). A debug
+    /// build failed before the fix only through an overflow panic, so the message is checked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_drawing_without_handle_room_is_refused_by_name() {
+        let err = dxf_to_dwg(line_at(u64::MAX).as_bytes()).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+
+        // A file whose highest handle passes the scan, followed by more records without handles
+        // than the room left, makes the reader's own allocator wrap. A debug build fails through
+        // the reader's overflow panic instead, so the message is only checked in release.
+        let mut dxf = line_at(u64::MAX - 0x1800);
+        let bare = "  0\nLINE\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n";
+        let at = dxf.find("  0\nENDSEC\n  0\nEOF").unwrap();
+        dxf.insert_str(at, &bare.repeat(0x2000));
+        let err = dxf_to_dwg(dxf.as_bytes()).unwrap_err();
+        assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
+    }
+
+    /// Below the headroom a large handle still saves and keeps its value.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_large_handle_with_room_keeps_its_value() {
+        let handle = u64::MAX - 2 * native::HANDLE_HEADROOM;
+        let dwg = dxf_to_dwg(line_at(handle).as_bytes()).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == format!("{handle:X}")), "handle {handle:X} is not in the reopened DXF");
     }
 
     /// The public read reports a panic in the post-read fix-ups as an error: this fails if the
@@ -2646,6 +4881,590 @@ mod tests {
         let _panic = PanicIn::at("convert");
         let err = dxf_to_dwg(MINIMAL_DXF.as_bytes()).unwrap_err();
         assert!(err.contains("the DXF to DWG conversion failed on this file"), "{err}");
+    }
+
+    /// A 2018 (AC1032) DWG gets the drawing variables dictionary too: ZWCAD 2025's AUDIT reports
+    /// one without it as an error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_ac1032_dwg_gets_the_variable_dictionary() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1032").unwrap();
+        assert!(dwg.starts_with(b"AC1032"));
+        // acadrust's reader starts every document with an empty dictionary, so the dictionary being
+        // there proves nothing: its variables and their values do (review on #4971).
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        for (name, value) in [
+            ("CMLEADERSTYLE", "Standard"),
+            ("CTABLESTYLE", "Standard"),
+            ("CANNOSCALE", "1:1"),
+            ("DIMASSOC", "2"),
+            ("HIDETEXT", "1"),
+            ("LAYEREVAL", "0"),
+            ("LAYERNOTIFY", "0"),
+        ] {
+            assert_eq!(back.drawing_variable(name), Some(value), "{name}");
+        }
+    }
+
+    /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata
+    /// that AutoCAD and ZWCAD write before 2010; without it ZWCAD's AUDIT drops the style and
+    /// clears `CMLEADERSTYLE` (#2875). A DXF style has none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_styles_carry_their_record_version() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1018").unwrap();
+        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let mut styles = 0;
+        for (h, o) in &doc.objects {
+            let acadrust::objects::ObjectType::MultiLeaderStyle(s) = o else { continue };
+            let record = doc.object_xdata.get(h).and_then(|x| x.get_record("ACAD_MLEADERVER"));
+            assert_eq!(record.map(|r| r.values.clone()), Some(vec![acadrust::xdata::XDataValue::Integer16(2)]), "{}", s.name);
+            styles += 1;
+        }
+        assert!(styles > 0);
+    }
+
+    /// Styles that already carry the xdata still get its APPID when the document lacks it.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_version_app_registered_for_styles_with_the_xdata() {
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1018;
+        native::mleader_style_versions(&mut doc);
+        doc.app_ids.remove(native::MLEADER_VERSION_APP);
+        native::mleader_style_versions(&mut doc);
+        assert!(doc.app_ids.contains(native::MLEADER_VERSION_APP));
+    }
+
+    /// Every table style row in the DWG points at a text style: the default AC1018 writer
+    /// writes a missing handle as null, which ZWCAD's AUDIT reports as invalid (#2871).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_get_a_text_style() {
+        // The DWG reader fills a null handle in again, so the check is on the document written.
+        // A DXF TABLESTYLE names its text style (group 7) without a handle, as CADCraft writes it.
+        let read = |dxf: Vec<u8>| acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf)).unwrap().read().unwrap();
+        let mut doc = read(acadrust::DxfWriter::new(&read(MINIMAL_DXF.into())).write_to_vec().unwrap());
+        native::table_style_text_styles(&mut doc);
+        let styles: Vec<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut rows = 0;
+        for o in doc.objects.values() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&s.data_row_style, &s.header_row_style, &s.title_row_style] {
+                assert!(row.text_style_handle.is_some_and(|h| styles.contains(&h)), "{}: {:?}", s.name, row.text_style_handle);
+                rows += 1;
+            }
+        }
+        assert!(rows > 0);
+    }
+
+    /// A row's text style name matches a style's whatever its case, non-ASCII letters included.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_match_text_style_names_in_any_case() {
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = acadrust::tables::TextStyle::new(char::from(0xc4u8).to_string());
+        style.handle = doc.allocate_handle();
+        let wanted = style.handle;
+        doc.text_styles.add(style).unwrap();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            s.data_row_style.text_style_name = char::from(0xe4u8).to_string();
+            s.data_row_style.text_style_handle = None;
+        }
+        native::table_style_text_styles(&mut doc);
+        let rows: Vec<_> = doc
+            .objects
+            .values()
+            .filter_map(|o| if let acadrust::objects::ObjectType::TableStyle(s) = o { Some(s.data_row_style.text_style_handle) } else { None })
+            .collect();
+        assert!(!rows.is_empty() && rows.iter().all(|h| *h == Some(wanted)), "{rows:?}");
+    }
+
+    /// The DXF limit grows with the free memory between the fixed default and the cap, and a
+    /// 32-bit build keeps the default. Only the limits for the machine carry what they know of
+    /// the memory.
+    #[test]
+    fn the_dxf_limit_follows_the_free_memory_between_the_default_and_the_cap() {
+        let wide = cfg!(target_pointer_width = "64");
+        let default = LimitOptions::fixed(Limits::DEFAULT);
+        let (less, more) = (LimitOptions::for_memory(32 << 30), LimitOptions::for_memory(64 << 30));
+        if wide {
+            assert!(default.max_dxf_bytes() < less.max_dxf_bytes() && less.max_dxf_bytes() < more.max_dxf_bytes());
+        } else {
+            assert_eq!((less, more), (default, default), "32-bit: the memory is clamped to the default's 16 GB");
+        }
+        assert_eq!(LimitOptions::for_memory(2 << 30), default, "less free memory keeps the default");
+        assert_eq!(LimitOptions::for_memory(0), default);
+        assert_eq!(more.max_dwg_bytes(), Limits::DEFAULT.max_dwg_bytes, "the DWG limit stays");
+        let cap = LimitOptions::for_memory(u64::MAX);
+        assert_eq!(cap, LimitOptions::for_memory(1 << 40), "however much is free, no more than the cap");
+        if wide {
+            assert_eq!(cap.max_dxf_bytes() as u64, Limits::MAX_DXF_BYTES);
+        } else {
+            assert_eq!(cap, default, "32-bit: the cap is the default");
+        }
+        assert_eq!(LimitOptions::for_memory_in(64 << 30, 32), default, "a 32-bit build keeps the default");
+        assert!(LimitOptions::for_machine().memory() != FreeMemory::Fixed && LimitOptions::for_saving().memory() != FreeMemory::Fixed);
+        assert!(default.memory() == FreeMemory::Fixed && more.memory() == FreeMemory::Fixed);
+        assert_eq!(LimitOptions::following(FreeMemory::Set(64 << 30)), LimitOptions { memory: FreeMemory::Set(64 << 30), ..more });
+        assert_eq!(LimitOptions::following(FreeMemory::NotRead), LimitOptions { memory: FreeMemory::NotRead, ..default }, "not read: the default");
+    }
+
+    #[test]
+    fn the_memory_variable_is_a_positive_number_of_gigabytes() {
+        assert_eq!(memory_gb(" 12 "), Some(12 << 30));
+        assert!(memory_gb("0.5") < memory_gb("1"));
+        for bad in ["", "0", "-1", "x", "inf", "NaN", "1e10", "1e-300"] {
+            assert_eq!(memory_gb(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Saving counts the memory the process holds as free too: the drawing being saved is part of
+    /// it, and the 16 bytes per byte of DXF count the whole process. A 2 GB rendition opened with
+    /// 48 GB free leaves about 24 GB free; saving it gets the limit it opened under, not half. A
+    /// set variable is taken as it is, as on opening.
+    #[test]
+    fn saving_counts_the_memory_the_process_holds() {
+        use FreeMemory::{Budget, NotRead, Set};
+        let opened = LimitOptions::for_memory(48 << 30);
+        assert_eq!(saving_memory(None, Some(24 << 30), Some(24 << 30)), Budget(48 << 30), "a save budget, not free memory");
+        assert_eq!(LimitOptions::following(Budget(48 << 30)).max_dxf_bytes(), opened.max_dxf_bytes());
+        assert_eq!(LimitOptions::following(Budget(48 << 30)).memory(), Budget(48 << 30));
+        let free_only = LimitOptions::for_memory(24 << 30).max_dxf_bytes();
+        if cfg!(target_pointer_width = "64") {
+            assert!(free_only < opened.max_dxf_bytes(), "the free memory alone gives less");
+        } else {
+            assert_eq!(free_only, opened.max_dxf_bytes(), "a 32-bit build keeps the default");
+        }
+        assert_eq!(saving_memory(Some(32 << 30), Some(24 << 30), Some(24 << 30)), Set(32 << 30), "set: as it is");
+        assert_eq!(saving_memory(None, Some(24 << 30), None), Budget(24 << 30), "what the process holds unknown: the free memory");
+        assert_eq!(saving_memory(None, None, Some(24 << 30)), NotRead, "free memory unknown: the default, as on opening");
+        assert_eq!(saving_memory(None, Some(u64::MAX), Some(1 << 30)), Budget(u64::MAX), "no overflow");
+    }
+
+    /// `MemAvailable` and `VmRSS` come from `/proc` texts, and a cgroup limit on this process's
+    /// group or any group above it bounds the free memory: inside a container `/proc/meminfo`
+    /// shows the host's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_free_memory_is_read_from_proc_and_bounded_by_the_cgroup() {
+        use std::collections::HashMap;
+        use std::path::Path;
+
+        use proc_memory::{Room, cgroup_room, kb_field};
+
+        let meminfo = "MemTotal:       131072000 kB\nMemFree:          1 kB\nMemAvailable:   104857600 kB\n";
+        assert_eq!(kb_field(meminfo, "MemAvailable"), Some(100 << 30));
+        assert_eq!(kb_field("MemTotal:       131072000 kB\n", "MemAvailable"), None);
+        assert_eq!(kb_field("MemAvailable:   lots\n", "MemAvailable"), None);
+        assert_eq!(kb_field("Name:\tcraft\nVmRSSx:\t1 kB\nVmRSS:\t    2048 kB\n", "VmRSS"), Some(2 << 20));
+
+        let mount = Path::new("/sys/fs/cgroup");
+        let dir = Path::new("/sys/fs/cgroup/app.slice/run-1.scope");
+        // The scope has no limit and its slice leaves 2 GB; the root group has no memory.max.
+        let mut files: HashMap<&str, &str> = [
+            ("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "max\n"),
+            ("/sys/fs/cgroup/app.slice/run-1.scope/memory.current", "1073741824\n"),
+            ("/sys/fs/cgroup/app.slice/memory.max", "10737418240\n"),
+            ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
+        ]
+        .into();
+        let room = |files: &HashMap<&str, &str>| cgroup_room(dir, mount, true, |p| synthetic(files, p));
+        assert_eq!(room(&files), Room::Left(2 << 30));
+        // The file cache is not credited back: a large inactive_file in memory.stat adds no room,
+        // so the room is the same with and without it.
+        let mut with_cache = files.clone();
+        with_cache.insert("/sys/fs/cgroup/app.slice/memory.stat", "anon 1073741824\nfile 7516192768\ninactive_file 6442450944\n");
+        assert_eq!(room(&with_cache), Room::Left(2 << 30), "a large inactive_file does not increase room");
+        // A limited group whose usage can't be read has no room that can be established, rather
+        // than the whole of its limit: a missing usage file is not an empty group.
+        let mut unread = files.clone();
+        unread.insert("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "4294967296\n");
+        unread.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.current");
+        assert_eq!(room(&unread), Room::Unknown, "a finite limit with unreadable usage");
+        files.insert("/sys/fs/cgroup/other.slice/memory.max", "max\n");
+        let read = |p: &Path| synthetic(&files, p);
+        assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), mount, true, read), Room::Unlimited, "no limit anywhere");
+        // A root group that does have a memory.max (the root of a cgroup namespace, which is
+        // another group on the host) is counted like any other.
+        let over: HashMap<&str, &str> = [("/sys/fs/cgroup/memory.max", "100"), ("/sys/fs/cgroup/memory.current", "200")].into();
+        assert_eq!(cgroup_room(mount, mount, true, |p| synthetic(&over, p)), Room::Left(0), "over its limit");
+    }
+
+    /// A non-root group whose limit can't be read leaves the room unknown rather than unlimited: a
+    /// missing `memory.max` counts as no limit only at the root group or where the group's
+    /// `cgroup.controllers` shows it has no memory controller, one that is there but can't be read
+    /// never does, and a `memory.max` that is neither `max` nor a number is unknown too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_group_limit_leaves_the_room_unknown() {
+        use std::collections::HashMap;
+        use std::io;
+        use std::path::Path;
+
+        use proc_memory::{Room, cgroup_room};
+
+        let mount = Path::new("/sys/fs/cgroup");
+        let dir = Path::new("/sys/fs/cgroup/app.slice/run-1.scope");
+        // The slice leaves 2 GB, the scope has no limit of its own, and the root has no memory.max.
+        let base: HashMap<&str, &str> = [
+            ("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "max\n"),
+            ("/sys/fs/cgroup/app.slice/memory.max", "10737418240\n"),
+            ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
+        ]
+        .into();
+        let room = |files: &HashMap<&str, &str>, whole: bool| cgroup_room(dir, mount, whole, |p| synthetic(files, p));
+        assert_eq!(room(&base, true), Room::Left(2 << 30), "the root group without memory.max");
+
+        // The scope's memory.max is gone: unknown, unless the scope has no memory controller.
+        let mut gone = base.clone();
+        gone.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.max");
+        assert_eq!(room(&gone, true), Room::Unknown, "no memory.max and no cgroup.controllers");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu memory pids\n");
+        assert_eq!(room(&gone, true), Room::Unknown, "the memory controller is on, but memory.max can't be read");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu pids\n");
+        assert_eq!(room(&gone, true), Room::Left(2 << 30), "no memory controller: no limit of its own");
+        gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "");
+        assert_eq!(room(&gone, true), Room::Left(2 << 30), "no controller at all");
+        // A memory.max that is there but can't be read is a limit that can't be read, whatever
+        // cgroup.controllers says.
+        let mut denied = base.clone();
+        denied.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu pids\n");
+        let scope_max = Path::new("/sys/fs/cgroup/app.slice/run-1.scope/memory.max");
+        let room_denied =
+            cgroup_room(dir, mount, true, |p| if p == scope_max { Err(io::ErrorKind::PermissionDenied.into()) } else { synthetic(&denied, p) });
+        assert_eq!(room_denied, Room::Unknown, "an unreadable memory.max");
+
+        // A memory.max that is neither `max` nor a number is no limit that can be used.
+        let mut garbled = base.clone();
+        garbled.insert("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "lots\n");
+        assert_eq!(room(&garbled, true), Room::Unknown, "an unparsable memory.max");
+
+        // The mount point of a subtree mount is a group like any other, not the root: without a
+        // memory.max it is unknown, while the root of the whole hierarchy has none to read.
+        let unlimited: HashMap<&str, &str> =
+            [("/sys/fs/cgroup/app.slice/run-1.scope/memory.max", "max\n"), ("/sys/fs/cgroup/app.slice/memory.max", "max\n")].into();
+        assert_eq!(room(&unlimited, true), Room::Unlimited, "the root group without memory.max");
+        assert_eq!(room(&unlimited, false), Room::Unknown, "a subtree mount point without memory.max");
+    }
+
+    /// The process's cgroup v2 group is placed under the cgroup2 mount that holds it: the
+    /// conventional mount, a subtree mount, an escaped mount point and a mount that holds another
+    /// group come out as the kernel lays them out. A group no cgroup2 mount holds is unresolved,
+    /// and only the process with no cgroup v2 membership keeps the no-group answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_process_group_is_placed_in_the_mounted_cgroup2_hierarchy() {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+
+        use proc_memory::{Location, Room, cgroup_room, locate};
+
+        let placed = |dir: &str, mount: &str, whole: bool| Location::Mounted { dir: PathBuf::from(dir), mount: PathBuf::from(mount), whole };
+        let conventional = "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n\
+                            26 25 0:22 / /sys/fs/cgroup/memory rw shared:9 - cgroup memory rw,memory\n";
+        assert_eq!(locate("0::/app.slice/run-1.scope\n", conventional), placed("/sys/fs/cgroup/app.slice/run-1.scope", "/sys/fs/cgroup", true));
+        assert_eq!(locate("12:memory:/old\n", conventional), Location::NoV2, "cgroup v1 only: no membership to place");
+        // A subtree mount holds only the groups below its root, and the root itself is its point.
+        let subtree = "40 25 0:30 /app.slice /mnt/app rw,relatime - cgroup2 cgroup2 rw\n";
+        assert_eq!(locate("0::/app.slice/run-1.scope\n", subtree), placed("/mnt/app/run-1.scope", "/mnt/app", false));
+        assert_eq!(locate("0::/app.slice\n", subtree), placed("/mnt/app", "/mnt/app", false));
+        // The escaped space in a mount point is read as one, so the directory has the space.
+        let escaped = "41 25 0:31 / /mnt/my\\040cgroup rw - cgroup2 cgroup2 rw\n";
+        assert_eq!(locate("0::/app.slice\n", escaped), placed("/mnt/my cgroup/app.slice", "/mnt/my cgroup", true));
+        // A cgroup2 mount that doesn't hold the group is passed over for the one that does.
+        let several = format!("40 25 0:30 /other /mnt/other rw - cgroup2 cgroup2 rw\n{conventional}");
+        assert_eq!(locate("0::/app.slice\n", &several), placed("/sys/fs/cgroup/app.slice", "/sys/fs/cgroup", true));
+        // Where a subtree mount and the whole hierarchy both hold the group, the whole one is used
+        // whichever comes first, so the groups above the subtree's root are walked too.
+        let subtree_first = format!("{subtree}{conventional}");
+        let subtree_last = format!("{conventional}{subtree}");
+        for mountinfo in [&subtree_first, &subtree_last] {
+            assert_eq!(
+                locate("0::/app.slice/run-1.scope\n", mountinfo),
+                placed("/sys/fs/cgroup/app.slice/run-1.scope", "/sys/fs/cgroup", true),
+                "{mountinfo}"
+            );
+        }
+        // Of two subtree mounts, the one with the shorter root.
+        let nested = "40 25 0:30 /a/b /mnt/b rw - cgroup2 cgroup2 rw\n41 25 0:30 /a /mnt/a rw - cgroup2 cgroup2 rw\n";
+        assert_eq!(locate("0::/a/b/c\n", nested), placed("/mnt/a/b/c", "/mnt/a", false));
+        // A group the mounts can't hold is unresolved: no mount, a group outside a subtree's root,
+        // or only a cgroup v1 mount.
+        assert_eq!(locate("0::/app.slice\n", ""), Location::Unresolved, "no cgroup2 mount");
+        assert_eq!(locate("0::/other\n", subtree), Location::Unresolved, "outside the subtree mount's root");
+        assert_eq!(locate("0::/x\n", "26 25 0:22 / /sys/fs/cgroup/memory rw - cgroup memory rw,memory\n"), Location::Unresolved);
+        // The walk stops at the mount point: a limit above it is not in this hierarchy, so it is
+        // not read or counted.
+        let above: HashMap<&str, &str> = [
+            ("/mnt/app/run-1.scope/memory.max", "max"),
+            ("/mnt/app/run-1.scope/memory.current", "1073741824"),
+            ("/mnt/app/memory.max", "max"),
+            ("/mnt/memory.max", "1048576"),
+            ("/mnt/memory.current", "0"),
+        ]
+        .into();
+        let room = cgroup_room(Path::new("/mnt/app/run-1.scope"), Path::new("/mnt/app"), false, |p| synthetic(&above, p));
+        assert_eq!(room, Room::Unlimited, "the group above the mount point is not seen");
+    }
+
+    /// The free memory from synthetic `/proc` and cgroup files: a limit above a subtree mount's root
+    /// bounds it whichever order the mounts are listed in, and a membership, mount or group limit
+    /// that can't be read leaves it unknown instead of the host's `MemAvailable`. Only a process
+    /// with no cgroup v2 membership, or with no limit in its readable groups, gets the host's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_free_memory_is_unknown_where_the_cgroup_limits_cant_be_read() {
+        use std::collections::HashMap;
+
+        use proc_memory::free_in;
+
+        let conventional = "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n";
+        let subtree = "40 25 0:30 /user.slice/app.slice /mnt/app rw,relatime - cgroup2 cgroup2 rw\n";
+        let subtree_first = format!("{subtree}{conventional}");
+        let subtree_last = format!("{conventional}{subtree}");
+        // The host has 100 GB available; user.slice, above the subtree mount's root, leaves 1 GB.
+        let files = |mountinfo: &str| -> HashMap<String, String> {
+            [
+                ("/proc/meminfo", "MemAvailable:   104857600 kB\n"),
+                ("/proc/self/cgroup", "0::/user.slice/app.slice/run-1.scope\n"),
+                ("/proc/self/mountinfo", mountinfo),
+                ("/sys/fs/cgroup/user.slice/app.slice/run-1.scope/memory.max", "max\n"),
+                ("/sys/fs/cgroup/user.slice/app.slice/memory.max", "max\n"),
+                ("/sys/fs/cgroup/user.slice/memory.max", "4294967296\n"),
+                ("/sys/fs/cgroup/user.slice/memory.current", "3221225472\n"),
+                ("/mnt/app/run-1.scope/memory.max", "max\n"),
+                ("/mnt/app/memory.max", "max\n"),
+            ]
+            .into_iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect()
+        };
+        let free = |files: &HashMap<String, String>| free_in(|p| synthetic(files, p));
+        for mountinfo in [&subtree_first, &subtree_last] {
+            assert_eq!(free(&files(mountinfo)), Some(1 << 30), "the limit above the subtree's root counts: {mountinfo}");
+        }
+        assert_eq!(free(&files(subtree)), Some(100 << 30), "only the subtree mount: the groups above it aren't seen");
+
+        // An unreadable membership is not the absence of one.
+        let mut unread = files(&subtree_first);
+        unread.remove("/proc/self/cgroup");
+        assert_eq!(free(&unread), None, "unreadable /proc/self/cgroup");
+        // Only cgroup v1: no group bounds the process here.
+        let mut v1 = files(&subtree_first);
+        v1.insert("/proc/self/cgroup".into(), "4:memory:/user.slice\n".into());
+        assert_eq!(free(&v1), Some(100 << 30), "no cgroup v2 membership");
+        // A cgroup v2 membership with no mountinfo to place it in is unresolved.
+        let mut no_mounts = files(&subtree_first);
+        no_mounts.remove("/proc/self/mountinfo");
+        assert_eq!(free(&no_mounts), None, "unreadable /proc/self/mountinfo");
+        // A non-root group's memory.max that can't be read, with its memory controller on.
+        let mut gone = files(&subtree_first);
+        gone.remove("/sys/fs/cgroup/user.slice/app.slice/memory.max");
+        gone.insert("/sys/fs/cgroup/user.slice/app.slice/cgroup.controllers".into(), "cpu memory pids\n".into());
+        assert_eq!(free(&gone), None, "a non-root group's limit can't be read");
+        gone.insert("/sys/fs/cgroup/user.slice/app.slice/cgroup.controllers".into(), "cpu pids\n".into());
+        assert_eq!(free(&gone), Some(1 << 30), "a group without the memory controller has no limit of its own");
+    }
+
+    /// The top of a whole cgroup2 mount is the root group only outside a cgroup namespace: inside
+    /// one it is the namespace's root, another group on the host, with a limit of its own. So a
+    /// `memory.max` there bounds the free memory, one that is there but can't be read leaves it
+    /// unknown, and only one that isn't there is the root group's absence of a limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_namespace_root_limit_bounds_the_free_memory_and_an_unreadable_one_leaves_it_unknown() {
+        use std::collections::HashMap;
+        use std::io;
+        use std::path::Path;
+
+        use proc_memory::free_in;
+
+        // The host has 100 GB available; the namespace's root, the top of the mount, leaves 1 GB.
+        let mut files: HashMap<&str, &str> = [
+            ("/proc/meminfo", "MemAvailable:   104857600 kB\n"),
+            ("/proc/self/cgroup", "0::/app.scope\n"),
+            ("/proc/self/mountinfo", "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n"),
+            ("/sys/fs/cgroup/app.scope/memory.max", "max\n"),
+            ("/sys/fs/cgroup/memory.max", "4294967296\n"),
+            ("/sys/fs/cgroup/memory.current", "3221225472\n"),
+        ]
+        .into();
+        let free = |files: &HashMap<&str, &str>, unreadable: Option<&str>| {
+            free_in(|p| if Some(p) == unreadable.map(Path::new) { Err(io::ErrorKind::PermissionDenied.into()) } else { synthetic(files, p) })
+        };
+        assert_eq!(free(&files, None), Some(1 << 30), "the namespace root's finite limit");
+        assert_eq!(free(&files, Some("/sys/fs/cgroup/memory.max")), None, "the namespace root's limit can't be read");
+        assert_eq!(free(&files, Some("/sys/fs/cgroup/memory.current")), None, "the namespace root's usage can't be read");
+        // The root group of the whole hierarchy has no memory.max: no limit, so the host's.
+        files.remove("/sys/fs/cgroup/memory.max");
+        files.remove("/sys/fs/cgroup/memory.current");
+        assert_eq!(free(&files, None), Some(100 << 30), "the root group, without memory.max");
+    }
+
+    /// Both directions take the limit they are given. An exceeded limit that came from the free
+    /// memory says so and names the variable; a fixed one, or the cap, still says the file is
+    /// probably damaged.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_exceeded_limit_says_whether_memory_ran_short() {
+        let dxf = MINIMAL_DXF.as_bytes();
+        let fixed = LimitOptions::fixed(Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::DEFAULT });
+        let err = dxf_to_dwg_noted_options(dxf, "AC1032", None, fixed).unwrap_err();
+        assert!(err.contains("larger than the") && !err.contains(MEMORY_ENV), "{err}");
+        // A 32-bit build's limit is always the default, so it never shows the note.
+        let shown = cfg!(target_pointer_width = "64");
+        let err = dxf_to_dwg_noted_options(dxf, "AC1032", None, LimitOptions { memory: FreeMemory::Read(32 << 30), ..fixed }).unwrap_err();
+        assert_eq!(err.contains("of free memory allows"), shown, "{err}");
+        assert_eq!(err.contains(MEMORY_ENV), shown, "{err}");
+        let at_limit = LimitOptions::fixed(Limits { max_dxf_bytes: dxf.len(), ..Limits::DEFAULT });
+        assert!(dxf_to_dwg_noted_options(dxf, "AC1032", None, at_limit).is_ok(), "at the limit");
+
+        // Smaller than the text and the binary rendition, so the binary retry is refused too.
+        let dwg = dxf_to_dwg(dxf).unwrap();
+        let small = LimitOptions::fixed(Limits { max_dxf_bytes: 64, ..Limits::DEFAULT });
+        let err = dwg_to_dxf_noted_options(&dwg, small).unwrap_err();
+        assert!(err.contains("probably damaged") && !err.contains(MEMORY_ENV), "{err}");
+        let err = dwg_to_dxf_noted_options(&dwg, LimitOptions { memory: FreeMemory::NotRead, ..small }).unwrap_err();
+        if shown {
+            assert!(err.contains("as binary DXF too; free memory isn't read") && err.contains(MEMORY_ENV) && !err.contains("damaged"), "{err}");
+        } else {
+            assert!(err.contains("probably damaged") && !err.contains(MEMORY_ENV), "{err}");
+        }
+        let at_cap = LimitOptions { memory: FreeMemory::Read(u64::MAX), ..small };
+        assert!(dwg_to_dxf_noted_options(&dwg, at_cap).unwrap_err().contains("probably damaged"), "at the cap the size is what's wrong");
+    }
+
+    /// With no valid operator budget, the derived budget is the reader's default at or below the
+    /// default DXF byte limit, and never below it, whatever the byte limit is.
+    #[test]
+    fn the_derived_tag_budget_is_the_default_up_to_the_default_byte_limit() {
+        let default = Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(default, None), READER_DEFAULT_TAGS, "the default byte limit keeps the default budget");
+        assert_eq!(tag_budget(default - 1, None), READER_DEFAULT_TAGS, "below the default byte limit");
+        assert_eq!(tag_budget(0, None), READER_DEFAULT_TAGS, "an empty limit keeps it too");
+    }
+
+    /// Above the default byte limit the derived budget grows in proportion, and it never shrinks as
+    /// the byte limit grows.
+    #[test]
+    fn the_derived_tag_budget_grows_in_proportion_above_the_default_byte_limit() {
+        let default = Limits::DEFAULT.max_dxf_bytes;
+        assert!(tag_budget(2 * default, None) > READER_DEFAULT_TAGS, "a larger byte limit gets more tags");
+        assert_eq!(tag_budget(2 * default, None), 2 * tag_budget(default, None), "twice the bytes, twice the tags");
+        assert!(tag_budget(2 * default + 1, None) >= tag_budget(2 * default, None), "never shrinks as the limit grows");
+    }
+
+    /// At the largest DXF limit ([`Limits::MAX_DXF_BYTES`]) the derived budget is the default scaled by
+    /// the same ratio, where the platform can hold that limit at all.
+    #[test]
+    fn the_cap_sized_byte_limit_scales_the_default_budget() {
+        if let Ok(cap) = usize::try_from(Limits::MAX_DXF_BYTES) {
+            let ratio = cap / Limits::DEFAULT.max_dxf_bytes;
+            assert_eq!(tag_budget(cap, None), READER_DEFAULT_TAGS * ratio, "the cap's budget is the default times the ratio");
+            assert!(tag_budget(cap, None) > tag_budget(Limits::DEFAULT.max_dxf_bytes, None));
+        }
+    }
+
+    /// A valid lower operator budget is a real cap: it is used at any byte limit, and it does not
+    /// raise to the derived figure the larger byte limit would give.
+    #[test]
+    fn a_lower_operator_budget_is_a_real_cap() {
+        let lower = READER_DEFAULT_TAGS / 4;
+        let large = 2 * Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(Limits::DEFAULT.max_dxf_bytes, Some(lower)), lower, "at the default byte limit");
+        assert_eq!(tag_budget(large, Some(lower)), lower, "at a larger byte limit");
+        assert!(lower < tag_budget(large, None), "the derived budget for that limit would be higher");
+    }
+
+    /// A valid higher operator budget is kept as it is at every byte limit.
+    #[test]
+    fn a_higher_operator_budget_is_kept() {
+        let higher = 2 * READER_DEFAULT_TAGS;
+        for bytes in [0, Limits::DEFAULT.max_dxf_bytes, 2 * Limits::DEFAULT.max_dxf_bytes] {
+            assert_eq!(tag_budget(bytes, Some(higher)), higher, "{bytes} bytes");
+        }
+    }
+
+    /// An operator who sets `CADCRAFT_MAX_DXF_TAGS` to the default figure has configured it: at a larger
+    /// byte limit that figure stays, where the unconfigured budget scales.
+    #[test]
+    fn an_explicitly_configured_default_budget_is_not_scaled() {
+        let large = 2 * Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(large, Some(READER_DEFAULT_TAGS)), READER_DEFAULT_TAGS, "configured: kept");
+        assert!(tag_budget(large, None) > READER_DEFAULT_TAGS, "unconfigured: scales");
+    }
+
+    /// A hand-built byte limit at the top of `usize` saturates the derived budget without overflow or
+    /// panic, and the budget still never shrinks as the limit grows.
+    #[test]
+    fn a_huge_byte_limit_saturates_without_overflow() {
+        let huge = tag_budget(usize::MAX, None);
+        assert!(huge >= tag_budget(2 * Limits::DEFAULT.max_dxf_bytes, None), "still grows with the limit");
+        assert!(tag_budget(usize::MAX - 1, None) <= huge, "never shrinks at the top");
+        assert_eq!(tag_budget(usize::MAX, Some(7)), 7, "an operator budget is kept at any byte limit");
+    }
+
+    /// The options carry the budget of their byte limit: the operator's valid budget when there is one,
+    /// else the derived budget. With none set, the default options keep `craft_dxf::MAX_TAGS`.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn the_options_tag_budget_follows_their_byte_limit() {
+        let configured = craft_dxf::configured_max_tags();
+        let default = LimitOptions::fixed(Limits::DEFAULT);
+        assert_eq!(default.max_tags(), tag_budget(Limits::DEFAULT.max_dxf_bytes, configured), "the default byte limit's budget");
+        if configured.is_none() {
+            assert_eq!(default.max_tags(), craft_dxf::MAX_TAGS, "no valid operator budget: the default is unchanged");
+        }
+        let cap = LimitOptions::for_memory(u64::MAX);
+        assert_eq!(cap.max_tags(), tag_budget(cap.max_dxf_bytes(), configured), "the cap's budget follows its byte limit");
+        if configured.is_none() && cfg!(target_pointer_width = "64") {
+            assert!(cap.max_tags() > default.max_tags(), "more bytes, more tags");
+        }
+    }
+
+    /// `Limits` has the two fields it had before memory limits, so a struct literal of exactly those
+    /// fields still builds, and it passes through the entry points that take a `Limits`, as a fixed
+    /// limit: an exceeded limit says the file is probably damaged, not that memory ran short.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn limits_with_the_two_original_fields_still_pass_through_the_entry_points() {
+        let limits = Limits { max_dwg_bytes: 4, max_dxf_bytes: 1 << 30 };
+        let err = dwg_to_dxf_with(b"AC1032 longer than four bytes", limits).unwrap_err();
+        assert!(err.contains("larger than the") && !err.contains(MEMORY_ENV), "{err}");
+        let dxf = MINIMAL_DXF.as_bytes();
+        let limits = Limits { max_dwg_bytes: 512 << 20, max_dxf_bytes: dxf.len() - 1 };
+        let err = dxf_to_dwg_noted_with(dxf, "AC1032", None, limits).unwrap_err();
+        assert!(err.contains("larger than the") && !err.contains(MEMORY_ENV), "{err}");
+    }
+
+    /// The note says what was known of the memory: read, set with the variable, under the least
+    /// any limit assumes, or not read. None for a fixed limit, at the cap, or in a 32-bit build,
+    /// whose limit is always the default.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn the_memory_note_says_what_was_known() {
+        use FreeMemory::{Budget, Fixed, NotRead, Read, Set};
+        use native::memory_note_in;
+        let note = |memory| memory_note_in(memory, 64).unwrap_or_default();
+        assert!(note(Read(32 << 30)).starts_with("that is as much as the 32.0 GB of free memory allows"), "{}", note(Read(32 << 30)));
+        assert!(note(Set(32 << 30)).starts_with(&format!("that is as much as the 32.0 GB set in {MEMORY_ENV} allows")), "{}", note(Set(32 << 30)));
+        assert!(note(Read(4 << 30)).starts_with("only 4.0 GB of memory is free, less than the 16.0 GB"), "{}", note(Read(4 << 30)));
+        assert!(note(Set(4 << 30)).starts_with(&format!("{MEMORY_ENV} sets 4.0 GB, less than the 16.0 GB")), "{}", note(Set(4 << 30)));
+        assert!(note(NotRead).starts_with("free memory isn't read on this system, so this limit assumes 16.0 GB"), "{}", note(NotRead));
+        assert!(note(Budget(32 << 30)).starts_with("that is as much as the 32.0 GB a save may take"), "{}", note(Budget(32 << 30)));
+        assert!(
+            note(Budget(4 << 30)).starts_with("a save may take only 4.0 GB (the free memory plus what this process holds), less than the 16.0 GB"),
+            "{}",
+            note(Budget(4 << 30))
+        );
+        for none in [Fixed, Read(128 << 30), Set(u64::MAX), Budget(u64::MAX)] {
+            assert_eq!(memory_note_in(none, 64), None, "{none:?}");
+        }
+        for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30), Budget(32 << 30)] {
+            assert_eq!(memory_note_in(memory, 32), None, "32-bit: {memory:?}");
+        }
     }
 
     #[test]
@@ -2759,6 +5578,7 @@ mod tests {
             row.fill_enabled = r.fill.0;
             row.fill_color = Color::from_index(r.fill.1);
             row.text_style_name = r.text_style.to_string();
+            row.text_style_handle = None;
             row.alignment = r.alignment;
             row.text_height = r.height;
             row.text_color = Color::from_index(r.text_colour);
@@ -2926,6 +5746,143 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, styles);
+    }
+
+    /// A drawing whose ASCII DXF is over the limit is read through binary DXF, and its table
+    /// styles keep CADCraft's custom cell style strings there too, split into groups of at most
+    /// 255 bytes without the ASCII caret escapes. When the strings take the binary DXF over the
+    /// limit, the conversion is the size error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_xdata_survives_the_binary_dxf_fallback() {
+        use acadrust::objects::ObjectType;
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        // The DWG keeps the strings as the DXF it was made from wrote them, `\U+` escapes
+        // included: CADCraft writes a literal backslash before `U+` or `M+` as `\U+005C`, and a
+        // character outside a pre-2007 code page as `\U+XXXX` (a surrogate pair above U+FFFF).
+        // The first escape, or the pair's second half, is placed across the first group's
+        // 255-byte mark. Each string is (as in the DWG, as read).
+        let strings: Vec<(String, String)> = (0..10)
+            .map(|i| {
+                let tail = "é".repeat(500);
+                if i % 2 == 0 {
+                    let a = "a".repeat(251);
+                    (format!("{i}{a}\\U+005CU+0041\\U+005CM+{tail}"), format!("{i}{a}\\U+0041\\M+{tail}"))
+                } else {
+                    let a = "a".repeat(247);
+                    (format!("{i}{a}\\U+D83D\\U+DE00{tail}"), format!("{i}{a}\u{1F600}{tail}"))
+                }
+            })
+            .collect();
+        let read: String = strings.iter().map(|(_, r)| r.as_str()).collect();
+        // The xdata's application is registered, as in the DXF CADCraft writes.
+        let mut app = acadrust::tables::AppId::new("CADCRAFT");
+        app.handle = doc.allocate_handle();
+        let _ = doc.app_ids.add(app);
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let mut codes = vec![(1001, "CADCRAFT".to_string())];
+            codes.extend(strings.iter().map(|(s, _)| (1000, s.clone())));
+            s.raw_dxf_codes = Some(codes);
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        // Read back as CADCraft reads it, each table style has the strings.
+        let check = |dxf: &[u8], form: &str| {
+            let tags = craft_dxf::parse(dxf).unwrap();
+            let text = |t: &craft_dxf::Tag| match &t.value {
+                craft_dxf::Value::Str(s) => s.clone(),
+                v => format!("{v:?}"),
+            };
+            let mut checked = 0;
+            for (at, _) in tags.iter().enumerate().filter(|(_, t)| t.code == 1001 && text(t) == "CADCRAFT") {
+                let joined: String = tags.iter().skip(at + 1).take_while(|t| t.code == 1000).map(text).collect();
+                assert_eq!(joined, read, "{form}");
+                checked += 1;
+            }
+            assert_eq!(checked, styles, "{form}");
+        };
+        // acadrust decodes the escapes in a DXF before R2007 and in the strings of a DWG before
+        // R2007 when it reads them, and leaves them in a DXF (ASCII or binary) or a DWG of R2007 or
+        // later: each DWG version is made from each kind of DXF.
+        // acadrust writes binary DXF as R2007 or later; craft_dxf writes the pre-R2007 one.
+        let kinds = [
+            (acadrust::DxfVersion::AC1018, false, "AC1018"),
+            (acadrust::DxfVersion::AC1018, true, "binary AC1018"),
+            (acadrust::DxfVersion::AC1032, false, "AC1032"),
+            (acadrust::DxfVersion::AC1032, true, "binary AC1032"),
+        ];
+        for ((dxf_version, binary_dxf, from), version) in kinds.into_iter().flat_map(|d| ["AC1018", "AC1032"].map(|v| (d, v))) {
+            doc.version = dxf_version;
+            doc.header.code_page = "ANSI_1252".into();
+            let dxf = match (binary_dxf, dxf_version < acadrust::DxfVersion::AC1021) {
+                (false, _) => acadrust::DxfWriter::new(&doc).write_to_vec().unwrap(),
+                (true, false) => acadrust::DxfWriter::new_binary(&doc).write_to_vec().unwrap(),
+                (true, true) => {
+                    let ascii = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                    craft_dxf::write_binary_in(&craft_dxf::parse(&ascii).unwrap(), "ANSI_1252").unwrap()
+                }
+            };
+            let dwg = dxf_to_dwg_as(&dxf, version).unwrap();
+            let version = format!("{from} DXF to {version}");
+            let (ascii, _) = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap();
+            check(&ascii, &format!("{version} ASCII"));
+            let limits = Limits { max_dxf_bytes: ascii.len() - 1, ..Limits::DEFAULT };
+            let (binary, notes) = dwg_to_dxf_noted(&dwg, limits).unwrap();
+            assert!(notes.iter().any(|n| n.contains("read through binary DXF")), "{version}: {notes:?}");
+            check(&binary, &format!("{version} binary"));
+            // The strings take about 10 000 bytes of the binary DXF: without them it would fit.
+            let limits = Limits { max_dxf_bytes: binary.len() - 5000, ..Limits::DEFAULT };
+            let err = dwg_to_dxf_noted(&dwg, limits).err().unwrap_or_default();
+            assert!(err.contains("(the limit)"), "{version}: {err:?}");
+        }
+    }
+
+    /// An older DXF saved as a newer kept version has its table styles' CADCraft strings decoded
+    /// once, a line feed escape included: they read back as from a DWG of the DXF's own version,
+    /// with the line feed and the character, and an escaped backslash stays a backslash.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_xdata_of_an_older_dxf_kept_newer_decodes_line_feeds_once() {
+        use acadrust::objects::ObjectType;
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        let mut app = acadrust::tables::AppId::new("CADCRAFT");
+        app.handle = doc.allocate_handle();
+        let _ = doc.app_ids.add(app);
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let codes = [(1001, "CADCRAFT"), (1000, "one\\U+000Atwo \\U+00E7|"), (1000, "\\U+005CU+0041")];
+            s.raw_dxf_codes = Some(codes.iter().map(|&(c, v)| (c, v.to_string())).collect());
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        doc.version = acadrust::DxfVersion::AC1018;
+        doc.header.code_page = "ANSI_1252".into();
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        assert!(dxf.windows(12).any(|w| w == b"one\\U+000Atw"), "{}", String::from_utf8_lossy(&dxf));
+        let text = |t: &craft_dxf::Tag| match &t.value {
+            craft_dxf::Value::Str(s) => s.clone(),
+            v => format!("{v:?}"),
+        };
+        // Kept as 2007 or later, the strings read back as they do from the DXF's own version.
+        for (dwg, form) in
+            [(dxf_to_dwg_kept_noted(&dxf, "AC1032", "AC1032").map(|(d, _)| d), "kept AC1032"), (dxf_to_dwg_as(&dxf, "AC1018"), "AC1018")]
+        {
+            let (ascii, _) = dwg_to_dxf_noted(&dwg.unwrap(), Limits::DEFAULT).unwrap();
+            let tags = craft_dxf::parse(&ascii).unwrap();
+            let mut checked = 0;
+            for (at, _) in tags.iter().enumerate().filter(|(_, t)| t.code == 1001 && text(t) == "CADCRAFT") {
+                let joined: String = tags.iter().skip(at + 1).take_while(|t| t.code == 1000).map(text).collect();
+                // The ASCII DXF writes the line feed as `^J`.
+                assert_eq!(joined, "one^Jtwo ç|\\U+0041", "{form}");
+                checked += 1;
+            }
+            assert_eq!(checked, styles, "{form}");
+        }
     }
 
     #[test]
@@ -3109,6 +6066,7 @@ mod tests {
                 is_scale_independent: false,
                 is_snappable: false,
                 root_component: root,
+                undecoded_fields: None,
                 properties: vec![],
             },
         );
@@ -3165,6 +6123,86 @@ mod tests {
         let dxf = r2000(b"A\\U+00E7\\U+00E3o");
         let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
+    /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
+    /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
+    /// escape. A malformed escape stays as it is, one for a line feed gives a line feed, and
+    /// acadrust drops a lone surrogate.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn declare_version_decodes_escapes_for_utf8_versions() {
+        let cases: [(&[u8], &str); 8] = [
+            (b"A\\U+00E7\\U+00E3o", "Ação"),
+            (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
+            (b"\\U+D83D\\U+DE00!", "😀!"),
+            (b"\\U+005CU+00E9", "\\U+00E9"),
+            (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
+            (b"\\U+D800x", "x"),
+            (b"a\\U+000Ab", "a\nb"),
+            (b"a\\U+000D", "a\r"),
+        ];
+        for (value, want) in cases {
+            let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
+            let out = std::str::from_utf8(&out).unwrap();
+            let out = native::decode_escapes(out).unwrap_or_else(|| out.to_string());
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(out.into_bytes())).unwrap().read().unwrap();
+            let text = doc.entities().find_map(|e| match e {
+                acadrust::entities::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want), "{}", String::from_utf8_lossy(value));
+        }
+        // Read as an older version the escapes stay for acadrust's code page reader.
+        let legacy = native::declare_version(&r2000(b"A\\U+00E7"), acadrust::DxfVersion::AC1018).unwrap();
+        assert!(legacy.windows(8).any(|w| w == b"A\\U+00E7"), "{}", String::from_utf8_lossy(&legacy));
+    }
+
+    /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
+    /// (a surrogate pair into one character, `\M+` too); a line feed they stand for is written as
+    /// `^J`, and a carriage return that ends the line as `^M`, so no value is cut in two; text
+    /// without escapes gives nothing.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
+        let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n  1\nx\\U+000Dy\\U+000D\n");
+        let out = native::decode_escapes(&text).unwrap();
+        let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
+        assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none^Jtwo ç\r\n  1\nx\ry^M\n"));
+        assert_eq!(native::decode_escapes("  1\nplain\n"), None);
+    }
+
+    /// An older DXF saved as a newer kept version has its escapes decoded once: text reaches the
+    /// DWG as the characters it escapes, and an escaped backslash stays a backslash in a class's
+    /// application name, which the DWG takes from the bridge's own scan of the CLASSES. A DXF of
+    /// 2007 or later is UTF-8, where acadrust reads escapes as text: they stay.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn kept_versions_decode_an_older_dxfs_escapes_once() {
+        let older = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n\
+                   0\nCLASS\n1\nCUSTOM\n2\nFirst\n3\n\\U+005CU+0041pp\n90\n1025\n91\n1\n280\n1\n281\n1\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n\
+                   0\nTEXT\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n0\n20\n0\n30\n0\n40\n1\n1\nA\\U+00E7\\U+00E3o\n100\nAcDbText\n\
+                   0\nACAD_PROXY_ENTITY\n5\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n\
+                   0\nENDSEC\n0\nEOF\n";
+        let newer = older.replacen("AC1015", "AC1021", 1);
+        for (dxf, want) in [(older, "Ação"), (newer.as_str(), "A\\U+00E7\\U+00E3o")] {
+            let (dwg, unwritten) = dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032").unwrap();
+            assert!(unwritten.is_empty(), "{unwritten:?}");
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let text = back.entities().find_map(|e| match e {
+                acadrust::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want));
+            if dxf == older {
+                let class = back.classes.iter().find(|c| c.dxf_name == "CUSTOM").map(|c| c.application_name.clone());
+                assert_eq!(class.as_deref(), Some("\\U+0041pp"));
+            }
+        }
     }
 
     /// A kept version not newer than the declared one, a binary DXF and a DXF without `$ACADVER`
@@ -3247,8 +6285,8 @@ mod tests {
     /// AutoCAD's DWG scale action (BLOCKSCALEACTION) ends with a byte after its three
     /// connections that DXF doesn't carry. acadrust 0.6.4 neither read nor wrote it, so AutoCAD
     /// read past the object and refused every DWG CADCraft wrote with a dynamic block that scales
-    /// ("Error Decrypting Data"); 0.6.5 added it and 0.6.6, which this uses, still keeps it (0.6.6 also
-    /// fixes multi-layout DWGs, #1463). The byte reaches the DWG, and a scale action
+    /// ("Error Decrypting Data"); 0.6.5 added it, and 0.6.9, which this uses, still keeps it
+    /// (multi-layout DWGs were fixed in 0.6.6, #1463). The byte reaches the DWG, and a scale action
     /// from DXF is written whole, with the byte AutoCAD writes (0).
     #[cfg(not(no_dwg_bridge))]
     #[test]
@@ -3309,6 +6347,151 @@ mod tests {
         }
         let (_, unwritten) = dxf_to_dwg_noted(dxf(line).as_bytes(), "AC1032").unwrap();
         assert!(unwritten.is_empty(), "{unwritten:?}");
+    }
+
+    /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
+    /// included, and a proxy whose number names no class of the DXF, or that has no handle to
+    /// find its number by, is left out and counted. The DXF reader renumbers proxies by class name
+    /// (acadrust 0.6.9); the bridge maps the file's own numbers. An application's 91 before the
+    /// proxy's own groups is not its class number.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_keep_the_classes_the_dxf_numbers_them_by() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (cpp, entity) in [("First", 1), ("Second", 1), ("Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\nCUSTOM\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (handle, class) in [("5\n20\n", 501), ("5\n21\n102\n{APP\n91\n7\n102\n}\n", 500), ("5\n22\n", 537), ("", 500)] {
+            dxf.push_str(&format!(
+                "0\nACAD_PROXY_ENTITY\n{handle}100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n{class}\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n"
+            ));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n502\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), "AC1032").unwrap();
+        assert_eq!(unwritten, [("ACAD_PROXY_ENTITY".to_string(), 2)].into_iter().collect::<Unwritten>());
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| format!("{} {}", c.dxf_name, c.cpp_class_name));
+        let mut classes: Vec<(u64, Option<String>)> = back
+            .entities()
+            .filter_map(|e| match e {
+                acadrust::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some((x.common.handle.value(), class(p.class_id))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        classes.extend(back.objects.iter().filter_map(|(h, o)| match o {
+            acadrust::objects::ObjectType::ProxyObject(p) => Some((h.value(), class(p.class_id))),
+            _ => None,
+        }));
+        classes.sort();
+        let want = [(0x20, "CUSTOM Second"), (0x21, "CUSTOM First"), (0x30, "CUSTOM Object")].map(|(h, c)| (h, Some(c.to_string())));
+        assert_eq!(classes, want);
+    }
+
+    /// A DWG before 2018 gets the drawing variables dictionary with the drawing's own `$DIMASSOC`
+    /// and `$HIDETEXT`: acadrust (0.6.9) starts every document with an empty one, which counts as
+    /// none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_older_dwg_gets_the_drawing_variables() {
+        let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$DIMASSOC\n70\n1\n9\n$HIDETEXT\n70\n0\n0\nENDSEC\n0\nEOF\n";
+        let dwg = dxf_to_dwg_as(dxf.as_bytes(), "AC1018").unwrap();
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.drawing_variable("DIMASSOC"), Some("1"));
+        assert_eq!(back.drawing_variable("HIDETEXT"), Some("0"));
+        assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
+    }
+
+    /// An R13 or R14 DWG keeps a drawing's layer, line, circle and text through a read back to DXF.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn r13_and_r14_dwg_round_trip_through_the_reader() {
+        use acadrust::entities::EntityType;
+        let layer = "  0\nLAYER\n  5\n1A0\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n  2\nWALLS\n 70\n0\n 62\n3\n  6\nCONTINUOUS\n";
+        let tables = format!("  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n 70\n1\n{layer}  0\nENDTAB\n  0\nENDSEC\n");
+        let line = "  0\nLINE\n  8\nWALLS\n 10\n1.5\n 20\n2.0\n 30\n0.0\n 11\n7.25\n 21\n-3.0\n 31\n0.0\n";
+        let circle = "  0\nCIRCLE\n  8\nWALLS\n 10\n4.0\n 20\n5.0\n 30\n0.0\n 40\n2.5\n";
+        let text = "  0\nTEXT\n  8\n0\n 10\n1.0\n 20\n1.0\n 30\n0.0\n 40\n0.75\n  1\nDoor 12\n";
+        for (code, acadver) in [("R13", "AC1012"), ("R14 as lower case", "ac1014")] {
+            let dxf = format!(
+                "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n{tables}  0\nSECTION\n  2\nENTITIES\n{line}{circle}{text}  0\nENDSEC\n  0\nEOF\n"
+            );
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), acadver).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(version(&dwg).as_deref(), Some(acadver.to_ascii_uppercase().as_str()), "{code}: file version");
+            let back = dwg_to_dxf(&dwg).unwrap_or_else(|e| panic!("{code}: {e}"));
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(back)).and_then(acadrust::DxfReader::read).unwrap();
+            let walls = doc.layers.iter().find(|l| l.name == "WALLS").unwrap_or_else(|| panic!("{code}: WALLS is missing"));
+            assert_eq!(walls.color, acadrust::types::Color::from_index(3), "{code}: layer colour");
+            let (mut lines, mut circles, mut texts) = (0, 0, 0);
+            for e in doc.entities() {
+                match e {
+                    EntityType::Line(l) => {
+                        lines += 1;
+                        assert_eq!(l.common.layer, "WALLS", "{code}: line layer");
+                        assert_eq!((l.start.x, l.start.y, l.end.x, l.end.y), (1.5, 2.0, 7.25, -3.0), "{code}: line ends");
+                    }
+                    EntityType::Circle(c) => {
+                        circles += 1;
+                        assert_eq!((c.center.x, c.center.y, c.radius), (4.0, 5.0, 2.5), "{code}: circle");
+                    }
+                    EntityType::Text(t) => {
+                        texts += 1;
+                        assert_eq!((t.value.as_str(), t.height), ("Door 12", 0.75), "{code}: text");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((lines, circles, texts), (1, 1, 1), "{code}: entities");
+        }
+    }
+
+    /// An R13 DWG, which has no LWPOLYLINE, gets a 2D POLYLINE with the same shape in its place;
+    /// R14 keeps the LWPOLYLINE.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn lightweight_polylines_become_2d_polylines_before_r14() {
+        use acadrust::entities::EntityType;
+        let lw = concat!(
+            "  0\nLWPOLYLINE\n  5\n2A0\n  8\n0\n100\nAcDbEntity\n100\nAcDbPolyline\n 90\n3\n 70\n129\n 43\n0.5\n 38\n2.0\n 39\n1.25\n",
+            " 10\n0.0\n 20\n0.0\n 42\n0.5\n 10\n4.0\n 20\n0.0\n 10\n4.0\n 20\n3.0\n"
+        );
+        let dxf =
+            format!("  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n{lw}  0\nENDSEC\n  0\nEOF\n");
+        let read = |version: &str| {
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), version).unwrap();
+            assert!(dwg_to_dxf(&dwg).is_ok(), "{version}: the DWG reads back");
+            acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap()
+        };
+        let r13 = read("AC1012");
+        assert!(!r13.entities().any(|e| matches!(e, EntityType::LwPolyline(_))), "R13 has no LWPOLYLINE");
+        let heavy: Vec<_> = r13
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Polyline2D(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let [p] = heavy.as_slice() else { panic!("one 2D polyline, got {}", heavy.len()) };
+        assert!(p.flags.is_closed(), "closed");
+        assert_eq!(p.flags.bits() & 128, 128, "linetype generation");
+        assert_eq!((p.start_width, p.end_width, p.elevation, p.thickness), (0.5, 0.5, 2.0, 1.25), "widths, elevation and thickness");
+        let points: Vec<_> = p.vertices.iter().map(|v| (v.location.x, v.location.y, v.bulge)).collect();
+        assert_eq!(points, [(0.0, 0.0, 0.5), (4.0, 0.0, 0.0), (4.0, 3.0, 0.0)], "vertices and bulges");
+        assert!(read("AC1014").entities().any(|e| matches!(e, EntityType::LwPolyline(l) if l.vertices.len() == 3)), "R14 keeps the LWPOLYLINE");
+    }
+
+    /// A version the bridge doesn't write is an error naming the ones it does.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn unwritable_dwg_versions_are_refused() {
+        for asked in ["AC1009", "AC1013", ""] {
+            let err = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), asked).unwrap_err();
+            assert!(err.contains("can't be written") && err.contains("R13, R14, 2000"), "{asked}: {err}");
+        }
     }
 
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to
@@ -3455,5 +6638,250 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(no_dwg_bridge)))]
+mod bridge {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// Original fixture from Autodesk's 2007/2010 DXF VISUALSTYLE fields, for BreenMac's
+    /// report #3240 (CADCraft #3393). No CAD application or external drawing produced it.
+    fn visualstyle_dxf(tail: &str) -> Vec<u8> {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n50\n100\nAcDbEntity\n8\n0\n\
+             100\nAcDbLine\n10\n1\n20\n2\n30\n0\n11\n4\n21\n6\n31\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACAD_VISUALSTYLE\n350\nD\n\
+             0\nDICTIONARY\n5\nD\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nFixed\n350\nE\n\
+             0\nVISUALSTYLE\n5\nE\n330\nD\n100\nAcDbVisualStyle\n2\nFixed\n70\n0\n71\n1\n72\n1\n73\n0\n\
+             90\n0\n40\n0.6\n41\n0.6\n62\n7\n63\n7\n74\n1\n91\n0\n291\n0\n{tail}0\nENDSEC\n0\nEOF\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn dwg2007_reports_fixed_visualstyle_omissions() {
+        let dxf = visualstyle_dxf("");
+        let original = dxf.clone();
+        let source = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        assert!(matches!(source.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+        assert_eq!(source.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        let (dwg, unwritten) = dxf_to_dwg_noted(&dxf, "AC1021").unwrap();
+        assert!(is_dwg(&dwg));
+        assert_eq!(version(&dwg).as_deref(), Some("AC1021"));
+        assert_eq!(dxf, original, "conversion leaves the caller's original DXF unchanged");
+        assert_eq!(
+            unwritten,
+            [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>(),
+            "fixed-property VISUALSTYLE omission must be reported"
+        );
+        let back = acadrust::DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        assert!(!matches!(back.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+    }
+
+    #[test]
+    fn fixed_visualstyle_tag_presence_survives_text_and_binary() {
+        for (tail, omitted) in
+            [("", true), ("176\n0\n", false), ("177\n0\n", false), ("176\n0\n177\n0\n", false), ("100\nOtherSubclass\n176\n0\n", true)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+                assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "tail {tail:?}, binary {}", craft_dxf::is_binary(bytes));
+                let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+                assert_eq!(report.get("VISUALSTYLE").copied().unwrap_or(0), usize::from(omitted));
+            }
+        }
+        // Opacity is a fixed field in Autodesk's 2007 VISUALSTYLE table too, even without
+        // the smaller set of fixed fields exposed directly by acadrust's typed model.
+        let full = visualstyle_dxf("");
+        let fixed = full.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut opacity = full[..fixed].to_vec();
+        opacity.extend_from_slice(b"40\n0.6\n0\nENDSEC\n0\nEOF\n");
+        let tags = craft_dxf::parse_with_limit(&opacity, opacity.len()).unwrap();
+        let binary = craft_dxf::write_binary(&tags, true).unwrap();
+        for bytes in [&opacity, &binary] {
+            let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+            assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+            assert!(native::fixed_visualstyles(bytes, &doc).unwrap().contains(&acadrust::Handle::new(0xE)));
+            let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+            assert_eq!(report.get("VISUALSTYLE"), Some(&1), "opacity-only fixed style, binary {}", craft_dxf::is_binary(bytes));
+        }
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(full.clone())).unwrap().read().unwrap();
+        for (tail, omitted) in
+            [("0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n176\n0\n", true), ("176\n0\n0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n70\n0\n", false)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "an adjacent record cannot change the style layout");
+            }
+        }
+        let malformed = String::from_utf8(full).unwrap().replace("0\nENDSEC\n0\nEOF\n", "broken\nvalue\n");
+        assert!(native::fixed_visualstyles(malformed.as_bytes(), &doc).is_err(), "later malformed data cannot leave a partial success");
+    }
+
+    #[test]
+    fn omitted_visualstyle_references_are_cleared() {
+        use acadrust::entities::{EntityType, Table, Viewport};
+        use acadrust::objects::{DictionaryWithDefault, Layout, ObjectType, PlotSettings, VisualStyle};
+        use acadrust::tables::{VPort, View};
+        use acadrust::{Handle, types::Vector3};
+
+        let dxf = visualstyle_dxf("");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        let gone = Handle::new(0xE);
+        let dictionary = Handle::new(0xD);
+        let kept = doc.allocate_handle();
+        let mut style = VisualStyle::new();
+        style.handle = kept;
+        style.owner = dictionary;
+        style.description = "Kept".to_string();
+        doc.objects.insert(kept, ObjectType::VisualStyle(style));
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("fixture style dictionary") };
+        entries.add_entry("Kept", kept);
+        entries.add_entry("Duplicate", gone);
+        entries.add_entry("Duplicate", kept);
+        entries.hard_owner_entries = ["FIXED", "Kept", "Duplicate", "already-orphan"].map(str::to_string).into();
+        doc.header.acad_visualstyle_dict_handle = dictionary;
+        let root = doc.header.acad_visualstyle_dict_handle;
+        let mut default_dictionaries = Vec::new();
+        for (name, target) in [("OmittedDefault", gone), ("RetainedDefault", kept)] {
+            let mut defaults = DictionaryWithDefault::new();
+            defaults.handle = doc.allocate_handle();
+            defaults.owner = dictionary;
+            defaults.default_handle = target;
+            defaults.entries = vec![("Omitted".to_string(), gone), ("Retained".to_string(), kept)];
+            let handle = defaults.handle;
+            doc.objects.insert(handle, ObjectType::DictionaryWithDefault(defaults));
+            let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("style dictionary retained") };
+            entries.add_entry(name, handle);
+            default_dictionaries.push((handle, target));
+        }
+        let Some(line) = doc.entities_mut().find(|e| matches!(e, EntityType::Line(_))) else { panic!("fixture LINE") };
+        line.common_mut().full_visual_style_handle = Some(gone);
+        line.common_mut().face_visual_style_handle = Some(kept);
+        line.common_mut().edge_visual_style_handle = Some(gone);
+        let mut handles = Vec::new();
+        for (name, target) in [("Dropped", gone), ("Retained", kept)] {
+            let mut view = View::new(name);
+            view.handle = doc.allocate_handle();
+            view.visual_style_handle = target;
+            doc.views.add(view).unwrap();
+            let mut vport = VPort::new(name);
+            vport.handle = doc.allocate_handle();
+            vport.visual_style_handle = target;
+            doc.vports.add(vport).unwrap();
+            let mut viewport = Viewport::new();
+            viewport.visual_style_handle = target;
+            viewport.shade_plot_handle = target;
+            viewport.common.full_visual_style_handle = Some(target);
+            let viewport = doc.add_entity(EntityType::Viewport(Box::new(viewport))).unwrap();
+            let mut layout = Layout::new(name);
+            layout.handle = doc.allocate_handle();
+            layout.visual_style_handle = target;
+            let layout_handle = layout.handle;
+            doc.objects.insert(layout_handle, ObjectType::Layout(layout));
+            let mut settings = PlotSettings::new(name);
+            settings.handle = doc.allocate_handle();
+            settings.visual_style_handle = target;
+            let settings_handle = settings.handle;
+            doc.objects.insert(settings_handle, ObjectType::PlotSettings(settings));
+            handles.push((name, target, viewport, layout_handle, settings_handle));
+        }
+        let mut table = Table::new(Vector3::ZERO, 1, 1);
+        table.common.full_visual_style_handle = Some(gone);
+        table.common.edge_visual_style_handle = Some(kept);
+        let table_handle = doc.allocate_handle();
+        table.common.handle = table_handle;
+        doc.objects.insert(table_handle, ObjectType::TableContent(table));
+        let fixed = native::fixed_visualstyles(&dxf, &doc).unwrap();
+        assert_eq!(fixed, [gone].into_iter().collect());
+        let report = native::drop_unwritable(&mut doc, &fixed);
+        assert_eq!(report, [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>());
+        assert!(!doc.objects.contains_key(&gone));
+        assert!(matches!(doc.objects.get(&kept), Some(ObjectType::VisualStyle(_))));
+        assert_eq!(doc.header.acad_visualstyle_dict_handle, root, "the retained dictionary's header handle stays valid");
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get(&dictionary) else { panic!("style dictionary retained") };
+        assert!(!entries.entries.iter().any(|(_, h)| *h == gone));
+        assert!(entries.entries.iter().any(|(name, h)| name == "Kept" && *h == kept));
+        assert_eq!(entries.hard_owner_entries, ["Kept", "Duplicate", "already-orphan"]);
+        for (handle, target) in default_dictionaries {
+            let Some(ObjectType::DictionaryWithDefault(defaults)) = doc.objects.get(&handle) else { panic!("default dictionary retained") };
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(defaults.default_handle, expected, "only an omitted default is cleared");
+            assert_eq!(defaults.entries, [("Retained".to_string(), kept)], "retained entries stay reachable");
+        }
+        let line = doc.entities().find(|e| matches!(e, EntityType::Line(_))).unwrap();
+        assert_eq!(line.common().full_visual_style_handle, None);
+        assert_eq!(line.common().edge_visual_style_handle, None);
+        assert_eq!(line.common().face_visual_style_handle, Some(kept));
+        for (name, target, viewport, layout, settings) in handles {
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(doc.views.get(name).unwrap().visual_style_handle, expected);
+            assert_eq!(doc.vports.get(name).unwrap().visual_style_handle, expected);
+            let Some(EntityType::Viewport(view)) = doc.get_entity(viewport) else { panic!("viewport retained") };
+            assert_eq!(view.visual_style_handle, expected);
+            assert_eq!(view.shade_plot_handle, expected);
+            assert_eq!(view.common.full_visual_style_handle, (!expected.is_null()).then_some(kept));
+            let Some(ObjectType::Layout(layout)) = doc.objects.get(&layout) else { panic!("layout retained") };
+            assert_eq!(layout.visual_style_handle, expected);
+            let Some(ObjectType::PlotSettings(settings)) = doc.objects.get(&settings) else { panic!("plot settings retained") };
+            assert_eq!(settings.visual_style_handle, expected);
+        }
+        let Some(ObjectType::TableContent(table)) = doc.objects.get(&table_handle) else { panic!("table content retained") };
+        assert_eq!(table.common.full_visual_style_handle, None);
+        assert_eq!(table.common.edge_visual_style_handle, Some(kept));
+    }
+
+    #[test]
+    fn visualstyle_controls_keep_modern_and_other_paths() {
+        use acadrust::objects::ObjectType;
+        let original = visualstyle_dxf("");
+        let source = String::from_utf8(original.clone()).unwrap();
+        for target in ["AC1018", "AC1024", "AC1032"] {
+            let (dwg, report) = dxf_to_dwg_noted(&original, target).unwrap();
+            assert_eq!(version(&dwg).as_deref(), Some(target));
+            assert!(report.is_empty(), "{target}: {report:?}");
+        }
+        let default = dxf_to_dwg(&original).unwrap();
+        assert_eq!(version(&default).as_deref(), Some("AC1021"));
+        let (_, report) = dxf_to_dwg_kept_noted(source.replace("AC1021", "AC1015").as_bytes(), "AC1021", "AC1032").unwrap();
+        assert_eq!(report.get("VISUALSTYLE"), Some(&1), "final target, not kept/source version, selects the omission");
+        let newer = source.replace("AC1021", "AC1032").into_bytes();
+        let (dwg, report) = dxf_to_dwg_noted(&newer, "AC1032").unwrap();
+        assert!(report.is_empty());
+        let dxf = dwg_to_dxf(&dwg).unwrap();
+        let back = acadrust::DxfReader::from_reader(Cursor::new(dxf)).unwrap().read().unwrap();
+        assert!(
+            back.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(s) if s.description == "Fixed")),
+            "the DXF read path retains the style"
+        );
+        let mut no_style = acadrust::CadDocument::new();
+        no_style.objects.retain(|_, object| !matches!(object, ObjectType::VisualStyle(_)));
+        assert!(!no_style.objects.values().any(|object| matches!(object, ObjectType::VisualStyle(_))));
+        no_style.version = acadrust::DxfVersion::AC1021;
+        assert!(native::fixed_visualstyles(b"not DXF", &no_style).unwrap().is_empty(), "no style needs no extra parse");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(original.clone())).unwrap().read().unwrap();
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).is_err(), "inspection failure cannot silently write a known candidate");
+        doc.version = acadrust::DxfVersion::AC1032;
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).unwrap().is_empty(), "other targets need no extra parse");
+        let empty = original.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut empty_subclass = original.clone();
+        empty_subclass.splice(empty.., b"0\nENDSEC\n0\nEOF\n".iter().copied());
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(empty_subclass.clone())).unwrap().read().unwrap();
+        assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(ObjectType::VisualStyle(_))));
+        assert!(native::fixed_visualstyles(&empty_subclass, &doc).unwrap().is_empty(), "no fixed fields is not fixed-layout evidence");
+        assert_eq!(original, visualstyle_dxf(""));
     }
 }

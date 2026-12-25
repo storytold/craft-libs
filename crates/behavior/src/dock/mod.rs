@@ -39,7 +39,7 @@ pub use edit::{first_active, node_at, tree_panels};
 pub use groups::{Column, ColumnLocation, DockEdge, Group, GroupLocation, PanelPlace, PanelState, Target};
 pub use layout::Layout;
 pub use limits::{MAX_DEPTH, MAX_PANELS};
-pub use node::{Floating, Node, StackEntry};
+pub use node::{Floating, NativeReceipt, NativeSource, Node, StackEntry};
 pub use policy::{DockError, Permissions};
 pub use split::SplitSize;
 pub use zones::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION, ZoneSize, zones};
@@ -47,7 +47,9 @@ pub use zones::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION, ZoneSize, zones};
 pub use arrange::{Arrangement, arrange_rects};
 pub use windows::{DocumentGroup, DocumentWindows};
 pub use workspace::Workspace;
-pub use workspaces::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+pub use workspaces::{
+    NamedWorkspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceOrder, WorkspaceSet,
+};
 
 /// The side of a group a dropped panel docks on, in reading order: `Start` is the left half in a left-to-right
 /// window and the right half in a right-to-left one. Saved layouts and actions written with the physical names

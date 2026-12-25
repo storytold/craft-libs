@@ -3,12 +3,14 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
-    Bind, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel,
+    Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelScheme, Props as _, Show as _,
+    ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::pickers::Select;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{HexField, NumberField};
+use craft_ui::text::{HexField, NumberField, TextField};
 use egui::{Rect, Ui};
 
 const SHORT: &str = "Size";
@@ -139,7 +141,7 @@ fn a_glyph_caption_takes_a_forms_colon_under_the_form_rule_and_the_hex_hash_does
                 Field::new("Horizontal position").side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption("X")))).show(ui, |ui, _| {
                     NumberField::new("Horizontal position", Bind::given(Some(10.0))).show(ui);
                 });
-                Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| {
+                Field::new("Hex color").side(HexField::hash_label_in(ui)).show(ui, |ui, _| {
                     HexField::hex("Hex color", Bind::given(craft_theme::Rgba([0x33, 0x66, 0x99, 0xff]))).show(ui);
                 });
             });
@@ -205,4 +207,178 @@ fn a_forms_check_box_row_starts_in_the_control_column() {
     let (alone, fielded, _, _, _) = check(LabelScheme::Form, false);
     assert!((alone.min.x - inspector.min.x).abs() <= SLACK, "with no labelled row the box stays at the row's start: {alone:?}");
     assert!((fielded.min.x - inspector.min.x).abs() <= SLACK, "and so does a field's: {fielded:?}");
+}
+
+/// A field as wide as its content (`Sizing::Content`) in an inspector group keeps its control whole when a longer label
+/// later in the group widens the label column: the field grows by the column, so its control starts where the other
+/// rows' controls start and nothing paints it under a clip that cuts it.
+#[trial]
+fn a_content_wide_field_grows_with_its_groups_label_column() {
+    let mut fixture = Fixture::new(|ui| {
+        FieldGroup::new("Transition").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new(SHORT).sizing(Sizing::Content).show(ui, |ui, _| {
+                Checkbox::new(Bind::given(true)).sizing(Sizing::Content).show(ui);
+            });
+            Field::new(LONG).show(ui, |ui, _| {
+                NumberField::new(LONG, Bind::given(Some(8.0))).show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let (check, number) = (control(&fixture, SHORT), control(&fixture, LONG));
+    assert!((check.min.x - number.min.x).abs() <= SLACK, "the check box starts in the group's control column: {check:?} {number:?}");
+    let shapes = fixture.frame_clipped_shapes();
+    let cut =
+        shapes.iter().filter(|(_, shape)| check.intersects(shape.visual_bounding_rect())).find(|(clip, _)| !clip.expand(SLACK).contains_rect(check));
+    assert!(cut.is_none(), "the check box {check:?} paints under a clip that cuts it: {cut:?}");
+}
+
+/// Under `FormControls::Fill` a form's select and text field fill the width their captions leave, so they end at one
+/// edge past where they ended on their own; a number field keeps its own width. An inspector's rows are the same either
+/// way.
+#[trial]
+fn form_controls_fill_widens_a_forms_word_controls_and_keeps_its_number_fields() {
+    let form = |scheme: LabelScheme, controls: FormControls| {
+        let mut fixture = Fixture::new(move |ui| {
+            let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC")];
+            FieldGroup::new("Export").labels(scheme).show(ui, |ui, _| {
+                Field::new("File Name").show(ui, |ui, _| {
+                    TextField::new("File Name", Bind::given(String::from("Main Edit"))).show(ui);
+                });
+                Field::new("Format").show(ui, |ui, _| {
+                    Select::new("Format", Bind::given(0u8), &formats).show(ui);
+                });
+                Field::new(SHORT).show(ui, |ui, _| {
+                    NumberField::new(SHORT, Bind::given(Some(8.0))).show(ui);
+                });
+            });
+        });
+        fixture.root_value(controls);
+        fixture.settle();
+        (control(&fixture, "File Name"), control(&fixture, "Format"), control(&fixture, SHORT))
+    };
+    let (own_name, own_format, own_number) = form(LabelScheme::Form, FormControls::Own);
+    let (name, format, number) = form(LabelScheme::Form, FormControls::Fill);
+    assert!(name.width() > own_name.width() + SLACK && format.width() > own_format.width() + SLACK, "the word controls widen: {name:?} {format:?}");
+    assert!((name.max.x - format.max.x).abs() <= SLACK, "they end at one edge: {name:?} {format:?}");
+    assert!((number.width() - own_number.width()).abs() <= SLACK, "the number field keeps its width: {number:?} {own_number:?}");
+    let inspector = form(LabelScheme::Inspector, FormControls::Own);
+    assert_eq!(form(LabelScheme::Inspector, FormControls::Fill), inspector, "an inspector's rows do not change");
+}
+
+/// The x where an inspector's controls start, its group's labels `names` under `column`, in a room 360 wide; a form
+/// group with the same labels under the same value as well.
+fn controls_start(column: InspectorLabelColumn, scheme: LabelScheme, names: &'static [&'static str]) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(column);
+            },
+            |ui| {
+                FieldGroup::new("Shape").labels(scheme).show(ui, |ui, _| {
+                    for name in names {
+                        Field::new(*name).show(ui, |ui, _| {
+                            NumberField::new(*name, Bind::given(Some(8.0))).show(ui);
+                        });
+                    }
+                });
+            },
+        );
+    });
+    fixture.room(egui::vec2(360.0, 300.0)).settle();
+    control(&fixture, names[0]).min.x
+}
+
+/// By default an inspector's label column is as wide as its widest shown label, so its controls move with the labels
+/// shown. `InspectorLabelColumn::at_least` keeps the column at least that wide, so the controls hold one place whether
+/// the long label shows or not; a form ignores it.
+#[trial]
+fn an_inspector_label_column_floor_holds_its_controls_in_place() {
+    let measured = InspectorLabelColumn::MEASURED;
+    let (short, both) =
+        (controls_start(measured, LabelScheme::Inspector, &[SHORT]), controls_start(measured, LabelScheme::Inspector, &[SHORT, LONG]));
+    assert!(both > short + SLACK, "by default the column follows the widest shown label: {short} vs {both}");
+
+    let floor = InspectorLabelColumn::at_least(120.0);
+    let (short, both) = (controls_start(floor, LabelScheme::Inspector, &[SHORT]), controls_start(floor, LabelScheme::Inspector, &[SHORT, LONG]));
+    assert!((short - both).abs() <= SLACK, "under a floor the controls hold their place: {short} vs {both}");
+    assert!(short >= 120.0, "the column is at least the floor wide: the controls start at {short}");
+
+    let form = controls_start(InspectorLabelColumn::MEASURED, LabelScheme::Form, &[SHORT]);
+    let floored_form = controls_start(floor, LabelScheme::Form, &[SHORT]);
+    assert!((form - floored_form).abs() <= SLACK, "a form keeps its column: {form} vs {floored_form}");
+}
+
+/// `FormLabelColumn::at_least` keeps a form's caption column at least that wide; an inspector ignores it.
+#[trial]
+fn a_form_caption_column_floor_moves_its_controls_out() {
+    let start = |floor: craft_ui::contract::FormLabelColumn, scheme: LabelScheme| {
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(floor);
+                },
+                |ui| {
+                    FieldGroup::new("Shape").labels(scheme).show(ui, |ui, _| {
+                        Field::new(SHORT).show(ui, |ui, _| {
+                            NumberField::new(SHORT, Bind::given(Some(8.0))).show(ui);
+                        });
+                    });
+                },
+            );
+        });
+        fixture.room(egui::vec2(360.0, 300.0)).settle();
+        control(&fixture, SHORT).min.x
+    };
+    let measured = craft_ui::contract::FormLabelColumn::MEASURED;
+    let floor = craft_ui::contract::FormLabelColumn::at_least(140.0);
+    assert!(start(measured, LabelScheme::Form) < 140.0, "a short caption leaves a narrow column");
+    assert!(start(floor, LabelScheme::Form) >= 140.0, "the floor widens the form's column");
+    assert!((start(measured, LabelScheme::Inspector) - start(floor, LabelScheme::Inspector)).abs() <= SLACK, "an inspector keeps its column");
+}
+
+/// A form's two rows with the captions placed by `align` and, with `bare`, no colon.
+fn aligned(align: craft_ui::contract::CaptionAlign, bare: bool) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(align);
+                if bare {
+                    overrides.values.set(craft_ui::contract::CaptionColon::Bare);
+                }
+            },
+            |ui| {
+                FieldGroup::new("Shape").labels(LabelScheme::Form).show(ui, |ui, _| {
+                    for name in [SHORT, LONG] {
+                        Field::new(name).show(ui, |ui, _| {
+                            NumberField::new(name, Bind::given(Some(8.0))).show(ui);
+                        });
+                    }
+                });
+            },
+        );
+    });
+    fixture.settle();
+    fixture
+}
+
+/// A form's captions stand against their controls by default, centred in the column under `CaptionAlign::Centre` and at
+/// the row's start under `CaptionAlign::Start`; `CaptionColon::Bare` drops their colons. The controls keep one column.
+#[trial]
+fn a_forms_captions_follow_their_alignment_and_colon() {
+    use craft_ui::contract::CaptionAlign;
+    let start = aligned(CaptionAlign::Start, false);
+    assert!((caption(&start, SHORT).min.x - caption(&start, LONG).min.x).abs() <= SLACK, "the captions start together");
+    assert_eq!(colons(&start), 2, "and keep their colons");
+    let centre = aligned(CaptionAlign::Centre, true);
+    assert_eq!(colons(&centre), 0, "bare captions take no colon");
+    let (short, long) = (caption(&centre, SHORT), caption(&centre, LONG));
+    assert!((short.center().x - long.center().x).abs() <= 1.0, "centred captions share a middle: {short:?} {long:?}");
+    let end = aligned(CaptionAlign::End, false);
+    assert!(caption(&end, SHORT).min.x > caption(&end, LONG).min.x + SLACK, "the default stands the shorter caption against its control");
+    let (one, two) = (control(&centre, SHORT), control(&centre, LONG));
+    assert!((one.min.x - two.min.x).abs() <= SLACK, "the controls share one column: {one:?} {two:?}");
 }

@@ -45,7 +45,8 @@ decoder documentation.
 | `xtask/src/main.rs` `RAW_SAMPLES` (corpus URLs) | `crates/crw/tests/samples.json` + `scripts/fetch-crw-samples.py` |
 | `plan/crw/model/gen_tables.py` | LightCraft PR #3021 |
 | `docs/arw6-compression.md` (the house model for a derivation) | LightCraft's document; the method is summarised in `docs/clean-room.md` of this repository |
-| `crates/raw/src/chart_table.rs`, `spectral_table.rs`, `camera_preview`, `assets/camera-profiles/` | LightCraft (colour stays in the app) |
+| `crates/raw/src/chart_table.rs`, `spectral_table.rs` | `crates/develop/src/sensor/chart_table.rs`, `spectral_table.rs` (lookup in `spectral.rs`) |
+| `camera_preview`, `assets/camera-profiles/` | LightCraft (colour stays in the app) |
 
 ## Rules that were in force
 

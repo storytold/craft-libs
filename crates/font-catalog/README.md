@@ -26,9 +26,11 @@ The font service covers fonts outside those folders:
 
 - macOS: CoreText's available fonts, which include fonts that Adobe Fonts, RightFont and other font managers activate from their own folders.
 - Windows: DirectWrite's system font collection, which includes per-user fonts and the fonts that font services such as Adobe Fonts load at run time. The registry adds fonts that programs register by full path.
-- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs.
+- Linux and FreeBSD: fontconfig, loaded at run time (`fontconfig-dlopen`), so a system without it still runs. The catalog reads the files of all fonts from fontconfig's font set in one pass (`craft-font-os-fontconfig`), so the time does not depend on the number of families.
 
-`FontEnv` holds the environment all of this depends on (`HOME`, the XDG variables, `FONTCONFIG_FILE`, `WINDIR`, `LOCALAPPDATA`, `CRAFT_FONT_STORE`, a file system root), so tests can describe any system without touching the process environment.
+`listed_font_files(refresh)` gives the files the font service and the registry list, for an app that scans the font folders with its own catalog.
+
+`FontEnv` holds the environment all of this depends on (`HOME`, the XDG variables, `FONTCONFIG_FILE`, `FONTCONFIG_PATH`, `WINDIR`, `LOCALAPPDATA`, `CRAFT_FONT_STORE`, a file system root), so tests can describe any system without touching the process environment.
 
 ## The font store
 
@@ -48,6 +50,15 @@ The scan reads each file's table directory and its `name`, `OS/2` and `fvar` tab
 
 Each face (`FaceInfo`) has its family and style, legacy family and style, family names in other languages, full name, PostScript name, weight, width, italic, a named instance's axis settings, `fsType`, the OS/2 code page bits, its file and index, and its source. Each named instance of a variable font is a face of its own.
 
+### Between launches
+
+`Catalog::set_saved_list_dir(Some(dir))`, called before the first scan, keeps a list of the scanned fonts in `dir`, so the first scan of the next launch reads only new and changed font files. Without it, every launch reads every font file.
+
+- Each launch still lists the font folders. A file's faces come from the list while the file has the same size, modification time, change time where the file system keeps one (on Windows with the `system` feature), and file number (creation time on Windows). Removed files leave the list. A file that gave no faces, or that changed during the scan or within 3 seconds before it, is read again at the next launch.
+- A list that is damaged, larger than 64 MiB or from another build of the app is not used, and the scan reads every file. So the first launch after an update reads every font file once. Confined folders are checked as they are for a file the scan reads.
+- The list holds font paths, which can include the user's name. Name a folder of the app's own data on this computer; a portable copy names its own data folder. On Unix only the user can read the file, and a list that others can read is made private again at the next launch. A drive that keeps no permissions can't protect it. On Windows it has the folder's permissions.
+- The list is replaced in one step after a scan that found a change, once lookups no longer wait for that scan. Several copies of one app can share a folder. Apps with different font folders each need their own.
+
 ## Lookup
 
 - `families()` and `styles(family)`.
@@ -55,7 +66,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - Within a family, `resolve` matches the style by name (any of its names). Otherwise it picks the nearest weight, with italic differing counting as 1000, then the nearest width. It returns `Match::Exact` or `Match::NearestStyle`, so the app decides about substitutes.
 - `by_postscript_name(name)`.
 - `generic_family(Generic::SansSerif)` (also `Serif`, `Monospace` and `SystemUi`) names the installed family to use when a document names no family or one that is not installed. With the `system` feature it takes the first family the font service lists for it that the catalog has (fontconfig's configured aliases on Linux and FreeBSD). Otherwise, or when the catalog has none of those, it takes the first installed family of a fixed list for the catalog's platform (`Arial` for sans-serif on Windows, `Helvetica` on macOS, `DejaVu Sans` on Linux), then of the other platforms' lists. `SystemUi` tries the platform's sans-serif families before the other platforms' lists. It returns `None` when none of them is installed.
-- `faces()`, `families()` and the lookups list each face once: of faces with the same family, style, PostScript name and variations they keep the first (added faces, then installed files by path), except that the font store's face wins over a scanned copy elsewhere, such as one in the OS font folder. `versions(face)` gives the face from every file that has it, for an app that offers another version of a font. `scanned_faces()` lists every face the scan found, the same font in two places included, for telling copies apart (craft-font-store's conflict check).
+- `faces()`, `families()` and the lookups list each face once: of faces with the same family, style, PostScript name and variations they keep the first (added faces, then installed files by path), except that the font store's face wins over a scanned copy elsewhere, such as one in the OS font folder, and that a file the store's `manifest.json` lists wins over another in the store, such as an earlier build that a program holds open. `versions(face)` gives the face from every file that has it, for an app that offers another version of a font. `scanned_faces()` lists every face the scan found, the same font in two places included, for telling copies apart (craft-font-store's conflict check).
 - `read_faces(path, source)` reads one file's faces, named instances included, as a scan does, without a catalog.
 
 ## Loading and threads
@@ -63,12 +74,16 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
+- If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
+- `set_confined_dirs` names folders whose fonts are read only from inside them. The scan and the loads check each font file of such a folder again once it is open, so a file or folder replaced by a link after it was listed gives no font from outside. The `manifest.json` of a font store in such a folder is read the same way. A caller that reads a face's file itself calls `FaceInfo::open_file` in place of opening `FaceInfo::path`.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.
+- `add_static` adds a font the app carries in its binary without copying it. Its faces are not read when it is added. The catalog reads pending faces on the next of these calls: a lookup that searches the faces, `faces` or `families`, a scan or rescan (including one already running), a successful `add_bytes` or `add_file` call, or `generation` or `changes_since` once the first scan has finished. `face_data(face)` gives such a face's static bytes; `load(face)` gives a copy, shared while it is held.
 
 ## Changes
 
 - `rescan` scans again, reading only new and changed files.
-- `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named) and, on Windows, the registry's font list. It costs a few hundred `stat` calls, not a scan.
+- `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named), the size and modification time of up to 8,192 font files the scan read (those in the app's folders and the font store first, so a font saved again in place under the same name is a change) and, on Windows, the registry's font list. It costs `stat` calls, not a scan.
+- When a save changes the file size or modification time, `changes_since` lists the family after the next scan and loading reads the file again. This includes files added with `add_file`. The change check detects saves to added files in folders that the scan reads. If the size and modification time stay the same, the scan can reuse cached faces and loading can reuse held bytes.
 - `rescan_if_changed` does both; apps call it when their window is activated.
 - `store_changed` compares the modification times of the font store's folders only, cheap enough to poll every second.
 - `watch(interval, on_change)` polls on a background thread.
@@ -76,11 +91,11 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 ## In an app
 
-`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
+`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
 
-## One enumeration for the UI and documents
+## Shared collection for the UI and documents
 
-With the `system` feature, `system::collection()` returns the process's fontique `Collection`: the system's fonts and the font store's. The catalog lists its files, and craft-ui's font fallback can query the same collection instead of building its own, so the system's fonts are enumerated once per process. A rescan builds a new collection; `system::generation()` tells holders of an older clone to take a new one.
+With the `system` feature, `system::collection()` returns the process's fontique `Collection` with the system's fonts and the font store's. The catalog lists the files, and craft-ui's font fallback queries the same collection. On Linux and FreeBSD each build loads fontconfig's fonts twice, once through fontique and once to list the files directly. The collection and that file list are kept until a refresh. A rescan builds a new collection. `system::generation()` tells holders of an older clone to take a new one.
 
 ## Try it
 
