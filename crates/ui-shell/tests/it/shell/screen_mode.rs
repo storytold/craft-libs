@@ -236,9 +236,9 @@ fn full_screen_chosen_during_the_wait_reaches_the_window() {
 /// OS exit is followed at once.
 #[trial]
 fn standard_written_with_an_os_exit_leaves_no_exit_to_wait_for() {
-    let (windows, mut mode) = in_full_screen_on_wayland();
+    let (windows, _) = in_full_screen_on_wayland();
     windows.root_info(unplaced(false));
-    mode = ScreenMode::Standard;
+    let mut mode = ScreenMode::Standard;
     settle(&windows, &mut mode);
     mode = ScreenMode::FullScreen;
     frame(&windows, &mut mode);
