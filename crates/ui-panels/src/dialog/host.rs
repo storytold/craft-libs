@@ -809,10 +809,10 @@ impl DialogHost {
             // takes the document window's, or two documents' panels would share one OS window.
             let viewport = egui::ViewportId::from_hash_of(("craft_windowed_dialog", ctx.viewport_id(), id));
             let title = self.open[at].window_title();
-            let size = ctx.data(|m| m.get_temp::<egui::Vec2>(viewport.0)).unwrap_or(FIRST_SIZE);
+            let size = crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept).unwrap_or(FIRST_SIZE);
             let parent = ctx.input(|i| i.viewport().outer_rect);
-            let at_pos = ctx.data_mut(|m| {
-                *m.get_temp_mut_or_insert_with(viewport.0.with("at"), || parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
+            let at_pos = crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| {
+                *kept.get_or_insert_with(|| parent.map(|r| egui::pos2(r.right() - size.x - 40.0, r.top() + 90.0)))
             });
             let mut builder =
                 egui::ViewportBuilder::default().with_inner_size(size).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
@@ -864,7 +864,7 @@ impl DialogHost {
             });
             let Some((result, child, want)) = taken else { continue };
             if want != size {
-                ctx.data_mut(|m| m.insert_temp(viewport.0, want));
+                crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = Some(want));
                 ctx.request_repaint();
             }
             // As in `run`: a dialog that finished or whose window closed would close its child with it, so its request
@@ -1399,8 +1399,6 @@ const FIRST_SIZE: egui::Vec2 = egui::Vec2::new(460.0, 480.0);
 
 /// A windowed dialog that finished or whose window closed opens fresh next time: its place and size are dropped.
 fn forget_window(ctx: &egui::Context, viewport: egui::ViewportId) {
-    ctx.data_mut(|m| {
-        m.remove::<Option<egui::Pos2>>(viewport.0.with("at"));
-        m.remove::<egui::Vec2>(viewport.0);
-    });
+    crate::runtime::memory::with_session(ctx, viewport.0.with("at"), |kept: &mut Option<Option<egui::Pos2>>| *kept = None);
+    crate::runtime::memory::with_session(ctx, viewport.0, |kept: &mut Option<egui::Vec2>| *kept = None);
 }
