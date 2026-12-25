@@ -125,6 +125,8 @@ struct Component<'a> {
 #[derive(Clone, Debug)]
 pub struct Selector<'a> {
     components: Vec<Component<'a>>,
+    // Craft patch (order of a sheet)
+    specificity: [u8; 3],
 }
 
 impl<'a> Selector<'a> {
@@ -137,30 +139,16 @@ impl<'a> Selector<'a> {
         parse(text).0
     }
 
-    /// Compute the selector's specificity.
+    /// The selector's specificity.
     ///
     /// Cf. <https://www.w3.org/TR/selectors/#specificity>.
     pub fn specificity(&self) -> [u8; 3] {
         // Craft patch (order of a sheet)
+        // Computed once, by `parse`, because ordering a sheet asks for it often.
         #[cfg(test)]
         crate::craft_tests::count(1);
 
-        let mut spec = [0u8; 3];
-
-        for selector in self.components.iter().map(|c| &c.selector) {
-            if matches!(selector.kind, SimpleSelectorType::Type(_)) {
-                spec[2] = spec[2].saturating_add(1);
-            }
-
-            for sub in &selector.subselectors {
-                match sub {
-                    SubSelector::Attribute("id", _) => spec[0] = spec[0].saturating_add(1),
-                    _ => spec[1] = spec[1].saturating_add(1),
-                }
-            }
-        }
-
-        spec
+        self.specificity
     }
 
     /// Checks that the provided element matches the current selector.
@@ -217,6 +205,29 @@ impl<'a> Selector<'a> {
             idx -= 1;
         }
     }
+}
+
+// Craft patch (order of a sheet)
+fn specificity(components: &[Component<'_>]) -> [u8; 3] {
+    let mut spec = [0u8; 3];
+
+    for selector in components.iter().map(|c| &c.selector) {
+        #[cfg(test)]
+        crate::craft_tests::count(1 + selector.subselectors.len());
+
+        if matches!(selector.kind, SimpleSelectorType::Type(_)) {
+            spec[2] = spec[2].saturating_add(1);
+        }
+
+        for sub in &selector.subselectors {
+            match sub {
+                SubSelector::Attribute("id", _) => spec[0] = spec[0].saturating_add(1),
+                _ => spec[1] = spec[1].saturating_add(1),
+            }
+        }
+    }
+
+    spec
 }
 
 // Craft patch (steps of a selector)
@@ -367,7 +378,15 @@ pub(crate) fn parse(text: &str) -> (Option<Selector<'_>>, usize) {
 
         (None, tokenizer.stream.pos())
     } else {
-        (Some(Selector { components }), tokenizer.stream.pos())
+        // Craft patch (order of a sheet)
+        let specificity = specificity(&components);
+        (
+            Some(Selector {
+                components,
+                specificity,
+            }),
+            tokenizer.stream.pos(),
+        )
     }
 }
 

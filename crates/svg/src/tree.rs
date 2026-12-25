@@ -22,8 +22,9 @@
 //! 16 MB or so, and a 1 MB stack takes a depth of about 34.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Bound;
 #[cfg(feature = "tree")]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "tree")]
@@ -136,17 +137,15 @@ pub enum Error {
 /// The SVG text of the bytes of an SVG or SVGZ file, checked against `limits`: what [`parse`]
 /// hands usvg. For a caller that edits the text before it parses ([`parse_text`]).
 pub fn text<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Cow<'a, str>, Error> {
-    text_with_style_sheet(bytes, limits, None)
+    let text = svgz::text(bytes, limits.bytes)?;
+    check_text(&text, limits, None)?;
+    Ok(text)
 }
 
-/// [`text`] for a caller that gives usvg the text itself, with a style sheet of its own
-/// (`usvg::Options::style_sheet`): its rules count with the drawing's.
-pub fn text_with_style_sheet<'a>(bytes: &'a [u8], limits: &Limits, style_sheet: Option<&str>) -> Result<Cow<'a, str>, Error> {
-    let text = svgz::text(bytes, limits.bytes)?;
-    let checked = preflight(&text, limits)?;
-    check_styles(&checked.xml, style_sheet)?;
-    drop(checked);
-    Ok(text)
+/// The checks of [`text`] for SVG text the caller already holds and gives to usvg itself.
+/// The rules of `style_sheet`, the caller's own (`usvg::Options::style_sheet`), count with the drawing's.
+pub fn check_text(svg: &str, limits: &Limits, style_sheet: Option<&str>) -> Result<(), Error> {
+    check_styles(&preflight(svg, limits)?.xml, style_sheet)
 }
 
 /// The tree of an SVG or SVGZ file, within `limits`. `options` are usvg's: fonts, the default
@@ -293,7 +292,9 @@ fn check_styles(xml: &roxmltree::Document<'_>, injected: Option<&str>) -> Result
         return Ok(());
     }
     let too_many = || Err(Error::Stylesheet(format!("it holds more than {MAX_STYLES} rules and declarations")));
-    let (mut styles, mut rules, mut sorts, mut highest) = (0usize, 0usize, 0usize, [0; 3]);
+    let (mut styles, mut sorts) = (0usize, 0usize);
+    // How many rules there are of each specificity.
+    let mut rules = BTreeMap::<[u8; 3], usize>::new();
     for text in texts() {
         // Each text on its own, so that nothing is put in order again here.
         let mut sheet = simplecss::StyleSheet::parse(text);
@@ -301,15 +302,17 @@ fn check_styles(xml: &roxmltree::Document<'_>, injected: Option<&str>) -> Result
         if styles > MAX_STYLES {
             return too_many();
         }
-        if let (Some(first), Some(last)) = (sheet.rules.first(), sheet.rules.last()) {
-            if first.selector.specificity() < highest {
-                sorts = sorts.saturating_add(rules);
+        if let Some(first) = sheet.rules.first() {
+            // The rules so far that its first rule goes before.
+            for moved in rules.range((Bound::Excluded(first.selector.specificity()), Bound::Unbounded)).map(|(_, count)| count) {
+                sorts = sorts.saturating_add(*moved);
             }
-            highest = highest.max(last.selector.specificity());
-            rules = rules.saturating_add(sheet.rules.len());
         }
         if sorts > MAX_RULE_SORTS {
             return Err(Error::Stylesheet("it has too many parts to put in order".into()));
+        }
+        for rule in &sheet.rules {
+            *rules.entry(rule.selector.specificity()).or_default() += 1;
         }
         // A sheet that left a rule out reads nothing more, also when it is empty. `StyleSheet::truncated` would tell
         // too, but the crates.io package, which an app without the `[patch.crates-io]` entry builds with, lacks it.
@@ -585,9 +588,10 @@ pub struct ImageUsage {
     pub raster_limit_images: usize,
     /// Embedded SVG data that was invalid.
     pub invalid_svg_images: usize,
-    /// Embedded SVG data refused by byte or nesting limits.
+    /// Embedded SVG data refused by byte, nesting or style limits.
     pub svg_limit_images: usize,
-    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits.
+    /// Subset of `svg_limit_images` refused by unpacked byte or embedded-document-chain limits, or
+    /// for more styles than the parser keeps.
     /// XML/tree-depth omissions and invalid or corrupt data do not set this counter. Consumers
     /// can reject resource overruns while still allowing an optional, over-deep child to be omitted.
     pub svg_resource_limit_images: usize,
@@ -868,6 +872,11 @@ fn embedded(used: &Used, limits: &Limits, data: &[u8], options: &usvg::Options<'
         Ok(tree) => {
             used.svg_count.fetch_add(1, Ordering::Relaxed);
             Some(usvg::ImageKind::SVG(tree))
+        }
+        Err(Error::Stylesheet(_)) => {
+            used.svg_limit.fetch_add(1, Ordering::Relaxed);
+            used.svg_resource_limit.fetch_add(1, Ordering::Relaxed);
+            None
         }
         Err(_) => {
             used.invalid_svg.fetch_add(1, Ordering::Relaxed);

@@ -12,7 +12,8 @@ use crate::{
 };
 
 std::thread_local! {
-    /// The bytes walked to find positions, and the specificities computed.
+    /// The bytes walked to find positions, the parts of selectors counted for a specificity, the
+    /// specificities read and the elements matched.
     static STEPS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -77,11 +78,14 @@ fn many_texts_are_not_sorted_again_for_each() {
         }
         assert_eq!(sheet.rules.len(), n);
     });
-    // Nor is a specificity computed again when each text goes before the rules of the first.
-    let mut sheet = StyleSheet::parse("#a { b:c } #b { b:c }");
+    // Nor is the specificity of a selector of 1,000 parts worked out again when each text goes
+    // before it. That would take more than 100,000 steps.
+    let long = format!("{} {{ b:c }}", "#a".repeat(1000));
+    let mut sheet = StyleSheet::parse(&long);
     let steps = steps(|| (0..100).for_each(|_| sheet.parse_more("a { b:c }")));
-    assert_eq!((steps, sheet.rules.len()), (100, 102));
-    assert_eq!(sheet.rules[101].selector.to_string(), "*[id='b']");
+    assert!(steps < 5000, "{steps} steps");
+    assert_eq!(sheet.rules.len(), 101);
+    assert_eq!(sheet.rules[100].selector.specificity(), [255, 0, 0]);
 }
 
 #[test]
@@ -101,6 +105,14 @@ fn texts_parsed_one_by_one_give_the_order_of_one_text() {
         sheet.to_string(),
         "* { x:5; }\na { x:2; }\na { x:4; }\n*[class~='b'] { x:1; }\n*[class~='b'] { x:4; }\n*[id='c'] { x:3; }"
     );
+}
+
+#[test]
+fn a_selector_that_the_caller_replaces_keeps_its_place_in_the_order() {
+    let mut sheet = StyleSheet::parse("#a { x:1 }");
+    sheet.rules[0].selector = Selector::parse("a").unwrap();
+    sheet.parse_more(".b { x:2 }");
+    assert_eq!(sheet.to_string(), "a { x:1; }\n*[class~='b'] { x:2; }");
 }
 
 #[test]

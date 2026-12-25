@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use craft_svg::svgz;
 use krilla_svg::SurfaceExt;
 
 pub use krilla_svg::SvgSettings;
@@ -76,7 +77,8 @@ impl Document {
     /// database, family selection, and fallback policy; its file-reading and image resolvers are
     /// replaced with a data-only resolver governed by `limits`.
     pub fn parse<'a>(bytes: &[u8], limits: Limits, mut options: usvg::Options<'a>) -> Result<Self, Error> {
-        let text = bounded_text(bytes, limits.input_bytes, limits, &options).map_err(|e| Error::Preflight(e.to_string()))?;
+        let text = svgz::text(bytes, limits.input_bytes).map_err(|e| Error::Preflight(e.to_string()))?;
+        check_text(&text, limits.input_bytes, limits, &options).map_err(|e| Error::Preflight(e.to_string()))?;
         options.image_href_resolver = image_resolver(limits);
         let tree = usvg::Tree::from_str(&text, &options).map_err(|e| Error::Parse(e.to_string()))?;
         Ok(Self { tree, limits })
@@ -121,13 +123,8 @@ fn shared_limits(bytes: usize, limits: Limits) -> craft_svg::tree::Limits {
     }
 }
 
-fn bounded_text<'b>(
-    bytes: &'b [u8],
-    byte_limit: usize,
-    limits: Limits,
-    options: &usvg::Options<'_>,
-) -> Result<std::borrow::Cow<'b, str>, craft_svg::tree::Error> {
-    craft_svg::tree::text_with_style_sheet(bytes, &shared_limits(byte_limit, limits), options.style_sheet.as_deref())
+fn check_text(text: &str, byte_limit: usize, limits: Limits, options: &usvg::Options<'_>) -> Result<(), craft_svg::tree::Error> {
+    craft_svg::tree::check_text(text, &shared_limits(byte_limit, limits), options.style_sheet.as_deref())
 }
 
 fn reserve(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
@@ -137,10 +134,13 @@ fn reserve(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
 fn embedded_svg(usage: &Usage, limits: Limits, bytes: &[u8], options: &usvg::Options<'_>) -> Option<usvg::ImageKind> {
     let used = usage.svg_bytes.load(Ordering::Relaxed);
     let remaining = limits.embedded_svg_bytes.saturating_sub(used);
-    let text = bounded_text(bytes, remaining.min(limits.input_bytes), limits, options).ok()?;
+    let limit = remaining.min(limits.input_bytes);
+    let text = svgz::text(bytes, limit).ok()?;
+    // Its text counts before the checks read it, also when they refuse it.
     if !reserve(&usage.svg_bytes, text.len(), limits.embedded_svg_bytes) {
         return None;
     }
+    check_text(&text, limit, limits, options).ok()?;
     let depth = usage.svg_depth.fetch_add(1, Ordering::Relaxed);
     if depth >= limits.embedded_svg_depth {
         usage.svg_depth.fetch_sub(1, Ordering::Relaxed);
@@ -170,7 +170,18 @@ fn image_resolver(limits: Limits) -> usvg::ImageHrefResolver<'static> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, Error, Limits, shared_limits};
+    use std::sync::atomic::Ordering;
+
+    use super::{Document, Error, Limits, Usage, embedded_svg, shared_limits};
+
+    #[test]
+    fn an_embedded_svg_that_is_refused_counts_its_text() {
+        let css = format!("{}{{{}}}", ["a"].repeat(2000).join(","), "b:c;".repeat(2000));
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><style>{css}</style></svg>");
+        let usage = Usage::default();
+        assert!(embedded_svg(&usage, Limits::default(), svg.as_bytes(), &usvg::Options::default()).is_none());
+        assert_eq!(usage.svg_bytes.load(Ordering::Relaxed), svg.len());
+    }
 
     #[test]
     fn style_sheets_past_what_the_parser_keeps_are_refused() {

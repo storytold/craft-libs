@@ -252,6 +252,25 @@ fn many_sheets_with_rules_that_go_before_others_are_refused() {
     assert!(matches!(checked(&many, "a{b:c}"), Err(Error::Stylesheet(_))));
     assert_eq!(checked(&many, "#a{b:c}"), Ok(()));
     assert_eq!(checked("#a{b:c}", "a{b:c}"), Ok(()));
+    // Only the rules that move count: here one for each sheet.
+    assert_eq!(checked(&format!("{}#a{{b:c}}", "a{b:c}".repeat(60_000)), ".a{b:c}"), Ok(()));
+}
+
+#[test]
+fn an_embedded_svg_with_too_many_styles_is_a_resource_refusal() {
+    let text = svg(&embed(&svg(&format!("<style>{}</style>", rule_set(2000, 2000)))));
+    let resolver = ImageResolver::new(shallow());
+    let options = usvg::Options { image_href_resolver: resolver.resolver(), ..Default::default() };
+    parse_text(&text, &shallow(), &options).unwrap();
+    let usage = resolver.usage();
+    assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images), (1, 1, 0));
+    #[cfg(feature = "tree-render")]
+    {
+        let resolver = ValidatedImageResolver::new(shallow());
+        resolver.parse_preflight(preflight(&text, &shallow()).unwrap(), usvg::Options::default()).unwrap();
+        let usage = resolver.usage();
+        assert_eq!((usage.svg_limit_images, usage.svg_resource_limit_images, usage.invalid_svg_images), (1, 1, 0));
+    }
 }
 
 #[test]

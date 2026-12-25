@@ -212,8 +212,8 @@ pub struct StyleSheet<'a> {
     /// A list of rules.
     pub rules: Vec<Rule<'a>>,
     // Craft patch (order of a sheet)
-    /// The specificity of each of the `rules` that `parse_more` last put in order.
-    order: Vec<[u8; 3]>,
+    /// The length of `rules` when `parse_more` last put them in order.
+    ordered: usize,
     // Craft patch (limit of a sheet)
     /// The rules and declarations in `rules`, counted as for `MAX_KEPT`.
     kept: usize,
@@ -226,7 +226,7 @@ impl<'a> StyleSheet<'a> {
     pub fn new() -> Self {
         StyleSheet {
             rules: Vec::new(),
-            order: Vec::new(),
+            ordered: 0,
             kept: 0,
             truncated: false,
         }
@@ -284,7 +284,7 @@ impl<'a> StyleSheet<'a> {
 
         // Craft patch (order of a sheet)
         // The caller added or removed rules: count them and put them in order.
-        if self.rules.len() != self.order.len() {
+        if self.rules.len() != self.ordered {
             self.rules.retain(|rule| !rule.declarations.is_empty());
             self.kept = self
                 .rules
@@ -340,37 +340,21 @@ impl<'a> StyleSheet<'a> {
     // Craft patch (order of a sheet)
     /// Sorts the rules by specificity, where the ones before `start` are already in order.
     ///
-    /// Only the rules that belong after the first new one move, and a selector's specificity is
-    /// computed once, so a sheet read from many texts is not sorted again for each of them.
+    /// Only the rules that belong after the first new one move, so a sheet read from many texts is
+    /// not sorted again for each of them.
     fn order_from(&mut self, start: usize) {
-        self.order.truncate(start);
-        let mut new: Vec<_> = self
-            .rules
-            .drain(start..)
-            .map(|rule| (rule.selector.specificity(), rule))
-            .collect();
-        new.sort_by_key(|(specificity, _)| *specificity);
+        self.rules[start..].sort_by_key(|rule| rule.selector.specificity());
 
-        if let Some(first) = new.first().map(|(specificity, _)| *specificity) {
-            let from = self
-                .order
-                .partition_point(|specificity| *specificity <= first);
+        if let Some(first) = self.rules.get(start) {
+            let first = first.selector.specificity();
+            let from =
+                self.rules[..start].partition_point(|rule| rule.selector.specificity() <= first);
             if from < start {
-                let mut moved: Vec<_> = self
-                    .order
-                    .drain(from..)
-                    .zip(self.rules.drain(from..))
-                    .collect();
-                moved.append(&mut new);
-                moved.sort_by_key(|(specificity, _)| *specificity);
-                new = moved;
+                self.rules[from..].sort_by_key(|rule| rule.selector.specificity());
             }
         }
 
-        for (specificity, rule) in new {
-            self.order.push(specificity);
-            self.rules.push(rule);
-        }
+        self.ordered = self.rules.len();
     }
 }
 

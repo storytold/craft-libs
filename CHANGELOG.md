@@ -58,7 +58,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
 - `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
   of a result with styles missing, and for one with too many sheets to put in order. The new
-  `tree::text_with_style_sheet` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it.
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
 - `paths::import` and `tree` read a style sheet of many at-rules once.
 
 ### craft-svg: the checks before parsing read a damaged document type once

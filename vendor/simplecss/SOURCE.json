@@ -10,7 +10,7 @@
   "local_patches": [
     "In `src/lib.rs` and `src/stream.rs`, `StyleSheet::parse_more` and `DeclarationTokenizer` leave the line and column out of the errors that they do not pass on, so long styles are read in time that grows with their length. `Selector::parse` still logs the position and `SelectorTokenizer` still returns it. The tests in `src/craft_tests.rs` cover it.",
     "In `src/lib.rs`, a sheet keeps at most 4,000,000 rules and declarations over all the texts it parses, each declaration counted once for every selector of its rule. The first rule set that does not fit is left out whole, nothing after it is read, and the new method `StyleSheet::truncated` returns `true`. The same tests cover it.",
-    "In `src/lib.rs`, `StyleSheet::parse_more` sorts the new rules and the ones that belong after the first of them, where it sorted the whole sheet for every text, and keeps the specificity of each rule. The same tests cover it.",
+    "In `src/lib.rs` and `src/selector.rs`, `StyleSheet::parse_more` sorts the new rules and the ones that belong after the first of them, where it sorted the whole sheet for every text, and a selector works out its specificity once, when it is parsed. The same tests cover it.",
     "In `src/selector.rs`, a run of comments in a selector is skipped in a loop, where each comment was one more nested call. The same tests cover it.",
     "In `src/selector.rs`, `Selector::matches` follows the `>` and `+` steps of a selector in a loop, where each step was one more nested call, and stops looking for an ancestor once no farther one can match, where it tried the rest of the selector again from every ancestor. The same tests cover it."
   ],
@@ -26,9 +26,9 @@
     { "path": "README.md", "source_sha256": "a6e895d2e8e499be9240a1fdcd9b9addf712dfe0026e320aa51529643088abd4", "source_git_blob": null, "sha256": "a6e895d2e8e499be9240a1fdcd9b9addf712dfe0026e320aa51529643088abd4" },
     { "path": "examples/parse.rs", "source_sha256": "6439b8d0257865d1351645856c54586a6e44ba119eb28ab37e6be3c2c23f0de5", "source_git_blob": null, "sha256": "6439b8d0257865d1351645856c54586a6e44ba119eb28ab37e6be3c2c23f0de5" },
     { "path": "examples/select.rs", "source_sha256": "4a18448eeac79fd59540f1f86af514524a0fb474f87c755508efa7319f0f05e5", "source_git_blob": null, "sha256": "4a18448eeac79fd59540f1f86af514524a0fb474f87c755508efa7319f0f05e5" },
-    { "path": "src/craft_tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "6462e1cff3b2eccf76321a1978803740b00ca80da7723ae4f295593ddcedacba" },
-    { "path": "src/lib.rs", "source_sha256": "36389e726cf7c266026a22202ce79d1b3131f22a65443b1a070999694bdb0852", "source_git_blob": null, "sha256": "d7fb7e156a3db081b7762c7b6c24d2de93b3bfd93ea2c4044bd83d4feed5d291" },
-    { "path": "src/selector.rs", "source_sha256": "f1283a29b37232ee9fb8f9715da9d564d96c309e59e770e5fdddff6f9cae006e", "source_git_blob": null, "sha256": "f6f2b1044c6b08a628a3f315a01eea2b2bfab21e28d00bcd2413e13488f2fa3c" },
+    { "path": "src/craft_tests.rs", "source_sha256": null, "source_git_blob": null, "sha256": "80908110b8cff00f12ca77b5e748dc424d68b6159b0b7510cc36e66259b6bad4" },
+    { "path": "src/lib.rs", "source_sha256": "36389e726cf7c266026a22202ce79d1b3131f22a65443b1a070999694bdb0852", "source_git_blob": null, "sha256": "bb8920de5c147b86ecbe0f8a325cb909ba5da0046c16356fcfb589f478a3aec3" },
+    { "path": "src/selector.rs", "source_sha256": "f1283a29b37232ee9fb8f9715da9d564d96c309e59e770e5fdddff6f9cae006e", "source_git_blob": null, "sha256": "0507152ae105260f92fb6b22a34554bd0c91f1833b761c582bb8a25f7ce4812a" },
     { "path": "src/stream.rs", "source_sha256": "b9750b32e474dd7d69430c9ed7e848df6ceb5fe52a0da20159d6d1274dfeee8e", "source_git_blob": null, "sha256": "163614c5c17566cd919b0c45f6bd0b8c60b6b0ec95136805ebe9b4cbc9cb3a35" },
     { "path": "tests/declaration_tokenizer.rs", "source_sha256": "b2ffc1d4a84ae740dfd6fba873b3b32604a7d445d9ab8ddb3927e7103ae0b04b", "source_git_blob": null, "sha256": "b2ffc1d4a84ae740dfd6fba873b3b32604a7d445d9ab8ddb3927e7103ae0b04b" },
     { "path": "tests/select.rs", "source_sha256": "180301f547fe7dc44efdc26e27cee4df7ffb0a19372f79ef22b6d75c5e85b6cf", "source_git_blob": null, "sha256": "180301f547fe7dc44efdc26e27cee4df7ffb0a19372f79ef22b6d75c5e85b6cf" },
