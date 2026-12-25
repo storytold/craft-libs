@@ -695,6 +695,32 @@ impl Strip<'_> {
         }
     }
 
+    /// Whether `read` is a repeat, or the text of one, of a key held since a modal layer opened or closed
+    /// (`Stage::held_over`), with the app's own egui widget focused. egui counts a repeat as a press, so the Enter held
+    /// on a closed dialog's button would press the app's button that has the focus again. A component's repeats are
+    /// dropped in `route`. Tab only moves the focus, so its repeats go on. `text_too` carries from a dropped press to
+    /// the text it typed, the next event.
+    fn holds_over(&self, held_over: &mut Vec<Key>, read: &KeyEvent, text_too: &mut bool) -> bool {
+        let after_dropped = std::mem::take(text_too);
+        match read {
+            KeyEvent::Press { key, input, repeat, .. } => {
+                let held = input.physical.or(input.typed);
+                if !repeat {
+                    // pressed again: the hold is over, also for the repeats that come in this pass
+                    held_over.retain(|over| Some(*over) != held);
+                }
+                *text_too = self.foreign && *repeat && *key != Key::Tab && held.is_some_and(|held| held_over.contains(&held));
+                *text_too
+            }
+            KeyEvent::Text(_) => after_dropped,
+            KeyEvent::Release { input } => {
+                held_over.retain(|over| Some(*over) != input.physical.or(input.typed));
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
     fn hold_later(
         &self,
@@ -1020,6 +1046,7 @@ pub(crate) fn input_hook(
         // chord is AltGr's, which is typing.
         let mut quiet_text = false;
         let mut deferred_text = false;
+        let mut over_text = false;
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -1149,7 +1176,8 @@ pub(crate) fn input_hook(
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
-            let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            let kept = !strip.holds_over(&mut stage.held_over, &read, &mut over_text)
+                && strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept

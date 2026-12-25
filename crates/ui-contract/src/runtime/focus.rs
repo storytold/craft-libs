@@ -1981,8 +1981,13 @@ pub(crate) fn end(ctx: &Context) {
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
     let app_opener = app_opener(ctx, focused);
+    let given_back = app_opener.as_ref().map(|rec| rec.stop.id);
     let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, app_opener, frame));
     apply(ctx, acts);
+    if given_back.is_some_and(|id| egui_focus::focused(ctx) == Some(id)) {
+        // egui hands the next pass's keys to the widget before `keys::begin` sees that the layer is gone.
+        crate::runtime::keys::hold_over(ctx);
+    }
     settle_given(ctx, app_widget);
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.
     let captured = crate::runtime::pointer::press_captured(ctx) || crate::runtime::drag::running(ctx);

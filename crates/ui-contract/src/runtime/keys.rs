@@ -63,7 +63,8 @@ pub(crate) use intents::{
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, focus_in_modal_dialog, hold_over, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to,
+    take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 

@@ -865,6 +865,12 @@ fn bare_tab(input: &KeyInput) -> bool {
     !(cmd || ctrl || alt) && (input.typed == Some(Key::Tab) || input.physical == Some(Key::Tab))
 }
 
+/// Holds over every key that is down (`Stage::held_over`), ahead of the next pass's input: a closed modal layer gave the
+/// focus back to a widget that reads its keys from egui.
+pub(crate) fn hold_over(ctx: &Context) {
+    current(ctx, |stage| stage.held_over = stage.down.iter().map(|(key, _)| *key).collect());
+}
+
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a
 /// hold binding's wait, so [`leftover_events`] leaves the press, its auto-repeats until its release, the release and the
 /// clipboard event that stood for it to the command. With `repeat`, the command fired for an auto-repeat of a press
