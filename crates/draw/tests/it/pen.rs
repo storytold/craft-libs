@@ -2047,16 +2047,17 @@ fn a_curvature_shift_press_drag_moves_the_placed_anchor_without_a_jump() {
     assert_near(draft.knots[1].anchor, doc(320.0, 300.0), 1e-6, "the ⇧ anchor moved by the drag's travel");
 }
 
-// A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer.
+// A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer, also
+// with ⇧ let go, and so does a third press.
 #[trial]
 fn a_curvature_shift_double_click_places_one_corner_anchor() {
     let mut pen = measured_curvature_pen();
     pen.click_doc(100.0, 300.0);
     let at = pen.at(300.0, 340.0);
     pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
-    for _ in 0..2 {
-        pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
-        pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    for mods in [Modifiers::SHIFT, Modifiers::NONE, Modifiers::SHIFT] {
+        pen.fixture.fixture().frame(vec![button(at, true, mods)]);
+        pen.fixture.fixture().frame(vec![button(at, false, mods)]);
     }
     pen.fixture.fixture().frame(Vec::new());
     pen.sync();
@@ -2078,6 +2079,7 @@ fn a_curvature_shift_double_click_drag_moves_the_placed_anchor_without_a_jump() 
     let draft = pen.draft();
     assert_eq!(draft.knots.len(), 2, "one anchor added: {:?}", anchors_of(&draft));
     assert_near(draft.knots[1].anchor, doc(320.0, 300.0), 1e-6, "the ⇧ anchor moved by the drag's travel");
+    assert!(!draft.knots[1].smooth, "the second press made it a corner: {:?}", draft.knots[1]);
 }
 
 // A ⇧ double click whose second press, two points on, crosses the 22.5 degree boundary still makes the anchor its first
@@ -2121,6 +2123,7 @@ fn a_curvature_shift_double_click_off_a_taken_anchor_leaves_the_last_anchor_smoo
     pen.fixture.fixture().frame(Vec::new());
     pen.sync();
     let after = pen.draft();
+    assert_eq!(after.knots.len(), 5, "the second press appended an anchor: {:?}", anchors_of(&after));
     assert_eq!(after.knots[..4].iter().map(|k| k.anchor).collect::<Vec<_>>(), anchors_of(&before), "the first four anchors stay put");
     assert!(after.knots[3].smooth, "the last anchor the first press did not place stays smooth: {:?}", after.knots[3]);
 }
