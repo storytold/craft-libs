@@ -88,6 +88,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-ui-contract: a painted pointer keeps the white parts of its icon
+
+- `PaintedCursor::Tool` and `PaintedCursor::PointerTool` draw the plain white parts of an app's or an icon pack's icon in
+  the color of the pointer's halo. They drew them in the mark color, so a white page with black lines was a solid box and
+  a line with a white edge was as thick as its edge. In such an icon a pale color is a shade between the two, and a fill
+  registered with `AppIcons::with_fills` is left out of the pointer painted in the window, as it is of the cursor image.
+- An icon with no plain white, whose unclassed parts are all white, or with a pale `accent` part looks the same as before.
+
 ### craft-ui-contract: a window's focus is known on Wayland
 
 - A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
