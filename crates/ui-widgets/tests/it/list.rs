@@ -5414,3 +5414,58 @@ fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
     assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
     assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
 }
+
+/// A list of the three rows that keeps its picks beside the current item and says Tab in a rename stops at every row,
+/// with nothing picked, and the lead's moves it reports.
+fn tab_rig() -> (Fixture, Events) {
+    use craft_ui::contract::{RenameTab, SelectMode};
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").id(list_id()).rename(true).select(SelectMode::Multi).picks_beside_current(true);
+        let out = list.rename_tab(|_| RenameTab::Rename).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The keys the lead moved to in `seen`, in order.
+fn lead_moves(seen: &Events) -> Vec<usize> {
+    seen.borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::LeadMoved { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// In a list that keeps its picks beside the current item, a click on a row while nothing is picked changes no pick and
+/// moves only the current item. The Tab that was waiting to move it gives way to the click: the current item stays on the
+/// row the user clicked, and no rename opens. Without the click, the Tab moves it.
+#[trial]
+fn a_tab_waiting_in_a_list_with_nothing_picked_gives_way_to_a_click_on_another_row() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::input::key_press;
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    seen.borrow_mut().clear();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    assert_eq!(lead_moves(&seen).last(), Some(&1), "without a click Tab moves the current item to the next row: {:?}", seen.borrow());
+
+    let (mut fixture, seen) = tab_rig();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let row = fixture.by_label(NAMES[2]).expect("the third row");
+    seen.borrow_mut().clear();
+    fixture.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)]);
+    fixture.access(AccessActionKind::Click, &row).settle();
+    let opened = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. })));
+    assert_eq!(lead_moves(&seen).last(), Some(&2), "the current item stays on the clicked row: {:?}", seen.borrow());
+    assert!(!opened, "the Tab opens no rename of the next row: {:?}", seen.borrow());
+}

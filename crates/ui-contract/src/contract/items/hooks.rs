@@ -394,6 +394,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.open_lead(comp);
         self.requested_lead(comp);
         self.follow_lead_source(comp);
+        self.user_events_from = self.events.len();
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.
         if self.lead.rested != self.lead.key {

@@ -134,8 +134,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             again(&cx.core.ctx, cx.core.id, &key);
             return;
         }
-        // A selection the user made or a row they picked earlier in this pass is newer than the Tab, which gives way to it.
-        let overtaken = picks && self.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. }));
+        // A selection the user made, a row they picked or a lead they moved earlier in this pass is newer than the Tab, which
+        // gives way to it. The lead's move counts too: with picks kept beside the current item and nothing picked, a click
+        // changes nothing but the current item. The lead settling on the rows the host changed does not count.
+        let overtaken = picks
+            && (self.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. }))
+                || self.events.iter().skip(self.user_events_from).any(|event| matches!(event, CollectionEvent::LeadMoved { .. })));
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is. The host
         // may have changed the item since Tab asked for it, so what Tab does there is asked again.
         let shown = self.index_of(&key).filter(|&at| !overtaken && layout.shown(at));
