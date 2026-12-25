@@ -272,7 +272,8 @@ fn the_tab_key_goes_through_the_panel_in_order() {
 #[trial]
 fn a_picture_that_cannot_be_placed_says_why() {
     let too_large = "This picture is too large to place from here. Download it from the website and use File > Place.";
-    let cases: [(fn(&mut LibraryView), &str); 5] = [
+    type Change = fn(&mut LibraryView);
+    let cases: [(Change, &str); 5] = [
         (|view| view.placing = LibraryPlacing::Problem(id(1), PlaceProblem::TooLarge), too_large),
         (|view| view.placing = LibraryPlacing::Problem(id(1), PlaceProblem::Unreadable), "This picture could not be read."),
         (|view| view.document_open = false, "Open a document first."),
@@ -749,6 +750,17 @@ fn the_focus_moves_on_when_its_control_goes() {
     assert_eq!(focused(&rig.fixture), "Sign in to see the pictures in your ArtCraft account.", "a screen reader reads what the button is for");
     key(&mut rig.fixture, Key::Tab);
     assert_eq!(focused(&rig.fixture), "Sign In with Browser");
+}
+
+/// Escape gives the keyboard back to the document, and the panel does not take it again.
+#[trial]
+fn escape_lets_the_keyboard_go() {
+    let mut rig = Rig::new(view(|_| ()));
+    press_by_keyboard(&mut rig.fixture, "Refresh");
+    assert_eq!(focused(&rig.fixture), "Refresh");
+    key(&mut rig.fixture, Key::Escape);
+    rig.fixture.idle(4).settle();
+    assert_eq!(focused(&rig.fixture), "");
 }
 
 /// With long names at a large text size, everything stays inside the panel and the footer below the tiles.

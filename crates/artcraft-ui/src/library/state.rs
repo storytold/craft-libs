@@ -6,8 +6,9 @@ use craft_i18n::DateStyle;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::has_any;
 use craft_ui::runtime::frame::request_repaint;
+use craft_ui::runtime::keys::escape_mods;
 use craft_ui::runtime::overlay::covered_by_modal;
-use egui::{Key, Ui};
+use egui::Ui;
 
 use super::small::{SmallPicture, SmallPictures};
 use super::view::{
@@ -201,6 +202,11 @@ impl LibraryState {
     pub(crate) fn follow_focus(&mut self, ui: &Ui, focused: Option<bool>) {
         let ctx = ui.ctx();
         let pass = ctx.cumulative_pass_nr();
+        // Escape gives the keyboard back to the document.
+        if escape_mods(ctx).is_some() {
+            self.held = None;
+            return;
+        }
         if let Some(ring) = focused {
             self.held = ring.then_some(pass);
             return;
@@ -210,7 +216,7 @@ impl LibraryState {
             self.held = Some(pass);
             return;
         }
-        let moved = ui.input(|input| input.pointer.any_down() || input.pointer.any_released() || input.key_pressed(Key::Escape));
+        let moved = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
         if moved || pass.saturating_sub(last) > SOON {
             self.held = None;
             return;
