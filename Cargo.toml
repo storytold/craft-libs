@@ -67,6 +67,10 @@ krilla = { version = "=0.8.2", default-features = false, features = ["raster-ima
 hayro = { version = "=0.7.1", default-features = false }
 hayro-interpret = { version = "=0.7.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 hayro-syntax = { version = "=0.7.2", default-features = false, features = ["std"] }
+# Pinned exactly: a young, single-owner crate that parses untrusted files. Moving the pin is a reviewed change
+# (re-run craft-heif's tests and each app's HEIF corpus tests).
+heic-rs = { version = "=0.1.4", default-features = false }
+ttf-parser = "=0.25.1"
 bytemuck = "1"
 kurbo = "0.13"
 thiserror = "2"
