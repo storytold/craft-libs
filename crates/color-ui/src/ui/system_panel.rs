@@ -68,7 +68,7 @@ impl Shown {
     /// The answer, once there is one: a pressed button, or the panel closed. Its colour is opaque; the dialog keeps
     /// its own alpha, as the panel shows none.
     pub(crate) fn poll(&self) -> Option<Answer> {
-        imp::poll(self.0)
+        imp::poll(self.0).map(|ok| ok.map_or(Answer::Cancel, Answer::Ok))
     }
 
     /// The colour the panel shows now (opaque), before any button is pressed.
@@ -100,7 +100,6 @@ mod imp {
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-    use super::Answer;
     use craft_theme::Srgba;
 
     /// The width of each button, the gap between them and the room around them, in points.
@@ -161,13 +160,14 @@ mod imp {
         PANEL.with_borrow(Option::is_some)
     }
 
-    pub(super) fn poll(token: u64) -> Option<Answer> {
+    /// The answer, once there is one: the panel's colour for OK, `None` for Cancel or a closed panel.
+    pub(super) fn poll(token: u64) -> Option<Option<Srgba>> {
         PANEL.with_borrow(|shown| {
             let Panel { panel, ok, cancel, .. } = shown.as_ref().filter(|p| p.token == token)?;
             if ok.state() == NSControlStateValueOn {
-                return Some(Answer::Ok(srgb(&panel.color())));
+                return Some(Some(srgb(&panel.color())));
             }
-            (cancel.state() == NSControlStateValueOn || !panel.isVisible()).then_some(Answer::Cancel)
+            (cancel.state() == NSControlStateValueOn || !panel.isVisible()).then_some(None)
         })
     }
 
@@ -205,7 +205,6 @@ mod imp {
 /// Elsewhere there is no system panel: [`wanted`] is false, so nothing opens.
 #[cfg(not(target_os = "macos"))]
 mod imp {
-    use super::Answer;
     use craft_theme::Srgba;
 
     pub(super) fn open(_: u64, _: Srgba, _: &str, _: &str) -> bool {
@@ -216,7 +215,7 @@ mod imp {
         false
     }
 
-    pub(super) fn poll(_: u64) -> Option<Answer> {
+    pub(super) fn poll(_: u64) -> Option<Option<Srgba>> {
         None
     }
 
