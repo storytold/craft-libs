@@ -12,7 +12,7 @@ use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
 use craft_i18n::matcher::{Matcher, Rank};
-use craft_i18n::{Collator, Folder, Han};
+use craft_i18n::{Collator, Folder, Han, Script};
 use craft_ui::contract::Cx;
 use craft_ui::fonts::FaceBytes;
 use skrifa::MetadataProvider as _;
@@ -703,6 +703,10 @@ fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
     if tag.len() == wanted.len() && subtags(tag).zip(subtags(wanted)).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
         return Some(0);
     }
+    match (unread_script(tag), unread_script(wanted)) {
+        (None, None) => {}
+        (a, b) => return Some(if a == b { 1 } else { OTHER_SCRIPT }),
+    }
     // `han` gives Latin Chinese (`zh-Latn`) forms too, so the scripts are compared first.
     let wanted_scripts = craft_i18n::scripts(wanted);
     if !craft_i18n::scripts(tag).iter().any(|script| wanted_scripts.contains(script)) {
@@ -716,6 +720,36 @@ fn language_distance(tag: &str, wanted: &str) -> Option<u8> {
         },
         _ => 1,
     })
+}
+
+/// The script subtag of a tag in a script that `craft_i18n::scripts` does not read, in lower case: `cans` for
+/// `iu-Cans-CA`, which it takes to be in Latin letters, and `mtei` for `mni-Mtei`, which it takes to be in Bengali
+/// ones. Of the languages usually written in such a script, those a Windows language ID names have it without a subtag
+/// too, as in the font catalog.
+fn unread_script(tag: &str) -> Option<String> {
+    // A glibc locale (`iu_CA.UTF-8@latin`): `scripts` reads these modifiers before a subtag.
+    if tag.split_once('@').is_some_and(|(_, m)| ["latin", "cyrillic"].iter().any(|script| m.eq_ignore_ascii_case(script))) {
+        return None;
+    }
+    let mut subtags = tag.split(['.', '@']).next()?.split(['-', '_']).map(str::to_ascii_lowercase);
+    let language = subtags.next()?;
+    // An extension or a private use starts with a one-letter subtag and names no script.
+    let script = subtags.take_while(|s| s.len() != 1).find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
+    let script = script.or_else(|| match language.as_str() {
+        "iu" => Some("cans".to_owned()),
+        "ii" => Some("yiii".to_owned()),
+        "chr" => Some("cher".to_owned()),
+        _ => None,
+    })?;
+    // Kana, Bopomofo and Jamo stand beside their language's usual scripts (`ja-Hrkt`), which `scripts` gives for them.
+    if craft_i18n::scripts(tag).iter().any(|s| s.cjk()) {
+        return None;
+    }
+    // `Zinh`, `Zyyy` and `Zzzz` name no script, and the others are styles of Arabic, Cyrillic, Georgian, Latin and
+    // Syriac letters.
+    let usual = matches!(script.as_str(), "latn" | "zinh" | "zyyy" | "zzzz" | "aran" | "cyrs" | "geok" | "latf" | "latg" | "syre" | "syrj" | "syrn");
+    // `und` has no script of its own, so Latin is the answer for a subtag that is not read.
+    (!usual && craft_i18n::scripts(&format!("und-{script}")) == [Script::Latn]).then_some(script)
 }
 
 /// Whether a family name of the face is in any of `languages` (primary subtags, case-insensitive). A font can repeat

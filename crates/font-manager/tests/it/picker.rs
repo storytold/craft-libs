@@ -878,11 +878,15 @@ pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u1
     translated_face(family, style, postscript, weight, panose, &[])
 }
 
-/// The language ID of the first language tag in a face's own list, which [`translated_face`] writes as `zh-Latn-TW`: no
-/// Windows language ID is Chinese in Latin letters.
+/// The language tags [`translated_face`] writes in a face's own list, for languages without a Windows language ID. Their
+/// language IDs count from 0x8000.
+const OWN_TAGS: [&str; 3] = ["zh-Latn-TW", "mni-Beng-IN", "mni-Mtei-IN"];
 const ZH_LATN_TW: u16 = 0x8000;
+const MNI_BENG: u16 = 0x8001;
+const MNI_MTEI: u16 = 0x8002;
 
-/// [`named_face`] with its family name in other languages too, each after its Windows language ID or [`ZH_LATN_TW`].
+/// [`named_face`] with its family name in other languages too, each after its Windows language ID or the ID of one of
+/// [`OWN_TAGS`].
 fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10], translations: &[(u16, &str)]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::head::Head;
@@ -900,8 +904,8 @@ fn translated_face(family: &str, style: &str, postscript: &str, weight: u16, pan
     records.extend(translations.iter().map(|&(language, name)| NameRecord::new(3, 1, language, NameId::new(1), name.to_owned().into())));
     records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
     let mut name = Name::new(records);
-    if translations.iter().any(|&(language, _)| language == ZH_LATN_TW) {
-        name.lang_tag_record = Some(vec![LangTagRecord::new("zh-Latn-TW".to_owned().into())]);
+    if translations.iter().any(|&(language, _)| language >= 0x8000) {
+        name.lang_tag_record = Some(OWN_TAGS.iter().map(|tag| LangTagRecord::new((*tag).to_owned().into())).collect());
     }
     let mut builder = FontBuilder::new();
     builder.add_table(&name).expect("name");
@@ -952,10 +956,33 @@ fn a_family_shows_its_name_in_the_script_of_the_interface() {
     let latin_in_taiwan = face(&[(CN, "测试宋体"), (ZH_LATN_TW, "Test Song")]);
     assert_eq!(shown_in(&latin_in_taiwan, "zh-Latn-TW"), "Test Song", "Chinese in Latin letters before Chinese characters");
     assert_eq!(shown_in(&latin_in_taiwan, "zh-CN"), "测试宋体");
+    let english_in_china = face(&[(CN, "Test Song"), (ZH_LATN_TW, "Ceshi Songti")]);
+    assert_eq!(shown_in(&english_in_china, "zh-Bopo"), "Test Song", "Chinese in Bopomofo is nearer to Chinese characters than to Latin letters");
 
     let serbian = face(&[(0x241A, "Test Pesma"), (0x281A, "Тест Песма")]);
     assert_eq!(shown_in(&serbian, "sr"), "Тест Песма");
     assert_eq!(shown_in(&serbian, "sr-Latn"), "Test Pesma");
+
+    // Inuktitut in syllabics, a script `craft_i18n::Script` does not list, and in Latin letters.
+    const IU_CANS: u16 = 0x045D;
+    const IU_LATN: u16 = 0x085D;
+    let inuktitut = face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ"), (IU_LATN, "Test Inngiut")]);
+    for language in ["iu-Latn", "iu_CA.UTF-8@latin"] {
+        assert_eq!(shown_in(&inuktitut, language), "Test Inngiut", "{language}");
+    }
+    for language in ["iu", "iu-CA", "iu-Cans", "iu-Cans-CA"] {
+        assert_eq!(shown_in(&inuktitut, language), "ᑎᔅᑦ ᓱᖕ", "{language}");
+    }
+    let english_in_latin = face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ"), (IU_LATN, "TEST SONG")]);
+    assert_eq!(shown_in(&english_in_latin, "iu-Latn-CA"), "Test Song", "the repeated English name before syllabics");
+    let english_in_syllabics = face(&[(IU_CANS, "Test Song"), (IU_LATN, "Test Inngiut")]);
+    assert_eq!(shown_in(&english_in_syllabics, "iu-Latn.UTF-8"), "Test Inngiut", "a locale with a character set");
+    assert_eq!(shown_in(&face(&[(IU_CANS, "ᑎᔅᑦ ᓱᖕ")]), "iu-Latn-CA"), "ᑎᔅᑦ ᓱᖕ", "the only Inuktitut name");
+
+    // Meitei Mayek is not listed either, and a tag in it is not one in Bengali letters, the usual script of `mni`.
+    let manipuri = face(&[(MNI_BENG, "টেস্ট ইশৈ"), (MNI_MTEI, "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ")]);
+    assert_eq!(shown_in(&manipuri, "mni-Mtei"), "ꯇꯦꯁ꯭ꯠ ꯏꯁꯩ");
+    assert_eq!(shown_in(&manipuri, "mni"), "টেস্ট ইশৈ");
 }
 
 /// A face that repeats the English family name for the interface language leaves the family the name another of its
