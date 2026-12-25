@@ -30,7 +30,7 @@ use egui::{Pos2, Rect, Response, Ui, Vec2};
 use craft_ui::runtime::pointer::RecordedClick;
 
 use crate::shortcuts::recorder::{ChordRecorder, RecorderOutput};
-use crate::shortcuts::rows::{self, AreaId, Chip, FixedLine, Line, Row};
+use crate::shortcuts::rows::{self, AreaEntry, AreaId, Chip, FixedLine, Line, Row};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{area_key, recording_text};
 
@@ -915,7 +915,7 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
     let source = Lines(&built.lines, row_env.measure_revision(built.revision));
     // A key the selected command gains or loses with a line per shortcut moves the lines after it, which the rows'
     // positions in the stamp catch: the lead starts over from the selection.
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines));
+    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines).chain(header_keys(&built.lines)));
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
@@ -1036,8 +1036,29 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
 pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
     lines.iter().enumerate().filter_map(|(at, line)| match line {
         Line::Row(row) => Some((at, row.key.as_str(), row.shown.and_then(|n| row.chips.get(n)).map(|chip| chip.text.as_str()))),
-        _ => None,
+        Line::Fixed(fixed) => Some((at, fixed.label.as_str(), Some(fixed.keys.as_str()))),
+        Line::Header { .. } => None,
     })
+}
+
+/// The headers of `lines` as [`row_keys`] gives the rows: with every group closed they are all there is.
+fn header_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
+    lines.iter().enumerate().filter_map(|(at, line)| match line {
+        Line::Header { key, .. } => Some((at, key.as_str(), None)),
+        Line::Row(_) | Line::Fixed(_) => None,
+    })
+}
+
+/// Identifies the entries of a list keyed by position over `areas`, so its lead starts over from the selected entry
+/// when entries come, go or change places. Two entries can have the same label.
+pub(super) fn areas_stamp(areas: &[AreaEntry]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for area in areas {
+        area.id.hash(&mut hasher);
+        area.label.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.

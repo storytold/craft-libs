@@ -219,8 +219,13 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
-/// The columns of a row that shares its line: the include check only as wide as it is, then the field.
-const HALF_ROW: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): the check has a column of its own
+/// width and the field takes the rest of the row, instead of half the row each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+struct OnPage(bool);
+
+/// The columns of a row on the page of a dialog, or of one that shares its line: the include check only as wide as it is.
+const NARROW_CHECK: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
@@ -240,7 +245,8 @@ pub struct TextStyleOptions<'a> {
     renamable: bool,
     /// The editor is the page of this name in a dialog, which has the title and the close button: no title row, the
     /// page's name as a heading with a line under it between the name field and the rows, and the Enter that ends an
-    /// edit stays in its field, so only the next one reaches the dialog's OK.
+    /// edit, or that the field refuses, stays in its field; an Enter with no edit under way reaches the dialog's OK.
+    /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
     #[prop(into)]
     page: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`.
@@ -352,7 +358,7 @@ impl<'a> TextStyleOptions<'a> {
             // A row that shares its line has room for a mark in its field only, as in the Character controls.
             let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
-                let columns: &'static [ColumnWidth] = if shares { &HALF_ROW } else { &TWO_COLUMNS };
+                let columns: &'static [ColumnWidth] = if shares || Env::of(ui).get::<OnPage>().0 { &NARROW_CHECK } else { &TWO_COLUMNS };
                 match attribute {
                     StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
@@ -553,10 +559,16 @@ impl<'a> TextStyleOptions<'a> {
         };
         let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
             if page.is_some() {
+                // An app that keeps every Enter in its number fields (`Commits`) keeps that on the page.
+                let enter = match Env::of(ui).get::<NumberEnter>() {
+                    NumberEnter::DefaultAction => NumberEnter::EndsEdit,
+                    apps => apps,
+                };
                 with_env(
                     ui,
                     |env| {
-                        env.values.set(NumberEnter::EndsEdit);
+                        env.values.set(enter);
+                        env.values.set(OnPage(true));
                     },
                     &mut body,
                 );

@@ -159,6 +159,9 @@ pub struct OpenEntry {
     pub role: LayerRole,
     /// The anchor in screen space.
     pub anchor: Option<Rect>,
+    /// The rect in screen space a press on which is not outside the layer: the anchor, or the opener alone for a layer
+    /// beside its opener's panel. `None` is the anchor.
+    pub(crate) pressable: Option<Rect>,
     /// The rects in screen space of the other parts of the owner that open popups: a press on one is not outside,
     /// so the press reaches it and it switches the open popup.
     pub peers: Vec<Rect>,
@@ -214,6 +217,7 @@ impl Shift for OpenEntry {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
         OpenEntry {
             anchor: self.anchor.shifted(by),
+            pressable: self.pressable.shifted(by),
             peers: self.peers.shifted(by),
             rect: self.rect.shifted(by),
             region: self.region.shifted(by),
@@ -224,6 +228,7 @@ impl Shift for OpenEntry {
     fn snapped(&self, to: &Self, within: f32) -> Self {
         OpenEntry {
             anchor: self.anchor.snapped(&to.anchor, within),
+            pressable: self.pressable.snapped(&to.pressable, within),
             peers: self.peers.snapped(&to.peers, within),
             rect: self.rect.snapped(&to.rect, within),
             region: self.region.snapped(&to.region, within),
@@ -243,6 +248,7 @@ impl OpenEntry {
             keys,
             role: LayerRole::default(),
             anchor: None,
+            pressable: None,
             peers: Vec::new(),
             rect,
             side: None,
@@ -266,6 +272,11 @@ impl OpenEntry {
             liftable: false,
             full_window: false,
         }
+    }
+
+    /// The rects a press on which is not outside the layer: its own, what opened it and its peers.
+    fn press_rects(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.rect).chain(self.pressable.or(self.anchor)).chain(self.peers.iter().copied())
     }
 
     /// Whether the layer is a modal over its whole window: a modal contained in a region blocks only inside it, and the
@@ -434,7 +445,10 @@ impl RunningPopups {
 }
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
-    let viewport = pass::current_viewport(ctx);
+    with_pass_of(ctx, pass::current_viewport(ctx), f)
+}
+
+fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass) -> R) -> R {
     PerViewport::<Stamped<Pass>>::with_pass(
         ctx,
         viewport,
@@ -1344,7 +1358,14 @@ pub fn hold_for_new_modal(ctx: &Context) {
 /// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> = with_pass(ctx, |pass| {
+    end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
+}
+
+/// [`end_stack_dialog`] for a dialog whose layers showed in the window `viewport`, which is not the running one when the
+/// dialog showed in its parent's own window and closes from the host's.
+#[doc(hidden)]
+pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    let shown: Vec<Id> = with_pass_of(ctx, viewport, |pass| {
         let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
@@ -1352,7 +1373,7 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
-        crate::runtime::focus::end_scope(ctx, id);
+        crate::runtime::focus::end_scope(ctx, viewport, id);
     }
 }
 
@@ -1448,11 +1469,7 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
             included.push(member.id);
         }
     }
-    members
-        .iter()
-        .filter(|member| included.contains(&member.id))
-        .flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied()))
-        .collect()
+    members.iter().filter(|member| included.contains(&member.id)).flat_map(|member| member.press_rects()).collect()
 }
 
 /// The end hook: raises the families that appeared, also one that reopened during its own exit fade, those that were
@@ -1602,9 +1619,8 @@ pub(crate) fn end_pass(ctx: &Context) {
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
         persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
         // An asking layer's owner hears of a press beside its whole family and the family's anchors.
-        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
-            members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-        });
+        persist.ask_zone =
+            top_family.filter(|(top, _)| top.asks).map(|(_, members)| members.iter().flat_map(|member| member.press_rects()).collect());
         (order, lifted, floats, asked, modal_changed)
     });
     // Palettes drawn earlier in the frame read the previous modal state of this window.

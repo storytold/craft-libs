@@ -7,7 +7,7 @@ use std::rc::Rc;
 use craft_behavior::EditEvent;
 use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
 use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
-use craft_theme::Srgba;
+use craft_theme::{Contrast, Mode, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
@@ -503,4 +503,20 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_red) < strongest(&red), "the disabled ramp's red {dim_red:?} is dimmer than the enabled {red:?}");
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
+}
+
+/// The edge of a disabled editor's ramp is a broken line at high contrast, and a whole one at standard contrast.
+#[trial]
+fn a_disabled_editor_has_a_broken_ramp_edge_at_high_contrast() {
+    let lines = |enabled: bool, contrast: Contrast| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = red_to_blue();
+            let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).enabled(enabled).show(ui);
+        });
+        fixture.theme(Mode::Dark, contrast).settle();
+        fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Path(path) if !path.closed && path.points.len() == 2)).count()
+    };
+    let whole = lines(true, Contrast::High);
+    assert!(lines(false, Contrast::High) > whole + 4, "a dash along every side of the ramp at least");
+    assert_eq!(lines(false, Contrast::Standard), lines(true, Contrast::Standard));
 }
