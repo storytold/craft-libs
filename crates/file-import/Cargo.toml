@@ -7,18 +7,25 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+# Enable the shared HEIF decoder and matching format capability together.
+heif = ["craft-file-formats/heif"]
+
 [dependencies]
 craft-file-formats = { workspace = true }
 craft-raster-codecs = { workspace = true }
 craft-svg = { workspace = true }
 craft-dxf = { workspace = true }
-craft-pdf = { workspace = true, features = ["paths", "write"] }
+craft-embroidery = { workspace = true }
+craft-pdf = { workspace = true, features = ["paths", "write", "raster"] }
 craft-eps = { workspace = true, features = ["paths"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
-vectorcraft-geom = { workspace = true }
+craft-geom = { workspace = true }
 
 [dev-dependencies]
+craft-heif = { workspace = true, features = ["test-support"] }
 craft-image-codecs = { workspace = true }
 
 [lints]

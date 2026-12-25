@@ -550,6 +550,8 @@ fn a_notes_pages_outline_text_goes_to_one_slide() {
 /// Text with very many formatting runs is laid into runs in about linear time. Each lookup used to
 /// scan the run starts from the beginning, so the cost grew with runs²: in a debug build these 640k
 /// one-character runs (about 6 MB of file) took 75 s that way, and take about 2 s with binary search.
+/// The presentation's text makes at most [`crate::text::MAX_TEXT_ITEMS`] paragraphs and runs
+/// together (each is kilobytes in memory), so the runs past that are left out.
 #[test]
 fn many_character_runs_are_not_quadratic() {
     const N: usize = 640_000;
@@ -570,11 +572,33 @@ fn many_character_runs_are_not_quadratic() {
     let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shape])]);
     let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
     let bytes = build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)]);
-    let t = std::time::Instant::now();
+    crate::convert::RUN_STARTS_READ.with(|n| n.set(0));
     let p = import(&bytes).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
-    let runs = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs[0].runs;
-    assert_eq!(runs.iter().filter(|r| r.kind == RunKind::Break).count(), N / 2);
+    // The conversion's work, not its wall time: a scan of the run starts per character compares
+    // about N² / 2 of them; a binary search compares about log2 N per lookup.
+    let read = crate::convert::RUN_STARTS_READ.with(std::cell::Cell::get);
+    let log2 = usize::BITS - N.leading_zeros();
+    assert!(read < 8 * N * log2 as usize, "compared {read} run starts for {N} characters");
+    let paragraphs = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs;
+    // One paragraph, and runs (letters and line breaks) up to the budget.
+    assert_eq!((paragraphs.len(), paragraphs[0].runs.len()), (1, crate::text::MAX_TEXT_ITEMS - 1));
+    assert!(paragraphs[0].runs.iter().any(|r| r.kind == RunKind::Break));
+}
+
+/// A presentation's text makes at most [`crate::text::MAX_TEXT_ITEMS`] paragraphs and runs
+/// together, across all its shapes (each is kilobytes in memory, from a character or two of file):
+/// a text of 40,000 one-letter paragraphs stops there, and a later shape's text gets nothing.
+#[test]
+fn text_makes_a_bounded_number_of_paragraphs_and_runs() {
+    let box_of = |id: u32, text: &str| container(rt::SP_CONTAINER, 0, &[fsp(202, id, 0xA00), anchor(0, 0, 1000, 1000), text_box(4, text, &[])]);
+    let many = "a\r".repeat(40_000);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[box_of(2060, &many), box_of(2061, "after")])]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let texts: Vec<_> = p.slides[0].shapes.iter().filter_map(|s| s.text.as_ref()).collect();
+    let items: usize = texts.iter().flat_map(|t| &t.paragraphs).map(|para| 1 + para.runs.len()).sum();
+    assert_eq!(items, crate::text::MAX_TEXT_ITEMS);
+    assert!(!texts.iter().any(|t| t.text() == "after"), "the budget is the presentation's, not each shape's");
 }
 
 /// A slide naming a master that doesn't exist falls back to the first main master, every time. The
@@ -615,7 +639,8 @@ fn a_damaged_current_user_falls_back_to_the_scan() {
 /// Persist directories nested inside one another are not each read to the end of the stream. A chain
 /// of edits, each naming a directory header 8 bytes after the last one, made every edit reparse the
 /// rest of the stream (4095 edits × the filler): about 48 s for this 64 MiB stream in a debug build.
-/// Within the shared budget it takes milliseconds, and the file is reported as damaged.
+/// All the directories together read at most one stream's worth of words, and the file is reported
+/// as damaged.
 #[test]
 fn nested_persist_directories_are_read_within_the_stream() {
     const FILLER: usize = 1 << 26;
@@ -639,15 +664,43 @@ fn nested_persist_directories_are_read_within_the_stream() {
     }
     let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, prev, 0, 0]));
     // The streams are read directly: the test file builder can't hold a stream this size.
-    let t = std::time::Instant::now();
+    crate::doc::PERSIST_WORDS_READ.with(|n| n.set(0));
     let r = crate::doc::read(&cu, &stream);
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    let words = crate::doc::PERSIST_WORDS_READ.with(|n| n.get());
+    assert!(words > 0, "no persist directory was read");
+    assert!(words <= stream.len() / 4, "the persist directories read {words} words from a stream of {} words", stream.len() / 4);
     assert!(matches!(r, Err(crate::PptError::Damaged(_))));
 }
 
 #[test]
 fn an_encrypted_presentation_says_so() {
     assert!(matches!(import(&file_with(0xF3D1_C4DF)), Err(crate::PptError::Encrypted)));
+}
+
+#[test]
+fn broken_edit_chain_shares_the_persist_word_budget_with_fallback() {
+    let mut stream = Vec::new();
+    let directory_at = 3 * 36;
+    for k in 0..3u32 {
+        let at = stream.len() as u32;
+        let mut edit = le32(&[0, 0x0300_03F4, at, directory_at + 8 * (2 - k), 1, 5]);
+        edit.extend_from_slice(&[0; 4]);
+        stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
+    }
+    for _ in 0..3 {
+        stream.extend_from_slice(&0u16.to_le_bytes());
+        stream.extend_from_slice(&rt::PERSIST_DIRECTORY.to_le_bytes());
+        stream.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    }
+    stream.resize(stream.len() + 4096, 0);
+    let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, 72, 0, 0]));
+    let first_directory_words = (stream.len() - directory_at as usize - 8) / 4;
+    crate::doc::PERSIST_WORDS_READ.with(|n| n.set(0));
+    let result = crate::doc::read(&cu, &stream);
+    let words = crate::doc::PERSIST_WORDS_READ.with(|n| n.get());
+    assert!(words > first_directory_words, "fallback reads a directory the looping edit did not name: {words}");
+    assert!(words <= stream.len() / 4, "the chain and fallback read {words} words from a stream of {} words", stream.len() / 4);
+    assert!(matches!(result, Err(crate::PptError::Damaged(_))));
 }
 
 #[test]
@@ -721,6 +774,36 @@ fn a_shadowed_run_keeps_its_shadow() {
     let shadow = runs[0].props.shadow.as_ref().expect("the first run is shadowed");
     assert_eq!(shadow.color, craft_pptx::ColorRef::rgb(Rgba::rgb(0x80, 0x80, 0x80)));
     assert!(runs[1].props.shadow.is_none());
+}
+
+/// A paragraph's end mark keeps the formatting of the character run at its CR, not of the
+/// paragraph's first character, as PowerPoint reads a .ppt PowerPoint saved: "AB\rCD" at 40 pt
+/// with A and C at 24 ends each paragraph at 40; at 24 with only the first CR at 40, its first
+/// paragraph ends at 40 and its second at 24.
+#[test]
+fn a_paragraphs_end_mark_keeps_the_formatting_at_its_cr() {
+    let end_sizes = |runs: &[(u32, u16)]| {
+        let mut style = vec![];
+        style.extend_from_slice(&6u32.to_le_bytes());
+        style.extend_from_slice(&0u16.to_le_bytes());
+        style.extend_from_slice(&pf_bytes(0, false));
+        for (n, size) in runs {
+            style.extend_from_slice(&n.to_le_bytes());
+            style.extend_from_slice(&0x2_0000u32.to_le_bytes()); // mask: size
+            style.extend_from_slice(&size.to_le_bytes());
+        }
+        let tb = container(
+            rt::SP_CONTAINER,
+            0,
+            &[fsp(202, 2049, 0xA00), anchor(0, 0, 1000, 1000), text_box(4, "AB\rCD", &[atom(rt::STYLE_TEXT_PROP, 0, &style)])],
+        );
+        let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[tb])]);
+        let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+        let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+        p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs.iter().map(|para| para.end_props.size).collect::<Vec<_>>()
+    };
+    assert_eq!(end_sizes(&[(1, 24), (2, 40), (1, 24), (2, 40)]), [Some(40.0), Some(40.0)]);
+    assert_eq!(end_sizes(&[(2, 24), (1, 40), (3, 24)]), [Some(40.0), Some(24.0)]);
 }
 
 /// `tests/fixtures/old-talk.pps`: a one-slide `.pps` built here from records, for applications'
@@ -1116,6 +1199,40 @@ fn a_slides_own_footer_wins_over_the_documents() {
     let footer = p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).expect("a footer");
     assert_eq!(footer.text.as_ref().unwrap().text(), "This slide");
     assert_eq!(p.header_footer.footer_text, "Every slide");
+}
+
+/// A footer's text counts against the presentation's text budget too: it becomes a paragraph per
+/// line, on every slide that shows it. The lines past the budget are never made: the footer
+/// doesn't keep room for them either.
+#[test]
+fn footer_text_counts_against_the_text_budget() {
+    let many = "a\r".repeat(100_000);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[]), footer_record(0, &many)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[]));
+    let footer = p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).expect("a footer");
+    let paragraphs = &footer.text.as_ref().unwrap().paragraphs;
+    let items: usize = paragraphs.iter().map(|para| 1 + para.runs.len()).sum();
+    assert!(items > 0 && items <= crate::text::MAX_TEXT_ITEMS, "{items} paragraphs and runs");
+    assert!(paragraphs.capacity() <= crate::text::MAX_TEXT_ITEMS, "room for {} paragraphs", paragraphs.capacity());
+}
+
+/// A slide number with room in the text budget for its paragraph but not its field is left out,
+/// not added as an empty placeholder.
+#[test]
+fn a_slide_number_the_budget_cannot_fit_is_left_out() {
+    // 32,767 one-letter lines and a last empty one: one item short of the budget.
+    let footer = "a\r".repeat(crate::text::MAX_TEXT_ITEMS / 2 - 1);
+    let flags: u16 = 0x20 | 0x08;
+    let hf = container(
+        rt::HEADERS_FOOTERS,
+        0,
+        &[atom(rt::HEADERS_FOOTERS_ATOM, 0, &[&0u16.to_le_bytes()[..], &flags.to_le_bytes()].concat()), atom(rt::CSTRING, 2, &utf16(&footer))],
+    );
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[]), hf]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[]));
+    let shapes = &p.slides[0].shapes;
+    assert!(shapes.iter().any(|s| s.ph_type() == Some(PhType::Footer)), "the footer fits");
+    assert!(!shapes.iter().any(|s| s.ph_type() == Some(PhType::SlideNum)), "a slide number with no field");
 }
 
 /// A text box that points at an outline block keeps its own `TextRulerAtom`: the margin it sets
