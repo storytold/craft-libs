@@ -48,8 +48,8 @@ use serde::de::value::SeqAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-/// The newest version: documents on an infinite canvas. Versions 1 to 5 still load.
-pub const VERSION: u32 = 6;
+/// The newest version: documents with live hearts, arrows and gears. Versions 1 to 6 still load.
+pub const VERSION: u32 = 7;
 /// The oldest version VectorCraft writes.
 pub const MIN_VERSION: u32 = 1;
 /// The first version whose readers open compressed files.
@@ -64,6 +64,10 @@ pub const LIVE_STAR_SINCE: u32 = 5;
 /// the limit of a standard one. VectorCraft refuses to save such a document in an older version,
 /// and a reader of version 5 refuses a newer file with [`Error::TooNew`].
 pub const INFINITE_CANVAS_SINCE: u32 = 6;
+/// The first version whose documents may hold live hearts, arrows and gears. VectorCraft writes
+/// them as plain paths in an older version, and a reader of version 6 refuses a newer file with
+/// [`Error::TooNew`].
+pub const LIVE_FIGURE_SINCE: u32 = 7;
 /// Entries this large or larger go after the JSON (from [`TAIL_SINCE`]), not into it as base64.
 pub const INLINE_MAX: usize = 8 << 10;
 /// What separates the JSON from the data after it.

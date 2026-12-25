@@ -8,6 +8,7 @@
 use craft_behavior::{Granularity, MoveMods, NavMove};
 
 use super::{CharToggle, StyleKey};
+use crate::ui::character::TextAlign;
 
 /// How far a leading, baseline or tracking step moves, in points or thousandths of an em.
 const LEADING_STEP: f32 = 2.0;
@@ -43,6 +44,21 @@ pub enum TextEditorCommand {
     /// Hyphenate the selected paragraphs.
     #[command(label = "Hyphenate", default = "Cmd+Alt+Shift+H")]
     Hyphenate,
+    /// Align every paragraph of the text left.
+    #[command(label = "Align Left", default = "Cmd+Shift+L")]
+    AlignLeft,
+    /// Center every paragraph of the text.
+    #[command(label = "Align Center", default = "Cmd+Shift+C")]
+    AlignCenter,
+    /// Align every paragraph of the text right.
+    #[command(label = "Align Right", default = "Cmd+Shift+R")]
+    AlignRight,
+    /// Justify every paragraph of the text, its last line left.
+    #[command(label = "Justify Last Left", default = "Cmd+Shift+J")]
+    JustifyLeft,
+    /// Justify every line of every paragraph of the text.
+    #[command(label = "Justify All", default = "Cmd+Shift+F")]
+    JustifyAll,
     /// Reduce the leading.
     #[command(label = "Reduce Leading", default = "Alt+Up")]
     LeadingLess,
@@ -79,6 +95,18 @@ pub enum TextEditorCommand {
     /// Loosen the tracking or kerning in large steps.
     #[command(label = "Loosen Tracking More", default = "Cmd+Alt+Right")]
     TrackingMoreFar,
+    /// Set the tracking to 0. On macOS Cmd+Shift+Q belongs to the system (Log Out), so Control joins it there.
+    #[command(label = "Reset Tracking", default = "Cmd+Shift+Q", default(mac = "Cmd+Ctrl+Shift+Q"))]
+    ResetTracking,
+    /// Set the horizontal scale to 100 %.
+    #[command(label = "Reset Horizontal Scale", default = "Cmd+Shift+X")]
+    ResetHorizontalScale,
+    /// Set the vertical scale to 100 %.
+    #[command(label = "Reset Vertical Scale", default = "Cmd+Alt+Shift+X")]
+    ResetVerticalScale,
+    /// Set the leading to automatic.
+    #[command(label = "Auto Leading", default = "Cmd+Alt+Shift+A")]
+    ResetLeading,
     /// End the session without its edits, whatever `esc_commits` says; nothing while an IME composition is open.
     #[command(label = "Cancel Text", default = "Cmd+.")]
     Cancel,
@@ -101,6 +129,11 @@ impl TextEditorCommand {
             C::FauxItalic => StyleKey::Toggle(CharToggle::FauxItalic),
             C::Strikethrough => StyleKey::Toggle(CharToggle::Strikethrough),
             C::Hyphenate => StyleKey::Hyphenate,
+            C::AlignLeft => StyleKey::Align(TextAlign::Left),
+            C::AlignCenter => StyleKey::Align(TextAlign::Center),
+            C::AlignRight => StyleKey::Align(TextAlign::Right),
+            C::JustifyLeft => StyleKey::Align(TextAlign::JustifyLeft),
+            C::JustifyAll => StyleKey::Align(TextAlign::JustifyAll),
             C::LeadingLess => StyleKey::Leading(-LEADING_STEP),
             C::LeadingMore => StyleKey::Leading(LEADING_STEP),
             C::LeadingLessFar => StyleKey::Leading(-LEADING_STEP * FAR),
@@ -113,6 +146,10 @@ impl TextEditorCommand {
             C::TrackingMore => tracking(TRACKING_STEP),
             C::TrackingLessFar => tracking(-TRACKING_STEP * FAR),
             C::TrackingMoreFar => tracking(TRACKING_STEP * FAR),
+            C::ResetTracking => StyleKey::Reset(super::CharReset::Tracking),
+            C::ResetHorizontalScale => StyleKey::Reset(super::CharReset::HorizontalScale),
+            C::ResetVerticalScale => StyleKey::Reset(super::CharReset::VerticalScale),
+            C::ResetLeading => StyleKey::Reset(super::CharReset::Leading),
         })
     }
 

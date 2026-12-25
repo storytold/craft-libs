@@ -6,8 +6,8 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
-    Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
-    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomDrag, ZoomTool, tool_pass,
+    Autoscroll, Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions,
+    RotateViewTool, ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomDrag, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
@@ -20,6 +20,9 @@ use std::rc::Rc;
 
 #[path = "zoom_min_toggle_tests.rs"]
 pub(crate) mod zoom_min_toggle_tests;
+
+#[path = "../../../src/canvas/zoom_marquee_autoscroll_tests.rs"]
+pub(crate) mod zoom_marquee_autoscroll_tests;
 
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
@@ -92,7 +95,11 @@ impl Rig {
             if let Some(pan) = reply.pan {
                 shown_pans.borrow_mut().push((pan.delta, pan.scroll_all));
             }
-            shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+            let mut next = reply.view.or(shown.output.view).unwrap_or(current);
+            if let Some(step) = reply.scroll {
+                Autoscroll::scroll(&mut next, step, document);
+            }
+            shown_view.set(Some(next));
         });
         fixture.pixels_per_point(ppp);
         fixture.settle();
