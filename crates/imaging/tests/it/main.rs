@@ -22,6 +22,7 @@ pub(crate) mod curve_display_options;
 pub(crate) mod curve_field_levels;
 pub(crate) mod curve_hover_readout;
 pub(crate) mod curve_point_keys;
+pub(crate) mod curve_point_spacing;
 pub(crate) mod fill;
 pub(crate) mod filter_gallery;
 pub(crate) mod histogram;
