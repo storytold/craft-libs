@@ -83,7 +83,11 @@ pub struct FontFacts<'a> {
     /// charset, in glyph order (at most 65,536), and the codes of a Type 3 font that have a
     /// glyph procedure.
     pub ids: Option<&'a dyn Fn() -> Vec<u32>>,
-    /// The width the font gives an id (`/W` by CID, `/Widths` by code), when it gives one.
+    /// The width the font gives an id (`/W` by CID, `/Widths` by code), when it gives one. A
+    /// Type 0 font gives these only where the numbers a reader surveys are CIDs: a CID-keyed
+    /// CFF program drawn by CID, or codes that are CIDs and CIDs that are glyph ids. Under
+    /// another `/CIDToGIDMap` the glyph ids a reader surveys aren't CIDs, and a `/W` width
+    /// looked up by one would be another glyph's.
     pub id_width: Option<&'a dyn Fn(u32) -> Option<f32>>,
     /// For a Type 0 font whose codes are CIDs and CIDs glyph ids (an `Identity-H` or
     /// `Identity-V` CMap and an identity `/CIDToGIDMap`): the strict text of the code that

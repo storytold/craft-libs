@@ -237,6 +237,18 @@ impl TrueTypeFont {
             encoding_text: Some(&encoding_text),
             code_outline: embedded.then_some(&code_outline as &dyn Fn(u8) -> Option<BezPath>),
             code_width: Some(&code_width),
+            // The embedded program's `maxp` count; a standard-font stand-in gives none.
+            program_glyphs: match &self.kind {
+                Kind::Embedded(e) => {
+                    use skrifa::raw::TableProvider;
+                    e.base_font
+                        .font_ref()
+                        .maxp()
+                        .ok()
+                        .map(|m| u32::from(m.num_glyphs()))
+                }
+                Kind::Standard(_) => None,
+            },
             ..self.dict_facts.facts(FontKind::TrueType)
         };
         let glyph = GlyphFacts {

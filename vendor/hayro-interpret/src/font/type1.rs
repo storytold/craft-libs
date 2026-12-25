@@ -234,6 +234,12 @@ impl Type1Font {
             code_outline: (!matches!(self.1, Kind::Standard(_)))
                 .then_some(&code_outline as &dyn Fn(u8) -> Option<BezPath>),
             code_width: Some(&code_width),
+            // A CFF program's charstrings; a Type 1 program or a stand-in gives none, as a CID
+            // font's does.
+            program_glyphs: match &self.1 {
+                Kind::Cff(c) => Some(c.font.num_glyphs()),
+                Kind::Standard(_) | Kind::Type1(_) => None,
+            },
             ..self.4.facts(self.font_kind())
         };
         let glyph = GlyphFacts {

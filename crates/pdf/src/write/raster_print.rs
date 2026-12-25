@@ -17,6 +17,7 @@
 //! Sources: ISO 32000-1:2008 (§7.3 objects, §7.5 file structure, §8.6.5.5 ICCBased colour spaces,
 //! §8.9 images, §14.11.5 output intents). Own design.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::Arc;
@@ -29,6 +30,10 @@ pub const MAX_IMAGES_PER_PAGE: usize = 256;
 pub const MAX_PAGE_POINTS: f64 = 14_400.0;
 /// Largest image, in pixels per side.
 pub const MAX_IMAGE_SIDE: u32 = 65_535;
+// The compatibility limit implemented by Acrobat for PDF 1.6's page UserUnit.
+const MAX_USER_UNIT: f64 = 75_000.0;
+const MAX_OBJECT_NUMBER: usize = 8_388_607;
+const MAX_CLASSIC_XREF_OFFSET: u64 = 9_999_999_999;
 
 /// Serialization budgets; input records already belong to the caller. These are not a
 /// process-wide peak-memory guarantee. Repeated references count toward the input budget.
@@ -137,6 +142,33 @@ pub struct PdfPage {
     pub images: Vec<(PdfImage, Placement)>,
 }
 
+/// A rendered sheet, with its paper size independent of the raster sampling grid.
+#[derive(Debug)]
+pub struct RgbaSheet {
+    /// Physical width and height in points, in print orientation.
+    pub size_points: [f64; 2],
+    /// Number of sampled columns and rows.
+    pub size_pixels: [u32; 2],
+    /// Row-major, premultiplied RGBA8 from the renderer, top row first.
+    pub rgba: Vec<u8>,
+}
+
+/// Composites complete premultiplied RGBA8 pixels on white paper. With `grayscale`, applies
+/// Rec. 601 luma to the opaque result. An app can call this before converting to a printer profile.
+pub fn over_white(rgba: &mut [u8], grayscale: bool) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let gap = 255 - u32::from(px[3]);
+        let (r, g, b) = ((u32::from(px[0]) + gap).min(255), (u32::from(px[1]) + gap).min(255), (u32::from(px[2]) + gap).min(255));
+        let (r, g, b) = if grayscale {
+            let y = (299 * r + 587 * g + 114 * b) / 1000;
+            (y, y, y)
+        } else {
+            (r, g, b)
+        };
+        *px = [r as u8, g as u8, b as u8, 255];
+    }
+}
+
 /// The printing condition the document is made for (PDF/X-style output intent).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputIntent {
@@ -202,12 +234,18 @@ impl Writer {
         Ok(())
     }
     fn reserve(&mut self) -> Result<usize, String> {
+        if self.offsets.len() >= MAX_OBJECT_NUMBER {
+            return Err("PDF object number limit exceeded".into());
+        }
         self.offsets.try_reserve(1).map_err(|_| "PDF object allocation failed")?;
         self.offsets.push(0);
         Ok(self.offsets.len())
     }
     fn object(&mut self, id: usize, dict: &str, stream: Option<&[u8]>) -> Result<(), String> {
         let pos = self.out.len();
+        if pos as u64 > MAX_CLASSIC_XREF_OFFSET {
+            return Err("PDF cross-reference offset limit exceeded".into());
+        }
         *self.offsets.get_mut(id.checked_sub(1).ok_or("invalid PDF object")?).ok_or("invalid PDF object")? = pos;
         self.put(format!("{id} 0 obj\n{dict}").as_bytes())?;
         if let Some(data) = stream {
@@ -247,23 +285,92 @@ pub fn write(pages: &[PdfPage], info: &PdfInfo) -> Result<Vec<u8>, String> {
     write_with_limits(pages, info, Limits::default())
 }
 
+fn account(input: &mut usize, bytes: usize, limit: usize) -> Result<(), String> {
+    *input = input.checked_add(bytes).ok_or("PDF input size overflow")?;
+    if *input > limit {
+        return Err("PDF input byte limit exceeded".into());
+    }
+    Ok(())
+}
+
+fn info_bytes(info: &PdfInfo, limit: usize) -> Result<usize, String> {
+    let mut input = 0;
+    account(&mut input, info.producer.len(), limit)?;
+    account(&mut input, info.title.as_ref().map_or(0, String::len), limit)?;
+    if let Some(intent) = &info.output_intent {
+        account(&mut input, intent.icc.len(), limit)?;
+        account(&mut input, intent.condition.len(), limit)?;
+    }
+    Ok(input)
+}
+
+/// Writes an image-only PDF from rendered sheets, in iterator order. Each sheet is composited
+/// on white, compressed and serialized before the iterator produces the next one. Paper sizes
+/// and their sampling resolutions can differ. The writer copies no objects from the source PDF.
+pub fn write_rgba_sheets(sheets: impl IntoIterator<Item = Result<RgbaSheet, String>>, grayscale: bool, info: &PdfInfo) -> Result<Vec<u8>, String> {
+    write_rgba_sheets_with_limits(sheets, grayscale, info, Limits::default())
+}
+
+/// Writes rendered sheets with explicit byte budgets. `input_bytes` bounds one uncompressed
+/// RGBA sheet as well as total compressed image bytes and metadata. `output_bytes` bounds the
+/// entire serialized PDF. Page count is bounded by these budgets and PDF object IDs.
+pub fn write_rgba_sheets_with_limits(
+    sheets: impl IntoIterator<Item = Result<RgbaSheet, String>>,
+    grayscale: bool,
+    info: &PdfInfo,
+    limits: Limits,
+) -> Result<Vec<u8>, String> {
+    let mut input = info_bytes(info, limits.input_bytes)?;
+    let pages = sheets.into_iter().enumerate().map(|(index, sheet)| {
+        let number = index.checked_add(1).ok_or("PDF page number overflow")?;
+        let limit = limits.output_bytes.min(limits.input_bytes.saturating_sub(input));
+        let result = sheet.and_then(|sheet| rgba_page(sheet, grayscale, limits.input_bytes, limit));
+        let (page, user_unit, bytes) = result.map_err(|error| format!("page {number}: {error}"))?;
+        account(&mut input, bytes, limits.input_bytes)?;
+        Ok((page, user_unit))
+    });
+    serialize(pages, info, limits)
+}
+
+fn rgba_page(sheet: RgbaSheet, grayscale: bool, input_limit: usize, compressed_limit: usize) -> Result<(PdfPage, f64, usize), String> {
+    let RgbaSheet { size_points: [width_pt, height_pt], size_pixels: [sample_width, sample_height], mut rgba } = sheet;
+    if ![width_pt, height_pt].into_iter().all(|side| side.is_finite() && side > 0.0) {
+        return Err("the sheet needs finite, positive physical dimensions".into());
+    }
+    let unit = (width_pt.max(height_pt) / MAX_PAGE_POINTS).ceil().max(1.0);
+    let (width, height) = (width_pt / unit, height_pt / unit);
+    if unit > MAX_USER_UNIT || width < 0.0001 || height < 0.0001 {
+        return Err(format!("the sheet size {width_pt} × {height_pt} pt is outside the PDF page dimensions"));
+    }
+    if ![sample_width, sample_height].into_iter().all(|side| (1..=MAX_IMAGE_SIDE).contains(&side)) {
+        return Err(format!("a raster of {sample_width} × {sample_height} pixels can't be written"));
+    }
+    let expected = u64::from(sample_width) * u64::from(sample_height) * 4;
+    if rgba.len() as u64 != expected {
+        return Err(format!("the raster needs {expected} RGBA bytes, but received {}", rgba.len()));
+    }
+    if rgba.len() > input_limit {
+        return Err("the uncompressed raster exceeds the PDF input byte limit".into());
+    }
+
+    over_white(&mut rgba, grayscale);
+    let channels = if grayscale { 1 } else { 3 };
+    for (pixel, offset) in (0..rgba.len()).step_by(4).enumerate() {
+        rgba.copy_within(offset..offset + channels, pixel * channels);
+    }
+    rgba.truncate(rgba.len() / 4 * channels);
+    let data = deflate(&rgba, compressed_limit)?;
+    let bytes = data.len();
+    let image =
+        PdfImage { width: sample_width, height: sample_height, channels: channels as u8, data: ImageData::Flate { bits: 8, data }, icc: None };
+    let placement = Placement { x: 0.0, y: 0.0, width, height };
+    Ok((PdfPage { width, height, images: vec![(image, placement)] }, unit, bytes))
+}
+
 /// Write with explicit total input and serialized output budgets. ICC bytes are opaque:
 /// callers validate their profile semantics; resources are keyed by bytes AND channels.
 pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> Result<Vec<u8>, String> {
-    let mut input = 0usize;
-    let mut account = |n: usize| -> Result<(), String> {
-        input = input.checked_add(n).ok_or("PDF input size overflow")?;
-        if input > limits.input_bytes {
-            return Err("PDF input byte limit exceeded".into());
-        }
-        Ok(())
-    };
-    account(info.producer.len())?;
-    account(info.title.as_ref().map_or(0, String::len))?;
-    if let Some(intent) = &info.output_intent {
-        account(intent.icc.len())?;
-        account(intent.condition.len())?;
-    }
+    let mut input = info_bytes(info, limits.input_bytes)?;
 
     if pages.is_empty() {
         return Err("there are no pages to write".into());
@@ -285,12 +392,13 @@ pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> R
             return Err(format!("page {n} has more than {MAX_IMAGES_PER_PAGE} images"));
         }
         for (image, at) in &page.images {
-            account(match &image.data {
+            let bytes = match &image.data {
                 ImageData::Raw { samples, .. } => samples.len(),
                 ImageData::Jpeg(data) | ImageData::Flate { data, .. } => data.len(),
-            })?;
+            };
+            account(&mut input, bytes, limits.input_bytes)?;
             if let Some(icc) = &image.icc {
-                account(icc.len())?;
+                account(&mut input, icc.len(), limits.input_bytes)?;
             }
             image.check().map_err(|e| format!("page {n}: {e}"))?;
             if ![at.x, at.y, at.width, at.height].into_iter().all(finite) || at.width <= 0.0 || at.height <= 0.0 {
@@ -298,6 +406,10 @@ pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> R
             }
         }
     }
+    serialize(pages.iter().map(|page| Ok((page, 1.0))), info, limits)
+}
+
+fn serialize<P: Borrow<PdfPage>>(pages: impl Iterator<Item = Result<(P, f64), String>>, info: &PdfInfo, limits: Limits) -> Result<Vec<u8>, String> {
     if let Some(intent) = &info.output_intent
         && !matches!(intent.channels, 1 | 3 | 4)
     {
@@ -331,8 +443,10 @@ pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> R
 
     let intent_id = info.output_intent.as_ref().map(|intent| profile(&mut w, &intent.icc, intent.channels)).transpose()?;
 
-    let mut kids = Vec::with_capacity(pages.len());
+    let mut kids = Vec::new();
     for page in pages {
+        let (page, user_unit) = page?;
+        let page = page.borrow();
         let page_id = w.reserve()?;
         let mut xobjects = String::new();
         let mut content = String::new();
@@ -367,16 +481,21 @@ pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> R
         let content_id = w.reserve()?;
         let stream = deflate(content.as_bytes(), limits.output_bytes)?;
         w.object(content_id, &format!("<< /Filter /FlateDecode /Length {} >>", stream.len()), Some(&stream))?;
+        let user_unit = if user_unit > 1.0 { format!(" /UserUnit {}", num(user_unit)) } else { String::new() };
         w.object(
             page_id,
             &format!(
-                "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << {xobjects}>> >> /Contents {content_id} 0 R >>",
+                "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {} {}]{user_unit} /Resources << /XObject << {xobjects}>> >> /Contents {content_id} 0 R >>",
                 num(page.width),
                 num(page.height)
             ),
             None,
         )?;
+        kids.try_reserve(1).map_err(|_| "PDF page allocation failed")?;
         kids.push(format!("{page_id} 0 R"));
+    }
+    if kids.is_empty() {
+        return Err("there are no pages to write".into());
     }
     w.object(pages_id, &format!("<< /Type /Pages /Count {} /Kids [{}] >>", kids.len(), kids.join(" ")), None)?;
 
@@ -392,11 +511,16 @@ pub fn write_with_limits(pages: &[PdfPage], info: &PdfInfo, limits: Limits) -> R
     w.object(info_id, &format!("<< /Producer {}{title} >>", text(&info.producer)), None)?;
 
     let xref = w.out.len();
-    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1);
+    let size = w.offsets.len().checked_add(1).ok_or("PDF cross-reference count overflow")?;
+    let rows = size.checked_mul(20).ok_or("PDF cross-reference size overflow")?;
+    if rows > limits.output_bytes.saturating_sub(xref) {
+        return Err("PDF output byte limit exceeded".into());
+    }
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
     for offset in &w.offsets {
         table.push_str(&format!("{offset:010} 00000 n \n"));
     }
-    table.push_str(&format!("trailer\n<< /Size {} /Root {catalog} 0 R /Info {info_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n", w.offsets.len() + 1));
+    table.push_str(&format!("trailer\n<< /Size {size} /Root {catalog} 0 R /Info {info_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
     w.put(table.as_bytes())?;
     Ok(w.out)
 }
@@ -654,5 +778,86 @@ mod tests {
         assert!(write_with_limits(&pages, &info, Limits { input_bytes: 5, output_bytes: expected.len() }).is_err());
         assert!(write_with_limits(&pages, &info, Limits { input_bytes: 6, output_bytes: expected.len() - 1 }).is_err());
         assert!(write_with_limits(&pages, &info, Limits { input_bytes: 6, output_bytes: 0 }).is_err());
+    }
+
+    #[test]
+    fn rendered_sheets_keep_their_own_paper_and_sample_dimensions() {
+        let sheets = [
+            Ok(RgbaSheet { size_points: [612.0, 792.0], size_pixels: [3, 2], rgba: [20, 40, 60, 100].repeat(6) }),
+            Ok(RgbaSheet { size_points: [864.0, 16_000.0], size_pixels: [1, 2], rgba: vec![0, 0, 0, 0, 190, 30, 55, 255] }),
+        ];
+        let pdf = write_rgba_sheets(sheets, false, &PdfInfo::default()).unwrap();
+        let syntax = String::from_utf8_lossy(&pdf);
+        assert!(syntax.contains("/Type /Pages /Count 2"), "both sheets are written");
+        assert!(syntax.contains("/MediaBox [0 0 612 792] /Resources"));
+        assert!(syntax.contains("/MediaBox [0 0 432 8000] /UserUnit 2 /Resources"), "the two PDF units recover 864 × 16000 pt");
+        assert!(!syntax.contains("/Annots") && !syntax.contains("/Font") && !syntax.contains("/SMask"));
+        let ids = images(&pdf);
+        assert_eq!(ids.len(), 2);
+        let first = object(&pdf, ids[0]);
+        assert!(first.0.contains("/Width 3 /Height 2 /ColorSpace /DeviceRGB"));
+        assert_eq!(inflate(&first.1), [175, 195, 215].repeat(6));
+        let second = object(&pdf, ids[1]);
+        assert!(second.0.contains("/Width 1 /Height 2 /ColorSpace /DeviceRGB"));
+        assert_eq!(inflate(&second.1), [255, 255, 255, 190, 30, 55]);
+        let placements: Vec<_> = syntax
+            .match_indices("/Contents ")
+            .map(|(index, _)| reference(&syntax[index..], "/Contents"))
+            .map(|id| String::from_utf8(inflate(&object(&pdf, id).1)).unwrap())
+            .collect();
+        assert_eq!(placements, ["q 612 0 0 792 0 0 cm /Im0 Do Q\n", "q 432 0 0 8000 0 0 cm /Im0 Do Q\n"]);
+    }
+
+    #[test]
+    fn rendered_gray_sheets_composite_on_white_before_luma() {
+        let sheet = RgbaSheet { size_points: [612.0, 792.0], size_pixels: [2, 1], rgba: vec![0, 0, 0, 0, 60, 30, 10, 128] };
+        let pdf = write_rgba_sheets([Ok(sheet)], true, &PdfInfo::default()).unwrap();
+        let (dict, data) = object(&pdf, images(&pdf)[0]);
+        assert!(dict.contains("/DeviceGray") && !dict.contains("/SMask"));
+        assert_eq!(inflate(&data), [255, 163]);
+    }
+
+    fn tiny_sheet() -> RgbaSheet {
+        RgbaSheet { size_points: [72.0, 72.0], size_pixels: [1, 1], rgba: vec![0, 0, 0, 0] }
+    }
+
+    #[test]
+    fn rendered_sheet_count_can_exceed_the_legacy_page_limit() {
+        let number = MAX_PAGES + 1;
+        let pdf = write_rgba_sheets((0..number).map(|_| Ok(tiny_sheet())), true, &PdfInfo::default()).unwrap();
+        assert!(object(&pdf, 2).0.contains(&format!("/Type /Pages /Count {number}")));
+        assert_eq!(images(&pdf).len(), number);
+        assert!(write(&vec![page(vec![]); number], &PdfInfo::default()).unwrap_err().contains(&MAX_PAGES.to_string()));
+    }
+
+    #[test]
+    fn streamed_sheets_enforce_limits_and_report_the_first_failure() {
+        let info = PdfInfo::default();
+        let empty = write_rgba_sheets([], false, &info).unwrap_err();
+        assert!(empty.contains("no pages"));
+        let malformed = RgbaSheet { size_points: [72.0, 72.0], size_pixels: [1, 1], rgba: vec![0; 3] };
+        assert!(write_rgba_sheets([Ok(malformed)], false, &info).unwrap_err().contains("needs 4 RGBA bytes"));
+        let oversized = RgbaSheet { size_points: [72.0, 2.0 * MAX_PAGE_POINTS * MAX_USER_UNIT], size_pixels: [1, 1], rgba: vec![0; 4] };
+        assert!(write_rgba_sheets([Ok(oversized)], false, &info).unwrap_err().contains("outside the PDF page dimensions"));
+        let raw_limit = Limits { input_bytes: 3, output_bytes: 1024 };
+        assert!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, raw_limit).unwrap_err().contains("uncompressed raster"));
+
+        let one_image = deflate(&[255], 1024).unwrap().len();
+        let limits = Limits { input_bytes: one_image, output_bytes: 4096 };
+        let refused = write_rgba_sheets_with_limits([Ok(tiny_sheet()), Ok(tiny_sheet())], true, &info, limits).unwrap_err();
+        assert!(refused.starts_with("page 2:") && refused.contains("byte limit"), "{refused}");
+        let output = write_rgba_sheets([Ok(tiny_sheet())], true, &info).unwrap();
+        let exact = Limits { input_bytes: one_image, output_bytes: output.len() };
+        assert_eq!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, exact).unwrap(), output);
+        let too_small = Limits { output_bytes: output.len() - 1, ..exact };
+        assert!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, too_small).unwrap_err().contains("output byte limit"));
+
+        let mut produced = 0;
+        let sheets = (0..5).map(|index| {
+            produced += 1;
+            if index == 1 { Err("source sheet was cancelled".into()) } else { Ok(tiny_sheet()) }
+        });
+        assert_eq!(write_rgba_sheets(sheets, false, &info).unwrap_err(), "page 2: source sheet was cancelled");
+        assert_eq!(produced, 2, "the writer did not request anything after the failed sheet");
     }
 }

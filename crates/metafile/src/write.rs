@@ -1,4 +1,4 @@
-//! EMF and WMF writers (feature `write`).
+//! EMF and WMF writers, and a QuickDraw picture (PICT) record writer (feature `write`).
 //!
 //! The writers take a list of drawing operations ([`Op`]) in paint order, in points with y down,
 //! and the region of that space the picture covers: its top-left corner is the picture's origin
@@ -13,13 +13,19 @@
 //! - **WMF** ([`wmf`]): the same operations with curves flattened into polygons and 16-bit
 //!   coordinates, behind a placeable header that gives the size. WMF has no clip paths, no
 //!   transparency and no turned images; [`Wmf`] says which of these the picture lost.
+//! - **PICT** ([`PictWriter`]): a QuickDraw version 2 picture written record by record in device
+//!   units: polygons in a color and pixel maps of 24-bit color in 32-bit pixels. The caller
+//!   flattens and fills its own drawing into these.
 //!
-//! The reader reads back what the writers write: the tests round-trip both formats through
-//! [`crate::parse`].
+//! The reader reads back what the writers write: the tests round-trip EMF and WMF through
+//! [`crate::parse`], and PICT through [`crate::parse_pict`].
 
 mod dib;
 mod emf;
+mod pict;
 mod wmf;
+
+pub use pict::{PICT_MAX_PIXMAP_SIDE, PICT_MAX_POLY_POINTS, PictWriter};
 
 use std::sync::Arc;
 

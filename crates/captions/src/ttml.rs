@@ -113,6 +113,57 @@ fn time_expr(t: Tick, rate: Option<FrameRate>) -> String {
     }
 }
 
+/// The caption text as the tag parser sees it: one byte at a time, counted in tests.
+mod reader {
+    #[cfg(test)]
+    thread_local! {
+        /// Calls to [`Reader::byte`] on this thread (tests: the tag parser's work is linear in the text).
+        pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The bytes of a caption text, read only through [`Reader::byte`].
+    #[derive(Clone, Copy)]
+    pub(super) struct Reader<'a> {
+        bytes: &'a [u8],
+    }
+
+    impl<'a> Reader<'a> {
+        pub(super) fn new(bytes: &'a [u8]) -> Self {
+            Self { bytes }
+        }
+
+        /// The byte at `index`, or `None` past the end.
+        pub(super) fn byte(self, index: usize) -> Option<u8> {
+            #[cfg(test)]
+            READS.with(|r| r.set(r.get().saturating_add(1)));
+            self.bytes.get(index).copied()
+        }
+
+        /// The bytes from `start` to the end, each read through [`Reader::byte`].
+        pub(super) fn suffix(self, start: usize) -> Suffix<'a> {
+            Suffix { reader: self, next: start }
+        }
+    }
+
+    /// Iterator returned by [`Reader::suffix`].
+    pub(super) struct Suffix<'a> {
+        reader: Reader<'a>,
+        next: usize,
+    }
+
+    impl Iterator for Suffix<'_> {
+        type Item = u8;
+
+        fn next(&mut self) -> Option<u8> {
+            let c = self.reader.byte(self.next)?;
+            self.next = self.next.saturating_add(1);
+            Some(c)
+        }
+    }
+}
+
+use reader::Reader;
+
 /// Memoised "next occurrence of a quote byte" searches, so unterminated quotes are not rescanned.
 #[derive(Default)]
 struct QuoteCache {
@@ -121,7 +172,7 @@ struct QuoteCache {
 
 impl QuoteCache {
     /// Index of the next `quote` byte at or after `from`.
-    fn next(&mut self, bytes: &[u8], quote: u8, from: usize) -> Option<usize> {
+    fn next(&mut self, bytes: Reader<'_>, quote: u8, from: usize) -> Option<usize> {
         let slot = usize::from(quote == b'\'');
         if let Some((searched, result)) = self.found[slot]
             && searched <= from
@@ -129,7 +180,7 @@ impl QuoteCache {
         {
             return result;
         }
-        let result = bytes.get(from..).and_then(|t| t.iter().position(|&c| c == quote)).map(|i| from + i);
+        let result = bytes.suffix(from).position(|c| c == quote).map(|i| from + i);
         self.found[slot] = Some((from, result));
         result
     }
@@ -139,42 +190,42 @@ impl QuoteCache {
 /// letters/digits starting with a letter immediately after, then whitespace-separated
 /// `name="value"` / `name='value'` attributes, optional `/` before `>`. A `>` inside a quoted
 /// value does not end the tag. Returns `(index after '>', closing, lowercase name)`; the name is empty for a self-closing tag.
-fn parse_tag(bytes: &[u8], start: usize, cache: &mut QuoteCache) -> Option<(usize, bool, String)> {
+fn parse_tag(bytes: Reader<'_>, start: usize, cache: &mut QuoteCache) -> Option<(usize, bool, String)> {
     let mut i = start + 1;
-    let closing = bytes.get(i) == Some(&b'/');
+    let closing = bytes.byte(i) == Some(b'/');
     if closing {
         i += 1;
     }
-    let name_start = i;
-    if !bytes.get(i)?.is_ascii_alphabetic() {
+    if !bytes.byte(i)?.is_ascii_alphabetic() {
         return None;
     }
-    while bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) {
+    let mut name = String::new();
+    while let Some(c) = bytes.byte(i).filter(u8::is_ascii_alphanumeric) {
+        name.push(char::from(c.to_ascii_lowercase()));
         i += 1;
     }
-    let name = String::from_utf8_lossy(bytes.get(name_start..i)?).to_ascii_lowercase();
     loop {
         let ws_start = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        while bytes.byte(i).is_some_and(|c| c.is_ascii_whitespace()) {
             i += 1;
         }
-        match bytes.get(i)? {
+        match bytes.byte(i)? {
             b'>' => return Some((i + 1, closing, name)),
             // self-closing: no markup
-            b'/' if !closing && bytes.get(i + 1) == Some(&b'>') => return Some((i + 2, closing, String::new())),
+            b'/' if !closing && bytes.byte(i + 1) == Some(b'>') => return Some((i + 2, closing, String::new())),
             _ => {}
         }
         if i == ws_start {
             return None;
         }
         let key_start = i;
-        while bytes.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b':' | b'_')) {
+        while bytes.byte(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b':' | b'_')) {
             i += 1;
         }
-        if i == key_start || bytes.get(i) != Some(&b'=') {
+        if i == key_start || bytes.byte(i) != Some(b'=') {
             return None;
         }
-        let quote = *bytes.get(i + 1)?;
+        let quote = bytes.byte(i + 1)?;
         if quote != b'"' && quote != b'\'' {
             return None;
         }
@@ -204,10 +255,11 @@ fn inline(text: &str) -> String {
     };
     let mut rest = text;
     let mut cache = QuoteCache::default();
+    let bytes = Reader::new(text.as_bytes());
     while !rest.is_empty() {
         // Only a well-formed tag is markup; "1 < 2 and 3 > 2" and "a<b and c>d" are text.
         if rest.starts_with('<')
-            && let Some((end, closing, name)) = parse_tag(text.as_bytes(), text.len() - rest.len(), &mut cache)
+            && let Some((end, closing, name)) = parse_tag(bytes, text.len() - rest.len(), &mut cache)
         {
             let attr = match name.as_str() {
                 "i" => Some("tts:fontStyle=\"italic\""),
@@ -1171,15 +1223,34 @@ mod tests {
         assert_eq!(out, "<span tts:fontStyle=\"italic\">x</span>");
     }
 
+    /// `inline(text)` and the number of bytes the tag parser read for it.
+    fn inline_cost(text: &str) -> (String, usize) {
+        reader::READS.with(|r| r.set(0));
+        let out = inline(text);
+        (out, reader::READS.with(std::cell::Cell::get))
+    }
+
+    /// The tag parser reads each byte of `text` a bounded number of times, and twice the text costs about twice the work.
+    fn assert_linear(make: impl Fn(usize) -> String, escaped: impl Fn(usize) -> String) {
+        let (out, small) = inline_cost(&make(50_000));
+        assert_eq!(out, escaped(50_000));
+        let text = make(100_000);
+        let (out, large) = inline_cost(&text);
+        assert_eq!(out, escaped(100_000));
+        assert!(large <= 3 * text.len(), "{large} byte reads in a text of {}", text.len());
+        assert!(large < 3 * small, "twice the text, {small} then {large} byte reads");
+    }
+
     #[test]
     fn unclosed_angle_brackets_are_escaped_in_one_pass() {
         // Every `<` used to search the rest of the text for a `>`, which made this quadratic.
-        let text = "<".repeat(200_000);
-        let started = std::time::Instant::now();
-        let out = inline(&text);
-        assert_eq!(out, "&lt;".repeat(200_000));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_linear(|n| "<".repeat(n), |n| "&lt;".repeat(n));
         // A tag before the unclosed tail is still markup; the tail stays literal text.
         assert_eq!(inline("<i>a</i> 1 < 2"), "<span tts:fontStyle=\"italic\">a</span> 1 &lt; 2");
+    }
+
+    #[test]
+    fn many_unmatched_angle_brackets_before_one_gt_are_read_once() {
+        assert_linear(|n| format!("{}>", "<".repeat(n)), |n| format!("{}&gt;", "&lt;".repeat(n)));
     }
 }

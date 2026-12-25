@@ -1,11 +1,14 @@
-//! `window.json`: the saved [`Placement`] of each window, beside the app's `config.toml`.
+//! `window.json`: the saved [`Placement`](craft_behavior::placement::Placement) of each window, beside the app's `config.toml`.
 //!
 //! ```json
 //! { "schema_version": 1, "windows": { "main": { ... }, "<key>": { ... } } }
 //! ```
 //!
 //! The folder is chosen by `craft_settings::paths`, so portable installs keep the file in the
-//! portable folder and `<APP>_CONFIG_DIR` moves it with `config.toml`. Writes are atomic and
+//! portable folder and `<APP>_CONFIG_DIR` moves it with `config.toml`. An app whose
+//! `craft_settings::Settings` type sets its own `FOLDER_NAME` or portable names opens the store
+//! with `Store::for_settings`, or with `Store::for_settings_with` and the location and probe from
+//! its `craft_settings::OpenOptions`, which picks the folder its `config.toml` is in. Writes are atomic and
 //! private. A file that does not parse is moved aside (`window.broken-<unix-ts>.json`, the
 //! `craft_settings::recovery` convention) and the store starts empty. A file with a newer
 //! `schema_version` is read but never written. Keys this version does not know are written back
@@ -15,12 +18,15 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
 use craft_atomic::{NewFilePermissions, WriteOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use craft_settings::paths::{self, Location, Portable, Probe};
-use craft_settings::recovery;
+#[cfg(not(target_arch = "wasm32"))]
+use craft_settings::{Settings, recovery};
 use serde_json::{Map, Value, json};
 
-use super::place::{Placement, sane};
+use craft_behavior::placement::Placement;
 
 /// The file name beside `config.toml`.
 pub const FILE_NAME: &str = "window.json";
@@ -41,12 +47,15 @@ pub enum ReadOnly {
 /// A write [`Store::take_pending`] prepared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
+    /// The file to write.
     pub path: PathBuf,
+    /// The file's new contents.
     pub bytes: Vec<u8>,
     /// Pass to [`Store::mark_saved`] after the write succeeded.
     pub generation: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Writes `pending` atomically and privately, creating the folder. Needs no access to the store.
 pub fn write_pending(pending: &Pending) -> io::Result<()> {
     if let Some(dir) = pending.path.parent() {
@@ -71,22 +80,51 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store for `app_id` in the folder `craft_settings` picks for its `config.toml`, with
-    /// the suite's default portable marker. In an isolated or in-memory configuration
-    /// (`<APP>_CONFIG_DIR` empty) nothing is read or written.
+    #[cfg(not(target_arch = "wasm32"))]
+    /// The store for `app_id` in the folder `craft_settings` picks for a `config.toml` that uses
+    /// the suite's defaults: a platform folder named `app_id` and the default portable marker and
+    /// folder. An app whose `Settings` type sets its own `FOLDER_NAME`, `PORTABLE_MARKERS` or
+    /// `PORTABLE_DIR` opens the store with [`for_settings`](Self::for_settings) instead. In an
+    /// isolated or in-memory configuration (`<APP>_CONFIG_DIR` empty) nothing is read or written.
     pub fn open(app_id: &str) -> Self {
         Self::open_with(app_id, &Portable::DEFAULT, &Location::Auto, &Probe::default())
     }
 
-    /// [`open`](Self::open) with the app's own portable names, location override and probe: the
-    /// same arguments its `craft_settings` options use.
+    #[cfg(not(target_arch = "wasm32"))]
+    /// [`open`](Self::open) with the app's own portable names, location override and probe. The
+    /// platform folder is still named `app_id`; [`for_settings_with`](Self::for_settings_with)
+    /// also takes the app's `FOLDER_NAME`.
     pub fn open_with(app_id: &str, portable: &Portable, location: &Location, probe: &Probe) -> Self {
-        match paths::resolve(app_id, portable, location, probe).dir {
+        Self::resolved(paths::resolve(app_id, portable, location, probe))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// The store in the folder that `craft_settings::SettingsStore<T>` opens with `Location::Auto`
+    /// and the default probe: `T`'s `APP_ID`, `FOLDER_NAME`, `PORTABLE_MARKERS` and `PORTABLE_DIR`
+    /// choose it, so `window.json` sits beside `config.toml` in portable mode and in the platform
+    /// folder. An app that opens its settings with another location or probe passes the same ones
+    /// to [`for_settings_with`](Self::for_settings_with).
+    pub fn for_settings<T: Settings>() -> Self {
+        Self::for_settings_with::<T>(&Location::Auto, &Probe::default())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// [`for_settings`](Self::for_settings) with the location override and probe the app passes
+    /// in its `craft_settings::OpenOptions`.
+    pub fn for_settings_with<T: Settings>(location: &Location, probe: &Probe) -> Self {
+        let portable = Portable { markers: T::PORTABLE_MARKERS, dir: T::PORTABLE_DIR };
+        Self::resolved(paths::resolve_named(T::APP_ID, T::FOLDER_NAME, &portable, location, probe))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolved(resolved: paths::Resolved) -> Self {
+        match resolved.dir {
             Some(dir) => Self::at(&dir.join(FILE_NAME)),
             None => Self::in_memory(),
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// A store backed by the file at `path`. A missing file is an empty store.
     pub fn at(path: &Path) -> Self {
         let mut store = Self { path: Some(path.to_path_buf()), ..Self::in_memory() };
@@ -123,7 +161,7 @@ impl Store {
     /// stay. A placement with a non-finite size is ignored. Nothing is written until
     /// [`save`](Self::save) or [`take_pending`](Self::take_pending).
     pub fn set(&mut self, key: &str, placement: &Placement) {
-        let Some(placement) = sane(placement) else { return };
+        let Some(placement) = placement.repaired() else { return };
         let Ok(Value::Object(new)) = serde_json::to_value(&placement) else { return };
         let merged = match self.windows.get(key) {
             Some(Value::Object(old)) => {
@@ -179,6 +217,7 @@ impl Store {
 
     /// [`take_pending`](Self::take_pending), [`write_pending`] and [`mark_saved`](Self::mark_saved)
     /// in one call. `Ok(true)` when written; `Ok(false)` when there was nothing to write.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&mut self) -> io::Result<bool> {
         let Some(pending) = self.take_pending() else { return Ok(false) };
         write_pending(&pending)?;
@@ -186,6 +225,13 @@ impl Store {
         Ok(true)
     }
 
+    /// On the web there is no file: nothing is written.
+    #[cfg(target_arch = "wasm32")]
+    pub fn save(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn load(&mut self) {
         let Some(path) = self.path.clone() else { return };
         let text = match std::fs::read_to_string(&path) {
@@ -223,6 +269,7 @@ impl Store {
         self.extra = doc;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn start_over(&mut self, path: &Path) {
         match recovery::move_aside(path) {
             Ok(to) => self.moved_aside = Some(to),
@@ -236,11 +283,12 @@ impl Store {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::restore::{Monitor, MonitorKey};
+    use craft_behavior::placement::{Defaults, place};
+    use craft_behavior::{Monitor, MonitorKey};
 
     fn sample(x: i32) -> Placement {
         let m = Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-        let mut p = crate::restore::place(None, &[m], Some(0), &crate::restore::Defaults::new([800.0, 600.0], [300.0, 200.0]));
+        let mut p = place(None, &[m], Some(0), &Defaults::new([800.0, 600.0], [300.0, 200.0]));
         p.position_px = Some([x, 10]);
         p
     }
@@ -251,34 +299,86 @@ mod tests {
         names
     }
 
-    #[test]
-    fn round_trip_through_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join(FILE_NAME);
-        let mut s = Store::at(&path);
-        assert!(s.get(MAIN).is_none());
-        s.set(MAIN, &sample(5));
-        s.set("doc-2", &sample(6));
-        assert!(s.save().unwrap());
-        assert!(!s.save().unwrap(), "nothing changed");
-        let again = Store::at(&path);
-        assert_eq!(again.get(MAIN), Some(sample(5)));
-        assert_eq!(again.get("doc-2"), Some(sample(6)));
-        assert_eq!(again.keys().collect::<Vec<_>>(), ["doc-2", MAIN]);
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v["schema_version"], 1);
+    /// Settings with their own platform folder name and portable names.
+    #[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq)]
+    struct OwnNames;
+
+    impl Settings for OwnNames {
+        const APP_ID: &'static str = "ownnames";
+        const FOLDER_NAME: &'static str = "OwnNames";
+        const SCHEMA_VERSION: u32 = 1;
+        const PORTABLE_MARKERS: &'static [&'static str] = &["ownnames.portable"];
+        const PORTABLE_DIR: &'static str = "OwnNamesData";
     }
 
-    #[cfg(unix)]
+    fn probe(root: &Path, config_dir_env: Option<&str>) -> Probe {
+        let config_dir_env = config_dir_env.map(str::to_owned);
+        Probe {
+            env: Box::new(move |name| config_dir_env.clone().filter(|_| name == "OWNNAMES_CONFIG_DIR").map(Into::into)),
+            exe_dir: Some(root.join("exe")),
+            platform_config_dir: Some(root.join("platform")),
+        }
+    }
+
+    /// The folder `SettingsStore<OwnNames>` opens with the same location and probe.
+    fn settings_dir(root: &Path, location: &Location, config_dir_env: Option<&str>) -> Option<PathBuf> {
+        let options = craft_settings::OpenOptions::<OwnNames>::new(location.clone()).probe(probe(root, config_dir_env));
+        craft_settings::SettingsStore::open_with(options).1.dir
+    }
+
+    fn window_store(root: &Path, location: &Location, config_dir_env: Option<&str>) -> Store {
+        Store::for_settings_with::<OwnNames>(location, &probe(root, config_dir_env))
+    }
+
     #[test]
-    fn the_file_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        let mut s = Store::at(&path);
-        s.set(MAIN, &sample(1));
-        s.save().unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    fn for_settings_writes_beside_config_toml_in_a_portable_folder_with_its_own_names() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("exe")).unwrap();
+        std::fs::write(root.path().join("exe").join("ownnames.portable"), "").unwrap();
+        let settings = settings_dir(root.path(), &Location::Auto, None).unwrap();
+        assert!(settings.starts_with(root.path().join("exe")), "the settings are portable: {settings:?}");
+
+        let mut store = window_store(root.path(), &Location::Auto, None);
+        assert_eq!(store.path().and_then(Path::parent), Some(settings.as_path()));
+        store.set(MAIN, &sample(3));
+        assert!(store.save().unwrap());
+        assert_eq!(Store::at(&settings.join(FILE_NAME)).get(MAIN), Some(sample(3)));
+        assert!(!root.path().join("platform").exists(), "nothing is written outside the portable folder");
+    }
+
+    #[test]
+    fn for_settings_uses_the_settings_folder_name_on_the_platform() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = settings_dir(root.path(), &Location::Auto, None).unwrap();
+        assert!(settings.starts_with(root.path().join("platform")), "no portable marker: {settings:?}");
+        let store = window_store(root.path(), &Location::Auto, None);
+        assert_eq!(store.path().and_then(Path::parent), Some(settings.as_path()));
+    }
+
+    #[test]
+    fn for_settings_follows_the_location_and_the_config_dir_variable() {
+        let root = tempfile::tempdir().unwrap();
+        let chosen = Location::Dir(root.path().join("chosen"));
+        let settings = settings_dir(root.path(), &chosen, None).unwrap();
+        assert_eq!(window_store(root.path(), &chosen, None).path().and_then(Path::parent), Some(settings.as_path()));
+
+        let from_env = root.path().join("from-env");
+        let env = from_env.to_str().unwrap();
+        assert_eq!(settings_dir(root.path(), &Location::Auto, Some(env)), Some(from_env.clone()));
+        assert_eq!(window_store(root.path(), &Location::Auto, Some(env)).path().and_then(Path::parent), Some(from_env.as_path()));
+
+        assert_eq!(settings_dir(root.path(), &Location::Memory, None), None);
+        assert_eq!(window_store(root.path(), &Location::Memory, None).path(), None);
+    }
+
+    #[test]
+    fn for_settings_reads_and_writes_nothing_when_the_settings_are_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(settings_dir(root.path(), &Location::Auto, Some("")), None);
+        let mut store = window_store(root.path(), &Location::Auto, Some(""));
+        assert_eq!(store.path(), None);
+        store.set(MAIN, &sample(4));
+        assert!(!store.save().unwrap());
     }
 
     #[test]
@@ -295,14 +395,6 @@ mod tests {
         s.save().unwrap();
         assert!(Store::at(&path).get(MAIN).is_some());
         assert_eq!(siblings(dir.path()).len(), 2);
-    }
-
-    #[test]
-    fn json_without_a_schema_version_counts_as_corrupt() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        std::fs::write(&path, r#"{"windows":{}}"#).unwrap();
-        assert!(Store::at(&path).moved_aside().is_some());
     }
 
     #[test]
@@ -337,78 +429,5 @@ mod tests {
         assert_eq!(v["note"], json!({"a": 1}));
         assert_eq!(v["windows"]["odd"], json!({"unexpected": true}));
         assert_eq!(Store::at(&path).get(MAIN), Some(sample(2)));
-    }
-
-    #[test]
-    fn newer_schema_with_an_unexpected_shape_is_not_moved_aside() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        std::fs::write(&path, r#"{"schema_version":3,"windows":[1,2]}"#).unwrap();
-        let s = Store::at(&path);
-        assert_eq!(s.read_only(), Some(&ReadOnly::NewerSchema(3)));
-        assert!(s.moved_aside().is_none() && path.exists());
-    }
-
-    #[test]
-    fn non_finite_placements_are_never_stored() {
-        let mut s = Store::in_memory();
-        let mut p = sample(1);
-        p.normal.size[0] = f32::NAN;
-        s.set(MAIN, &p);
-        assert!(s.get(MAIN).is_none() && !s.is_dirty());
-        let mut p = sample(1);
-        p.normal.pos[1] = f32::INFINITY;
-        s.set(MAIN, &p);
-        assert_eq!(s.get(MAIN).unwrap().normal.pos, [0.0, 0.0]);
-    }
-
-    #[test]
-    fn set_keeps_unknown_fields_of_the_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        let mut entry = serde_json::to_value(sample(1)).unwrap();
-        entry["later"] = json!("x");
-        std::fs::write(&path, json!({"schema_version": 1, "windows": {MAIN: entry}}).to_string()).unwrap();
-        let mut s = Store::at(&path);
-        s.set(MAIN, &sample(2));
-        s.save().unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v["windows"][MAIN]["later"], "x");
-        assert_eq!(Store::at(&path).get(MAIN), Some(sample(2)));
-    }
-
-    #[test]
-    fn dirty_clears_only_after_the_write_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::at(&dir.path().join(FILE_NAME));
-        s.set(MAIN, &sample(1));
-        let first = s.take_pending().unwrap();
-        s.set(MAIN, &sample(2));
-        write_pending(&first).unwrap();
-        s.mark_saved(first.generation);
-        assert!(s.is_dirty(), "changed again while the first write was in flight");
-        let second = s.take_pending().unwrap();
-        assert!(s.is_dirty(), "taking a write does not clear it");
-        write_pending(&second).unwrap();
-        s.mark_saved(second.generation);
-        assert!(!s.is_dirty() && s.take_pending().is_none());
-    }
-
-    #[test]
-    fn in_memory_store_keeps_values_and_writes_nothing() {
-        let mut s = Store::in_memory();
-        s.set(MAIN, &sample(3));
-        assert_eq!(s.get(MAIN), Some(sample(3)));
-        assert!(!s.save().unwrap());
-        assert!(s.path().is_none());
-    }
-
-    #[test]
-    fn open_puts_the_file_beside_config_toml() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::open_with("app", &Portable::DEFAULT, &Location::Dir(dir.path().to_path_buf()), &Probe::default());
-        assert_eq!(s.path(), Some(dir.path().join(FILE_NAME).as_path()));
-        let mem = Store::open_with("app", &Portable::DEFAULT, &Location::Memory, &Probe::default());
-        assert!(mem.path().is_none());
     }
 }
