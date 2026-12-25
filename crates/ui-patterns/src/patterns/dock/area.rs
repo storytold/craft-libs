@@ -1420,6 +1420,9 @@ fn moved_panel<P>(action: &Action<P>) -> Option<&P> {
     }
 }
 
+/// The panels' specs, the sizes of the dock's columns, and whether a panel is shown.
+type PanelSizing<'a, P> = (&'a dyn SpecSource<P>, &'a DockSizes, &'a dyn Fn(&P) -> bool);
+
 /// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
 /// A refused action and its follow-ups are left out of the result. The accepted actions form one edit, which a
 /// given workspace leaves for the host to apply. The column a move makes for a toolbar gets its steps with it
@@ -1430,7 +1433,7 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
     mut workspace: BindMut<'_, Arc<Workspace<P>>>,
     before: Arc<Workspace<P>>,
-    (specs, sizes, shown): (&dyn SpecSource<P>, &DockSizes, &dyn Fn(&P) -> bool),
+    (specs, sizes, shown): PanelSizing<'_, P>,
     locked: bool,
     (label, dock, ctx): (&Label, Id, &Context),
     proposed: Vec<Proposed<P>>,
