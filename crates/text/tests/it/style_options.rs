@@ -308,8 +308,7 @@ fn the_opentype_boxes_stand_in_two_columns_and_report_their_tag() {
     let on = Rc::new(RefCell::new(Vec::new()));
     let held = on.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let mut character = CharacterValues::default();
-        character.opentype = held.borrow().clone();
+        let character = CharacterValues { opentype: held.borrow().clone(), ..CharacterValues::default() };
         let values = StyleOptionValues::new("Emphasis", character);
         for event in TextStyleOptions::new("Style Options", &values, &[StyleAttribute::OpenType], &[], &[]).show(ui).edits {
             let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
