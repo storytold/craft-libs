@@ -12,33 +12,45 @@ SCRIPT = ROOT / "scripts/ci-full-validation.sh"
 # Actions uses Git Bash on Windows; Python's PATH search can instead select the WSL launcher.
 BASH = (str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe")
         if sys.platform == "win32" else "bash")
-COMMANDS = [
-    "fmt --check",
-    "clippy --workspace --all-targets --locked -- -D warnings",
-    "clippy --workspace --all-targets --all-features --locked -- -D warnings",
-    "test --workspace --locked",
-    "test --workspace --all-features --locked",
-]
+COMMANDS = {
+    "default": [
+        "fmt --check",
+        "clippy --workspace --all-targets --locked -- -D warnings",
+        "test --workspace --locked",
+    ],
+    "all-features": [
+        "clippy --workspace --all-targets --all-features --locked -- -D warnings",
+        "test --workspace --all-features --locked",
+    ],
+}
 
 
 # Validate the real script, but execute only this fixed, reviewed command sequence.
 # Repository-file bytes must never become bash -c source in a mock-only harness.
 SOURCE = r"""
 set -euo pipefail
+configuration="${1:-}"
+if [[ "$configuration" != default && "$configuration" != all-features ]]; then
+  echo "usage: ci-full-validation.sh default|all-features" >&2
+  exit 2
+fi
 unset PROPTEST_CASES
 export CRAFT_HOSTILE_DIVISOR=1
 if [[ "${RUNNER_OS:-}" = Windows ]]; then
   powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
 fi
-if [[ "${RUNNER_OS:-}" = Windows ]]; then
-  python scripts/ci-format-workspace.py
+if [[ "$configuration" = default ]]; then
+  if [[ "${RUNNER_OS:-}" = Windows ]]; then
+    python scripts/ci-format-workspace.py
+  else
+    cargo fmt --check
+  fi
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo test --workspace --locked
 else
-  cargo fmt --check
+  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  cargo test --workspace --all-features --locked
 fi
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --locked
-cargo test --workspace --all-features --locked
 """
 
 
@@ -47,7 +59,11 @@ def source_lines(text):
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def run(os_name, fail=""):
+def expected(os_name, commands):
+    return (["print-queue"] if os_name == "Windows" else []) + commands
+
+
+def run(os_name, configuration, fail=""):
     if source_lines(SCRIPT.read_text()) != source_lines(SOURCE):
         raise AssertionError("full validation command sequence changed")
     env = dict(os.environ, RUNNER_OS=os_name, FAIL=fail,
@@ -61,7 +77,7 @@ cargo() {
 powershell.exe() { printf 'print-queue\n'; }
 python() { test "$*" = "scripts/ci-format-workspace.py" || return 31; cargo fmt --check; }
 """
-    return subprocess.run([BASH, "-c", mock + SOURCE], env=env,
+    return subprocess.run([BASH, "-c", mock + SOURCE, SCRIPT.name, configuration], env=env,
                           capture_output=True, text=True, check=False)
 
 
@@ -77,31 +93,46 @@ class FullValidation(unittest.TestCase):
             with self.subTest(source=source):
                 with patch.object(Path, "read_text", return_value=source), patch.object(subprocess, "run") as execute:
                     with self.assertRaises(AssertionError):
-                        run("Linux")
+                        run("Linux", "default")
                     execute.assert_not_called()
 
     def test_comments_and_blank_lines_do_not_change_commands(self):
         with patch.object(Path, "read_text", return_value="# harmless comment\n\n" + SOURCE):
-            result = run("Linux")
+            result = run("Linux", "default")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), COMMANDS)
+        self.assertEqual(result.stdout.splitlines(), COMMANDS["default"])
 
-    def test_every_os_runs_both_full_configurations(self):
+    def test_every_os_runs_each_full_configuration(self):
         for name in ["Linux", "macOS", "Windows"]:
-            with self.subTest(os=name):
-                p = run(name)
-                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                self.assertEqual(p.stdout.splitlines(),
-                                 (["print-queue"] if name == "Windows" else []) + COMMANDS)
+            for configuration, commands in COMMANDS.items():
+                with self.subTest(os=name, configuration=configuration):
+                    p = run(name, configuration)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertEqual(p.stdout.splitlines(), expected(name, commands))
+
+    def test_an_unknown_configuration_runs_nothing(self):
+        for configuration in ["", "all", "default all-features"]:
+            with self.subTest(configuration=configuration):
+                p = run("Windows", configuration)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertEqual(p.stdout, "")
 
     def test_every_failure_stops_the_gate(self):
         for name in ["Linux", "macOS", "Windows"]:
-            for i, command in enumerate(COMMANDS):
-                with self.subTest(os=name, command=command):
-                    p = run(name, command)
-                    self.assertEqual(p.returncode, 17, p.stdout + p.stderr)
-                    self.assertEqual(p.stdout.splitlines(),
-                                     (["print-queue"] if name == "Windows" else []) + COMMANDS[:i + 1])
+            for configuration, commands in COMMANDS.items():
+                for i, command in enumerate(commands):
+                    with self.subTest(os=name, command=command):
+                        p = run(name, configuration, command)
+                        self.assertEqual(p.returncode, 17, p.stdout + p.stderr)
+                        self.assertEqual(p.stdout.splitlines(), expected(name, commands[:i + 1]))
+
+    def test_the_workflow_gives_each_configuration_its_own_job(self):
+        text = (ROOT / ".github/workflows/full-validation.yml").read_text()
+        native = text.split("  native:", 1)[1].split("  pdf-contracts:", 1)[0]
+        self.assertIn("fail-fast: false", native)
+        self.assertIn(f"configuration: [{', '.join(COMMANDS)}]", native)
+        self.assertEqual(native.count("ci-full-validation.sh"), 1)
+        self.assertIn("bash scripts/ci-full-validation.sh ${{ matrix.configuration }}", native)
 
     def test_workflow_preserves_fork_and_platform_boundaries(self):
         text = (ROOT / ".github/workflows/full-validation.yml").read_text()

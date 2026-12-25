@@ -361,6 +361,7 @@ fn a_bin_opens_as_the_host_rule_says() {
         (BinView::List, true, true, Modifiers::NONE, OpenHow::NewTab),
         (BinView::Icon, false, true, Modifiers::SHIFT, OpenHow::NewWindow),
         (BinView::Freeform, true, true, Modifiers::NONE, OpenHow::NewTab),
+        (BinView::Freeform, false, false, Modifiers::NONE, OpenHow::InPlace),
         (BinView::List, true, false, Modifiers::NONE, OpenHow::InPlace),
         (BinView::List, true, false, Modifiers::SHIFT, OpenHow::NewTab),
         (BinView::List, true, false, Modifiers::COMMAND, OpenHow::NewWindow),
@@ -773,4 +774,37 @@ fn a_sort_value_orders_the_column_by_its_number() {
     let sort = ColumnSort::new(ColumnKey::new("size"), true);
     let sorted = craft_browse::ui::bin::sorted_entries(&Sizes, Some(&sort), &collator, entries);
     assert_eq!(sorted, vec![BinEntry::Item(13), BinEntry::Item(12), BinEntry::Item(10), BinEntry::Item(11)], "descending turns the order");
+}
+
+/// Drag inside one Freeform canvas. A filing operation must not also change card positions.
+fn freeform_drag(source: &str, destination: Option<&str>) -> Vec<BinEvent<u32>> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::Freeform;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Durations).show(ui);
+        events.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::FreeformMoved { .. } | BinEvent::Drop { .. })));
+    });
+    fixture.room(vec2(1000.0, 550.0)).settle();
+    let from = fixture.by_label(source).expect("source card").center();
+    let to = destination.map_or(from + vec2(0.0, 260.0), |label| fixture.by_label(label).expect("target card").center());
+    fixture.drag_at(from, to - from).settle();
+    seen.take()
+}
+
+#[trial]
+fn freeform_files_a_clip_or_a_folder_once() {
+    for (source, key) in [("Clip B", 10), ("Audio, 0 items", 2)] {
+        let events = freeform_drag(source, Some("Empty, 0 items"));
+        assert!(matches!(events.as_slice(), [BinEvent::Drop { items, into: Some(3), .. }] if items == &[key]), "{source}: {events:?}");
+    }
+}
+
+#[trial]
+fn freeform_still_positions_clips_on_background_or_other_clips() {
+    for destination in [None, Some("Clip A")] {
+        let events = freeform_drag("Clip B", destination);
+        assert!(matches!(events.as_slice(), [BinEvent::FreeformMoved { keys, .. }] if keys == &[10]), "{events:?}");
+    }
 }

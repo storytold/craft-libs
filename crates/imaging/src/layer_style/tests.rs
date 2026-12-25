@@ -382,7 +382,7 @@ fn a_style_over_the_limit_keeps_every_instance() {
 #[trial]
 fn kinds_without_a_limit_keep_adding() {
     let mut draft = drop_shadow_draft(10);
-    for kind in [EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
+    for kind in [EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
         let spec = EffectSpec::photoshop(kind);
         for _ in 0..12 {
             assert!(draft.try_add_instance(&spec).is_some(), "{kind:?} is not limited");

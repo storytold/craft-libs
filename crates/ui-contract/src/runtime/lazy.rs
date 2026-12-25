@@ -16,7 +16,7 @@
 
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
-use crate::runtime::env::{AppValues, Flow};
+use crate::runtime::env::{Env, Flow};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::{self, Input};
@@ -25,9 +25,9 @@ use crate::runtime::reads::BindKey;
 use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
-use egui::emath::GuiRounding as _;
+use egui::emath::{GuiRounding as _, TSTransform};
 use egui::epaint::text::FontCacheRevision;
-use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
+use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Ui, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -52,9 +52,9 @@ impl Key {
 }
 
 /// The key of the geometry read by one retained run.
-pub(crate) fn geometry_key(ctx: &Context, values: &AppValues, reads: &[TypeId]) -> u128 {
+pub(crate) fn geometry_key(ctx: &Context, env: &Env, reads: &[TypeId]) -> u128 {
     let mut key = crate::contract::MemoKey::of_view(ctx);
-    values.read_key(&mut key, Some(reads));
+    env.geometry_key(&mut key, reads);
     key.finish()
 }
 
@@ -67,16 +67,53 @@ pub(crate) struct View {
     pub(crate) rect: Rect,
     /// The content's rect in this run: offset zero is its start edge (the right edge in a right-to-left flow).
     pub(crate) content: Rect,
+    /// The layer that owns the view and content rectangles.
+    pub(crate) layer: Layer,
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
+    /// The view has scroll strips and only shows whole rows where they fit.
+    pub(crate) whole_rows: bool,
     pub(crate) rtl: bool,
     /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
     /// bounds nothing there.
     pub(crate) no_room_x: bool,
 }
 
+/// The reveal geometry of a fitting strip row, kept across nested layout rooms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StripRow {
+    pub(crate) owner: Id,
+    pub(crate) rect: Rect,
+    pub(crate) layer: Layer,
+    pub(crate) fits_width: bool,
+}
+
 impl View {
-    /// How far `rect` starts from the content's start edge, along each axis.
+    /// Maps a rect from the UI's layer into the view's layer. Cross-layer reads require a fresh run.
+    pub(crate) fn rect_from(self, ui: &Ui, rect: Rect) -> Rect {
+        let from = ui.layer_id();
+        if from == self.layer {
+            return rect;
+        }
+        replay::scroll_map(ui.ctx(), from, self.layer) * rect
+    }
+
+    /// Whether the row fits between the strips vertically. The row is in the view's layer.
+    pub(crate) fn fits_strip_row(self, row: Rect) -> bool {
+        self.whole_rows && row.height() <= self.rect.height() + 0.5
+    }
+
+    /// Records a reveal row and whether its width fits, in this view's layer.
+    pub(crate) fn reveal_row(self, row: Rect) -> Option<StripRow> {
+        self.fits_strip_row(row).then_some(StripRow {
+            owner: self.owner,
+            rect: row,
+            layer: self.layer,
+            fits_width: row.width() <= self.rect.width() + 0.5,
+        })
+    }
+
+    /// How far `rect` starts from the content's start edge, along each axis. The rect is in the view's layer.
     pub(crate) fn start_of(&self, rect: Rect) -> Vec2 {
         let x = if self.rtl { self.content.max.x - rect.max.x } else { rect.min.x - self.content.min.x };
         Vec2::new(x, rect.min.y - self.content.min.y)
@@ -86,6 +123,14 @@ impl View {
     /// them it takes nothing: its content gives its width there once it ran, so a guess never widens the content.
     pub(crate) fn estimate(&self, along: f32) -> Vec2 {
         Vec2::new(if self.axes.0 { along } else { 0.0 }, if self.axes.1 { along } else { 0.0 })
+    }
+
+    /// `rect` spanning the view across the axes the area does not scroll: a child no pass sized has no extent there
+    /// yet, so only its place along the scrolled axes decides whether it meets the view.
+    fn across(&self, rect: Rect) -> Rect {
+        let x = if self.axes.0 { rect.x_range() } else { self.rect.x_range() };
+        let y = if self.axes.1 { rect.y_range() } else { self.rect.y_range() };
+        Rect::from_x_y_ranges(x, y)
     }
 
     /// The view moved by `offset`, with its area.
@@ -120,16 +165,61 @@ pub(crate) struct Placed {
     pub(crate) first: Option<(Id, Vec2)>,
     /// The place of the child the area glides to, when the run reached it.
     pub(crate) reveal: Option<Vec2>,
+    /// The place of every child the run noted, run or not, in the order noted: what names the child holding the view's
+    /// start edge (`BodyCx::child_at_view_start`) and the last child's start (`PastEnd`).
+    pub(crate) starts: Arc<Vec<(Id, Vec2)>>,
     /// When the area is a bar's line, its rules and members in run order (`note_line`).
     pub(crate) line: Vec<LineItem>,
+    /// The children that took a place, in run order, which the area keeps as its [`Siblings`] once its run ends.
+    children: Vec<Child>,
+}
+
+/// How a child took its place in the real run that lays out its scroll area (`place`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Took {
+    /// A `Lazy::mark`: no child, only a place to glide to.
+    Mark,
+    /// Out of view, at its kept extent: it did not run, so its stops have no bounds this pass.
+    Skipped,
+    /// It ran or replayed its last run.
+    Ran,
+}
+
+crate::stays!(Took);
+
+/// A child of a scroll area as the area's last real run placed it.
+#[derive(Clone, Copy, Debug)]
+struct Child {
+    id: Id,
+    rect: Rect,
+    ran: bool,
+}
+
+/// The children of a scroll area that the last real run of its content placed, in run order: the neighbours a spatial
+/// roving move looks past the built children for (`beside`).
+#[derive(Clone, Debug, Default)]
+struct Siblings {
+    rtl: bool,
+    children: Vec<Child>,
+}
+
+/// The neighbours of the child of a scroll area that holds a stop, where they did not run in the last pass: a spatial
+/// roving move reaches into them as a collection's arrows reach rows it did not build (`focus::nav`).
+#[derive(Clone, Debug)]
+pub(crate) struct Beside {
+    /// The stops the child holding the stop registered in its last run, in registration order.
+    pub(crate) stops: Vec<crate::runtime::focus::StopKey>,
+    /// Each neighbour before and after it that did not run, with how far its place lies from the child's, measured
+    /// from the start edges of the flow.
+    pub(crate) unbuilt: SmallVec<[(Id, Vec2); 2]>,
 }
 
 /// What a bar's line holds, in run order: a rule (`Component::RULE`) is the bar's to draw, and shows only when the member
 /// after it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LineItem {
-    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, as the rule had them.
-    Rule { rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
+    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, both in its own `layer`.
+    Rule { layer: Layer, rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
     /// A member that is not a rule; `cut` when the bar's view shows it only in part, so it does not show.
     Member { cut: bool },
 }
@@ -137,15 +227,19 @@ pub(crate) enum LineItem {
 impl Shift for LineItem {
     fn shifted(&self, by: &RecordShift) -> Self {
         match self {
-            LineItem::Rule { rect, clip, axis, look } => LineItem::Rule { rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look },
+            LineItem::Rule { layer, rect, clip, axis, look } => {
+                LineItem::Rule { layer: *layer, rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look }
+            }
             LineItem::Member { cut } => LineItem::Member { cut: *cut },
         }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
         match (self, to) {
-            (LineItem::Rule { rect, clip, axis, look }, LineItem::Rule { rect: to_rect, clip: to_clip, .. }) => {
-                LineItem::Rule { rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
+            (LineItem::Rule { layer, rect, clip, axis, look }, LineItem::Rule { layer: to_layer, rect: to_rect, clip: to_clip, .. })
+                if layer == to_layer =>
+            {
+                LineItem::Rule { layer: *layer, rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
             }
             _ => self.clone(),
         }
@@ -177,7 +271,28 @@ impl Placed {
         if reveal == Some(id) {
             self.reveal = Some(at);
         }
+        // Shared with the area's record only after the run, so a push never copies the list.
+        Arc::make_mut(&mut self.starts).push((id, at));
     }
+
+    /// The axes the area scrolls along, as it had them when the run began.
+    pub(crate) fn axes(&self) -> (bool, bool) {
+        self.names.2
+    }
+}
+
+/// The id of the `Lazy` child whose key hashes to `key` (`lazy_key`) in the scroll area, or outside one the scope,
+/// `owner`.
+pub(crate) fn lazy_child(owner: Id, key: u64) -> Id {
+    crate::runtime::memory::sub(owner, ("lazy", key))
+}
+
+/// The hash a `Lazy` child's key names it by.
+pub(crate) fn lazy_key(key: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What a child of a scroll area does this pass.
@@ -353,6 +468,9 @@ pub(crate) struct Place {
     pub(crate) room: Rect,
     pub(crate) clip: Rect,
     pub(crate) layer: Layer,
+    /// The id of the `Ui` the view is shown in: the record names it as the parent of the view's widgets and AccessKit
+    /// nodes, and in a scroll area the view keeps its own id when the id of the container around it changes.
+    pub(crate) parent: Id,
     pub(crate) layout: Layout,
     pub(crate) pixels_per_point: f32,
     /// The font atlas the run's text points into (`Fonts::atlas_generation`): egui clears the atlas when it fills up
@@ -363,7 +481,7 @@ pub(crate) struct Place {
     pub(crate) access: bool,
     /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
     /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
-    pub(crate) access_map: Option<egui::emath::TSTransform>,
+    pub(crate) access_map: Option<TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -402,23 +520,25 @@ impl Place {
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
-    /// environment match the run. A record
-    /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
-    /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
+    /// its size, layer, parent, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow,
+    /// and environment match the run. A pinned record replays only at the room and clip of its run (`Record::pinned`). Any
+    /// other record moves by the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
     /// callback) on an untransformed layer (`transformed`: egui's AccessKit bounds are layer space only there). Its
     /// clip rects follow the clip when either:
     /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
-    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`).
+    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
+    ///   shows part of the moved interactive bounds.
     ///
-    /// Otherwise it runs: a run cut by its clip lacks what was culled.
+    /// Otherwise it runs: a run cut by its clip lacks what was culled, and a run under a clip that hides it paints
+    /// nothing. A record whose run or place has an empty clip always runs.
     fn shift_to(&self, rect: Rect, now: Place, record: &Record, transformed: bool) -> Option<Moved> {
         let offset = now.room.min - self.room.min;
         let same = now.room.size() == self.room.size()
             && now.layer == self.layer
+            && now.parent == self.parent
             && now.layout == self.layout
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas
@@ -428,17 +548,27 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
+        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+        if !same || !self.clip.is_positive() || !now.clip.is_positive() {
+            return None;
+        }
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
             offset == Vec2::ZERO || (keeps_placement(rect.union(self.room), offset, now.pixels_per_point) && record.movable() && !transformed)
         };
-        if !same || !placeable {
+        if !placeable {
             return None;
         }
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
         let with_clip = now.clip == self.clip.translate(offset);
-        (with_clip || self.clip.contains_rect(self.interactive_rect(rect))).then_some(Moved { shift, with_clip })
+        if !with_clip {
+            let interactive = self.interactive_rect(rect);
+            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+                return None;
+            }
+        }
+        Some(Moved { shift, with_clip })
     }
 }
 
@@ -505,6 +635,9 @@ struct Settled {
 struct Changes {
     /// The values changed in a frame, each with the serial of its last edit, and the frame.
     edited: (u64, HashMap<BindKey, u64>),
+    /// The values changed after the views of their pass ran (`note_late_edit`), each with the serial of its last edit,
+    /// in whatever frame it was: a run that started before it is out of date until it runs again.
+    late: HashMap<BindKey, u64>,
     /// The serial of the last edit (`note_edit`).
     serial: u64,
 }
@@ -513,6 +646,16 @@ impl Changes {
     /// The values edited in `frame`, each with the serial of its last edit; `None` when there were none.
     fn edited_in(&self, frame: u64) -> Option<HashMap<BindKey, u64>> {
         (self.edited.0 == frame && !self.edited.1.is_empty()).then(|| self.edited.1.clone())
+    }
+
+    /// Whether a run that started at the edit serial `since` and found `facts` read a value changed late after it. It
+    /// looks through the smaller of the run's reads and the values changed late.
+    fn late_for(&self, facts: &replay::Facts, since: u64) -> bool {
+        if facts.reads.len() < self.late.len() {
+            facts.reads.iter().any(|key| self.late.get(key).is_some_and(|serial| *serial > since))
+        } else {
+            self.late.iter().any(|(key, serial)| *serial > since && facts.reads.contains(key))
+        }
     }
 }
 
@@ -529,6 +672,8 @@ pub(crate) struct Store {
     reached: IdMap<u64>,
     /// What the real run that lays a scroll area's content out found, by area, from `begin` to `placed`.
     placed: IdMap<Placed>,
+    /// The children each area's last real run placed, by area, from `placed` to the area's next.
+    siblings: IdMap<Siblings>,
     /// The frame the entries were last pruned in.
     pruned: u64,
 }
@@ -557,13 +702,11 @@ impl Entry {
 
     /// The sizing measure of the content keyed `key` in `flow` and a room of the size `room`, with what its run handed
     /// forward, taken in the pass `pass`: it becomes the most recently used.
-    fn measure_in(&mut self, ctx: &Context, (key, values): (Key, &AppValues), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
+    fn measure_in(&mut self, ctx: &Context, (key, env): (Key, &Env), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
         let Key::Memo(inputs, _) = key else { return None };
         // Sizing and real runs may read different geometry. Check each retained measure against its own reads.
-        let at = self
-            .measures
-            .iter()
-            .position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, values, &handed.app_values)), flow, room))?;
+        let at =
+            self.measures.iter().position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, env, &handed.app_values)), flow, room))?;
         let (measured, _, handed) = self.measures.remove(at);
         self.measures.push((measured, pass, handed.clone()));
         Some((measured, handed))
@@ -616,6 +759,8 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
             }
             let owners: IdSet = store.entries.values().filter_map(|entry| entry.owner).collect();
             store.reached.retain(|owner, _| owners.contains(owner));
+            let reached = &store.reached;
+            store.siblings.retain(|owner, _| reached.contains_key(owner));
         }
         f(store, pass_nr, frame)
     })
@@ -666,8 +811,8 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 }
 
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
-/// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
-/// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
+/// runs when its shown extent at one of those places meets the view, when one of its stops holds focus or is the
+/// target of a focus request, or when a roving move awaits it (`focus::awaited_child`). Its shown extent is the one its last real run showed it at, else the one a measuring run
 /// found, else `estimate`. The real run rechecks a top-aligned Grid cell when its row settles and lets a measured
 /// wrapping line bring a previously skipped child into view.
 pub(crate) fn decide(
@@ -680,6 +825,7 @@ pub(crate) fn decide(
     wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
 ) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
+    let awaited = crate::runtime::focus::awaited_child(ctx) == Some(id);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
         let kind = usize::from(!sizing);
@@ -687,10 +833,13 @@ pub(crate) fn decide(
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
         let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
         let skip = cached.unwrap_or_else(|| {
-            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
-            let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
+            let known = entry.sizes[1].or(entry.sizes[0]).map(|measured| measured.size);
+            let shown = known.unwrap_or(estimate);
+            let focus = awaited || entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
             let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
-            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+            // A child no pass sized has no extent across the scrolled axes yet: only its place along them decides.
+            let placed = |rect: Rect| if known.is_some() { rect } else { view.across(rect) };
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| placed(rect).intersects(view.rect))
         });
         let centered = || {
             last_measurement(entry, pass_nr)
@@ -746,7 +895,8 @@ pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
-/// run also publishes its content facts for this pass's real run.
+/// run also publishes its content facts for this pass's real run. A roving move that awaits the child (`focus::awaited_child`)
+/// focuses its member among the stops a real run registered.
 pub(crate) fn shown(
     ctx: &Context,
     owner: Option<Id>,
@@ -766,6 +916,9 @@ pub(crate) fn shown(
         }),
         _ => None,
     };
+    if let Some(registered) = &registered {
+        focus::arrive_in_child(ctx, id, registered);
+    }
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
         let previous = entry.sizes[usize::from(!sizing)].replace(measured);
@@ -892,7 +1045,8 @@ pub(crate) struct Replay {
 /// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
 ///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
-///   focus is in it no key, text, IME, clipboard or AccessKit event came (`Input::Sent`, which such a run reads);
+///   focus is in it no key, text, IME, clipboard or AccessKit event came and the window kept the focus (`Input::Sent`,
+///   which such a run reads);
 /// - none of its stops is the target of a focus request, now or in its last run;
 /// - no intent of this pass is routed to a component in it (an AccessKit request on one of its nodes), and no scroll
 ///   move waits for a component in it (`moving`, the targets the contract's scroll owners queued);
@@ -903,18 +1057,20 @@ pub(crate) struct Replay {
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
 ///   what the pass was thrown away for;
+/// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
-/// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
-///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
-///   it, and no close waits for a layer it shows.
+/// - no framework input its run read outside its props has moved (`runtime::inputs`), no shared column it read has
+///   another width in this pass (`layout_memory::columns_moved`), the scroll view a nested `Lazy`
+///   child of it decided by is the same (moved with it, `moved`), the viewport it read for whole scroll members is
+///   unchanged, no command waits for a command scope instance of it, and no close waits for a layer it shows.
 pub(crate) fn settled(
     ctx: &Context,
     owner: Option<Id>,
     id: Id,
     call: Call,
     view: Option<View>,
-    (key, values): (Key, &AppValues),
+    (key, env): (Key, &Env),
     moving: &[Id],
 ) -> Option<Replay> {
     let (place, sizing, flow) = match call {
@@ -933,9 +1089,14 @@ pub(crate) fn settled(
         let changes = &store.changes;
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
+        let kept = store.entries.get(&id).and_then(|entry| entry.settled.as_ref());
+        let late = kept.is_some_and(|kept| changes.late_for(&kept.record.facts, kept.edits));
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
             // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
+        if entry.settled.as_ref().is_some_and(|settled| settled.record.needs_cross_layer_run()) {
             return None;
         }
         let replays = match entry.replays.filter(|_| real) {
@@ -952,6 +1113,7 @@ pub(crate) fn settled(
                         && !facts.blocked
                         && !facts.discards
                         && facts.quiet(now, edited.as_ref())
+                        && !late
                         && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
                         && !routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
                         && focused.within(&settled.record.focus, &settled.record.widgets) == settled.record.held
@@ -975,7 +1137,7 @@ pub(crate) fn settled(
             // An extent depends on the room's size, not on where the room is.
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
-                    let (measured, handed) = entry.measure_in(ctx, (key, values), flow, room.size(), pass_nr)?;
+                    let (measured, handed) = entry.measure_in(ctx, (key, env), flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
@@ -1004,9 +1166,11 @@ pub(crate) fn settled(
     // read and the commands queued for its instances are read outside the store.
     let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
-    // that lay wholly in its clip ran every nested child, which holds at any view.
-    let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    // Whole-member clipping can change even for a run that fits in its old clip.
+    let whole_members = settled.record.facts.clips_whole_scroll_members
+        || settled.view.is_some_and(|view| view.whole_rows)
+        || view.is_some_and(|view| view.whole_rows);
+    let views = place.and_then(|_| (with_clip || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
@@ -1014,7 +1178,8 @@ pub(crate) fn settled(
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
-        || moved(ctx, &settled, view)
+        || (whole_members && views.is_some_and(|(before, after)| before != after))
+        || moved(ctx, &settled, views)
     {
         if real {
             write(ctx, id, |store, pass_nr, _| {
@@ -1029,13 +1194,14 @@ pub(crate) fn settled(
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
-/// generation, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
+/// generation, a shared column it read has another width, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
 /// needs and the view now, in a real run whose record replays only in that view; a measuring run lays the content out
 /// from offset zero, so its view is not the one the real run decided by), a command waits for one of its instances,
 /// or a close waits for a layer it shows.
 fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<View>)>) -> bool {
     let facts = &settled.record.facts;
     inputs::moved(ctx, facts.inputs, &settled.seen)
+        || layout_memory::columns_moved(ctx, &facts.columns)
         || (facts.inputs.contains(Input::Scroll) && view.is_some_and(|(needs, now)| needs != now))
         || crate::runtime::commands::queued_for(ctx, &facts.instances)
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
@@ -1106,6 +1272,7 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
     sensed != settled.sensed
         || (!sensed.is_empty() && changed(Input::Modifiers))
         || follows
+        || crate::runtime::toggle_sweep::reaches(ctx, &facts.sweep_groups)
         || crate::runtime::wheel::reaches(ctx, &facts.takers)
         || dragged
         || tapped
@@ -1281,6 +1448,17 @@ pub(crate) fn note_edit(ctx: &Context, key: BindKey) {
     });
 }
 
+/// [`note_edit`] for a value that changes after the views that read it ran, as a live room's size does
+/// (`contract::LiveRoom`). A view that read it runs in the frame's discard pass, or in the next frame that shows the
+/// view when the frame has none left.
+pub(crate) fn note_late_edit(ctx: &Context, key: BindKey) {
+    note_edit(ctx, key);
+    with(ctx, |store, _, _| {
+        let changes = &mut store.changes;
+        changes.late.insert(key, changes.serial);
+    });
+}
+
 /// Records the extent of a row of the collection `owner` that was measured this pass. The collection places the rows
 /// it does not build by it (its item layout answers for rows it never built), and every run of the pass that reaches
 /// the row takes it without measuring the row again.
@@ -1324,23 +1502,30 @@ pub(crate) fn begin(ctx: &Context, view: View, anchor: Option<Id>, reveal: Optio
     });
 }
 
-/// Reports, in the real run that lays out the content of `view`'s area, that the child `id` took `rect`, run or not.
-/// Its actual start decides whether it can anchor; `bounds` tracks the anchor's movement and extent.
-pub(crate) fn place(ctx: &Context, view: &View, id: Id, rect: Rect, bounds: Rect) {
-    note_place(ctx, view.owner, id, rect, bounds);
+/// Reports, in the real run that lays out the content of `view`'s area, that the child `id` took `rect` as `took`
+/// says. Its actual start decides whether it can anchor; `bounds` tracks the anchor's movement and extent.
+pub(crate) fn place(ctx: &Context, view: &View, id: Id, (rect, bounds): (Rect, Rect), took: Took) {
+    note_place(ctx, view.owner, id, (rect, bounds), took);
 }
 
 /// Reports that the child `id` of the area `owner` took `rect`, with anchor bounds `bounds`. A settled run around the
 /// child that is replayed later reports both again, moved with the run, and the area takes their places from the view
 /// it shows then; an area inside the replayed run does not lay out in that pass, and its places were taken (`placed`).
-fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect, bounds: Rect) {
-    replay::journal(ctx, || (owner, id, rect, bounds), |ctx, &(owner, id, rect, bounds)| note_place(ctx, owner, id, rect, bounds));
+fn note_place(ctx: &Context, owner: Id, id: Id, (rect, bounds): (Rect, Rect), took: Took) {
+    replay::journal(
+        ctx,
+        || (owner, id, rect, bounds, took),
+        |ctx, &(owner, id, rect, bounds, took)| note_place(ctx, owner, id, (rect, bounds), took),
+    );
     with(ctx, |store, _, _| {
         if let Some(placed) = store.placed.get_mut(&owner)
             && let Some(view) = placed.view
         {
             let start = view.start_of(view.rect);
             placed.note_at(id, view.start_of(bounds) - start, bounds.size(), view.start_of(rect) - start);
+            if took != Took::Mark {
+                placed.children.push(Child { id, rect, ran: took == Took::Ran });
+            }
         }
     });
 }
@@ -1349,7 +1534,11 @@ fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect, bounds: Rect) {
 /// that is replayed later notes it again, moved with the run, so the bar draws the rules its replayed members hold; a
 /// line inside the replayed run does not lay out in that pass, and its record holds the rules it drew.
 pub(crate) fn note_line(ctx: &Context, owner: Id, item: LineItem) {
-    replay::journal(ctx, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
+    let layer = match &item {
+        LineItem::Rule { layer, .. } => Some(*layer),
+        LineItem::Member { .. } => None,
+    };
+    replay::journal_on_layer(ctx, layer, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
     with(ctx, |store, _, _| {
         if let Some(placed) = store.placed.get_mut(&owner)
             && placed.view.is_some()
@@ -1359,14 +1548,51 @@ pub(crate) fn note_line(ctx: &Context, owner: Id, item: LineItem) {
     });
 }
 
-/// What the children of the area `owner` reported since `begin`.
+/// What the children of the area `owner` reported since `begin`. The area keeps the children it placed as its
+/// siblings until its next real run.
 pub(crate) fn placed(ctx: &Context, owner: Id) -> Placed {
-    with(ctx, |store, _, _| store.placed.remove(&owner).unwrap_or_default())
+    with(ctx, |store, _, _| {
+        let mut placed = store.placed.remove(&owner).unwrap_or_default();
+        if let Some(view) = placed.view {
+            store.siblings.insert(owner, Siblings { rtl: view.rtl, children: std::mem::take(&mut placed.children) });
+        }
+        placed
+    })
+}
+
+/// The neighbours of the innermost child of a scroll area whose last run registered `stop`, as the area's last real
+/// run placed them, where one before or after it did not run (`Beside`). `None` when the child did not run in that
+/// pass (its stops have no bounds to measure from) or both its neighbours ran.
+pub(crate) fn beside(ctx: &Context, stop: crate::runtime::focus::StopKey) -> Option<Beside> {
+    with(ctx, |store, _, _| {
+        // A child inside another child of the same area registered a part of the outer one's stops.
+        let (id, entry) = store.entries.iter().filter(|(_, entry)| entry.focus.holds(stop)).min_by_key(|(_, entry)| entry.focus.stop_count())?;
+        let siblings = store.siblings.get(&entry.owner?)?;
+        let at = siblings.children.iter().position(|child| child.id == *id)?;
+        let here = siblings.children[at];
+        if !here.ran {
+            return None;
+        }
+        let from_start = |rect: Rect| {
+            let x = if siblings.rtl { rect.max.x - here.rect.max.x } else { rect.min.x - here.rect.min.x };
+            Vec2::new(x, rect.min.y - here.rect.min.y)
+        };
+        // A memoized view inside a lazy child can register exactly the same stops. Both take a place
+        // in the scroll area, in completion order. Look past the matching wrapper whichever one the
+        // lookup found, without skipping a distinct built neighbour.
+        let wrapper =
+            |child: &Child| child.ran && store.entries.get(&child.id).is_some_and(|other| other.focus.stop_keys().eq(entry.focus.stop_keys()));
+        let before = siblings.children.iter().take(at).rev().find(|child| !wrapper(child));
+        let after = siblings.children.iter().skip(at.saturating_add(1)).find(|child| !wrapper(child));
+        let unbuilt: SmallVec<[(Id, Vec2); 2]> =
+            [before, after].into_iter().flatten().filter(|child| !child.ran).map(|child| (child.id, from_start(child.rect))).collect();
+        (!unbuilt.is_empty()).then(|| Beside { stops: entry.focus.stop_keys().collect(), unbuilt })
+    })
 }
 
 /// How far the offset an anchor gives may differ from the offset shown before the anchor moves it: less than half a
 /// pixel is the rounding of the starts it compares.
-const ANCHOR_SLACK: f32 = 0.5;
+pub(crate) const ANCHOR_SLACK: f32 = 0.5;
 
 /// The anchor rule, after the real run of a scroll area reported `placed`. `moved` is how far the offset moved since
 /// the anchor was named (a move takes the anchor's place in the view with it), `view` the view's size, and `room` how

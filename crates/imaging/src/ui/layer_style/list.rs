@@ -157,6 +157,7 @@ pub(super) fn effect_list(
     specs: &[EffectSpec],
     words: &LayerStyleWords,
     units: &Units,
+    sizing: Sizing,
 ) -> Vec<ListAction> {
     let mut rows = vec![EffectRow::Styles, EffectRow::Blending, EffectRow::Gap];
     for spec in specs {
@@ -184,7 +185,7 @@ pub(super) fn effect_list(
         .allow_empty(false)
         .header(false)
         .space(SpaceAction::ToggleCell)
-        .sizing(Sizing::Content)
+        .sizing(sizing)
         .natural_height(true)
         .columns(columns)
         .selection(Bind::given(selection))

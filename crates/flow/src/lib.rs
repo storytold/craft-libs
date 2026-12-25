@@ -14,7 +14,8 @@ use std::sync::Arc;
 use craft_wordmodel::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
 use craft_wordmodel::para::{InlineObject, OBJ, PAGE_BREAK, RubyAlign, Run, ruby_raise};
 use craft_wordmodel::props::{
-    Border, BorderStyle, Borders, CellProps, CharProps, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge, VertAlign,
+    Border, BorderStyle, Borders, CellProps, CharProps, Highlight, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge,
+    VertAlign,
 };
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{Style, StyleKind};
@@ -131,6 +132,28 @@ mod tests {
         };
         t.insert_covered();
         assert!(t.rows.iter().all(|r| r.len() <= 64), "a row grew past the column cap");
+    }
+
+    #[test]
+    fn insert_covered_skips_full_rows_without_walking_them() {
+        // A row of 2,000 cells under 2,000 spanning cells: walking that full row to each span's
+        // grid column would visit about two million cells before finding it has no room. The
+        // cells walked are counted, not timed.
+        let wide = 2_000;
+        let mut t = FTable {
+            rows: vec![vec![Cell { rowspan: 2, ..Default::default() }; wide], vec![Cell::default(); wide]],
+            widths: Vec::new(),
+            borderless: false,
+            extra: None,
+            kept: None,
+            wrap: None,
+        };
+        types::COVERED_WALK_STEPS.with(|steps| steps.set(0));
+        t.insert_covered();
+        let walked = types::COVERED_WALK_STEPS.with(std::cell::Cell::get);
+        assert!(walked < wide * 64, "{walked} cells walked for {wide} spans");
+        assert_eq!(t.rows[1].len(), wide, "the full row took a covered cell");
+        assert!(t.rows[1].iter().all(|c| !c.covered), "the full row took a covered cell");
     }
 
     #[test]

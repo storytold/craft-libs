@@ -611,6 +611,29 @@ fn strict_root_validation_rejects_a_loop_beyond_declared_mini_stream() {
 }
 
 #[test]
+fn strict_root_validation_rejects_a_root_starting_at_freesect() {
+    let data = pattern(100, 1);
+    let mut file = foreign_file(&[("Small", &data)]);
+    let root = dir_at(&file, 0);
+    put_u32(&mut file, root + 116, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn strict_root_validation_rejects_a_root_chain_cut_by_freesect() {
+    let data = pattern(300, 1);
+    let mut file = foreign_file(&[("A", &data), ("B", &data)]);
+    let root = dir_at(&file, 0);
+    let start = u32::from_le_bytes(file[root + 116..root + 120].try_into().unwrap());
+    let size = u32::from_le_bytes(file[root + 120..root + 124].try_into().unwrap());
+    assert!(512 < size && size <= 1024, "the mini stream needs more than one sector: {size}");
+    put_u32(&mut file, 512 + start as usize * 4, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
 fn a_looped_root_chain_keeps_the_mini_streams_before_the_damage() {
     let data_a = vec![7u8; 64];
     let data_b = vec![9u8; 4000];

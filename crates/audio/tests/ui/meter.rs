@@ -18,7 +18,18 @@ fn fills(shapes: &[Shape], out: &mut Vec<(Rect, Color32)>) {
     }
 }
 
-static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: -6.0 }; 6];
+/// Where a meter's bars stand in a well over `rect` under the built-in theme `craft.<theme>`: inside the well's edge.
+fn inside_well(theme: &str, rect: Rect) -> Rect {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::style::{Flags, State, StateMix, StateSet};
+    let tokens = craft_ui::testing::style::tokens_named(theme, Mode::Light, Contrast::Standard);
+    craft_ui::testing::style::with_cx(&egui::Context::default(), &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+        craft_ui::display::bar_well(cx, egui::CornerRadius::ZERO).content_rect(cx.tokens, &rest, rect, 1.0)
+    })
+}
+
+static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6];
 
 fn bridge(channels: usize) -> MeterBridge<'static> {
     MeterBridge::new("Meters", &CHANNELS[..channels])
@@ -142,7 +153,7 @@ fn a_surround_strips_bridge_keeps_its_scale_inside_the_strip() {
             bridge(6).show(ui);
         };
         let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui);
-        out.set(strip.rect);
+        out.set(strip.response.rect);
     });
     fixture.room(vec2(600.0, 500.0)).settle();
     let strip = seen.get();
@@ -240,23 +251,25 @@ fn a_level_shows_its_share_in_its_zones_and_a_hot_peak_turns_bad() {
     let cell_color = |shapes: &[(Rect, Color32)]| shapes.iter().find(|(rect, _)| *rect == cell).map(|(_, color)| *color);
     let off = cell_color(&warm).expect("the clip cell is painted");
     let bar = Rect::from_min_max(pos2(room.min.x, cell.max.y), room.max);
+    // The fills stand inside the well's edge (the fixture's default theme, ArtCraft).
+    let inside = inside_well("artcraft", bar);
     let peak_rect = |shapes: &[(Rect, Color32)]| {
         shapes
             .iter()
-            .filter(|(rect, _)| rect.width() == bar.width() && rect.height() > 0.0 && bar.contains_rect(*rect))
+            .filter(|(rect, _)| rect.width() == inside.width() && rect.height() > 0.0 && inside.contains_rect(*rect))
             .min_by(|a, b| a.0.height().total_cmp(&b.0.height()))
             .map(|(rect, _)| *rect)
     };
     let warm_peak = peak_rect(&warm).expect("peak line");
-    let zones: Vec<_> = warm.iter().filter(|(rect, _)| rect.width() == bar.width() && *rect != warm_peak && *rect != bar && *rect != cell).collect();
+    let zones: Vec<_> = warm.iter().filter(|(rect, _)| rect.width() == inside.width() && *rect != warm_peak && inside.contains_rect(*rect)).collect();
     assert!(zones.len() >= 3, "the filled level has three zones: {zones:?}");
-    assert!(zones.iter().any(|(rect, _)| (rect.max.y - bar.max.y).abs() < 0.1), "fill starts at the bottom");
-    let good = zones.iter().find(|(rect, _)| (rect.max.y - bar.max.y).abs() < 0.1).expect("good zone");
+    assert!(zones.iter().any(|(rect, _)| (rect.max.y - inside.max.y).abs() < 0.1), "fill starts at the bottom");
+    let good = zones.iter().find(|(rect, _)| (rect.max.y - inside.max.y).abs() < 0.1).expect("good zone");
     let warning = zones.iter().find(|(rect, _)| (rect.max.y - good.0.min.y).abs() < 0.1).expect("warning follows good");
     let bad = zones.iter().find(|(rect, _)| (rect.max.y - warning.0.min.y).abs() < 0.1).expect("bad follows warning");
     assert_ne!(good.1, warning.1);
     assert_ne!(warning.1, bad.1);
-    assert!((bad.0.min.y - (bar.min.y + bar.height() / 60.0)).abs() < 1.0, "fill ends at the level");
+    assert!((bad.0.min.y - (inside.min.y + inside.height() / 60.0)).abs() < 1.0, "fill ends at the level");
     peak.set(0.0);
     let hot = painted(&mut fixture);
     assert_eq!(cell_color(&hot), Some(bad.1), "the clip cell takes the bad tone at the threshold");
@@ -381,7 +394,7 @@ fn no_part_of_a_video_bridge_overlaps_at_any_size() {
 /// reaches past them, and shades the good zone from a darker tone at the floor up to the good tone.
 #[trial]
 fn a_video_bridge_holds_bars_and_scale_in_one_well_and_shades_its_good_zone() {
-    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: -6.0 }; 2];
+    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: Some(-6.0) }; 2];
     let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 400.0));
     let mut fixture = Fixture::new(move |ui| {
         MeterBridge::new("Meters", &LOUD)
@@ -444,6 +457,122 @@ fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
     assert!(denser, "some short bridge keeps a denser video scale");
 }
 
+/// The fill painted at `cell` (within rounding), the last one painted there.
+fn fill_at(fixture: &mut Fixture, cell: Rect) -> Option<Color32> {
+    let mut painted = Vec::new();
+    fills(&fixture.frame_shapes(), &mut painted);
+    painted.into_iter().filter(|(rect, _)| rect.min.distance(cell.min) < 0.5 && rect.max.distance(cell.max) < 0.5).map(|(_, color)| color).next_back()
+}
+
+/// A click on the clip cell of a meter with a bound latch clears the latch, once, in the pass that took the click: the
+/// frame's pass run again has no click of its own and leaves a latch set before it alone. The cell shows the latch. A
+/// meter with a clip light and no latch has no clip part, and a click on its cell leaves its light as its peak sets it.
+#[trial]
+fn a_click_on_the_clip_cell_clears_only_a_bound_latch() {
+    use craft_ui::contract::Bind;
+    let latch = Rc::new(Cell::new(true));
+    let cleared = Rc::new(Cell::new(0_u32));
+    let rerun = Rc::new(Cell::new(true));
+    let (held, count, again) = (latch.clone(), cleared.clone(), rerun.clone());
+    let latched_room = Rect::from_min_size(pos2(30.0, 30.0), vec2(20.0, 200.0));
+    let lamp_room = Rect::from_min_size(pos2(80.0, 30.0), vec2(20.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.get();
+        LevelMeter::new("Latched", -9.0).peak(-5.0).clip_latch(Bind::bound(&mut value)).automation_key("latched").show_at(ui, latched_room);
+        LevelMeter::new("Lamp", -9.0).peak(0.0).clip_light(0.0).automation_key("lamp").show_at(ui, lamp_room);
+        if held.get() && !value {
+            count.set(count.get() + 1);
+            if again.replace(false) {
+                // A new clip latches before the frame runs this pass again, which has no click of its own to clear it.
+                value = true;
+                ui.ctx().request_discard("the trial runs this pass again");
+            }
+        }
+        held.set(value);
+    });
+    fixture.room(vec2(160.0, 260.0)).settle();
+    assert!(fixture.tree().find_key("lamp.clip").is_empty(), "a clip light alone is no clip part");
+    let cell = |fixture: &Fixture| {
+        fixture.tree().find_key("latched.clip").first().and_then(|node| fixture.target(*node)).expect("a bound latch is a clip part")
+    };
+    let target = cell(&fixture);
+    assert!(latched_room.contains_rect(target.rect), "the clip cell stands in its meter: {:?}", target.rect);
+    fixture.click(&target);
+    assert_eq!(cleared.get(), 1, "the click clears the latch in one pass");
+    assert!(latch.get(), "the pass run again takes no click: the latch set before it stays set");
+    let lit = fill_at(&mut fixture, target.rect).expect("the clip cell is painted");
+    let second = cell(&fixture);
+    fixture.click(&second);
+    assert_eq!(cleared.get(), 2, "a second click clears the latch again");
+    assert!(!latch.get(), "and it stays clear");
+    let clear = fill_at(&mut fixture, target.rect).expect("the clip cell is painted");
+    assert_ne!(lit, clear, "the cell shows the latch");
+    // The lamp's cell is the top square of its bar.
+    let lamp_cell = Rect::from_min_size(lamp_room.min, vec2(lamp_room.width(), lamp_room.width()));
+    let lamp_before = fill_at(&mut fixture, lamp_cell).expect("the clip light is painted");
+    fixture.click_at(lamp_cell.center());
+    assert_eq!(fill_at(&mut fixture, lamp_cell), Some(lamp_before), "a click leaves the clip light as its peak sets it");
+    assert_eq!((cleared.get(), latch.get()), (2, false), "and writes no latch");
+}
+
+/// The desk look holds every bar in one well, a hairline apart, with no scale and no names though the bridge is given
+/// both, and shades its warning zone in steps as it does its good zone.
+#[trial]
+fn a_desk_bridge_is_one_well_of_bars_with_no_scale_or_names() {
+    static LEVELS: [ChannelLevel; 2] = [ChannelLevel { level: -4.0, peak: None }; 2];
+    let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 400.0));
+    let shown = |look: MeterLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            MeterBridge::new("Meters", &LEVELS)
+                .names(vec!["L".into(), "R".into()])
+                .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })
+                .automation_key("meters")
+                .show_at(ui, room);
+        });
+        fixture.root_value(look);
+        fixture.room(vec2(300.0, 450.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let mut painted = Vec::new();
+        fills(&shapes, &mut painted);
+        let mut texts = Vec::new();
+        text_shapes(&shapes, &mut texts);
+        let tree = fixture.tree();
+        let bounds = |key: &str| tree.find_key(key).first().and_then(|node| tree.bounds_of(*node)).unwrap_or_else(|| panic!("{key} shows"));
+        let (left, right) = (bounds("meters.channel.L"), bounds("meters.channel.R"));
+        let scale = !tree.find_key("meters.scale").is_empty();
+        (left, right, scale, texts, painted)
+    };
+    let (standard_left, standard_right, standard_scale, standard_texts, standard_painted) = shown(MeterLook::Standard);
+    assert!(standard_scale && !standard_texts.is_empty(), "the standard bridge shows the scale and names it is given");
+    let (left, right, scale, texts, painted) = shown(MeterLook::Desk);
+    assert!(!scale, "the desk bridge has no scale node");
+    assert!(texts.is_empty(), "the desk bridge paints no scale, unit or names: {texts:?}");
+    let bars = left.union(right);
+    assert!(painted.iter().any(|(rect, _)| rect.contains_rect(bars) && room.contains_rect(*rect)), "one well in the room holds both bars");
+    let gap = right.left() - left.right();
+    assert!(gap > 0.0, "the bars stand apart: {gap}");
+    assert!(gap < standard_right.left() - standard_left.right(), "the desk bars stand closer than the standard ones: {gap}");
+    // −12 dB, where the warning zone starts, on a bar over −57…0.
+    let warn_y = left.max.y - left.height() * 45.0 / 57.0;
+    let warning: Vec<Color32> = painted
+        .iter()
+        .filter(|(rect, _)| left.contains_rect(*rect) && (rect.width() - left.width()).abs() < 0.5 && rect.max.y <= warn_y + 0.5)
+        .map(|(_, color)| *color)
+        .collect();
+    assert!(warning.len() > 1 && warning.windows(2).any(|pair| pair[0] != pair[1]), "the warning zone shades in steps: {warning:?}");
+    // LoopCraft's K35: the desk meter is the accent's, not the status tones a standard meter fills in.
+    let zone_fills = |painted: &[(Rect, Color32)], bar: Rect| -> Vec<Color32> {
+        painted
+            .iter()
+            .filter(|(rect, _)| bar.contains_rect(*rect) && (rect.width() - bar.width()).abs() < 0.5 && rect.height() < bar.height() - 0.5)
+            .map(|(_, color)| *color)
+            .collect()
+    };
+    let (desk, standard) = (zone_fills(&painted, left), zone_fills(&standard_painted, standard_left));
+    assert!(!standard.is_empty() && !desk.is_empty(), "both bars fill zones");
+    assert!(desk.iter().all(|color| !standard.contains(color)), "the desk zones {desk:?} take none of the standard tones {standard:?}");
+}
+
 /// Every painted zone, including the shaded floor, must stand out from the empty track.
 #[trial]
 fn meter_zones_contrast_with_the_well() {
@@ -469,10 +598,12 @@ fn meter_zones_contrast_with_the_well() {
                     fixture.room(vec2(120.0, 450.0)).theme_id(theme.id.clone()).theme(mode, contrast).settle();
                     let mut painted = Vec::new();
                     fills(&fixture.frame_shapes(), &mut painted);
-                    let well = painted.iter().find(|(rect, _)| *rect == room).expect("empty track").1;
+                    // The well is painted first; the zones stand inside its edge.
+                    let &(well_rect, well) = painted.iter().find(|(rect, _)| room.contains_rect(*rect)).expect("empty track");
+                    let inside = inside_well(theme.id.as_str().trim_start_matches("craft."), room);
                     let zones: Vec<_> = painted
                         .iter()
-                        .filter(|(r, _)| room.contains_rect(*r) && *r != room && r.width() == room.width())
+                        .filter(|(r, _)| inside.contains_rect(*r) && *r != well_rect && r.width() == inside.width())
                         .map(|(_, fill)| Rgba::from(*fill))
                         .collect();
                     assert_eq!(zones.len(), if look == MeterLook::Video { 34 } else { 3 });
@@ -505,15 +636,18 @@ fn meter_marks_zone_changes_without_relying_on_colour() {
         fixture.room(vec2(360., 360.)).settle();
         let mut painted = Vec::new();
         fills(&fixture.frame_shapes(), &mut painted);
-        let well = painted.iter().find(|(rect, _)| *rect == room).unwrap().1;
+        // The well is painted first; the bars and their notches stand inside its edge.
+        let &(well_rect, well) = painted.iter().find(|(rect, _)| room.contains_rect(*rect)).expect("the well");
+        let inside = inside_well("artcraft", room);
         let ticks: Vec<_> =
-            painted.iter().filter(|(rect, ink)| *ink == well && *rect != room && room.contains_rect(*rect)).map(|(r, _)| *r).collect();
+            painted.iter().filter(|(rect, ink)| *ink == well && *rect != well_rect && room.contains_rect(*rect)).map(|(r, _)| *r).collect();
         assert_eq!(ticks.len(), 2);
         let cross = |r: Rect| if axis == Axis::X { r.height() } else { r.width() };
         assert!(cross(ticks[0]) < cross(ticks[1]) && cross(ticks[1]) < cross(room));
+        let length = if axis == Axis::X { inside.width() } else { inside.height() };
         for (tick, fraction) in ticks.iter().zip([0.8, 0.95]) {
-            let at = if axis == Axis::X { tick.left() - room.left() } else { room.bottom() - tick.bottom() };
-            assert!((at - 300. * fraction).abs() < 0.01);
+            let at = if axis == Axis::X { tick.left() - inside.left() } else { inside.bottom() - tick.bottom() };
+            assert!((at - length * fraction).abs() < 0.01, "a notch at {fraction} of the bar: {at} of {length}");
         }
     }
 }
@@ -539,4 +673,17 @@ fn disabled_video_keeps_the_original_shading() {
     assert_eq!(bars.len(), 34);
     let top = bars[31];
     assert_eq!(bars[0], top.lerp_to_gamma(shadow.get(), 0.28).lerp_to_gamma(top, 1. / 32.));
+}
+
+#[trial]
+fn the_meter_bridge_hint_reaches_each_channel() {
+    let mut fixture = Fixture::new(|ui| {
+        bridge(2).tooltip("Output level in dB").show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 400.0)));
+    });
+    fixture.room(vec2(300.0, 450.0)).settle();
+    let tree = fixture.tree();
+    for key in ["meters.channel.L", "meters.channel.R"] {
+        let node = tree.find_key(key).first().copied().expect("channel meter");
+        assert!(tree.hinted(node), "{key} should have the bridge hint");
+    }
 }

@@ -258,3 +258,44 @@ fn with_the_hit_sink_the_window_region_answers_the_platforms_hit_test() {
     sent.extend(frame(vec![release(corner + vec2(40.0, 40.0))]));
     assert!(sent.iter().all(|command| !matches!(command, ViewportCommand::BeginResize(_))), "the platform resizes the window, not the app: {sent:?}");
 }
+
+/// #26232 (photocraft): with the hit sink installed, the title bar's free band is the window's caption to Windows, so
+/// the system takes both presses of a double click there and reports the double click through the sink
+/// (`WM_NCLBUTTONDBLCLK`). The bar maximizes the window on it, as the system's own caption does.
+#[trial]
+fn a_double_click_the_window_procedure_reports_on_the_band_maximizes_the_window() {
+    use craft_host::target::{Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
+    use craft_ui::shell::{CaptionFamily, Captions, Frame, Title, TitleBar};
+    use craft_ui::testing::windows::NoWindows;
+    use craft_window::native::{CaptionEvent, Hits};
+    use craft_window::policy::{Decision, Desktop, DesktopKind};
+    use egui::ViewportCommand;
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    let shell = ShellInfo::default()
+        .os(Os::Windows)
+        .caps(Caps::native(Os::Windows))
+        .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(craft_ui::runtime::InstallSpec::new(shell, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let sink = WindowHost::of(&windows.ctx).install_hit_sink(ViewportId::ROOT);
+    let bar = Cell::new(Rect::NOTHING);
+    let frame = || -> Vec<ViewportCommand> {
+        windows
+            .frame(vec![], vec![], |ui| bar.set(TitleBar::new().show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {}).response.rect))
+            .commands
+            .into_iter()
+            .map(|(_, command)| command)
+            .collect()
+    };
+    for _ in 0..3 {
+        frame();
+    }
+    let band = bar.get().center();
+    sink.caption(CaptionEvent::BandDouble([band.x, band.y]));
+    let sent: Vec<_> = (0..4).flat_map(|_| frame()).collect();
+    assert!(sent.contains(&ViewportCommand::Maximized(true)), "the reported double click maximizes the window: {sent:?}");
+}

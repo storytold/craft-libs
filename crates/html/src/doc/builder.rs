@@ -1,4 +1,4 @@
-use super::css::{ParentStyle, apply_style, css_len_pt, strip_important};
+use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -1200,7 +1200,9 @@ impl<'r> Builder<'r> {
             "sub" => fmt.sub = true,
             "small" => fmt.size = Some(fmt.size.map_or(10.0, |s| (s * 0.833).max(1.0))),
             "big" => fmt.size = Some(fmt.size.map_or(14.0, |s| (s * 1.2).min(1638.0))),
-            "mark" => fmt.background = Some(craft_wordmodel::Rgb(255, 255, 0)),
+            // A highlighter colour, as the app's highlighter writes; CSS `background-color` on a
+            // span stays character shading.
+            "mark" => fmt.highlight = Some(craft_wordmodel::props::Highlight::Yellow),
             "font" => apply_font_attributes(attrs, &mut fmt),
             "a" => {
                 if let Some(href) = attr(attrs, "href").filter(|h| craft_wordmodel::link::is_safe_href(h)) {
@@ -1236,12 +1238,42 @@ impl<'r> Builder<'r> {
             // overridden or cleared by CSS declarations in apply_style.
             fmt.background = attr(attrs, "bgcolor").and_then(parse_color);
         }
-        let parent_bg = self
-            .stack
-            .last()
-            .and_then(|e| if !self.page && matches!(e.name.as_str(), "body" | "html") { None } else { e.fmt.background.or(e.block_background) });
+        let parent_bg = self.stack.last().and_then(|e| {
+            if !self.page && matches!(e.name.as_str(), "body" | "html") {
+                return None;
+            }
+            // What the parent paints: its highlight before its shading, so `background: inherit`
+            // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
+            e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
+        });
         let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
-        apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
+        let inherited_shading = fmt.background;
+        let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
+        if kind != ElKind::Inline {
+            // A background does not inherit from an inline ancestor into a block (#1786), and
+            // neither does a `<mark>`'s default highlight.
+            fmt.highlight = None;
+        } else {
+            // A background of its own replaces the highlight it would inherit, since a highlight
+            // paints over character shading: an element that paints a colour hides it, and an
+            // image paints over it. A `<mark>` whose own background is transparent shows no
+            // colour at all, as it did when its yellow was a background; a transparent child
+            // keeps the mark's colour, which shows through it. A `<mark>` painted in a highlighter
+            // colour is that highlight, as the exporter writes one other than yellow, and keeps
+            // the shading under it.
+            match own {
+                OwnBackground::Colour(c) => {
+                    use craft_wordmodel::props::Highlight;
+                    fmt.highlight = Highlight::ALL.into_iter().find(|h| name == "mark" && h.rgb() == Some(c));
+                    if fmt.highlight.is_some() {
+                        fmt.background = inherited_shading;
+                    }
+                }
+                OwnBackground::Image => fmt.highlight = None,
+                OwnBackground::Transparent if name == "mark" => fmt.highlight = None,
+                _ => {}
+            }
+        }
         if kind == ElKind::Pre {
             preserve = true;
         }

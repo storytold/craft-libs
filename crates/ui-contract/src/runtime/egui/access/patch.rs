@@ -20,6 +20,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
                 }
             });
         }
+        LabelPatch::RemoveClick { id } => {
+            if ctx.has_accesskit_node(*id) {
+                ctx.accesskit_node_builder(*id, |node| node.remove_action(accesskit::Action::Click));
+            }
+        }
         LabelPatch::DescribedBy { node, label } => {
             ctx.accesskit_node_builder(*node, |node| {
                 let mut described = node.described_by().to_vec();

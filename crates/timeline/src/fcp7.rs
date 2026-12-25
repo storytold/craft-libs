@@ -575,6 +575,7 @@ impl<'a> Imp<'a, '_, '_> {
             }
         };
         if dur <= Tick::ZERO {
+            self.report.warn_limited(self.report_limit, format!("clip \"{name}\" has no duration; skipped"));
             return None;
         }
         // `in` .. `out` may run over the whole of the transitions beside the clip, as in the

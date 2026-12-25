@@ -13,12 +13,13 @@
 //! | `SmartFilterMask` | as `Mask` | the canvas |
 //! | `Pixels` of a frame | the frame's shape over the document, as `VectorMask` shows one; `Blank` leaves grey 128 | the canvas |
 //! | `FrameContent` | a frame's content (its placed layer), as `Pixels` shows a layer; `Blank` for an empty frame | `contents` |
+//! | `SubRow { group, index }` | the picture of a sub-row whose [`SubRow::picture`](super::tree::SubRow::picture) is set; `Blank` while none is ready (the row shows its icon) | the canvas |
 //!
 //! Groups, adjustments and type layers answer [`ThumbRender::Blank`](craft_ui::primitives::textures::ThumbRender::Blank)
 //! and the row paints their kind tile (an empty frame's content cell is plain white); solid and gradient fills answer a small `Ready` picture.
 //! The revision covers pixels only, so a selection-only step keeps the thumbnails.
 
-use super::tree::LayerPart;
+use super::tree::{LayerPart, SubRowGroup};
 
 /// What a layer's thumbnail frames (Panel Options › Thumbnail Contents; the panel menu's Clip
 /// Thumbnails to Layer Bounds is the same setting).
@@ -46,6 +47,14 @@ pub enum LayerThumbKind {
     SmartFilterMask,
     /// A frame's content.
     FrameContent,
+    /// The picture of a sub-row: the `index`-th item of `group`.
+    #[non_exhaustive]
+    SubRow {
+        /// The sub-row group.
+        group: SubRowGroup,
+        /// The item's index in the group.
+        index: usize,
+    },
 }
 
 /// The key of one thumbnail: the layer, which picture, and the frame. Changing Thumbnail Contents
@@ -57,7 +66,7 @@ pub struct LayerThumb<L> {
     pub layer: L,
     /// Which picture.
     pub kind: LayerThumbKind,
-    /// The frame; always [`ThumbContents::EntireDocument`] for the mask kinds.
+    /// The frame; always [`ThumbContents::EntireDocument`] for the mask and sub-row kinds.
     pub contents: ThumbContents,
 }
 
@@ -85,6 +94,11 @@ impl<L> LayerThumb<L> {
     /// A frame's content, framed by `contents`.
     pub fn frame_content(layer: L, contents: ThumbContents) -> Self {
         Self { layer, kind: LayerThumbKind::FrameContent, contents }
+    }
+
+    /// The picture of the `index`-th item of `group` of `layer`, framed by the canvas.
+    pub fn sub_row(layer: L, group: SubRowGroup, index: usize) -> Self {
+        Self { layer, kind: LayerThumbKind::SubRow { group, index }, contents: ThumbContents::EntireDocument }
     }
 
     /// The thumbnail of `part`: [`pixels`](Self::pixels) for [`LayerPart::Pixels`] and a frame's

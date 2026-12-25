@@ -272,10 +272,12 @@ impl Seek for Counting<'_> {
 #[test]
 fn the_first_bands_arrive_before_the_whole_request_has_been_read() {
     // Uncompressed lines of 1024 f32 (one chunk each): about 5 MiB in all, more than the first
-    // two batches.
+    // two batches. Four workers: a read gets two chunks per worker ahead of the first band, so with
+    // as many workers as a machine of 128 cores has it may read most of this file first.
     let bytes = file(vec![layer(None, (0, 0), (1024, 600), &["R", "G"], false, Compression::Uncompressed)], (1024, 600));
     let index = indexed(&bytes);
     let channels = channels_of(&index, 0);
+    let request = Request { workers: Some(4), ..Request::new(&channels, usize::MAX) };
     let read = Cell::new(0u64);
     let mut at_first_band = None;
     let mut source = Counting { inner: Cursor::new(&bytes[..]), read: &read };
@@ -283,7 +285,7 @@ fn the_first_bands_arrive_before_the_whole_request_has_been_read() {
     // The rows each channel's bands have reached: they must keep growing (file order).
     let mut reached = [0usize; 2];
     let mut bands = 0usize;
-    read_bands(&mut source, &index, &Request::new(&channels, usize::MAX), &never, &mut |band: Band| {
+    read_bands(&mut source, &index, &request, &never, &mut |band: Band| {
         at_first_band.get_or_insert(read.get() - before);
         assert_eq!(band.y, reached[band.slot], "slot {} out of order", band.slot);
         reached[band.slot] = band.y + band.height;
@@ -1429,9 +1431,27 @@ fn grouped_slots_arrive_interleaved_as_one_band_per_block() {
             assert_eq!(grouped.iter().filter(|b| b.slot == 0).count(), single.iter().filter(|b| b.slot == 0).count(), "one band per block");
             let size = level_size((13, 11), level);
             assert_eq!(planes_of(&grouped, 6, size), planes_of(&single, 6, size), "tiles {tiles} rows {rows:?} level {level}");
-            // `read_planes` ignores groups.
-            let with = read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups: &groups, ..base.clone() }, &never).unwrap();
-            assert_eq!(with, read_planes(&mut Cursor::new(&bytes[..]), &index, &base, &never).unwrap());
+            // `read_planes` ignores groups. On the calling thread each piece is delivered before the
+            // next is read, so every read of the request has the same bytes in flight.
+            let read = |groups: &[std::ops::Range<usize>], workers| {
+                read_planes(&mut Cursor::new(&bytes[..]), &index, &Request { groups, workers, ..base.clone() }, &never).unwrap()
+            };
+            let with = read(&groups, Some(0));
+            assert_eq!(with, read(&[], Some(0)), "tiles {tiles} rows {rows:?} level {level}");
+            if !tiles && level == 1 {
+                // Every second line is a piece of its own: 13 pixels of 5 stored and 6 requested f32.
+                assert_eq!(with.stats.in_flight, 13 * (5 + 6) * 4, "one line in flight");
+            }
+            // On worker threads only the bytes in flight may differ: they depend on when each chunk
+            // is decoded.
+            for groups in [&groups[..], &[]] {
+                let threaded = read(groups, None);
+                let in_flight = threaded.stats.in_flight;
+                let most = index.estimate(&base).unwrap().working_bytes;
+                assert!((with.stats.in_flight..=most).contains(&in_flight), "{in_flight} bytes in flight, at most {most}");
+                let threaded = Planes { stats: Stats { in_flight: with.stats.in_flight, ..threaded.stats }, ..threaded };
+                assert_eq!(threaded, with, "tiles {tiles} rows {rows:?} level {level}");
+            }
         }
     }
 }
@@ -1570,4 +1590,103 @@ fn a_stop_s_source_is_the_read_error() {
     let read: Stop<String> = Stop::Read(Error::Cancelled);
     assert_eq!(read.source().map(|e| e.to_string()), Some(Error::Cancelled.to_string()));
     assert!(Stop::Sink("full".to_string()).source().is_none());
+}
+
+/// A layer of `w × h` noise (two half channels and an f32 one, which compress little), in scan
+/// lines or 32 × 32 tiles.
+fn noise_layer(name: Option<&str>, (w, h): (usize, usize), tiles: bool, compression: Compression) -> Layer<AnyChannels<FlatSamples>> {
+    use exr::prelude::f16;
+    let noise = |i: usize, k: usize| {
+        let mut x = (i as u64 * 4 + k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^= x >> 29;
+        (x % 4096) as f32 / 256.0
+    };
+    let list = vec![
+        AnyChannel::new("R", FlatSamples::F16((0..w * h).map(|i| f16::from_f32(noise(i, 0))).collect())),
+        AnyChannel::new("G", FlatSamples::F16((0..w * h).map(|i| f16::from_f32(noise(i, 1))).collect())),
+        AnyChannel::new("Z", FlatSamples::F32((0..w * h).map(|i| noise(i, 2)).collect())),
+    ];
+    let blocks = if tiles { Blocks::Tiles(Vec2(32, 32)) } else { Blocks::ScanLines };
+    let attrs = name.map_or_else(LayerAttributes::default, LayerAttributes::named);
+    Layer::new((w, h), attrs, Encoding { compression, blocks, line_order: LineOrder::Increasing }, AnyChannels::sort(list.into()))
+}
+
+#[test]
+fn many_chunks_in_several_pieces_on_several_threads_read_like_the_whole_part_decoder() {
+    // 600 rows of noise: hundreds of kilobytes, so several pieces, and (but for DWAB's 256-row
+    // blocks) many more chunks than the three workers keep in flight.
+    let size = (160usize, 600usize);
+    for compression in [
+        Compression::Uncompressed,
+        Compression::RLE,
+        Compression::ZIP1,
+        Compression::ZIP16,
+        Compression::PIZ,
+        Compression::PXR24,
+        Compression::B44,
+        Compression::B44A,
+        Compression::DWAA(None),
+        Compression::DWAB(None),
+    ] {
+        for tiles in [false, true] {
+            let bytes = file(vec![noise_layer(None, size, tiles, compression)], size);
+            let index = indexed(&bytes);
+            let channels = channels_of(&index, 0);
+            let what = format!("{compression:?} tiles {tiles}");
+            let request = Request { workers: Some(3), ..Request::new(&channels, usize::MAX) };
+            let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &request, &never).unwrap();
+            assert_eq!(read.planes, oracle(&bytes, 0, 0.0), "{what}");
+            assert!(read.stats.bytes > super::seek::FIRST_PIECE_BYTES, "{what}: {} bytes, more than one piece", read.stats.bytes);
+            // Some rows only.
+            let rows = Request { rows: Some(100..450), ..request.clone() };
+            let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &rows, &never).unwrap();
+            let window = |planes: &[Vec<f32>]| planes.iter().map(|p| p[100 * size.0..450 * size.0].to_vec()).collect::<Vec<_>>();
+            assert_eq!(window(&read.planes), window(&oracle(&bytes, 0, 0.0)), "{what} rows");
+        }
+    }
+    // Two parts, their chunks interleaved in the file.
+    let bytes = file(vec![noise_layer(Some("a"), size, false, Compression::ZIP16), noise_layer(Some("b"), size, true, Compression::PIZ)], size);
+    let index = indexed(&bytes);
+    let channels: Vec<(usize, usize)> = channels_of(&index, 0).into_iter().chain(channels_of(&index, 1)).collect();
+    let request = Request { workers: Some(3), ..Request::new(&channels, usize::MAX) };
+    let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &request, &never).unwrap();
+    let whole: Vec<Vec<f32>> = oracle(&bytes, 0, 0.0).into_iter().chain(oracle(&bytes, 1, 0.0)).collect();
+    assert_eq!(read.planes, whole);
+}
+
+#[test]
+fn nothing_is_read_while_a_chunk_decoded_alone_is_in_flight() {
+    // 16 × 40 f32 in ZIP16: blocks of 16, 16 and 8 rows, 1024, 1024 and 512 bytes, as much
+    // again in bands. Over 1500 bytes a chunk is decoded alone; the small last one fits the
+    // window beside anything, but not beside a chunk decoded alone.
+    let bytes = file(vec![layer(None, (0, 0), (16, 40), &["R"], false, Compression::ZIP16)], (16, 40));
+    let index = indexed(&bytes);
+    let whole = oracle(&bytes, 0, 0.0);
+    for _ in 0..20 {
+        let mut plane = vec![f32::NAN; 16 * 40];
+        let request = Request { workers: Some(8), ..Request::new(&[(0, 0)], usize::MAX) };
+        let mut sink = |b: Band| plane[b.y * 16..(b.y + b.height) * 16].copy_from_slice(&b.samples);
+        let stats = super::seek::read_bands_split(&mut Cursor::new(&bytes[..]), &index, &request, &never, &mut sink, 1500, 1 << 20).unwrap();
+        assert_eq!(stats.in_flight, 2048, "one chunk at a time");
+        assert_eq!(vec![plane], whole);
+    }
+}
+
+#[test]
+fn the_workers_are_bounded_whatever_the_request_and_the_chunk_count_say() {
+    // 700 scan lines of one f32 channel, uncompressed: 700 chunks of one line each.
+    let bytes = file(vec![layer(None, (0, 0), (4, 700), &["R"], false, Compression::Uncompressed)], (4, 700));
+    let index = indexed(&bytes);
+    assert_eq!(index.chunks(0).count(), 700);
+    let planned = |workers| super::seek::planned_workers(&index, &Request { workers, ..Request::new(&[(0, 0)], usize::MAX) }).unwrap();
+    assert_eq!(planned(Some(usize::MAX)), 512, "many more chunks than the bound");
+    assert_eq!(planned(Some(512)), 512);
+    assert_eq!(planned(Some(3)), 3);
+    assert_eq!(planned(Some(0)), 0);
+    let rows = Request { rows: Some(0..100), workers: Some(usize::MAX), ..Request::new(&[(0, 0)], usize::MAX) };
+    assert_eq!(super::seek::planned_workers(&index, &rows).unwrap(), 100, "no more than the chunks it needs");
+    // A read with such a request still reads the part.
+    let request = Request { workers: Some(usize::MAX), ..Request::new(&[(0, 0)], usize::MAX) };
+    let read = read_planes(&mut Cursor::new(&bytes[..]), &index, &request, &never).unwrap();
+    assert_eq!(read.planes, oracle(&bytes, 0, 0.0));
 }

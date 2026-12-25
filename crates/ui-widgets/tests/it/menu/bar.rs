@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_host::target::Os;
 use craft_i18n::Direction;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
@@ -92,7 +92,103 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
-/// A keyed title's key names that title's node: a click on it opens its own menu.
+/// The bar owns its title menu and its nested submenu while they are open.
+#[trial]
+fn menu_bar_popup_ownership_follows_the_open_menu_family() {
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::overlay;
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("Filter", |ui| {
+            Menu::submenu_row(ui, "Blur", |ui, _| {
+                MenuItem::new("Gaussian Blur").show(ui);
+            });
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Windows).settle();
+    let filter = fixture.by_label("Filter").expect("the Filter title");
+    fixture.click(&filter).settle();
+    let root = overlay::top(fixture.ctx()).expect("the title menu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the bar owns its title menu");
+    let blur = fixture.by_label("Blur").expect("the submenu row");
+    fixture.frame(vec![pointer::moved(blur.center())]).advance(0.25).idle(1);
+    let submenu = overlay::top(fixture.ctx()).expect("the open submenu");
+    assert_ne!(submenu, root, "the submenu has its own layer");
+    assert_eq!(overlay::entry(fixture.ctx(), submenu).expect("the submenu layer").parent, Some(root));
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "the bar owns the submenu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the title menu is still owned");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!craft_ui::menu::bar::is_open(fixture.ctx()), "both menus close");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "a closed title menu is no longer owned");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "a closed submenu is no longer owned");
+}
+
+/// A separate popup or modal keeps its own identity even while a menu bar reports an open menu.
+#[trial]
+fn menu_bar_popup_ownership_excludes_another_layer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Overlay, ShowContainer as _};
+    use craft_ui::popover::Popover;
+    use craft_ui::runtime::overlay::{self, Rank};
+
+    for modal in [false, true] {
+        let show_menu = Rc::new(Cell::new(false));
+        let request = show_menu.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("Edit", |ui| {
+                MenuItem::new("Paste").show(ui);
+            })];
+            let bar = MenuBar::new("Main menu", titles);
+            let bar = if request.get() { bar.open_menu(0) } else { bar };
+            bar.show(ui);
+            let popup = Popover::new("Independent layer", Bind::given(true)).at_point(egui::pos2(300.0, 100.0));
+            let popup = if modal { popup.overlay(|_| Overlay::dialog()) } else { popup };
+            popup.show(ui, |ui, _| {
+                Button::new("Independent control").show(ui);
+            });
+        });
+        fixture.os(Os::Windows).settle();
+        let other = overlay::top(fixture.ctx()).expect("the independent layer opens first");
+        let rank = overlay::entry(fixture.ctx(), other).expect("the independent layer").rank;
+        assert_eq!(rank == Rank::Popup, !modal);
+        show_menu.set(true);
+        fixture.settle();
+        assert!(craft_ui::menu::bar::is_open(fixture.ctx()), "the requested bar menu is open");
+        assert!(overlay::entry(fixture.ctx(), other).is_some_and(|entry| !entry.exiting), "the independent layer remains open");
+        assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), other), "the independent layer does not belong to the bar");
+    }
+}
+/// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
+/// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
+/// letter after it.
+#[trial]
+fn a_help_result_shows_the_ampersand_of_its_entrys_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Help", |ui| {
+            MenuItem::new("&About").show(ui);
+        })];
+        let help = || vec![HelpEntry::new(EditCommands::Cut, "R&D Notes").with_path(["Edit"])];
+        MenuBar::new("Main menu", titles).help(MenuHelp::new(0, &help)).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    let search = fixture.by_label("Search menus").expect("the search field");
+    fixture.click(&search);
+    fixture.type_text("notes");
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "R&D Notes"), "the result paints its `&`: {:?}", fixture.texts());
+    let notes = fixture.by_label("R&D Notes").expect("the result is named with its `&`");
+    assert_ne!(fixture.tree().access_key_of(notes.node), Some('D'), "the `&` marks no letter");
+}
+
+/// A keyed title's key names that title's node: a click on it opens its own menu. A title given a hint carries it,
+/// and one without none.
 #[trial]
 fn a_keyed_title_names_the_title_that_opens_its_menu() {
     let mut fixture = Fixture::new(|ui| {
@@ -104,7 +200,8 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
             MenuTitle::new("&Edit", |ui| {
                 MenuItem::new("Cu&t").show(ui);
             })
-            .automation_key("menu.Edit"),
+            .automation_key("menu.Edit")
+            .hint("Cut, copy and paste"),
         ];
         MenuBar::new("Main menu", titles).show(ui);
     });
@@ -112,6 +209,9 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     fixture.settle();
     let nodes = fixture.tree().find_key("menu.Edit");
     assert_eq!(nodes.len(), 1, "the key names one title");
+    assert!(fixture.tree().hinted(nodes[0]), "the hinted title carries its hint");
+    let file = fixture.tree().find_key("menu.File");
+    assert!(file.first().is_some_and(|node| !fixture.tree().hinted(*node)), "a title with no hint has none");
     let edit = fixture.target(nodes[0]).expect("the title has bounds");
     fixture.click_at(edit.center());
     fixture.settle();
@@ -211,6 +311,67 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
+/// A change of title typography must resize both the painted label and its accessible target.
+/// Tightening the padding leaves the larger text intact.
+#[trial]
+fn title_type_and_padding_size_the_hit_target_and_the_painted_label_together() {
+    use craft_ui::menu::{MenuTitlePad, MenuTitleRole};
+    use craft_ui::style::TypeRole;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Window", |ui| {
+            MenuItem::new("Minimize").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    let widths = |fixture: &Fixture| {
+        let hit = fixture.by_label("Window").expect("the accessible title").rect;
+        let text = fixture.texts().iter().find(|run| run.text == "Window" && !run.elided).expect("the whole title");
+        assert!(hit.contains(text.rect.center()), "the label lies in the title target");
+        (hit.width(), text.rect.width())
+    };
+
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Control).settle();
+    let (normal, label) = widths(&fixture);
+    fixture.root_value(MenuTitleRole::new(TypeRole::Title)).settle();
+    let (large, title) = widths(&fixture);
+    assert!(title > label && large > normal, "the title role enlarges the text and the target");
+    fixture.root_value(MenuTitlePad::Compact).settle();
+    let (compact, same_title) = widths(&fixture);
+    assert!(compact < large && (same_title - title).abs() < 0.5, "compact padding saves space around the same text");
+
+    let window = fixture.by_label("Window").expect("the compact title");
+    fixture.click(&window).settle();
+    assert!(fixture.by_label("Minimize").is_some(), "the compact title opens its menu");
+}
+
+/// A short menu in a packed bar remains an accessible button even beside a much wider title.
+#[trial]
+fn dense_menu_titles_keep_a_square_target_for_short_names() {
+    use craft_ui::menu::MenuTitlePad;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = ["X", "Window"]
+            .into_iter()
+            .map(|title| {
+                MenuTitle::new(title, |ui| {
+                    MenuItem::new("Open").show(ui);
+                })
+            })
+            .collect();
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Compact).settle();
+    let compact = fixture.by_label("Window").expect("compact title").rect;
+    fixture.root_value(MenuTitlePad::Dense).settle();
+    let dense = fixture.by_label("Window").expect("dense title").rect;
+    let short = fixture.by_label("X").expect("short title");
+    assert!(dense.width() < compact.width() && dense.height() == compact.height());
+    assert!(short.rect.width() >= short.rect.height() && short.rect.right() <= dense.left());
+    fixture.click(&short).settle();
+    assert!(fixture.by_label("Open").is_some());
+}
+
 /// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
 /// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
 #[trial]
@@ -249,7 +410,7 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     fixture.hold(Modifiers::NONE).settle();
     assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
     assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
-    leave_bar(&mut fixture);
+    leave_bar(&mut fixture, button.get().expect("the button ran"));
     assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
 
     width.set(all_titles_width * 0.55);
@@ -503,6 +664,48 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
 }
 
+/// Over an empty document area a bar that F10 focused from nothing lets go of the keyboard on Escape and on F10, so the
+/// next Tab is the window's again. In a window that declares none the title keeps it.
+#[trial]
+fn a_bar_over_an_empty_document_area_lets_go_of_the_keyboard() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    for (empty, key) in [(true, Key::Escape), (true, Key::F10), (false, Key::Escape)] {
+        let mut fixture = Fixture::new(move |ui| {
+            main_menu(&mut MainMenu {}, ui);
+            if empty {
+                host_empty_canvas(ui.ctx());
+            }
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.focused_stop().is_some(), "F10 takes the focus to the bar");
+        fixture.key(key, Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().is_none(), empty, "empty {empty}, {key:?}");
+    }
+}
+
+/// A bar the focus reached by Tab keeps it on Escape over an empty document area: only a bar that took the keyboard
+/// from nothing lets go of it.
+#[trial]
+fn a_bar_reached_by_tab_keeps_the_keyboard_over_an_empty_document_area() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    let mut fixture = Fixture::new(|ui| {
+        main_menu(&mut MainMenu {}, ui);
+        host_empty_canvas(ui.ctx());
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Tab takes the focus to the bar");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Escape leaves the title focused");
+}
+
 /// An Alt+letter the keymap binds to an enabled command runs that command and opens no menu, as a shortcut comes before
 /// a mnemonic; without the binding the same chord opens the menu.
 #[trial]
@@ -562,6 +765,40 @@ fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
     fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
     fixture.key(Key::F, Modifiers::ALT).settle();
     assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A greyed row's letter is the open menu's too: it runs nothing, leaves the menu open and runs no shortcut the app binds
+/// to the plain letter behind the menu (storytold/photocraft#20022). An enabled row's letter runs its row.
+#[trial]
+fn a_greyed_rows_letter_does_nothing_and_runs_no_shortcut_behind_the_menu() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const BRUSH: &str = "barTrial.brush";
+    let ran = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            MenuItem::new("&Background").enabled(false).show(ui);
+            if MenuItem::new("&Close").show(ui).ran {
+                seen.set(true);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let def = CommandDef::new(BRUSH, "Brush", Scope::app()).with_default(Binding::parse("B").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("Background").is_some(), "Alt+F opens File");
+    take_output(fixture.ctx());
+    fixture.key(Key::B, Modifiers::NONE).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the greyed row's B runs no shortcut: {fired:?}");
+    assert!(fixture.by_label("Background").is_some(), "and leaves File open");
+    fixture.key(Key::C, Modifiers::NONE).settle();
+    assert!(ran.get(), "the enabled row's C runs it");
 }
 
 /// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.
@@ -1199,11 +1436,15 @@ fn focus_layer(fixture: &mut Fixture, layer: egui::Id) {
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the button takes the keyboard");
 }
 
-/// Takes the keyboard off the bar and closes its menu, as two Escapes do.
-fn leave_bar(fixture: &mut Fixture) {
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.settle();
+/// Takes the keyboard off the bar and closes its menu with the Escapes the bar takes, two at most, until the button
+/// `layer` has the keyboard again. An Escape on the button itself would let the keyboard go (L-245).
+fn leave_bar(fixture: &mut Fixture, layer: egui::Id) {
+    for _ in 0..2 {
+        if fixture.focused_stop().is_some_and(|(id, _)| id == layer) {
+            break;
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 /// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
@@ -1218,13 +1459,13 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.hold(Modifiers::NONE).settle();
         let on_bar = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| id != layer);
         assert_eq!(on_bar(&fixture), alt_keys, "alt_keys {alt_keys}: a lone Alt focuses the bar only where Alt reaches it");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {alt_keys}: the button has the keyboard again");
 
         fixture.key(Key::F, Modifiers::ALT);
         fixture.settle();
         assert_eq!(fixture.by_label("New").is_some(), alt_keys, "alt_keys {alt_keys}: Alt+F opens File only where Alt reaches the bar");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         fixture.key(Key::E, Modifiers::CTRL | Modifiers::ALT);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_none(), "alt_keys {alt_keys}: Ctrl+Alt+E opens no menu");
@@ -1235,7 +1476,7 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.key(Key::E, Modifiers::NONE);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_some(), "alt_keys {alt_keys}: E on the focused bar opens Edit");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
 
         let help = fixture.by_label("Help").expect("the Help title");
         fixture.click(&help).settle();

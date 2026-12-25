@@ -529,15 +529,19 @@ impl<'a> CompoundFile<'a> {
         self.entries.first().unwrap_or(&EMPTY)
     }
 
-    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain.
+    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain, a root
+    /// that starts past the last regular sector, and a chain shorter than the root's size.
     /// Opening remains tolerant so other streams can still be salvaged.
     pub fn validate_root_chain(&self) -> Result<()> {
         let root = self.root();
         if root.size > 0 {
-            if root.start == ENDOFCHAIN {
+            if root.start > MAXREGSECT {
                 return Err(invalid("nonempty root mini stream has no sector chain"));
             }
-            self.chain_ids(root.start, None)?;
+            let ids = self.chain_ids(root.start, None)?;
+            if (ids.len() as u64).saturating_mul(self.sector_size as u64) < root.size {
+                return Err(invalid("root mini stream chain is shorter than its size"));
+            }
         }
         Ok(())
     }

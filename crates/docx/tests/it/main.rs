@@ -1,9 +1,11 @@
 // The code came from an app whose lints allow this.
 #![allow(clippy::type_complexity)]
 mod alt_chunks;
+mod annotation_ids;
 mod bidi;
 mod bidi_runs;
 mod border_lines;
+mod break_clear;
 mod cell_margin_inheritance;
 mod char_units;
 mod citations;
@@ -19,6 +21,7 @@ mod east_asian_lang;
 mod east_asian_layout;
 mod element_budget;
 mod emphasis_marks;
+mod empty_hyperlink_field;
 mod fixtures;
 mod font_table;
 mod glossary;
@@ -37,6 +40,7 @@ mod math_normal_text;
 mod missing_pictures;
 mod nested_block_controls;
 mod note_comments;
+mod paragraph_shading;
 mod partial_table_margins;
 mod passthrough;
 mod picture_links;

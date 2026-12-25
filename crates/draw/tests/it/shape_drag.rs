@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::geometry::shape::ShapeGeometry;
+use craft_draw::geometry::shape::{BoxPixels, ShapeGeometry};
 use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
@@ -187,6 +187,45 @@ fn shift_squares_the_box_from_the_shorter_side() {
     let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Ellipse));
     shapes.drag(PRESS, PRESS + Vec2::new(20.0, 60.0), Modifiers::SHIFT);
     assert_eq!(shapes.committed(), Some(ShapeGeometry::Ellipse { rect: Rect::new(100.0, 100.0, 120.0, 120.0) }), "a circle of the shorter side");
+}
+
+/// A drag of `kind` from `from` to `to` with the box landing on the pixel grid as `pixels` says; the box it commits
+/// and the box of its last proposal.
+fn pixel_box(kind: ShapeKind, pixels: BoxPixels, from: Point, to: Point) -> (Option<Rect>, Option<Rect>) {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(kind));
+    shapes.fixture.tool_mut().box_pixels(pixels);
+    shapes.drag(from, to, Modifiers::NONE);
+    (shapes.committed_box(), shapes.proposed().map(|shape| shape.bounds()))
+}
+
+/// Outward grows a box to the whole pixels around it (left and top down, right and bottom up) where Nearest rounds its
+/// top left and size, which can shrink it; an edge on a whole pixel stays; Exact keeps the fractions; a square keeps
+/// Nearest's rounding.
+#[trial]
+fn an_outward_box_grows_to_the_whole_pixels_around_it() {
+    let (from, to) = (Point::new(73.75, 66.5), Point::new(124.125, 88.75));
+    let dragged = Rect::from_points(from, to);
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let (outward, proposed) = pixel_box(kind, BoxPixels::Outward, from, to);
+        let outward = outward.unwrap_or_else(|| panic!("{kind:?} draws"));
+        assert_eq!(proposed, Some(outward), "{kind:?}: the proposal is the committed box");
+        assert_eq!(outward, Rect::new(73.0, 66.0, 125.0, 89.0), "{kind:?}: left and top down, right and bottom up");
+        assert!(outward.contains(dragged.origin()) && outward.contains(Point::new(dragged.x1, dragged.y1)), "{kind:?}: the dragged box is inside");
+        let nearest = pixel_box(kind, BoxPixels::Nearest, from, to).0.unwrap();
+        assert!(nearest.width() < dragged.width(), "{kind:?}: Nearest rounds the size on its own and can shrink the box");
+        assert_eq!(pixel_box(kind, BoxPixels::Exact, from, to).0, Some(dragged), "{kind:?}: Exact keeps the fractions");
+    }
+    let whole = Rect::new(70.0, 60.0, 130.0, 90.0);
+    assert_eq!(
+        pixel_box(ShapeKind::Rectangle, BoxPixels::Outward, whole.origin(), Point::new(whole.x1, whole.y1)).0,
+        Some(whole),
+        "edges on whole pixels stay"
+    );
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    shapes.drag(from, to, Modifiers::SHIFT);
+    let square = shapes.committed_box().unwrap();
+    assert_eq!(square.width(), square.height(), "a ⇧ square stays square");
 }
 
 /// A Rectangle drag under the gear `constraint` with `change` applied to the gear's values.

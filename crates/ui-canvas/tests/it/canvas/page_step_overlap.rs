@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 const ROOM: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1456.0, 800.0));
 const DOCUMENT: Size = Size::new(12000.0, 10000.0);
-/// The Shift step in points: 10 document pixels at 100 % on a 1x screen ([`PageKey::small_step`]).
-const SMALL: f32 = 10.0;
+/// The Shift step in points, sideways and up and down: 10 document pixels at 100 % on a 1x screen ([`PageKey::small_steps`]).
+const SMALL: Vec2 = Vec2::splat(10.0);
 
 #[trial]
 fn page_keys_keep_sixteen_screen_pixels_at_every_zoom() {

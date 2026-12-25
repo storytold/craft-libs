@@ -31,6 +31,7 @@ craft_ui::words! {
         changed: "keyboardShortcuts.changed" = "Changed";
         conflicts: "keyboardShortcuts.conflicts" = "Conflicts";
         no_matching_commands: "keyboardShortcuts.noMatchingCommands" = "No matching commands";
+        no_commands_in_this_category_yet: "keyboardShortcuts.noCommandsInThisCategoryYet" = "No commands in this category yet";
         cycles: "keyboardShortcuts.cycles" = "(cycles)";
         label_cycles: template "keyboardShortcuts.labelCycles" = "{label} (cycles)";
         shares_a_shortcut: "keyboardShortcuts.sharesAShortcut" = "Shares a shortcut with another command";
@@ -41,6 +42,12 @@ craft_ui::words! {
         hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
+        // Click shortcuts.
+        click_column: "keyboardShortcuts.clickColumn" = "Mouse";
+        add_a_click_to_label: template "keyboardShortcuts.addAClickToLabel" = "Add a mouse shortcut to {label}";
+        label_press_a_button: template "keyboardShortcuts.labelPressAButton" = "{label}: press a mouse button";
+        press_a_button: "keyboardShortcuts.pressAButton" = "Press a button…";
+        up_to_three_inputs: "keyboardShortcuts.upToThreeInputs" = "Up to 3 inputs";
         not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key (except Backtick) with optional Shift and Alt";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";
@@ -74,6 +81,10 @@ craft_ui::words! {
         restore_the_default_for_label: template "keyboardShortcuts.restoreTheDefaultForLabel" = "Restore the default for {label}";
         label_chord: template "keyboardShortcuts.labelChord" = "{label}: {chord}";
         label_press_keys: template "keyboardShortcuts.labelPressKeys" = "{label}: press keys";
+        /// The hint of a command's row and its shortcut cell (LoopCraft's shortcut cells).
+        record_hint: "keyboardShortcuts.recordHint" = "Click, then press the new keys. Esc cancels, Delete clears";
+        /// The hint of the search field.
+        search_hint: "keyboardShortcuts.searchHint" = "Type part of a command's name or menu to find it";
         now_used_by_label: template "keyboardShortcuts.nowUsedByLabel" = "Now used by {label}";
         categories: "keyboardShortcuts.categories" = "Categories:";
 
@@ -265,6 +276,7 @@ pub(crate) struct Say {
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
     rtl: bool,
+    language: String,
     folder: Folder,
 }
 
@@ -282,7 +294,9 @@ impl Say {
 
     fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        let host = view.host().cloned();
+        let language = host.as_deref().map_or("en", Host::language_code).to_owned();
+        Say { words: view.words(), keys: view.words(), host, rtl: view.direction().is_rtl(), language, folder: env.folder() }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
@@ -290,7 +304,13 @@ impl Say {
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(host.language_code()) }
+        let language = host.language_code().to_owned();
+        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(&language), language }
+    }
+
+    /// The code of the interface language the words and labels are in.
+    pub(crate) fn language(&self) -> &str {
+        &self.language
     }
 
     /// The folder that folds search text in the dialog's language.

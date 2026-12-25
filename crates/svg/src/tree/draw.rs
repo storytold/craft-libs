@@ -202,25 +202,116 @@ pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pix
 /// Refuse a tree whose filters would exceed `max_work` pixel reads, or whose referenced roots
 /// exceed `max_visits` and `max_depth`.
 pub fn check_filter_cost(tree: &usvg::Tree, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<(), Refusal> {
-    let mut visits = max_visits;
-    let cost = filter_cost(tree.root(), ts, 0, &mut visits, max_depth);
-    if cost > max_work {
+    filter_work(tree, ts, max_work, max_visits, max_depth).map(|_| ())
+}
+
+/// Returns the estimated filter work after applying the same limits as [`check_filter_cost`].
+/// Pass the remaining work allowance when drawing several trees so each accepted draw can
+/// debit its estimate from one cumulative budget. The estimate depends on the draw transform.
+pub fn filter_work(tree: &usvg::Tree, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<u64, Refusal> {
+    let mut visits = Visits { left: max_visits, ran_out: false };
+    let cost = filter_cost(tree.root(), Space::Document(ts), 0, &mut visits, max_depth);
+    checked_filter_work(cost, visits.left == 0, max_work)
+}
+
+/// Estimates filter work for a selected node, its children and the definitions it references.
+/// `ts` is the transform [`render_node`] takes: it maps the node's parent space to pixels, so the
+/// transforms of the node's ancestors are not applied. Sibling nodes outside the selection are not
+/// charged.
+///
+/// `max_visits` counts nodes. The selected node takes one visit and may take the last one. Each
+/// node walked below it or in a definition it references takes one more and is refused if it
+/// takes the last one: a plain path needs 1, and a group holding one plain path needs 3.
+/// [`filter_work`] does not count the tree's root, so there a tree of one plain path needs 2.
+pub fn check_node_filter_cost(node: &usvg::Node, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<u64, Refusal> {
+    let too_many = || Refusal {
+        complex: true,
+        memory: false,
+        message: format!("the drawing has too many elements to check for filter cost (visit limit {max_visits})"),
+    };
+    let Some(left) = max_visits.checked_sub(1) else {
+        return Err(too_many());
+    };
+    let mut visits = Visits { left, ran_out: false };
+    let space = Space::Parent(ts);
+    let mut cost = match node {
+        usvg::Node::Group(group) => filter_cost(group, space, 0, &mut visits, max_depth),
+        _ => 0,
+    };
+    if cost != u64::MAX {
+        cost = cost.saturating_add(referenced_filter_cost(node, space, 0, &mut visits, max_depth));
+    }
+    if visits.ran_out {
+        return Err(too_many());
+    }
+    checked_filter_work(cost, false, max_work)
+}
+
+fn checked_filter_work(cost: u64, complex: bool, max_work: u64) -> Result<u64, Refusal> {
+    if cost == u64::MAX || cost > max_work {
         Err(Refusal {
-            complex: visits == 0,
+            complex,
             memory: false,
             message: "the drawing's filters are too costly to render (a large morphology radius, convolution kernel or turbulence octave count, or patterns nested too deep)".into(),
         })
     } else {
-        Ok(())
+        Ok(cost)
     }
 }
 
-fn filter_cost(root: &usvg::Group, base: Transform, rec: usize, visits: &mut usize, max_depth: usize) -> u64 {
+struct Visits {
+    left: usize,
+    /// The walk stopped because a node took the last visit.
+    ran_out: bool,
+}
+
+impl Visits {
+    fn take(&mut self) -> bool {
+        self.left = self.left.saturating_sub(1);
+        self.ran_out |= self.left == 0;
+        self.left != 0
+    }
+}
+
+/// How the filter-cost walk finds the pixel transform of what it meets.
+#[derive(Clone, Copy)]
+enum Space {
+    /// The base transform times each node's `abs_transform`.
+    Document(Transform),
+    /// The parent's transform times each group's own transform on the way down, as resvg draws.
+    Parent(Transform),
+    /// Flattened text in a document walk. usvg gives its outline paths the text's absolute
+    /// transform, but leaves it out of the groups it makes for SVG-table and COLR glyphs.
+    Flattened { base: Transform, text: Transform },
+}
+
+impl Space {
+    /// The pixel transform of `group`, and the space its children are in.
+    fn enter(self, group: &usvg::Group) -> (Transform, Self) {
+        match self {
+            Self::Document(base) | Self::Flattened { base, .. } => (base.pre_concat(group.abs_transform()), self),
+            Self::Parent(parent) => {
+                let ts = parent.pre_concat(group.transform());
+                (ts, Self::Parent(ts))
+            }
+        }
+    }
+
+    /// The space to walk the child group `group` in.
+    fn child(self, group: &usvg::Group) -> Self {
+        match self {
+            Self::Flattened { base, text } => Self::Document(base.pre_concat(text).pre_concat(group.transform())),
+            _ => self,
+        }
+    }
+}
+
+fn filter_cost(root: &usvg::Group, space: Space, rec: usize, visits: &mut Visits, max_depth: usize) -> u64 {
     use usvg::filter::Kind;
     let mut cost = 0u64;
-    let mut stack: Vec<&usvg::Group> = vec![root];
-    while let Some(group) = stack.pop() {
-        let ts = base.pre_concat(group.abs_transform());
+    let mut stack: Vec<(&usvg::Group, Space)> = vec![(root, space)];
+    while let Some((group, space)) = stack.pop() {
+        let (ts, inner) = space.enter(group);
         let (sx, sy) = ts.get_scale();
         for filter in group.filters() {
             let Some(rect) = filter.rect().transform(ts) else { continue };
@@ -239,44 +330,57 @@ fn filter_cost(root: &usvg::Group, base: Transform, rec: usize, visits: &mut usi
             }
         }
         for node in group.children() {
-            *visits = visits.saturating_sub(1);
-            if *visits == 0 {
+            if !visits.take() {
                 return u64::MAX;
             }
             if let usvg::Node::Group(child) = node {
-                stack.push(child);
+                stack.push((child, inner.child(child)));
             }
-            if rec >= max_depth {
-                let mut skipped = false;
-                match node {
-                    usvg::Node::Path(path) => {
-                        skipped = [path.fill().map(|fill| fill.paint()), path.stroke().map(|stroke| stroke.paint())]
-                            .into_iter()
-                            .flatten()
-                            .any(|paint| matches!(paint, usvg::Paint::Pattern(_)));
-                    }
-                    _ => node.subroots(|_| skipped = true),
-                }
-                if skipped {
-                    return u64::MAX;
-                }
-                continue;
+            let subroots = referenced_filter_cost(node, inner, rec, visits, max_depth);
+            if subroots == u64::MAX {
+                return u64::MAX;
             }
-            let world = base.pre_concat(node.abs_transform());
-            let mut sub =
-                |root: &usvg::Group, transform: Transform| cost = cost.saturating_add(filter_cost(root, transform, rec + 1, visits, max_depth));
-            match node {
-                usvg::Node::Path(path) => {
-                    for paint in [path.fill().map(|fill| fill.paint()), path.stroke().map(|stroke| stroke.paint())].into_iter().flatten() {
-                        if let usvg::Paint::Pattern(pattern) = paint {
-                            let (sx, sy) = world.pre_concat(pattern.transform()).get_scale();
-                            sub(pattern.root(), Transform::from_scale(sx, sy));
-                        }
-                    }
+            cost = cost.saturating_add(subroots);
+        }
+    }
+    cost
+}
+
+fn referenced_filter_cost(node: &usvg::Node, space: Space, rec: usize, visits: &mut Visits, max_depth: usize) -> u64 {
+    let mut cost = 0u64;
+    let mut visit = |root: &usvg::Group, space: Space| {
+        cost = if rec >= max_depth { u64::MAX } else { cost.saturating_add(filter_cost(root, space, rec + 1, visits, max_depth)) };
+    };
+    let world = match (space, node) {
+        (Space::Document(base) | Space::Flattened { base, .. }, _) => base.pre_concat(node.abs_transform()),
+        (Space::Parent(parent), usvg::Node::Group(group)) => parent.pre_concat(group.transform()),
+        (Space::Parent(parent), _) => parent,
+    };
+    match node {
+        usvg::Node::Path(path) => {
+            for paint in [path.fill().map(|fill| fill.paint()), path.stroke().map(|stroke| stroke.paint())].into_iter().flatten() {
+                if let usvg::Paint::Pattern(pattern) = paint {
+                    let (sx, sy) = world.pre_concat(pattern.transform()).get_scale();
+                    visit(pattern.root(), Space::Document(Transform::from_scale(sx, sy)));
                 }
-                _ => node.subroots(|root| sub(root, world)),
             }
         }
+        usvg::Node::Text(text) => visit(
+            text.flattened(),
+            match space {
+                Space::Document(base) | Space::Flattened { base, .. } => Space::Flattened { base, text: text.abs_transform() },
+                Space::Parent(_) => space,
+            },
+        ),
+        _ => node.subroots(|root| {
+            visit(
+                root,
+                match space {
+                    Space::Parent(_) => Space::Parent(world),
+                    _ => Space::Document(world),
+                },
+            )
+        }),
     }
     cost
 }
@@ -556,3 +660,219 @@ fn deeper(cx: Cx) -> Result<(), Refusal> {
 
 #[cfg(all(test, feature = "tree-render"))]
 mod decoder_edges;
+
+#[cfg(test)]
+mod filter_work_tests {
+    use super::*;
+
+    #[test]
+    fn selected_glyph_ignores_a_filtered_sibling() {
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+              <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+                <feMorphology operator="dilate" radius="20"/>
+              </filter></defs>
+              <rect id="glyph1" width="20" height="20"/>
+              <g id="glyph2" filter="url(#soft)"><rect x="30" width="30" height="30"/></g>
+            </svg>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        let plain = tree.node_by_id("glyph1").unwrap();
+        let filtered = tree.node_by_id("glyph2").unwrap();
+        let ts = Transform::default();
+        let visits = 100;
+        let depth = 10;
+        assert_eq!(check_node_filter_cost(plain, ts, 0, 1, depth), Ok(0));
+        assert!(check_node_filter_cost(plain, ts, 0, 0, depth).is_err());
+        assert!(filter_work(&tree, ts, 0, visits, depth).is_err());
+        let cost = check_node_filter_cost(filtered, ts, 1_000_000_000, visits, depth).unwrap();
+        assert!(cost > 0);
+        assert!(check_node_filter_cost(filtered, ts, cost - 1, visits, depth).is_err());
+        assert!(check_node_filter_cost(filtered, ts, u64::MAX, 1, depth).is_err());
+    }
+
+    #[test]
+    fn selected_paths_charge_referenced_patterns_with_the_same_depth_bound() {
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+              <defs>
+                <filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                  <feMorphology operator="dilate" radius="20"/>
+                </filter>
+                <pattern id="tile" patternUnits="userSpaceOnUse" width="64" height="64">
+                  <g filter="url(#soft)"><rect width="64" height="64"/></g>
+                </pattern>
+              </defs>
+              <rect id="glyph" width="128" height="128" fill="url(#tile)"/>
+            </svg>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        let path = tree.node_by_id("glyph").unwrap();
+        let ts = Transform::default();
+        assert!(check_node_filter_cost(path, ts, 1_000_000_000, 100, 10).unwrap() > 0);
+        assert!(check_node_filter_cost(path, ts, u64::MAX, 100, 0).is_err());
+    }
+
+    #[cfg(feature = "tree-render")]
+    #[test]
+    fn flattened_text_and_paths_charge_patterns_at_the_same_document_scale() {
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_font_data(include_bytes!("../../../font-subset/tests/data/abel/Abel-Regular.ttf").to_vec());
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+              <defs>
+                <filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                  <feMorphology operator="dilate" radius="20"/>
+                </filter>
+                <pattern id="tile" patternUnits="userSpaceOnUse" width="64" height="64">
+                  <g filter="url(#soft)"><rect width="64" height="64"/></g>
+                </pattern>
+              </defs>
+              <g transform="scale(0.5)">
+                <rect id="path" width="48" height="48" fill="url(#tile)"/>
+                <text id="text" x="24" y="48" font-family="Abel" font-size="32" fill="url(#tile)">A</text>
+              </g>
+            </svg>"#,
+            &options,
+        )
+        .unwrap();
+        let text = tree.node_by_id("text").unwrap();
+        assert!(matches!(text, usvg::Node::Text(_)), "use usvg's actual flattened text path");
+        let path = tree.node_by_id("path").unwrap();
+        // Both nodes' parent space is the `scale(0.5)` group.
+        let ts = Transform::from_scale(0.5, 0.5);
+        let work = check_node_filter_cost(path, ts, 1_000_000, 100, 10).unwrap();
+        assert!(work > 0);
+        assert_eq!(check_node_filter_cost(text, ts, 1_000_000, 100, 10), Ok(work));
+
+        // usvg gives an SVG-table glyph's group neither the text's nor the glyph's transform.
+        {
+            let doc = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="2000">
+              <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="2000">
+                <feMorphology operator="dilate" radius="1000"/>
+              </filter></defs>
+              <g filter="url(#soft)"><rect width="2000" height="2000"/></g>
+            </svg>"#;
+            // One record per glyph, all sharing the document, so usvg takes its whole tree.
+            const GLYPHS: u16 = 512;
+            let mut table = [0u16.to_be_bytes().as_slice(), &10u32.to_be_bytes(), &[0; 4], &GLYPHS.to_be_bytes()].concat();
+            for glyph in 0..GLYPHS {
+                table.extend([glyph.to_be_bytes(), glyph.to_be_bytes()].concat());
+                table.extend((2 + 12 * u32::from(GLYPHS)).to_be_bytes());
+                table.extend((doc.len() as u32).to_be_bytes());
+            }
+            table.extend_from_slice(doc);
+            let abel = include_bytes!("../../../font-subset/tests/data/abel/Abel-Regular.ttf");
+            let count = u16::from_be_bytes([abel[4], abel[5]]);
+            let directory_end = 12 + 16 * usize::from(count);
+            let table_offset = (abel.len() + 16).next_multiple_of(4);
+            let mut records: Vec<[u8; 16]> = abel[12..directory_end]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|&(mut record)| {
+                    let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) + 16;
+                    record[8..12].copy_from_slice(&offset.to_be_bytes());
+                    record
+                })
+                .collect();
+            let svg_record = [b"SVG ".as_slice(), &[0; 4], &(table_offset as u32).to_be_bytes(), &(table.len() as u32).to_be_bytes()].concat();
+            records.push(svg_record.try_into().unwrap());
+            records.sort();
+            let mut font = [&abel[..4], (count + 1).to_be_bytes().as_slice(), &abel[6..12]].concat();
+            font.extend(records.concat());
+            font.extend_from_slice(&abel[directory_end..]);
+            font.resize(table_offset, 0);
+            font.extend(table);
+
+            let mut options = usvg::Options::default();
+            options.fontdb_mut().load_font_data(font);
+            let cost = |size: u32, scale: u32| {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
+                      <g transform="scale({scale})"><text y="128" font-family="Abel" font-size="{size}">A</text></g>
+                    </svg>"#
+                );
+                let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+                filter_work(&tree, Transform::default(), u64::MAX / 2, 100, 10).unwrap()
+            };
+            let small = cost(64, 1);
+            assert!(small > 0);
+            assert!(cost(128, 1) > small, "the glyph transform scales the filter");
+            assert!(cost(64, 2) > small, "the text's transform scales the filter");
+        }
+    }
+
+    #[test]
+    fn selected_node_is_estimated_in_its_parent_space() {
+        let cost = |wrapper: &str, ts: Transform| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+                  <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+                    <feMorphology operator="dilate" radius="20"/>
+                  </filter></defs>
+                  <g transform="{wrapper}"><g id="glyph" filter="url(#soft)"><rect width="256" height="256"/></g></g>
+                </svg>"#
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            check_node_filter_cost(tree.node_by_id("glyph").unwrap(), ts, u64::MAX / 2, 100, 10).unwrap()
+        };
+        let plain = cost("scale(1)", Transform::default());
+        assert!(plain > 0);
+        assert_eq!(cost("scale(0.1)", Transform::default()), plain);
+        assert_eq!(cost("scale(4)", Transform::default()), plain);
+        assert!(cost("scale(1)", Transform::from_scale(2.0, 2.0)) > plain);
+    }
+
+    #[test]
+    fn only_an_exhausted_visit_budget_is_too_complex() {
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+              <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+                <feFlood/><feMorphology operator="dilate" radius="20"/>
+              </filter></defs>
+              <g id="empty" filter="url(#soft)"/>
+              <g id="full" filter="url(#soft)"><rect width="30" height="30"/></g>
+            </svg>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        let ts = Transform::default();
+        let empty = tree.node_by_id("empty").unwrap();
+        let full = tree.node_by_id("full").unwrap();
+        let costly = check_node_filter_cost(empty, ts, 0, 1, 10).unwrap_err();
+        assert!(!costly.complex);
+        assert_eq!(costly, check_node_filter_cost(empty, ts, 0, 2, 10).unwrap_err());
+        for visits in [0, 1] {
+            let refused = check_node_filter_cost(full, ts, u64::MAX, visits, 10).unwrap_err();
+            assert!(refused.complex);
+            assert_ne!(refused.message, costly.message);
+        }
+    }
+
+    #[test]
+    fn accepted_filter_work_can_be_debited_across_draws() {
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+              <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+                <feMorphology operator="dilate" radius="20"/>
+              </filter></defs>
+              <rect width="256" height="256" filter="url(#soft)"/>
+            </svg>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        let ts = Transform::default();
+        let visits = 100;
+        let depth = 10;
+        let once = filter_work(&tree, ts, u64::MAX / 2, visits, depth).unwrap();
+        assert!(once > 0);
+        let mut remaining = 2 * once - 1;
+        remaining -= filter_work(&tree, ts, remaining, visits, depth).unwrap();
+        assert!(filter_work(&tree, ts, remaining, visits, depth).is_err());
+        assert!(check_filter_cost(&tree, ts, remaining, visits, depth).is_err());
+        assert!(check_filter_cost(&tree, ts, once, visits, depth).is_ok());
+    }
+}

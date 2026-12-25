@@ -15,7 +15,7 @@ use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
 use super::{BoxConstraint, ShapeDragEvent, ShapeDragOptions, ShapeDragRules, ShapeFrame, ShapeKind};
-use crate::geometry::shape::{BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
+use crate::geometry::shape::{BoxPixels, BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
 use crate::ui::shape::VectorMode;
 
 /// The flattening tolerance of the outline being drawn, in screen points.
@@ -62,6 +62,8 @@ pub struct ShapeDragTool {
     /// What the press and the pointer snap to.
     snap: SnapKinds,
     preview: bool,
+    /// How a box drag lands on the pixel grid.
+    box_pixels: BoxPixels,
     path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
@@ -78,6 +80,7 @@ impl Default for ShapeDragTool {
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
             preview: true,
+            box_pixels: BoxPixels::default(),
             path_options: None,
             events: Vec::new(),
             drag: None,
@@ -146,6 +149,14 @@ impl ShapeDragTool {
     /// Whether the tool paints the outline being drawn; on by default.
     pub fn preview(&mut self, on: bool) -> &mut Self {
         self.preview = on;
+        self
+    }
+
+    /// How a box drag (every kind but a Line and the radial frame) lands on the pixel grid while the options'
+    /// `whole_pixels` (Align Edges) is on; [`BoxPixels::Nearest`] by default. With it off the box keeps its fractions.
+    /// The preview, the W/H readout and the commit all take the box it gives.
+    pub fn box_pixels(&mut self, pixels: BoxPixels) -> &mut Self {
+        self.box_pixels = pixels;
         self
     }
 
@@ -226,7 +237,8 @@ impl ShapeDragTool {
             from_centre: mods.alt != c.from_center,
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
-            keep_fractions: !o.whole_pixels,
+            // Align Edges off keeps the drag's fractions whatever the host's grid rule.
+            pixels: if o.whole_pixels { self.box_pixels } else { BoxPixels::Exact },
         };
         let rect = box_drag(drag.start, drag.at, rule)?;
         Some(match o.kind {

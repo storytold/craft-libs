@@ -1,4 +1,5 @@
-//! #18649: actual filter and thumbnail paint chooses a silhouette by scoped mode, not pointer state.
+//! photocraft#18649: the filter's Smart Object and library buttons and the thumbnail badge choose their glyph by the
+//! scope's light or dark mode, never by pointer state.
 
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter, LayerFilterBar, SmartKind};
@@ -19,6 +20,8 @@ use std::rc::Rc;
 
 const SMART: &str = "Filter for smart objects";
 const EMBEDDED: &str = "Filter for embedded smart objects";
+const LIBRARY: &str = "Filter for smart objects linked in library";
+const OUT_OF_DATE: &str = "Filter for linked smart objects that are out of date";
 const PLACED: &str = "Placed";
 
 type Glyph = (TextureId, [u32; 4]);
@@ -120,6 +123,8 @@ fn embedded_smart_icon_keeps_its_variant_on_hover_press_selection_and_disable() 
         let base = button(&mut rig.fixture, EMBEDDED);
         let linked = button(&mut rig.fixture, "Filter for smart objects linked locally");
         let missing = button(&mut rig.fixture, "Filter for linked smart objects that are missing");
+        let library = button(&mut rig.fixture, LIBRARY);
+        let out_of_date = button(&mut rig.fixture, OUT_OF_DATE);
         let rect = rig.fixture.by_label(EMBEDDED).expect("the embedded toggle").rect;
         rig.fixture.frame(vec![moved(rect.center())]).advance(1.0).settle();
         assert_eq!(button(&mut rig.fixture, EMBEDDED), base, "hover keeps the theme variant");
@@ -137,6 +142,8 @@ fn embedded_smart_icon_keeps_its_variant_on_hover_press_selection_and_disable() 
         assert_ne!(button(&mut rig.fixture, EMBEDDED), base, "the disabled icon still follows a theme change");
         assert_eq!(button(&mut rig.fixture, "Filter for smart objects linked locally"), linked);
         assert_eq!(button(&mut rig.fixture, "Filter for linked smart objects that are missing"), missing);
+        assert_eq!(button(&mut rig.fixture, OUT_OF_DATE), out_of_date, "the out-of-date icon keeps its shape");
+        assert_ne!(button(&mut rig.fixture, LIBRARY), library, "the library button's glyph follows the theme too");
         assert_eq!(rig.filter.borrow().by, FilterBy::SmartObject);
         assert_eq!(rig.filter.borrow().smart, [SmartKind::Embedded], "the theme change keeps the selection");
         assert!(rig.filter.borrow().kinds.is_empty());

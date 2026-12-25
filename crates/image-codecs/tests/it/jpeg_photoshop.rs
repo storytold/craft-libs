@@ -1,9 +1,9 @@
 //! The JPEG encoder writes `Metadata::photoshop_resources` as an APP13 `Photoshop 3.0` segment,
 //! in the exact shape its own decoder reads (marker 0xED, the identifier, then the `8BIM`
 //! resource blocks verbatim). A block too large for one segment is split over consecutive
-//! APP13 segments, each carrying the identifier again: that split matches how `scan_metadata`
-//! concatenates the segments back, not Photoshop's own continuation format, whose follow-up
-//! segments repeat neither the identifier nor `8BIM` (exiv2 bug #533). A block past the 16 MiB
+//! APP13 segments, each carrying the identifier again, not in Photoshop's own continuation
+//! format, whose follow-up segments repeat neither the identifier nor `8BIM` (exiv2 bug #533);
+//! `scan_metadata` joins both shapes back. A block past the 16 MiB
 //! bound `scan_metadata` reads is left out whole, like metadata too large for its EXIF/XMP
 //! segment. No resources means no segment. With `embed_metadata: false` only the Color Sampler
 //! resources (1073, 1038) are written, not IPTC, thumbnails or EXIF/XMP copies. A saved
@@ -72,6 +72,8 @@ fn photoshop_resources_round_trip_through_jpeg() {
         let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
         let back = decode(&bytes).unwrap();
         assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()), "{layout:?}");
+        // Read from the marker segments alone, without decoding the image.
+        assert_eq!(jpeg_photoshop_resources(&bytes).unwrap(), Some(resources.clone()), "{layout:?}");
     }
 }
 
@@ -136,7 +138,8 @@ fn metadata_resources_are_left_out_when_embed_metadata_is_off() {
     let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
     let back = decode(&bytes).unwrap();
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(sampler.as_slice()));
-    assert_eq!(back.meta.dpi, None);
+    // The resolution is still written, from `meta.dpi` (#10105).
+    assert_eq!(back.meta.dpi, Some((72.0, 72.0)));
 
     // Nothing but metadata resources: no APP13 segment at all.
     img.meta.photoshop_resources = Some([resource(1028, b"IPTC"), resolution_info(300.0)].concat());
@@ -345,6 +348,54 @@ fn hand_formed_split_app13_segments_decode_back_joined() {
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
 }
 
+/// An ordinary encoded JPEG with `payloads` spliced in as APP13 segments, in order, after its
+/// own APPn segments.
+fn with_app13(payloads: &[&[u8]]) -> Vec<u8> {
+    let img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let base = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let mut i = 2;
+    while (0xE0..=0xEF).contains(&base[i + 1]) {
+        i += 2 + u16::from_be_bytes([base[i + 2], base[i + 3]]) as usize;
+    }
+    let mut bytes = base[..i].to_vec();
+    for p in payloads {
+        bytes.extend_from_slice(&[0xFF, 0xED]);
+        bytes.extend_from_slice(&((p.len() + 2) as u16).to_be_bytes());
+        bytes.extend_from_slice(p);
+    }
+    bytes.extend_from_slice(&base[i..]);
+    bytes
+}
+
+/// A block continued the other way: the APP13 segments after the first carry only the rest of
+/// the block, with no identifier. They are joined back, split inside a block's header, inside
+/// its data, and between its data and its padding byte.
+#[test]
+fn app13_continued_without_the_identifier_decodes_back_joined() {
+    let resources = [samplers(&[(5, 6)]), resource(1039, &vec![0x21; 401]), resource(1037, b"\x00\x1E")].concat();
+    for (a, b) in [(16, 9), (40, 380), (16, 405)] {
+        let (first, rest) = resources.split_at(12 + a);
+        let (second, third) = rest.split_at(b);
+        let head = [b"Photoshop 3.0\0".as_slice(), first].concat();
+        let bytes = with_app13(&[&head, second, third]);
+        assert_eq!(app13_payloads(&bytes).len(), 3, "split at {a}, {b}");
+        let back = decode(&bytes).unwrap();
+        assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()), "split at {a}, {b}");
+        assert_eq!(jpeg_photoshop_resources(&bytes).unwrap().as_deref(), Some(resources.as_slice()), "split at {a}, {b}");
+    }
+}
+
+/// An APP13 segment without the identifier after resources that end on a whole block is some
+/// other writer's segment, not a continuation: it is left out.
+#[test]
+fn app13_without_the_identifier_after_whole_blocks_is_not_joined() {
+    let resources = samplers(&[(5, 6)]);
+    let head = [b"Photoshop 3.0\0".as_slice(), &resources].concat();
+    let bytes = with_app13(&[&head, b"Adobe_CM\0\x01"]);
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
+}
+
 /// `scan_metadata` stops collecting APP13 payloads at 16 MiB (jpeg.rs `1 << 24`), so a larger
 /// block would be read back silently truncated. Such a block is left out whole, the way
 /// metadata too large for its one EXIF/XMP segment is left out; the bound itself is written
@@ -365,4 +416,15 @@ fn resources_past_the_scanner_bound_are_left_out_whole() {
         let want = if written { Some(resources.as_slice()) } else { None };
         assert_eq!(back.meta.photoshop_resources.as_deref(), want, "{len} resource bytes");
     }
+}
+
+#[test]
+fn photoshop_resources_past_the_bound_are_refused_not_cut_short() {
+    // Marker segments only: SOI, full APP13 segments, EOI. The reader stops joining at 16 MiB.
+    let payload = [b"Photoshop 3.0\0".as_slice(), &[0x5A; 65519]].concat();
+    let segment = [&[0xFF, 0xED][..], &((payload.len() + 2) as u16).to_be_bytes(), &payload].concat();
+    let file = |count: usize| [vec![0xFF, 0xD8], segment.repeat(count), vec![0xFF, 0xD9]].concat();
+    assert!(jpeg_photoshop_resources(&file(2)).unwrap().is_some());
+    let past = (1 << 24) / 65519 + 2;
+    assert!(matches!(jpeg_photoshop_resources(&file(past)), Err(CodecError::LimitExceeded(_))));
 }

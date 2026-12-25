@@ -57,8 +57,8 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF and EPS
-/// reads that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF, EPS and
+/// app type reads that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) {
+            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) || is_app_type(mime) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -144,6 +144,74 @@ fn a_backend_without_acquisition_text_can_still_read_a_flavor() {
     let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap()().unwrap().unwrap();
     assert_eq!(read.flavor.data, Flavor::rgba8(&image(1)).data);
     assert!(read.text.is_none());
+}
+
+/// Reads `clipboard`'s text as the system clipboard's deferred read observes it ([`observed_text`]), counting the calls.
+fn observe_text(clipboard: &CountedClipboard, calls: &Arc<std::sync::atomic::AtomicUsize>) -> impl FnOnce() -> Option<Vec<u8>> + Send + 'static {
+    let (mut clipboard, calls) = (clipboard.clone(), Arc::clone(calls));
+    move || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let text = clipboard.read(&[TEXT], u64::MAX);
+        observed_text(text, || clipboard.has(&[TEXT]))
+    }
+}
+
+// A deferred read with text reads the text once the bitmap's bytes have arrived, so a copy made during the transfer
+// shows as other text. A read that finds no bitmap observes nothing, and a clipboard without one gives no read at all.
+#[test]
+fn a_deferred_read_observes_the_text_after_its_transfer() {
+    let calls = Arc::default();
+    let clipboard = counted(&[Flavor::rgba8(&image(1)), Flavor::text("copied with the bitmap")]);
+    let mut transfer = clipboard.clone();
+    let read: TryLaterRead = Box::new(move || {
+        let bitmap = transfer.read(&[BITMAP], u64::MAX);
+        transfer.write(&[Flavor::rgba8(&image(2)), Flavor::text("copied during the transfer")]).unwrap();
+        bitmap
+    });
+    let read = read_later_with_text(Some(read), observe_text(&clipboard, &calls)).unwrap();
+    let read = std::thread::spawn(read).join().unwrap().unwrap().unwrap();
+    assert_eq!(read.flavor.rgba8_image(), Some(image(1)));
+    assert_eq!(read.text.as_deref(), Some(b"copied during the transfer".as_slice()));
+
+    let read = read_later_with_text(Some(Box::new(|| Ok(None))), observe_text(&clipboard, &calls)).unwrap();
+    assert!(read().unwrap().is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "observed only after a bitmap arrived");
+
+    let mut no_bitmap = counted(&[Flavor::text("words")]);
+    assert!(read_later_with_text(read_later_counted(&mut no_bitmap, &[BITMAP]), observe_text(&no_bitmap, &calls)).is_none());
+}
+
+// The text a deferred read observed: what it read, empty text included; no text when it read none and none is
+// offered; unknown when the read failed, or read none while text is still offered (an X11 transfer that failed).
+#[test]
+fn the_observed_text_tells_no_text_from_a_failed_read() {
+    let text = |data: &str| Ok(Some(Flavor::text(data)));
+    assert_eq!(observed_text(text("words"), || true).as_deref(), Some(b"words".as_slice()));
+    assert_eq!(observed_text(text(""), || true), Some(Vec::new()));
+    assert_eq!(observed_text(Ok(None), || false), Some(Vec::new()));
+    assert_eq!(observed_text(Ok(None), || true), None);
+    assert_eq!(observed_text(Err(ClipboardError::TimedOut), || false), None);
+}
+
+// A paste's SVG that comes empty or whose transfer fails gives way to the types after it; when none of them reads,
+// the failure is the read's error rather than an empty clipboard. A flavor over the limit still ends the read.
+#[test]
+fn an_empty_or_failed_encoded_read_gives_way_to_the_next_type() {
+    let failed = || Err(ClipboardError::Other("the transfer failed".into()));
+    for svg in [Ok(Some(Flavor::new(SVG, Vec::new()))), failed()] {
+        let paste = |png: Option<Flavor>| {
+            let svg = svg.clone();
+            first_read(&[SVG, PNG], 8, move |mime| if mime == SVG { svg.clone() } else { Ok(png.clone()) })
+        };
+        let png = Flavor::new(PNG, b"png".to_vec());
+        assert_eq!(paste(Some(png.clone())).unwrap().map(|f| f.mime), Some(png.mime.clone()));
+        assert!(paste(None).is_err(), "{svg:?}: the failure, not nothing");
+        assert!(matches!(paste(Some(Flavor::new(PNG, vec![0; 9]))), Err(ClipboardError::TooLarge { limit: 8 })));
+    }
+    let over = first_read(&[SVG, PNG], 8, |mime| {
+        if mime == SVG { Err(ClipboardError::TooLarge { limit: 8 }) } else { Ok(Some(Flavor::new(PNG, b"png".to_vec()))) }
+    });
+    assert!(matches!(over, Err(ClipboardError::TooLarge { .. })), "over the limit ends the read");
 }
 
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<TryLaterRead> {
@@ -229,6 +297,17 @@ fn a_later_read_leaves_eps_before_a_bitmap_to_the_closure() {
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+// Paste of an app's own type: the call on the UI thread transfers none of its bytes, as for the encoded types; the
+// closure, run on another thread, reads it.
+#[test]
+fn a_later_read_leaves_an_app_type_to_the_closure() {
+    let mut clipboard = counted(&[Flavor::new(FRAGMENT, b"{}".to_vec()), Flavor::text("words")]);
+    let make = read_later_counted(&mut clipboard, &[FRAGMENT, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (FRAGMENT, b"{}".as_slice()));
+}
+
 // Paste of copied rich text: the call on the UI thread reads no RTF, which an X11 owner may send in pieces; the
 // closure, run on another thread, reads it.
 #[test]
@@ -240,6 +319,79 @@ fn a_later_read_leaves_rtf_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!(flavor.data, rtf.data);
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A clipboard whose owner answers a text or HTML read only once the test lets it: a read on the thread `ui` gets no
+/// answer (`TimedOut`), and a read on another thread tells the test its type and then waits for the flavor to answer
+/// with.
+#[cfg(not(windows))]
+#[derive(Clone)]
+struct BlockedOwner {
+    ui: std::thread::ThreadId,
+    asked: std::sync::mpsc::Sender<String>,
+    answers: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Flavor>>>>,
+}
+
+#[cfg(not(windows))]
+impl ClipboardBackend for BlockedOwner {
+    fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+    fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        for &mime in mimes {
+            if std::thread::current().id() == self.ui {
+                return Err(ClipboardError::TimedOut);
+            }
+            self.asked.send(mime.to_owned()).unwrap();
+            if let Some(flavor) = self.answers.lock().unwrap().recv().unwrap() {
+                return Ok(Some(flavor));
+            }
+        }
+        Ok(None)
+    }
+    fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        Ok(None)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        mimes.iter().any(|mime| matches!(*mime, TEXT | HTML))
+    }
+}
+
+// Paste of text whose owner does not answer: the call on the UI thread asks the owner for no text or HTML and returns
+// at once; the closure, run on another thread, waits for the answer, and goes on from HTML that reads nothing to text.
+#[cfg(not(windows))]
+#[test]
+fn a_later_read_leaves_text_and_html_to_the_closure() {
+    for mimes in [&[TEXT][..], &[HTML, TEXT][..]] {
+        let (asked, asks) = std::sync::mpsc::channel();
+        let (answer, answers) = std::sync::mpsc::channel();
+        let mut owner = BlockedOwner { ui: std::thread::current().id(), asked, answers: Arc::new(std::sync::Mutex::new(answers)) };
+        let fresh = owner.clone();
+        let make = read_later_deferring_bitmaps(&mut owner, mimes, u64::MAX, |owner, mime| Ok(owner.has(&[mime])), move || fresh);
+        let make = make.expect("no read on the calling thread").expect("text is on offer");
+        assert!(asks.try_recv().is_err(), "{mimes:?}: the owner was asked before the closure ran");
+        let paste = std::thread::spawn(make);
+        for &mime in mimes {
+            assert_eq!(asks.recv().unwrap(), mime);
+            answer.send((mime == TEXT).then(|| Flavor::text("words"))).unwrap();
+        }
+        assert_eq!(paste.join().unwrap(), Ok(Some(Flavor::text("words"))), "{mimes:?}");
+    }
+}
+
+// A clipboard that offers no text gives no text read, and the bitmap after it is still found.
+#[cfg(not(windows))]
+#[test]
+fn a_later_read_passes_over_text_that_is_not_on_offer() {
+    let mut empty = counted(&[]);
+    assert!(read_later_counted(&mut empty, &[HTML, TEXT]).is_none());
+    let mut bitmap = counted(&[Flavor::rgba8(&image(9))]);
+    let make = read_later_counted(&mut bitmap, &[HTML, TEXT, BITMAP]).unwrap();
+    assert_eq!(bitmap.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    assert_eq!(make().unwrap().unwrap().rgba8_image(), Some(image(9)));
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -402,7 +554,9 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
     assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
     let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
-    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    // Where a host other than localhost names a network path (Windows), the list names a file and the GNOME list is not read.
+    let with_remote = if cfg!(windows) { 1 } else { 2 };
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), with_remote);
     assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
     let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
     assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
@@ -480,6 +634,31 @@ fn holds_ours_recognizes_a_png_first_bitmap_reencoded_by_the_backend() {
     let mut memory = Clipboard::new(MemoryClipboard::default());
     assert_eq!(memory.write(&[Flavor::new(PNG, b"caller-png".to_vec())]).unwrap(), Written::Written);
     assert!(memory.holds_ours(), "backends that store the caller's PNG verbatim still compare the PNG flavor");
+}
+
+// A bitmap that matches the written one in its first byte but differs later is another app's copy:
+// the signature covers every pixel, and the memory backend cannot tell ownership (`owns()` is None).
+#[test]
+fn holds_ours_tells_bitmaps_apart_past_their_first_byte() {
+    let ours = image(1);
+    let mut other = ours.clone();
+    other.rgba[9] ^= 0xff;
+    assert_eq!(ours.rgba[0], other.rgba[0]);
+    assert_ne!(image_signature(ours.width, ours.height, &ours.rgba), image_signature(other.width, other.height, &other.rgba));
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.backend_mut().owns(), None);
+    assert_eq!(clipboard.write_image(&ours).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours());
+    assert!(!clipboard.is_ours(&other));
+
+    clipboard.backend_mut().write(&[Flavor::rgba8(&other)]).unwrap();
+    assert!(!clipboard.holds_ours(), "another app's bitmap of the same size is not ours");
+
+    // The same pixels in a new buffer, as a backend's own encoding decodes back, are still ours.
+    clipboard.backend_mut().write(&[Flavor::rgba8(&ClipboardImage { rgba: ours.rgba.to_vec(), ..ours.clone() })]).unwrap();
+    assert!(clipboard.holds_ours());
+    assert!(clipboard.is_ours(&image(1)));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -664,4 +843,336 @@ mod reopen {
         assert_eq!(cb.get(Asker::User, || clock.now(), || Ok(3), name).copied(), Some(3));
         assert!(!LOGGED.load(Ordering::Relaxed));
     }
+}
+
+const FRAGMENT: &str = "application/x-wordcraft-fragment";
+/// The app format of [`FRAGMENT`], registered by the tests that use it.
+static FRAGMENT_FORMAT: ClipFormat = ClipFormat { mime: FRAGMENT, macos: "com.example.wordcraft-fragment", windows: "WordCraft Fragment" };
+
+// An app's own type is written with the other flavours of a copy, or alone, and read back by its MIME type; the
+// copy's text stays readable, and `has` and `formats` list the type.
+#[test]
+fn an_app_type_round_trips_beside_the_text_and_alone() {
+    FRAGMENT_FORMAT.register();
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, b"{\"v\":1}".to_vec())]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(b"{\"v\":1}".to_vec()));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert!(clipboard.has(&[FRAGMENT]));
+    assert!(clipboard.formats().iter().any(|mime| mime == FRAGMENT));
+    assert_eq!(clipboard.write(&[CRAFT_OBJECTS.flavor(b"objects".to_vec())]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT, CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+}
+
+// An app flavour over `app_bytes` is left out of a write or copy and the rest is written, so no reader of this crate
+// meets it; one with nothing else left (the others rendered nothing) writes nothing and keeps the earlier snapshot.
+// Every read path refuses one, so another owner's block is never handed on. Its limit is its own: the text and image
+// limits don't apply to it.
+#[test]
+fn an_app_flavour_over_its_limit_is_left_out_of_a_write_and_refused_on_every_read() {
+    FRAGMENT_FORMAT.register();
+    let limits = ClipboardLimits { text_bytes: 4, image_bytes: 4, app_bytes: 8, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).limits(limits);
+    let within = ClipCopy::new([Flavor::new(FRAGMENT, vec![b'x'; 8]).into()]).local(Arc::new(Shapes(1)));
+    assert_eq!(clipboard.copy(within), Ok(Written::Written));
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(8), "within its own limit");
+
+    let big = Flavor::new(FRAGMENT, vec![b'y'; 9]);
+    let nothing_else = ClipCopy::new([big.clone().into(), CopyPart::later(PNG, || None)]).local(Arc::new(Shapes(2)));
+    assert_eq!(clipboard.copy(nothing_else), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(clipboard.write(std::slice::from_ref(&big)), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(vec![b'x'; 8]), "the refused writes wrote nothing");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "and kept the earlier snapshot");
+
+    let over = [Flavor::text("hi"), big];
+    let with_text = ClipCopy::new(over.clone().map(CopyPart::from)).local(Arc::new(Shapes(3)));
+    assert_eq!(clipboard.copy(with_text), Ok(Written::Written));
+    assert_eq!(clipboard.formats(), [TEXT], "the flavour over its limit is left out, the text written");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(3)));
+    assert_eq!(clipboard.write(&over), Ok(Written::Written));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert_eq!(clipboard.read(&[FRAGMENT]), Ok(None));
+
+    // Another app's copy, past the facade.
+    clipboard.backend_mut().write(&over).unwrap();
+    assert_eq!(clipboard.read(&[FRAGMENT]), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert!(clipboard.read_later(&[FRAGMENT]).unwrap().unwrap()().is_none());
+    assert_eq!(clipboard.try_read_later(&[FRAGMENT]).unwrap().unwrap()(), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert!(matches!(clipboard.try_read_later_with_text(&[FRAGMENT]).unwrap().unwrap()(), Err(ClipboardError::TooLarge { limit: 8 })));
+}
+
+// A read of several types asks the backend under the largest of their limits, and the flavour that comes back is
+// checked against its own.
+#[test]
+fn a_mixed_read_runs_under_the_largest_limit_and_checks_the_flavour_against_its_own() {
+    FRAGMENT_FORMAT.register();
+    struct Asked(Arc<std::sync::Mutex<Vec<u64>>>, MemoryClipboard);
+    impl ClipboardBackend for Asked {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.1.write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.0.lock().unwrap().push(limit);
+            self.1.read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.1.read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.1.read_files(limit)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.1.has(mimes)
+        }
+    }
+    let asked = Arc::default();
+    let limits = ClipboardLimits { text_bytes: 16, image_bytes: 32, app_bytes: 8, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(Asked(Arc::clone(&asked), MemoryClipboard::default())).limits(limits);
+    clipboard.backend_mut().write(&[Flavor::new(FRAGMENT, vec![b'x'; 12])]).unwrap();
+    assert_eq!(clipboard.read(&[FRAGMENT, TEXT]), Err(ClipboardError::TooLarge { limit: 8 }), "the fragment's own limit");
+    assert!(clipboard.try_read_later(&[PNG, FRAGMENT]).unwrap().is_some());
+    assert!(clipboard.read(&[FRAGMENT]).is_err());
+    assert_eq!(*asked.lock().unwrap(), [16, 32, 8]);
+}
+
+/// What a test copies as its snapshot.
+#[derive(Debug, PartialEq)]
+struct Shapes(u32);
+
+/// A copy of `n` shapes: their text now and the snapshot.
+fn shapes_copy(n: u32) -> ClipCopy {
+    ClipCopy::new([Flavor::text(&format!("{n} shapes")).into()]).local(Arc::new(Shapes(n)))
+}
+
+// A copy renders its later parts when it is written, in order, and leaves out one that renders nothing; a fenced copy
+// renders and writes nothing.
+#[test]
+fn clip_copy_renders_later_parts_in_order_and_a_fenced_copy_renders_nothing() {
+    let rendered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let part = |mime: &'static str, bytes: Option<&'static [u8]>| {
+        let rendered = Arc::clone(&rendered);
+        CopyPart::later(mime, move || {
+            rendered.lock().unwrap().push(mime);
+            bytes.map(<[u8]>::to_vec)
+        })
+    };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let copy = ClipCopy::new([Flavor::text("label").into(), part(SVG, Some(&b"<svg/>"[..])), part(PNG, None), part(HTML, Some(&b"<b>x</b>"[..]))]);
+    assert_eq!(clipboard.copy(copy), Ok(Written::Written));
+    assert_eq!(*rendered.lock().unwrap(), [SVG, PNG, HTML]);
+    assert_eq!(clipboard.formats(), [TEXT, SVG, HTML], "the part that rendered nothing is left out");
+    assert_eq!(clipboard.read(&[SVG]).unwrap().unwrap().data, b"<svg/>");
+
+    clipboard.set_synthetic(true);
+    assert_eq!(clipboard.copy(ClipCopy::new([part(RTF, Some(&b"{\\rtf1}"[..]))]).local(Arc::new(Shapes(1)))), Ok(Written::Fenced));
+    assert_eq!(*rendered.lock().unwrap(), [SVG, PNG, HTML], "a fenced copy renders nothing");
+    assert_eq!(clipboard.formats(), [TEXT, SVG, HTML], "a fenced copy writes nothing");
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "a fenced copy keeps no snapshot");
+}
+
+// The snapshot comes back while the clipboard holds its copy: not after a plain write, another app's copy, or for
+// another type, and not in another Clipboard over its own store. A copy whose parts all render nothing leaves the
+// clipboard and the snapshot as they were; a copy with no parts empties the clipboard.
+#[test]
+fn clip_copy_snapshot_comes_back_until_the_clipboard_changes() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
+    assert_eq!(clipboard.own_copy::<String>(), None, "a snapshot of another type");
+
+    let formats = clipboard.formats();
+    let rendered_nothing = ClipCopy::new([CopyPart::later(PNG, || None)]).local(Arc::new(Shapes(9)));
+    assert_eq!(clipboard.copy(rendered_nothing), Err(ClipboardError::NoFormat));
+    assert_eq!(clipboard.formats(), formats, "a copy that rendered nothing leaves the clipboard alone");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "and the earlier snapshot");
+    assert_eq!(clipboard.copy(ClipCopy::new([]).local(Arc::new(Shapes(9)))), Ok(Written::Written));
+    assert_eq!(clipboard.formats(), Vec::<String>::new(), "a copy with no parts empties the clipboard");
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "and leaves no snapshot");
+
+    assert_eq!(clipboard.write_text("plain"), Ok(Written::Written));
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "a plain write leaves no snapshot");
+
+    assert_eq!(clipboard.copy(shapes_copy(2)), Ok(Written::Written));
+    clipboard.backend_mut().write(&[Flavor::text("another app's")]).unwrap();
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "another app replaced the copy");
+
+    assert_eq!(clipboard.copy(shapes_copy(3)), Ok(Written::Written));
+    let mut other = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(other.own_copy::<Shapes>(), None, "a clipboard of its own doesn't share the snapshot");
+    clipboard.forget_ours();
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "forgetting the copy drops its snapshot");
+}
+
+/// The OS clipboard as the windows of one process see it: one store, writes numbered in the order they reach it, and
+/// an owner signal the test sets. A write can be held after it reaches the store, before it returns.
+#[derive(Clone, Default)]
+struct ProcessClipboard {
+    held: Arc<std::sync::Mutex<MemoryClipboard>>,
+    latest: Arc<std::sync::Mutex<u64>>,
+    owns: Arc<std::sync::Mutex<Option<bool>>>,
+    written: u64,
+    hold: Option<Hold>,
+}
+
+/// Where a held write says it reached the store, and what it waits on to return.
+type Hold = (std::sync::mpsc::SyncSender<()>, Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>);
+
+impl ProcessClipboard {
+    fn set_owns(&self, owns: Option<bool>) {
+        *self.owns.lock().unwrap() = owns;
+    }
+}
+
+impl ClipboardBackend for ProcessClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        let index = {
+            let mut latest = self.latest.lock().unwrap();
+            let index = self.held.lock().unwrap().write(flavors)?;
+            *latest += 1;
+            self.written = *latest;
+            index
+        };
+        if let Some((reached, resume)) = &self.hold {
+            reached.send(()).unwrap();
+            resume.lock().unwrap().recv().unwrap();
+        }
+        Ok(index)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        self.held.lock().unwrap().read(mimes, limit)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.held.lock().unwrap().read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.held.lock().unwrap().read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        self.held.lock().unwrap().has(mimes)
+    }
+    fn owns(&mut self) -> Option<bool> {
+        *self.owns.lock().unwrap()
+    }
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        Some(self)
+    }
+}
+
+impl ProcessWide for ProcessClipboard {
+    fn written_serial(&mut self) -> u64 {
+        self.written
+    }
+    fn holds_write(&mut self, serial: u64) -> Option<bool> {
+        if *self.latest.lock().unwrap() != serial {
+            return Some(false);
+        }
+        self.owns()
+    }
+}
+
+/// An app's wrapper around the backend it holds: it forwards the required methods, `owns`, and `process_wide` only
+/// when `shares` is set.
+struct Wrapper<B> {
+    inner: B,
+    shares: bool,
+}
+
+impl<B: ClipboardBackend> ClipboardBackend for Wrapper<B> {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        self.inner.write(flavors)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        self.inner.read(mimes, limit)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.inner.read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.inner.read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        self.inner.has(mimes)
+    }
+    fn owns(&mut self) -> Option<bool> {
+        self.inner.owns()
+    }
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        if self.shares { self.inner.process_wide() } else { None }
+    }
+}
+
+// Two windows over a process-wide clipboard share the snapshot while the clipboard reports this process owns it; when
+// it can't tell, only the window that copied takes it back; a check that answers "not ours" declines it without
+// dropping it; a later write in either window, or straight to the backend, retires it. When two windows write at once
+// and the first write to reach the clipboard returns last, the snapshot is still the copy the clipboard holds. A
+// wrapper that forwards `process_wide` shares the snapshot as its backend does; one that doesn't keeps each window's
+// own. One test, as the process-wide snapshot is one slot.
+#[test]
+fn clip_copy_snapshot_is_shared_by_every_window_on_a_process_wide_clipboard() {
+    let os = ProcessClipboard::default();
+    os.set_owns(Some(true));
+    let mut first = Clipboard::new(Wrapper { inner: os.clone(), shares: true });
+    let mut second = Clipboard::new(Wrapper { inner: os.clone(), shares: true });
+    assert_eq!(first.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "through a wrapper, the window that copied");
+    assert_eq!(second.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "through a wrapper, another window");
+    assert_eq!(second.write_text("plain"), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>(), None, "through a wrapper, a later write retires the snapshot");
+    let mut alone = Clipboard::new(Wrapper { inner: os.clone(), shares: false });
+    assert_eq!(alone.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(alone.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "a wrapper that doesn't share keeps its own");
+    assert_eq!(second.own_copy::<Shapes>(), None, "which another window doesn't see");
+
+    let mut first = Clipboard::new(os.clone());
+    let mut second = Clipboard::new(os.clone());
+    assert_eq!(first.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(second.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "another window takes the snapshot back");
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
+    assert!(first.holds_ours());
+    assert!(!second.holds_ours(), "the window that didn't write holds nothing");
+
+    os.set_owns(None);
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "the window that copied compares its copy");
+    assert_eq!(second.own_copy::<Shapes>(), None, "another window can't tell without the owner signal");
+
+    os.set_owns(Some(false));
+    assert_eq!(second.own_copy::<Shapes>(), None, "a check that answers not ours");
+    os.set_owns(Some(true));
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "an X11 read that timed out doesn't drop the snapshot");
+
+    assert_eq!(second.copy(shapes_copy(2)), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "the last copy of any window");
+    assert!(!first.holds_ours(), "another window's write replaced this window's copy");
+    assert!(second.holds_ours());
+    assert_eq!(first.write_text("plain"), Ok(Written::Written));
+    assert_eq!(second.own_copy::<Shapes>(), None, "a plain write in one window retires the other's snapshot");
+
+    assert_eq!(second.copy(shapes_copy(3)), Ok(Written::Written));
+    second.backend_mut().write(&[Flavor::text("straight to the backend")]).unwrap();
+    assert_eq!(first.own_copy::<Shapes>(), None, "a write past the Clipboard retires the snapshot too");
+
+    let (reached, reach) = std::sync::mpsc::sync_channel(1);
+    let (release, resume) = std::sync::mpsc::sync_channel(1);
+    let mut held = os.clone();
+    held.hold = Some((reached, Arc::new(std::sync::Mutex::new(resume))));
+    let mut first = Clipboard::new(held);
+    let late = std::thread::spawn(move || {
+        assert_eq!(first.copy(shapes_copy(4)), Ok(Written::Written));
+        first
+    });
+    reach.recv().unwrap();
+    assert_eq!(second.copy(shapes_copy(5)), Ok(Written::Written));
+    release.send(()).unwrap();
+    let mut first = late.join().unwrap();
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(5)), "the copy that reached the clipboard last");
+}
+
+// Every SystemClipboard of the process writes and compares one owner token, so a second window recognises the first
+// one's copy.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[test]
+fn clip_copy_owner_token_is_one_per_process() {
+    let token = *owner_token();
+    assert_eq!(std::thread::spawn(|| *owner_token()).join().unwrap(), token);
+    assert_ne!(token, [0; 16]);
 }
