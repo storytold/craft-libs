@@ -269,7 +269,7 @@ impl<S: TokenStore> Store<S> {
         let user = own.user(id);
         match self.tokens.get(&user) {
             Ok(Some(token)) => Ok(token != own_entries::cleared()),
-            Ok(None) if own.from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
+            Ok(None) if own.is_from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
             Ok(None) => Ok(false),
             // Not a token, or a refused read. This tells the two apart.
             Err(_) => self.tokens.holds_token(&user).map_err(Error::Keychain),
@@ -295,7 +295,7 @@ impl<S: TokenStore> Store<S> {
         if let Some(token) = self.tokens.get(&own.user(&account.id))? {
             return Ok(Some(token).filter(|token| *token != own_entries::cleared()));
         }
-        if !own.from_earlier_build(&account.id) {
+        if !own.is_from_earlier_build(&account.id) {
             return Ok(None);
         }
         // Read before the lock is taken, so that a keychain that asks the person about the entry asks
@@ -330,7 +330,7 @@ impl<S: TokenStore> Store<S> {
             if let Some(token) = self.tokens.get(&user).map_err(Error::Keychain)? {
                 return Ok(Some(token).filter(|token| *token != own_entries::cleared()));
             }
-            if !own.from_earlier_build(id) {
+            if !own.is_from_earlier_build(id) {
                 return Ok(None);
             }
             // An earlier build has changed the token since.
@@ -665,7 +665,7 @@ impl<S: TokenStore> Store<S> {
                 match OwnEntries::read(dir)? {
                     Some(mut own) => {
                         let user = own.user(id);
-                        if own.from_earlier_build(id) {
+                        if own.is_from_earlier_build(id) {
                             // First the note, or a sign-out cut short here would leave the earlier
                             // token to be copied again. A keychain that refuses it leaves the account
                             // signed in, here and on every other computer.
@@ -697,12 +697,12 @@ impl<S: TokenStore> Store<S> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let clear = |own: &OwnEntries| {
             let user = own.user(id);
-            let cleared = if own.from_earlier_build(id) { self.tokens.put(&user, &own_entries::cleared()) } else { self.tokens.remove(&user) };
+            let cleared = if own.is_from_earlier_build(id) { self.tokens.put(&user, &own_entries::cleared()) } else { self.tokens.remove(&user) };
             cleared.map_err(Error::Keychain)
         };
         let path = paths::file(dir);
         if let Some(own) = OwnEntries::read(dir)? {
-            if own.from_earlier_build(id) {
+            if own.is_from_earlier_build(id) {
                 // Another application may be copying the earlier token, and would write it over the
                 // note. The entry is still cleared when the lock cannot be taken, as on a
                 // write-protected folder.

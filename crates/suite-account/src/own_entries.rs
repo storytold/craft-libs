@@ -99,7 +99,7 @@ impl OwnEntries {
 
     /// Whether an earlier build signed this account in, so that its token can still be under the
     /// handle alone.
-    pub(crate) fn from_earlier_build(&self, handle: &str) -> bool {
+    pub(crate) fn is_from_earlier_build(&self, handle: &str) -> bool {
         self.earlier.contains(handle)
     }
 
