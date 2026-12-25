@@ -586,4 +586,239 @@ fn a_key_held_before_the_first_pass_is_a_repeat_for_the_fallback() {
     frames.frame(vec![release(Key::A, Modifiers::ALT), press(Key::A, Modifiers::ALT)], &mut show);
     assert!(a_stayed.get(), "a fresh Alt+A after a release stays in egui's input");
     frames.frame(vec![release(Key::A, Modifiers::ALT)], &mut show);
+    // Physical and typed identities stay apart: a held key at the P position typing L
+    // does not make a fresh press at the R position typing P a repeat.
+    mode.set(0);
+    let remapped =
+        |key: Key, physical: Key| Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    frames.frame(vec![remapped(Key::L, Key::P)], &mut show);
+    mode.set(1);
+    frames.frame(vec![remapped(Key::P, Key::R)], &mut show);
+    assert_eq!(taken.get(), 1, "a fresh Alt+P on a remapped layout is no repeat of the held P position");
+    frames.frame(
+        vec![
+            Event::Key { key: Key::P, physical_key: Some(Key::R), pressed: false, repeat: false, modifiers: Modifiers::ALT },
+            Event::Key { key: Key::L, physical_key: Some(Key::P), pressed: false, repeat: false, modifiers: Modifiers::ALT },
+        ],
+        &mut show,
+    );
+    // Losing focus forgets the held key: its release went to another window, so the
+    // press after focus returns in the same pass is fresh.
+    mode.set(0);
+    frames.frame(vec![press(Key::P, Modifiers::ALT)], &mut show);
+    mode.set(1);
+    frames.frame(vec![Event::WindowFocused(false), Event::WindowFocused(true), press(Key::P, Modifiers::ALT)], &mut show);
+    assert_eq!(taken.get(), 1, "Alt+P after a focus loss counts fresh, its release having gone elsewhere");
+    frames.frame(vec![release(Key::P, Modifiers::ALT)], &mut show);
+}
+
+/// A returned press keeps its own identity and recipient: a batch delivered as captures
+/// register in sorted order is read in arrival order; a repeat left after its fresh press
+/// was read returns as a repeat; a waiting press expires when its recipient is covered,
+/// and a successor under an eligible dialog's id inherits nothing; a footer's holdover
+/// never answers a question with the previous dialog's shortcut; and an outside press
+/// held under a modal that closes during its show goes back to its owner unread.
+#[trial]
+fn a_returned_press_keeps_its_identity_recipient_and_owner() {
+    use craft_ui::runtime::keys::{capture, capture_fresh, capture_holdover, take_first_claimed};
+    use craft_ui::runtime::overlay::{end_stack_dialog, hold_for_top_dialog, hold_outside_for_modal, publish_outside_hold, stack_place};
+    let press = |key: Key| key_press(key, Modifiers::NONE);
+    let release = |key: Key| key_release(key, Modifiers::NONE);
+    let chord = |key| Chord::new(Mods::NONE, key);
+    // Arrival order: Alt+B then Alt+A beneath, returned for the covering dialog, whose
+    // access keys register sorted (A before B) a pass late.
+    {
+        let mut frames = Frames::new();
+        let (stage, got) = (Cell::new(0u8), std::cell::RefCell::new(Vec::new()));
+        let alt = |key| Chord::new(Mods::ALT, key);
+        let mut show = |ui: &mut Ui| match stage.get() {
+            0 => {
+                let beneath = named_id("beneath");
+                stack_place(ui, 0, beneath, beneath, |ui| {
+                    capture_fresh(ui.ctx(), named_id("rows"), alt(craft_keymap::Key::A));
+                    capture_fresh(ui.ctx(), named_id("rows"), alt(craft_keymap::Key::B));
+                });
+            }
+            1 => hold_for_top_dialog(ui.ctx(), named_id("covering"), true, &[], &[]),
+            _ => {
+                let covering = named_id("covering");
+                stack_place(ui, 1, covering, covering, |ui| {
+                    capture_fresh(ui.ctx(), named_id("covering-rows"), alt(craft_keymap::Key::A));
+                    capture_fresh(ui.ctx(), named_id("covering-rows"), alt(craft_keymap::Key::B));
+                    while let Some(chord) =
+                        take_first_claimed(ui.ctx(), named_id("covering-rows"), &[alt(craft_keymap::Key::A), alt(craft_keymap::Key::B)])
+                    {
+                        got.borrow_mut().push(chord);
+                    }
+                });
+            }
+        };
+        frames.idle(2, &mut show);
+        stage.set(1);
+        frames.frame(
+            vec![
+                key_press(Key::B, Modifiers::ALT),
+                key_release(Key::B, Modifiers::ALT),
+                key_press(Key::A, Modifiers::ALT),
+                key_release(Key::A, Modifiers::ALT),
+            ],
+            &mut show,
+        );
+        stage.set(2);
+        frames.idle(1, &mut show);
+        assert_eq!(
+            *got.borrow(),
+            [alt(craft_keymap::Key::B), alt(craft_keymap::Key::A)],
+            "a returned batch is read in arrival order, not sorted order"
+        );
+    }
+    // The remaining press's own metadata: a plain capture's fresh press is read, its
+    // repeat returned; the covering fresh-only capture withholds the repeat.
+    {
+        let mut frames = Frames::new();
+        let (stage, covering_taken) = (Cell::new(0u8), Cell::new(false));
+        let mut show = |ui: &mut Ui| match stage.get() {
+            0 => {
+                let beneath = named_id("beneath");
+                stack_place(ui, 0, beneath, beneath, |ui| capture(ui.ctx(), named_id("plain"), chord(craft_keymap::Key::F5)));
+            }
+            1 => {
+                let beneath = named_id("beneath");
+                stack_place(ui, 0, beneath, beneath, |ui| capture(ui.ctx(), named_id("plain"), chord(craft_keymap::Key::F5)));
+                assert!(take_claimed(ui.ctx(), named_id("plain"), chord(craft_keymap::Key::F5)), "the fresh press is read first");
+                hold_for_top_dialog(ui.ctx(), named_id("covering"), true, &[], &[]);
+            }
+            _ => {
+                let covering = named_id("covering");
+                stack_place(ui, 1, covering, covering, |ui| {
+                    capture_fresh(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5));
+                    covering_taken.set(covering_taken.get() || take_claimed(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5)));
+                });
+            }
+        };
+        frames.idle(2, &mut show);
+        stage.set(1);
+        let repeat = Event::Key { key: Key::F5, physical_key: Some(Key::F5), pressed: true, repeat: true, modifiers: Modifiers::NONE };
+        frames.frame(vec![press(Key::F5), repeat], &mut show);
+        stage.set(2);
+        frames.idle(1, &mut show);
+        frames.frame(vec![release(Key::F5)], &mut show);
+        assert!(!covering_taken.get(), "the returned repeat is withheld as a repeat, not delivered as the fresh press read before it");
+    }
+    // Covered recipient and successor: a press waiting for one dialog expires when
+    // another covers it, and an eligible dialog closing leaves its id no inheritance.
+    for successor in [false, true] {
+        let mut frames = Frames::new();
+        let (stage, first_taken, second_taken) = (Cell::new(0u8), Cell::new(false), Cell::new(false));
+        let mut show = |ui: &mut Ui| match stage.get() {
+            0 => {
+                let beneath = named_id("beneath");
+                stack_place(ui, 0, beneath, beneath, |ui| capture_fresh(ui.ctx(), named_id("beneath-shortcut"), chord(craft_keymap::Key::F5)));
+            }
+            1 => {
+                if successor {
+                    hold_for_top_dialog(ui.ctx(), named_id("covering"), true, &[named_id("above")], &[]);
+                } else {
+                    hold_for_top_dialog(ui.ctx(), named_id("covering"), true, &[], &[]);
+                }
+            }
+            _ => {
+                if successor {
+                    end_stack_dialog(ui.ctx(), named_id("above"));
+                    let above = named_id("above");
+                    stack_place(ui, 2, above, above, |ui| {
+                        capture_fresh(ui.ctx(), named_id("successor-shortcut"), chord(craft_keymap::Key::F5));
+                        first_taken.set(first_taken.get() || take_claimed(ui.ctx(), named_id("successor-shortcut"), chord(craft_keymap::Key::F5)));
+                    });
+                    let covering = named_id("covering");
+                    stack_place(ui, 1, covering, covering, |ui| {
+                        capture_fresh(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5));
+                        second_taken.set(second_taken.get() || take_claimed(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5)));
+                    });
+                } else {
+                    hold_for_top_dialog(ui.ctx(), named_id("second-cover"), true, &[], &[]);
+                    let covering = named_id("covering");
+                    stack_place(ui, 1, covering, covering, |ui| {
+                        capture_fresh(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5));
+                        first_taken.set(first_taken.get() || take_claimed(ui.ctx(), named_id("covering-shortcut"), chord(craft_keymap::Key::F5)));
+                    });
+                    let second = named_id("second-cover");
+                    stack_place(ui, 2, second, second, |ui| {
+                        capture_fresh(ui.ctx(), named_id("second-shortcut"), chord(craft_keymap::Key::F5));
+                        second_taken.set(second_taken.get() || take_claimed(ui.ctx(), named_id("second-shortcut"), chord(craft_keymap::Key::F5)));
+                    });
+                }
+            }
+        };
+        frames.idle(2, &mut show);
+        stage.set(1);
+        frames.frame(vec![press(Key::F5)], &mut show);
+        stage.set(2);
+        frames.idle(1, &mut show);
+        frames.frame(vec![release(Key::F5)], &mut show);
+        if successor {
+            assert!(!first_taken.get(), "a successor opening under the eligible dialog's id inherits no pending key");
+            assert!(second_taken.get(), "the covering dialog still takes its returned press");
+        } else {
+            assert!(!first_taken.get(), "a waiting press expires when its recipient is covered");
+            assert!(!second_taken.get(), "an expired waiting press is not returned again for the new top");
+        }
+    }
+    // A footer's holdover answers nothing with the previous dialog's press, and takes
+    // a fresh press for its own question.
+    {
+        let mut frames = Frames::new();
+        let (stage, footer_taken) = (Cell::new(0u8), Cell::new(false));
+        let mut show = |ui: &mut Ui| match stage.get() {
+            0 => {
+                let beneath = named_id("beneath");
+                stack_place(ui, 0, beneath, beneath, |ui| capture_fresh(ui.ctx(), named_id("beneath-shortcut"), chord(craft_keymap::Key::F5)));
+            }
+            1 => hold_for_top_dialog(ui.ctx(), named_id("covering"), true, &[], &[]),
+            _ => {
+                let covering = named_id("covering");
+                stack_place(ui, 1, covering, covering, |ui| {
+                    capture_holdover(ui.ctx(), named_id("footer"), chord(craft_keymap::Key::F5));
+                    footer_taken.set(footer_taken.get() || take_claimed(ui.ctx(), named_id("footer"), chord(craft_keymap::Key::F5)));
+                });
+            }
+        };
+        frames.idle(2, &mut show);
+        stage.set(1);
+        frames.frame(vec![press(Key::F5)], &mut show);
+        stage.set(2);
+        frames.idle(1, &mut show);
+        frames.frame(vec![release(Key::F5)], &mut show);
+        assert!(!footer_taken.get(), "a confirmation does not answer itself with the previous dialog's shortcut");
+        frames.frame(vec![press(Key::F5)], &mut show);
+        assert!(footer_taken.get(), "a fresh press for the question itself still answers it");
+        frames.frame(vec![release(Key::F5)], &mut show);
+    }
+    // An outside press held under an established modal that closes during its show
+    // goes back to its owner, reading after the host in that same pass.
+    {
+        let mut frames = Frames::new();
+        let (stage, outside_taken) = (Cell::new(0u8), Cell::new(false));
+        let mut show = |ui: &mut Ui| match stage.get() {
+            0 => {
+                capture(ui.ctx(), named_id("move-mode"), chord(craft_keymap::Key::F6));
+                publish_outside_hold(ui.ctx(), Some(named_id("modal")));
+            }
+            _ => {
+                capture(ui.ctx(), named_id("move-mode"), chord(craft_keymap::Key::F6));
+                assert!(
+                    !take_claimed(ui.ctx(), named_id("move-mode"), chord(craft_keymap::Key::F6)),
+                    "the held press is not readable before the host"
+                );
+                hold_outside_for_modal(ui.ctx(), named_id("modal"), &[]);
+                end_stack_dialog(ui.ctx(), named_id("modal"));
+                outside_taken.set(take_claimed(ui.ctx(), named_id("move-mode"), chord(craft_keymap::Key::F6)));
+            }
+        };
+        frames.idle(2, &mut show);
+        stage.set(1);
+        frames.frame(vec![press(Key::F6)], &mut show);
+        assert!(outside_taken.get(), "the unread outside press returns to its owner when the modal closes during its show");
+        frames.frame(vec![release(Key::F6)], &mut show);
+    }
 }

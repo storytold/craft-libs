@@ -1306,16 +1306,15 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
     matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
 }
 
-/// Records the keys down before this pass's events (`Stage::down_before_pass`), each by the
-/// key it is held under and by its press's typed and physical keys, so the first-pass
-/// fallback reads a held key's press as a repeat by whichever of them it matches.
+/// Records the keys down before this pass's events (`Stage::down_before_pass`), each as
+/// the key it is held under and its press's typed key, kept apart, so the first-pass
+/// fallback reads a held key's press as a repeat by its physical identity, as the input
+/// hook does, and never by a typed key that happens to match another key's physical one.
 fn snapshot_down_before(stage: &mut super::Stage) {
     stage.down_before_pass.clear();
     for (key, press) in &stage.down {
-        for held in [Some(*key), press.typed, press.physical].into_iter().flatten() {
-            if !stage.down_before_pass.contains(&held) {
-                stage.down_before_pass.push(held);
-            }
+        if !stage.down_before_pass.iter().any(|(held, _)| held == key) {
+            stage.down_before_pass.push((*key, press.typed));
         }
     }
 }

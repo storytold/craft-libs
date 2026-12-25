@@ -735,9 +735,16 @@ impl DialogHost {
         // taking effect under a modeless cover (it turned modal, or opened under one) holds
         // likewise, keeping the modeless dialogs above it. Revealing a dialog that already
         // held the top (the one over it closed, or turned modeless) holds nothing.
-        let open_serials: Vec<u64> = self.open.iter().map(|dialog| dialog.serial).collect();
-        let top_dialog = self.open.last().map(|dialog| (dialog.id(), dialog.serial, dialog.modeless()));
-        let top_modal_at = self.open.iter().rposition(|dialog| !dialog.modeless());
+        // Capture lifecycle follows the displayed dialogs, the first opening of each id
+        // in stack order, as `sync_stack` and the show below do: a hidden opening under
+        // an id already shown is no top, no modal and no cover, and counts as shown only
+        // from the run it first displays.
+        let displayed: Vec<usize> =
+            (0..self.open.len()).filter(|&at| self.open[..at].iter().all(|dialog| dialog.id() != self.open[at].id())).collect();
+        let open_serials: Vec<u64> = displayed.iter().map(|&at| self.open[at].serial).collect();
+        let top_dialog = displayed.last().map(|&at| (self.open[at].id(), self.open[at].serial, self.open[at].modeless()));
+        let top_modal_place = displayed.iter().rposition(|&at| !self.open[at].modeless());
+        let top_modal_at = top_modal_place.map(|place| displayed[place]);
         let top_modal = top_modal_at.map(|at| (self.open[at].id(), self.open[at].serial));
         // Every dialog open now shows in this run, so each counts as shown from the next run
         // on, wherever it stands: two dialogs opening before one run both show in it, and
@@ -761,10 +768,10 @@ impl DialogHost {
         // app UI ahead of this run is that owner's, as the modal had not shown yet; from
         // the next run the published hold covers it.
         let mut modal_keep: Vec<DialogId> = Vec::new();
-        if let Some(at) = top_modal_at
+        if let Some(place) = top_modal_place
             && let Some((id, serial)) = top_modal
         {
-            let above: Vec<DialogId> = self.open[at + 1..].iter().map(|dialog| dialog.id()).collect();
+            let above: Vec<DialogId> = displayed[place + 1..].iter().map(|&at| self.open[at].id()).collect();
             if !self.modal_last_run.contains(&serial) {
                 // Only a modal newly taking effect keeps its own press through a new
                 // modeless top's hold: it turned modal, or opened, the run the modeless
@@ -796,13 +803,15 @@ impl DialogHost {
         // The dialogs under this run's top modal: captures their owners renew while showing
         // under it (a sampling row's Escape) end after the show, below, so none claims the
         // next pass's press from under the modal.
-        let under_modal: Vec<DialogId> = top_modal_at.map(|at| self.open[..at].iter().map(|dialog| dialog.id()).collect()).unwrap_or_default();
+        let under_modal: Vec<DialogId> =
+            top_modal_place.map(|place| displayed[..place].iter().map(|&at| self.open[at].id()).collect()).unwrap_or_default();
         let top_modal_serial = top_modal.map(|(_, serial)| serial);
-        let modal_serials_at_start: Vec<u64> = self.open.iter().filter(|dialog| !dialog.modeless()).map(|dialog| dialog.serial).collect();
+        let modal_serials_at_start: Vec<u64> =
+            displayed.iter().map(|&at| &self.open[at]).filter(|dialog| !dialog.modeless()).map(|dialog| dialog.serial).collect();
         self.shown_dialogs.clone_from(&open_serials);
-        self.modal_last_run = self.open.iter().filter(|dialog| !dialog.modeless()).map(|dialog| dialog.serial).collect();
+        self.modal_last_run.clone_from(&modal_serials_at_start);
         self.top_modal_last_run = top_modal_serial;
-        self.top_modal_covered_last_run = top_modal_at.is_some_and(|at| at + 1 < self.open.len());
+        self.top_modal_covered_last_run = top_modal_place.is_some_and(|place| place + 1 < displayed.len());
         self.finish_hidden_accepted(ui);
         let ids: Vec<DialogId> = self.stack.ids().collect();
         // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
@@ -866,14 +875,16 @@ impl DialogHost {
         // top modal, so it publishes no hold and holds nothing in the pass it is revealed,
         // as a modal that closed or turned modeless publishes none; from the next run the
         // revealed modal is the top modal at the start and holds again.
-        let standing_at = self.open.iter().rposition(|dialog| !dialog.modeless());
-        let standing = standing_at.map(|at| (self.open[at].id(), self.open[at].serial));
+        let displayed_now: Vec<usize> =
+            (0..self.open.len()).filter(|&at| self.open[..at].iter().all(|dialog| dialog.id() != self.open[at].id())).collect();
+        let standing_place = displayed_now.iter().rposition(|&at| !self.open[at].modeless());
+        let standing = standing_place.map(|place| (self.open[displayed_now[place]].id(), self.open[displayed_now[place]].serial));
         // A top modal covered by a modeless dialog at the start and standing at the top
         // at the end was revealed by that dialog closing during the show: like a modal
         // revealed by a covering modal, it publishes no hold, so the next pass is the
         // reveal pass that holds nothing and the one after holds again.
-        let revealed_during_show = standing_at.is_some_and(|at| at + 1 == self.open.len())
-            && top_modal_at.is_some_and(|at| at + 1 < open_serials.len())
+        let revealed_during_show = standing_place.is_some_and(|place| place + 1 == displayed_now.len())
+            && top_modal_place.is_some_and(|place| place + 1 < displayed.len())
             && standing.map(|(_, serial)| serial) == top_modal_serial;
         let publish = standing.and_then(|(id, serial)| {
             (!revealed_during_show

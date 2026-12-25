@@ -2382,6 +2382,26 @@ fn only_a_dialog_newly_taking_the_top_holds_the_captures_beneath_it() {
         assert!(b_taken.load(Ordering::Relaxed), "the covering dialog takes the later press");
         capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5]));
     }
+    // Capture lifecycle follows the displayed dialogs, first opening of each id: a
+    // hidden opening under an id already shown is no new top, so the displayed modal
+    // over it keeps its press.
+    {
+        let mut frames = Frames::new();
+        let mut host = DialogHost::new();
+        let outside = Arc::new(AtomicBool::new(false));
+        let (a, _a_taken) = capture_dialog::<1>("x", true, ChordKey::F7);
+        host.open(a);
+        let (b, b_taken) = capture_dialog::<2>("y", false, ChordKey::F5);
+        host.open(b);
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        capture_pass(&mut frames, &mut host, &outside, Vec::new());
+        let (c, c_taken) = capture_dialog::<3>("x", true, ChordKey::F5);
+        host.open(c);
+        capture_pass(&mut frames, &mut host, &outside, press(&[egui::Key::F5]));
+        assert!(b_taken.load(Ordering::Relaxed), "a hidden opening is no new top: the displayed modal keeps its press");
+        assert!(!c_taken.load(Ordering::Relaxed), "the hidden opening takes no press");
+        capture_pass(&mut frames, &mut host, &outside, release(&[egui::Key::F5]));
+    }
 }
 
 /// A modal newly taking effect under a modeless dialog that also newly took the top holds

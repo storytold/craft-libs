@@ -1,6 +1,6 @@
 //! Chord claims and captures, and the held Escape of an edit run.
 
-use super::current;
+use super::{CaptureClaimed, ReturnedPress, current, insert_claimed};
 use craft_keymap::{Chord, Key};
 
 crate::stays!(Chord);
@@ -16,7 +16,7 @@ use egui::{Context, Id};
 /// A press only a state-dependent claim owns is no capture's and is never held here.
 fn held_outside(stage: &super::Stage, id: Id, chord: Chord) -> bool {
     stage.outside_held.is_some()
-        && stage.capture_claimed.iter().any(|(owner, claimed, under, _, _)| *owner == id && *claimed == chord && under.is_none())
+        && stage.capture_claimed.iter().any(|claimed| claimed.owner == id && claimed.chord == chord && claimed.under.is_none())
 }
 
 /// Reads the claimed chord: whether it arrived this pass for `id`, consuming it. Also true for a chord
@@ -160,6 +160,18 @@ pub fn capture_fresh(ctx: &Context, owner: Id, chord: Chord) {
 /// it, still takes its press, and a deliberate holdover (`capture_holdover`, a footer's held Enter
 /// and button letters) keeps its one frame after the question closes. A capture still wanted is
 /// renewed by its owner in the pass after the change, as captures lapse when not renewed.
+/// Gives a returned press back to the outside owner it was taken from, unread: the covering
+/// modal closed, or its hold lifted, before any capture took the press, so the owner
+/// reading after the host takes it in this same pass, as the hold's own documentation
+/// promises. It is claimed and recorded again, so a later hold this pass can return it
+/// once more and `held_outside` reads it as it did before the return.
+fn restore_outside(stage: &mut super::Stage, press: ReturnedPress) {
+    if let Some((owner, under, holdover)) = press.restore {
+        insert_claimed(&mut stage.claimed, (owner, press.chord, press.place));
+        stage.capture_claimed.push(CaptureClaimed { owner, chord: press.chord, under, holdover, repeat: press.repeat, place: press.place });
+    }
+}
+
 pub(crate) fn end_dialog_captures(ctx: &Context, dialog: Id) {
     current(ctx, |stage| {
         // The modal whose hold covered outside captures is gone, whether it closed between
@@ -173,9 +185,21 @@ pub(crate) fn end_dialog_captures(ctx: &Context, dialog: Id) {
             stage.outside_held = None;
         }
         stage.captures.retain(|(_, _, _, under, holdover)| *holdover || *under != Some(dialog));
-        // A press returned for the closed dialog's own capture has nowhere to go; one returned
-        // for a dialog under the closed one still waits for that dialog's capture.
-        stage.returned_presses.retain(|(_, _, covering, _, _)| *covering != dialog);
+        // A press returned for the closed dialog's own capture has nowhere to go, unless it
+        // was taken from an owner outside any dialog, which takes it back unread; one
+        // returned for a dialog under the closed one still waits for that dialog's capture.
+        // The closed dialog also leaves every waiting press's eligible list: a successor
+        // opening under the same id is a new question and must not inherit a pending key
+        // meant for the opening that closed.
+        for press in std::mem::take(&mut stage.returned_presses) {
+            if press.covering == dialog {
+                restore_outside(stage, press);
+            } else {
+                let mut press = press;
+                press.above.retain(|above| *above != dialog);
+                stage.returned_presses.push(press);
+            }
+        }
     });
 }
 
@@ -188,7 +212,14 @@ pub(crate) fn end_captures_under(ctx: &Context, dialogs: &[Id]) {
     if dialogs.is_empty() {
         return;
     }
-    current(ctx, |stage| stage.captures.retain(|(_, _, _, under, _)| under.is_none_or(|under| !dialogs.contains(&under))));
+    current(ctx, |stage| {
+        stage.captures.retain(|(_, _, _, under, _)| under.is_none_or(|under| !dialogs.contains(&under)));
+        // A press still waiting for a capture under the modal expires with those captures:
+        // the covered dialog renewing during its show must not read it under the cover.
+        // One whose eligible list still names a dialog not under the modal waits for that
+        // dialog's capture instead.
+        stage.returned_presses.retain(|press| !dialogs.contains(&press.covering) || press.above.iter().any(|above| !dialogs.contains(above)));
+    });
 }
 
 /// A dialog newly took the top (`dialog`): captures registered beneath it end, and a press this
@@ -216,15 +247,42 @@ pub(crate) fn return_beneath_claims(ctx: &Context, dialog: Id, modal: bool, abov
             *under == Some(dialog) || under.is_some_and(|under| above.contains(&under) || keep.contains(&under)) || (under.is_none() && !modal)
         };
         stage.captures.retain(|(_, _, _, under, _)| kept(under));
+        // A press already waiting for a capture this cover now stands over expires: the
+        // covered dialog renewing its capture during its show must not take it under the
+        // cover, and it is not returned again for the new top. One taken from an owner
+        // outside any dialog goes back to that owner when the cover is modeless, as a
+        // modeless cover leaves live outside owners their press; a modal cover keeps it
+        // from them, and it expires. A waiting press whose covering dialog is kept waits
+        // on, its eligible list pruned to the dialogs still kept.
+        for press in std::mem::take(&mut stage.returned_presses) {
+            if kept(&Some(press.covering)) {
+                let mut press = press;
+                press.above.retain(|above| kept(&Some(*above)));
+                stage.returned_presses.push(press);
+            } else if !modal {
+                restore_outside(stage, press);
+            }
+        }
         for claimed in std::mem::take(&mut stage.capture_claimed) {
-            let (owner, chord, under, _, repeat) = claimed;
-            if kept(&under) {
+            if kept(&claimed.under) {
                 stage.capture_claimed.push(claimed);
                 continue;
             }
-            if let Some(at) = stage.claimed.iter().position(|(held, claimed, _)| *held == owner && *claimed == chord) {
+            // The press itself, by its place: another press of the same chord read already
+            // is not this one, and this one's repeat flag is its own.
+            if let Some(at) =
+                stage.claimed.iter().position(|(held, chord, place)| *held == claimed.owner && *chord == claimed.chord && *place == claimed.place)
+            {
                 stage.claimed.remove(at);
-                stage.returned_presses.push((chord, repeat, dialog, above.to_vec(), false));
+                stage.returned_presses.push(ReturnedPress {
+                    chord: claimed.chord,
+                    repeat: claimed.repeat,
+                    covering: dialog,
+                    above: above.to_vec(),
+                    waited: false,
+                    place: claimed.place,
+                    restore: None,
+                });
             }
         }
     });
@@ -242,14 +300,23 @@ pub(crate) fn return_beneath_claims(ctx: &Context, dialog: Id, modal: bool, abov
 pub(crate) fn return_outside_claims(ctx: &Context, dialog: Id, above: &[Id]) {
     current(ctx, |stage| {
         for claimed in std::mem::take(&mut stage.capture_claimed) {
-            let (owner, chord, under, _, repeat) = claimed;
-            if under.is_some() {
+            if claimed.under.is_some() {
                 stage.capture_claimed.push(claimed);
                 continue;
             }
-            if let Some(at) = stage.claimed.iter().position(|(held, claimed, _)| *held == owner && *claimed == chord) {
+            if let Some(at) =
+                stage.claimed.iter().position(|(held, chord, place)| *held == claimed.owner && *chord == claimed.chord && *place == claimed.place)
+            {
                 stage.claimed.remove(at);
-                stage.returned_presses.push((chord, repeat, dialog, above.to_vec(), false));
+                stage.returned_presses.push(ReturnedPress {
+                    chord: claimed.chord,
+                    repeat: claimed.repeat,
+                    covering: dialog,
+                    above: above.to_vec(),
+                    waited: false,
+                    place: claimed.place,
+                    restore: Some((claimed.owner, claimed.under, claimed.holdover)),
+                });
             }
         }
     });
@@ -271,6 +338,20 @@ pub(crate) fn publish_outside_hold(ctx: &Context, dialog: Option<Id>) {
     current(ctx, |stage| {
         stage.outside_hold = dialog;
         if stage.outside_held != dialog {
+            // The hold lifts this pass: a press returned from an outside owner for the
+            // modal that held it, still unread, goes back to that owner, which reading
+            // after the host takes it in this same pass.
+            if dialog.is_none()
+                && let Some(held) = stage.outside_held
+            {
+                for press in std::mem::take(&mut stage.returned_presses) {
+                    if press.covering == held && press.restore.is_some() {
+                        restore_outside(stage, press);
+                    } else {
+                        stage.returned_presses.push(press);
+                    }
+                }
+            }
             stage.outside_held = None;
         }
     });
@@ -330,16 +411,23 @@ fn capture_presses(ctx: &Context, owner: Id, chord: Chord, fresh_only: bool, dia
         // that capture registers, so the owner reading after registering takes it in this
         // pass. Only a capture under the covering dialog, or one above it, may take it: a
         // renewal beneath it (a sampling Escape) never does. The first such capture owns it,
-        // and a repeat it withholds as fresh-only is dropped, never passed on.
-        if !crate::runtime::measure::active(ctx)
-            && !crate::runtime::replay::replaying(ctx)
-            && let Some(at) = stage.returned_presses.iter().position(|(held, _, covering, above, _)| {
-                *held == chord && dialog.is_some_and(|dialog| dialog == *covering || above.contains(&dialog))
-            })
-        {
-            let (_, repeat, _, _, _) = stage.returned_presses.remove(at);
-            if !(repeat && fresh_only) {
-                stage.claimed.push((owner, chord, None));
+        // and a repeat it withholds as fresh-only is dropped, never passed on. A deliberate
+        // holdover never takes a returned press: only a footer registers one, and a
+        // question must not answer itself with a shortcut pressed for the dialog before
+        // it -- the press waits, expires, and the user presses again for this question.
+        // Every waiting press of the chord is delivered, placed among the claimed presses
+        // by where it arrived, so a batch registered in sorted letter order (access keys)
+        // is still read in the order the user pressed it.
+        if !holdover && !crate::runtime::measure::active(ctx) && !crate::runtime::replay::replaying(ctx) {
+            while let Some(at) = stage
+                .returned_presses
+                .iter()
+                .position(|press| press.chord == chord && dialog.is_some_and(|dialog| dialog == press.covering || press.above.contains(&dialog)))
+            {
+                let press = stage.returned_presses.remove(at);
+                if !(press.repeat && fresh_only) {
+                    insert_claimed(&mut stage.claimed, (owner, chord, press.place));
+                }
             }
         }
     });

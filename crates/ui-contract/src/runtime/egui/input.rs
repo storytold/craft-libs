@@ -1463,25 +1463,41 @@ pub(crate) fn take_chord_presses(
     os: Os,
     chords: &[craft_keymap::Chord],
     repeats_only: bool,
-    down_before: &[craft_keymap::Key],
+    down_before: &[(craft_keymap::Key, Option<craft_keymap::Key>)],
 ) -> usize {
     if chords.is_empty() {
         return 0;
     }
     ctx.input_mut(|input| {
         let mut fresh = 0;
-        let mut down: Vec<craft_keymap::Key> = down_before.to_vec();
+        // Held keys by physical identity (the typed key without one), each with its typed
+        // key kept apart, as the key stage records them: a fresh press whose typed key
+        // matches a held key's physical key on a remapped layout is no repeat of it.
+        let mut down: Vec<(craft_keymap::Key, Option<craft_keymap::Key>)> = down_before.to_vec();
         input.events.retain(|event| {
+            // Losing focus forgets the held keys, as the key stage does: their releases
+            // go to another window, so a press after focus returns is fresh.
+            if matches!(event, Event::WindowFocused(false)) {
+                down.clear();
+                return true;
+            }
             let Event::Key { pressed, repeat, .. } = event else { return true };
             let Some(read) = KeyInput::from_egui(event, os) else { return true };
             let Some(key) = read.typed else { return true };
+            let identity = read.physical.unwrap_or(key);
+            let held_at = match read.physical {
+                Some(physical) => down.iter().position(|(held, _)| *held == physical),
+                None => down.iter().position(|(_, typed)| *typed == Some(key)).or_else(|| down.iter().position(|(held, _)| *held == key)),
+            };
             if !pressed {
-                down.retain(|held| *held != key);
+                if let Some(at) = held_at {
+                    down.remove(at);
+                }
                 return true;
             }
-            let repeat = *repeat || down.contains(&key);
-            if !down.contains(&key) {
-                down.push(key);
+            let repeat = *repeat || held_at.is_some();
+            if held_at.is_none() {
+                down.push((identity, Some(key)));
             }
             if !chords.iter().any(|chord| chord.key == key && chord.mods == read.mods) {
                 return true;

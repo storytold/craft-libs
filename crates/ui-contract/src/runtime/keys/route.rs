@@ -2,7 +2,8 @@
 
 use super::input::chrome_toggle_of;
 use super::{
-    Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcut, Shortcuts, Source, Taken, current, scalar, with,
+    Batch, CaptureClaimed, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, ReturnedPress, Routed, Shortcut, Shortcuts, Source,
+    Taken, current, insert_claimed, scalar, with,
 };
 use crate::runtime::commands::{self, ClipContent, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
@@ -339,7 +340,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // A text opener's list keys arrive as claimed chords, withheld from its text part: they go to the list. The chords
     // fired commands stood for go to the owners of their claims.
     let mut claimed: Vec<(Id, Chord, Option<usize>)> = fired_claims.into_iter().map(|(id, chord)| (id, chord, None)).collect();
-    let mut capture_claimed: Vec<(Id, Chord, Option<Id>, bool, bool)> = Vec::new();
+    let mut capture_claimed: Vec<CaptureClaimed> = Vec::new();
     // A fresh-only capture's repeat was withheld from egui at the claim stage; it is
     // delivered to no one, so a held access key or toggle chord acts once per press.
     // A plain capture's repeats (a window mode's arrows) are delivered as before.
@@ -359,7 +360,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let repeat = batch.claimed_repeats.get(at).copied().unwrap_or(false);
-                let owner = capture_owner(&captures, *chord, repeat, &mut capture_claimed);
+                let owner = capture_owner(&captures, *chord, repeat, place, &mut capture_claimed);
                 // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
                 // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
                 // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
@@ -447,10 +448,11 @@ fn capture_owner(
     captures: &[(Id, Chord, bool, Option<Id>, bool)],
     chord: Chord,
     repeat: bool,
-    capture_claimed: &mut Vec<(Id, Chord, Option<Id>, bool, bool)>,
+    place: Option<usize>,
+    capture_claimed: &mut Vec<CaptureClaimed>,
 ) -> Option<Id> {
     let (owner, _, _, under, holdover) = captures.iter().find(|(_, held, _, _, _)| *held == chord)?;
-    capture_claimed.push((*owner, chord, *under, *holdover, repeat));
+    capture_claimed.push(CaptureClaimed { owner: *owner, chord, under: *under, holdover: *holdover, repeat, place });
     Some(*owner)
 }
 
@@ -466,20 +468,23 @@ fn capture_owner(
 /// capture-claimed, so a later top change cannot return it again: unread, it expires at the
 /// next pass, as a normal claimed press does. Returns the presses still waiting.
 fn deliver_returned(
-    returned: Vec<(Chord, bool, Id, Vec<Id>, bool)>,
+    returned: Vec<ReturnedPress>,
     captures: &[(Id, Chord, bool, Option<Id>, bool)],
     claimed: &mut Vec<(Id, Chord, Option<usize>)>,
-) -> Vec<(Chord, bool, Id, Vec<Id>, bool)> {
+) -> Vec<ReturnedPress> {
     let mut waiting = Vec::new();
-    for (chord, repeat, dialog, above, waited) in returned {
-        let eligible = |under: &Option<Id>| under.is_some_and(|under| under == dialog || above.contains(&under));
-        match captures.iter().find(|(_, held, _, under, _)| *held == chord && eligible(under)) {
+    for press in returned {
+        let eligible = |under: &Option<Id>| under.is_some_and(|under| under == press.covering || press.above.contains(&under));
+        // A deliberate holdover (a footer's button letters) never takes a returned press:
+        // a question must not answer itself with a shortcut pressed for the dialog before
+        // it, as in `claims::capture_presses`.
+        match captures.iter().find(|(_, held, _, under, holdover)| *held == press.chord && !holdover && eligible(under)) {
             Some((owner, _, fresh_only, _, _)) => {
-                if !(repeat && *fresh_only) {
-                    claimed.push((*owner, chord, None));
+                if !(press.repeat && *fresh_only) {
+                    insert_claimed(claimed, (*owner, press.chord, press.place));
                 }
             }
-            None if !waited => waiting.push((chord, repeat, dialog, above, true)),
+            None if !press.waited => waiting.push(ReturnedPress { waited: true, ..press }),
             None => {}
         }
     }
