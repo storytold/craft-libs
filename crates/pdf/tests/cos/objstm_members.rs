@@ -78,6 +78,21 @@ fn font(doc: &Document) -> Arc<Object> {
     doc.resolve(fonts.as_dict().and_then(|f| f.get(b"F1")).expect("the page names its font"))
 }
 
+/// The reference the page's resources give for its font, through the page tree: a full save
+/// renumbers the objects.
+fn font_ref(doc: &Document) -> ObjRef {
+    let catalog = doc.root().map(|r| doc.get(r)).expect("the file has a catalog");
+    let pages = catalog.as_dict().and_then(|c| c.get(b"Pages")).map(|p| doc.resolve(p)).expect("the catalog has pages");
+    let kids = pages.as_dict().and_then(|p| p.get(b"Kids")).map(|k| doc.resolve(k)).expect("the pages have kids");
+    let page = kids.as_array().and_then(|k| k.first()).map(|p| doc.resolve(p)).expect("the tree has a page");
+    let resources = page.as_dict().and_then(|p| p.get(b"Resources")).map(|r| doc.resolve(r)).expect("the page has resources");
+    let fonts = resources.as_dict().and_then(|r| r.get(b"Font")).map(|f| doc.resolve(f)).expect("the resources have fonts");
+    match fonts.as_dict().and_then(|f| f.get(b"F1")) {
+        Some(Object::Ref(r)) => *r,
+        other => panic!("the page's font isn't a reference: {other:?}"),
+    }
+}
+
 /// Whether `font` is the font dictionary whose `/FontFile2` resolves, in `doc`, to the program.
 fn has_program(doc: &Document, font: &Object) -> bool {
     let program = font.as_dict().and_then(|f| f.get(b"FontFile2")).map(|p| doc.resolve(p));
@@ -103,7 +118,11 @@ fn a_member_its_stream_cannot_supply_is_read_from_its_plain_body() {
         for object_streams in [false, true] {
             let saved = write_full(&doc, &SaveOptions { object_streams, ..Default::default() }).unwrap();
             let back = Document::open(Arc::new(saved)).unwrap();
+            // From the review of this change: the saved font is where its cross-reference entry
+            // says, not found again by a repair, and is the dictionary that was recovered.
+            assert!(back.xref_entry_is_exact(font_ref(&back).num), "object streams {object_streams}");
             let kept = font(&back);
+            assert_eq!(kept.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Fallback"[..]), "object streams {object_streams}: {kept:?}");
             assert!(has_program(&back, &kept), "object streams {object_streams}: {kept:?}");
             assert!(back.unreadable_objects().is_empty(), "{:?}", back.unreadable_objects());
         }
@@ -147,4 +166,43 @@ fn an_edited_container_keeps_its_members_out() {
         }
         assert!(matches!(*edited.get(ObjRef::new(4, 0)), Object::Null), "freed {free}: {:?}", edited.get(ObjRef::new(4, 0)));
     }
+}
+
+/// From the review of this change: the plain body is found by a header whose number is followed
+/// by a tab, white space as a space is (ISO 32000-2 Table 1).
+#[test]
+fn a_plain_body_whose_header_has_a_tab_is_read() {
+    let mut bytes = file(Container::Undecodable, true).as_ref().clone();
+    let header = b"\n4 0 obj\n<< /Type /Font";
+    let at = bytes.windows(header.len()).position(|w| w == header).unwrap();
+    bytes[at + 2] = b'\t';
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    let read = font(&doc);
+    assert_eq!(read.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Fallback"[..]), "{read:?}");
+}
+
+/// From the review of this change: a member's generation is 0 (ISO 32000-2 §7.5.7), so a later
+/// plain body of another generation doesn't hide the generation-0 one.
+#[test]
+fn a_later_body_of_another_generation_does_not_hide_the_members() {
+    let mut bytes = file(Container::Undecodable, true).as_ref().clone();
+    bytes.extend_from_slice(b"4 1 obj\n<< /Type /Font /BaseFont /Other >>\nendobj\n");
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    let read = font(&doc);
+    assert_eq!(read.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Fallback"[..]), "{read:?}");
+}
+
+/// From the review of this change: a clone that freed the container reads the member as null, and
+/// that failure, which came of its own edit, isn't noted for the document it was cloned from,
+/// which still reads the plain body and lists the substitution.
+#[test]
+fn a_clones_failure_does_not_hide_the_substitution() {
+    let doc = Document::open(file(Container::Undecodable, true)).unwrap();
+    let mut clone = doc.clone();
+    clone.free(ObjRef::new(6, 0));
+    assert!(matches!(*clone.get(ObjRef::new(4, 0)), Object::Null));
+    let read = font(&doc);
+    assert_eq!(read.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Fallback"[..]), "{read:?}");
+    let listed = doc.unreadable_objects();
+    assert!(listed.len() == 1 && listed[0].contains("was read instead"), "{listed:?}");
 }
