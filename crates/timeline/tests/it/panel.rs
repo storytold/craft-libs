@@ -1003,11 +1003,39 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
 /// `every` and `range`.
 type Reported = Vec<(TrackId, bool, bool, bool, bool)>;
 
-fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported) {
+/// A press on the switch `name` of the track `row`, then Escape before the release, with V2 locked and the other tracks
+/// not, so a pane's tracks do not all start alike. An app row (`Other`) shares the audio pane and has a lock. Also gives
+/// each track of the pressed track's kind with its value before.
+fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported, Vec<(TrackId, bool)>) {
     const V2: TrackId = TrackId(40);
     const A2: TrackId = TrackId(41);
-    let tracks = [(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
+    const ROW: TrackId = TrackId(42);
+    let tracks = [
+        (V2, TrackKind::Video, "V2"),
+        (V1, TrackKind::Video, "V1"),
+        (A1, TrackKind::Audio, "A1"),
+        (A2, TrackKind::Audio, "A2"),
+        (ROW, TrackKind::Other, "Row"),
+    ];
     let mut panel = panel_with(named(&tracks), None);
+    panel.set(|sequence| sequence.locked = vec![V2]);
+    let kind = tracks.iter().find(|(_, _, label)| *label == row).map(|(_, kind, _)| *kind).expect("the row is a track");
+    let before: Vec<(TrackId, bool)> = panel
+        .sequence
+        .borrow()
+        .tracks()
+        .iter()
+        .filter(|track| track.kind == kind)
+        .filter_map(|track| {
+            let value = match name {
+                "Toggle Track Lock" => track.locked,
+                "Toggle Track Output" => track.enabled,
+                "Solo Track" => track.solo,
+                _ => track.muted,
+            };
+            Some((track.id, value?))
+        })
+        .collect();
     let row = panel.row(row);
     let switch = panel.in_row(name, row);
     let reported = |panel: &Panel| -> Reported {
@@ -1026,39 +1054,56 @@ fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Re
     let escaped = reported(&panel);
     panel.fixture.release_at(switch.center());
     panel.fixture.hold(Modifiers::NONE);
-    (pressed, escaped)
+    (pressed, escaped, before)
 }
 
-/// A press with Shift asks for every track of the pane and one with Alt on an eye for only its own, once; Escape
-/// before the release puts each track back by itself, so the host never reads the keys that are still held.
+/// A press with Shift asks for every track of its kind and one with Alt on an eye for only its own, once; Escape
+/// before the release puts each track back by itself, to its own value before the press (V2 is locked and V1 not), so
+/// the host never reads the keys that are still held. A Shift press on an audio track's lock puts back no app row of
+/// the same pane, which it did not ask for.
 #[trial]
 fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
     for (name, row, held) in [
         ("Toggle Track Output", "V1", Modifiers::SHIFT),
         ("Toggle Track Lock", "V1", Modifiers::SHIFT),
+        ("Toggle Track Lock", "A1", Modifiers::SHIFT),
         ("Mute Track", "A1", Modifiers::SHIFT),
         ("Toggle Track Output", "V1", Modifiers::ALT),
         ("Mute Track", "A1", Modifiers::ALT),
     ] {
-        let (pressed, escaped) = pressed_then_escaped(name, row, held);
+        let (pressed, escaped, mut before) = pressed_then_escaped(name, row, held);
         assert_eq!(pressed.len(), 1, "{name} with {held:?}: {pressed:?}");
         assert_eq!((pressed[0].2, pressed[0].3, pressed[0].4), (held.alt, held.shift, false), "{name} with {held:?}: {pressed:?}");
-        assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
-        assert!(escaped.iter().all(|(_, value, exclusive, every, range)| *value != pressed[0].1 && !exclusive && !every && !range), "{escaped:?}");
+        assert!(escaped.iter().all(|(_, _, exclusive, every, range)| !exclusive && !every && !range), "{name} with {held:?}: {escaped:?}");
+        assert_eq!(before.len(), 2, "{name}: the pane has both of its tracks");
+        let mut restored: Vec<(TrackId, bool)> = escaped.iter().map(|(track, value, ..)| (*track, *value)).collect();
+        restored.sort_by_key(|(track, _)| track.0);
+        before.sort_by_key(|(track, _)| track.0);
+        assert_eq!(restored, before, "{name} with {held:?}: each track of the pane goes back once, to its own value");
     }
 }
 
-/// A press with Cmd on any switch but the source patch asks once for a range, so the host can switch the tracks from
-/// the one an earlier Cmd press named to this one; Escape before the release puts each track back by itself.
+/// A press with Cmd on a switch asks once for a range, so the host can switch the tracks from the one an earlier Cmd
+/// press named to this one. Escape before the release puts each track of the pressed pane back by itself, to its own
+/// value: the host picks the range, so an app row sharing the audio pane goes back too.
 #[trial]
 fn a_cmd_press_on_a_switch_asks_for_a_range() {
-    for (name, row) in [("Mute Track", "A1"), ("Solo Track", "A1"), ("Toggle Track Output", "V1"), ("Toggle Track Lock", "V1")] {
-        let (pressed, escaped) = pressed_then_escaped(name, row, Modifiers::COMMAND);
+    for (name, row, app_rows) in [
+        ("Mute Track", "A1", 0),
+        ("Solo Track", "A1", 0),
+        ("Toggle Track Output", "V1", 0),
+        ("Toggle Track Lock", "V1", 0),
+        ("Toggle Track Lock", "A1", 1),
+    ] {
+        let (pressed, escaped, before) = pressed_then_escaped(name, row, Modifiers::COMMAND);
         assert_eq!(pressed.len(), 1, "{name}: {pressed:?}");
-        let (_, value, exclusive, every, range) = pressed[0];
+        let (_, _, exclusive, every, range) = pressed[0];
         assert!(range && !exclusive && !every, "{name} with Cmd asks for a range: {pressed:?}");
-        assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
-        assert!(escaped.iter().all(|(_, back, exclusive, every, range)| *back != value && !exclusive && !every && !range), "{escaped:?}");
+        assert!(escaped.iter().all(|(_, _, exclusive, every, range)| !exclusive && !every && !range), "{name}: {escaped:?}");
+        assert_eq!(escaped.len(), before.len() + app_rows, "{name} on {row}: the whole pane goes back: {escaped:?}");
+        for (track, value) in before {
+            assert!(escaped.iter().any(|back| (back.0, back.1) == (track, value)), "{name}: {track:?} goes back to {value}: {escaped:?}");
+        }
     }
 }
 
@@ -1093,7 +1138,7 @@ fn a_shift_press_whose_pane_goes_leaves_nothing_for_the_next_press() {
 /// Without a modifier a press and its Escape are its own track's.
 #[trial]
 fn a_plain_press_reaches_one_track() {
-    let (pressed, escaped) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
+    let (pressed, escaped, _) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
     assert_eq!(pressed, vec![(V1, false, false, false, false)]);
     assert_eq!(escaped, vec![(V1, true, false, false, false)]);
 }

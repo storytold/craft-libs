@@ -98,12 +98,15 @@ pub enum TimelineEdit {
         switch: TrackSwitch,
         /// The switch's new state.
         value: bool,
-        /// Alt was held: apply to every other track too.
+        /// Alt was held: this track takes `value` and every other track of this kind the opposite. Those are all in the
+        /// pane of the pressed track, whose tracks a cancelled press puts back.
         exclusive: bool,
         /// Shift was held: every track of this kind takes `value`.
         every: bool,
         /// Cmd was held: the host switches the tracks from the one an earlier Cmd-click named to this one (it keeps
-        /// that track; with none, this click names it).
+        /// that track; with none, this click names it). A drag from this press reaches no other switch. A cancelled
+        /// press puts back every track of the pressed track's pane, app rows too, and none outside it, so the host's
+        /// range must stay inside that pane.
         range: bool,
     },
     /// The colour strip's menu.
@@ -1011,8 +1014,8 @@ impl Mapping<'_> {
     }
 
     /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. A press with
-    /// Alt on Mute, Solo or the output switch shows only one track and one with Shift gives every track the value; the
-    /// sweep then does no more, and its undo puts back every track it changed.
+    /// Alt on Mute, Solo or the output switch shows only one track, one with Shift gives every track the value and one
+    /// with Cmd asks for a range; the sweep then does no more, and its undo puts back every track the press could reach.
     fn toggle(&self, edit: &EditEvent<ToggleEdit<TrackId>>, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
         let column = match edit {
             EditEvent::Set { after: cell, .. } | EditEvent::Update { value: cell, .. } => Some(&cell.column),
@@ -1088,7 +1091,12 @@ impl Mapping<'_> {
                 TrackSwitch::Solo => track.solo,
                 TrackSwitch::SourcePatch => None,
             };
-            memory.before_all = Some((switch, self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect()));
+            // Shift reaches the tracks of the pressed track's kind only, so only those go back; an app row shares the
+            // audio pane. The host picks a range's tracks, so the whole pane goes back after one.
+            let kind = self.pane.iter().find(|track| track.id == toggled.key).map(|track| track.kind);
+            let reached = |track: &&TrackInfo<'_>| !every || Some(track.kind) == kind;
+            let before = self.pane.iter().filter(reached).filter_map(|track| Some((track.id, state(track)?))).collect();
+            memory.before_all = Some((switch, before));
         }
         edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every, range });
     }
