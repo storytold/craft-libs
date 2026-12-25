@@ -1026,8 +1026,10 @@ mod tests {
     /// holding the point.
     fn assert_tiles(shapes: &[Shape], regions: &[Region], area: Rect, step: f64) {
         let mut y = area.y0 + step * 0.37;
+        #[expect(clippy::while_float, reason = "a test's area is a small number of its steps high")]
         while y < area.y1 {
             let mut x = area.x0 + step * 0.41;
+            #[expect(clippy::while_float, reason = "a test's area is a small number of its steps wide")]
             while x < area.x1 {
                 let p = Point::new(x, y);
                 let covering: Vec<usize> = shapes.iter().enumerate().filter(|(_, s)| s.rule.inside(s.path.winding(p))).map(|(i, _)| i).collect();

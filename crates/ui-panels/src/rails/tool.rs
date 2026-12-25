@@ -16,7 +16,7 @@ use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
-use crate::runtime::env::{AppValues, Env, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, Label, with_env};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
@@ -1200,14 +1200,17 @@ impl<T: Value + MemoProps + PlainData + 'static> Container for ToolRail<'_, T> {
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let at = RailFooter { columns: self.columns, in_row: self.in_row };
         let Some(footer) = &mut self.footer else { return };
-        // The row and the stack have one id, so what they hold keeps its ids when the footer moves between them.
-        let cells = "footer-cells";
+        if !self.footer_in_row {
+            return footer(ui, at);
+        }
+        // A row nests its children in more scopes than a stack does. The footer runs in a scope named here, so its
+        // controls keep their ids, and the focus, when it moves between the two.
+        let scope = ui.scope_id().with("footer-cells");
+        let mut cells = |ui: &mut Ui| with_env(ui, |overrides| overrides.scope_id = Some(scope), |ui| footer(ui, at));
         if at.in_row {
-            Row::new().id_salt(cells).gap(Gap::Tight).show(ui, |ui, _| footer(ui, at));
-        } else if self.footer_in_row {
-            Stack::new().id_salt(cells).fill_width().show(ui, |ui, _| footer(ui, at));
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| cells(ui));
         } else {
-            footer(ui, at);
+            Stack::new().fill_width().show(ui, |ui, _| cells(ui));
         }
     }
 }
