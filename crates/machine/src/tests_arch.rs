@@ -227,6 +227,10 @@ fn flatbed_limits_follow_the_bed_axes_and_the_second_tool_is_refused() {
     assert!(check(10.0, 1500.0, 1).is_ok());
     assert!(check(1500.0, 10.0, 1).is_err());
     assert!(check(10.0, 10.0, 2).unwrap_err().to_string().contains("panel"));
+    // A design that fits is still refused when the end feed would park the head past the bed.
+    let opts = PlotOptions { end_paper_offset_mm: 20.0, ..PlotOptions::default() };
+    let job = CutSettings::for_caps(caps, &Media::by_id(102).unwrap()).to_job(&[rect(0.0, 0.0, 10.0, 1790.0)], &opts, false);
+    assert!(validate(caps, &job).unwrap_err().to_string().contains("end feed"));
 }
 
 fn travel(paths: &[Vec<(f64, f64)>]) -> f64 {
