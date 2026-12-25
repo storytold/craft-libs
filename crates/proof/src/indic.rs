@@ -93,7 +93,12 @@ impl Script {
             // The others have no proofing language of their own: their tags (`mr`, `mr-IN`,
             // `mar`…) are pack languages, spelled from their pack or Hunspell dictionary.
             ProofLang::Pack(l) => match l.primary() {
-                "mr" | "mar" => Some(Script::Devanagari),
+                "mr" | "mar" if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "deva") => Some(Script::Devanagari),
+                "ne" | "npi" | "sa" | "san" | "mai" | "bho" | "kok" | "gom" | "ks" | "kas"
+                    if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "deva") =>
+                {
+                    Some(Script::Devanagari)
+                }
                 "bn" | "ben" | "as" | "asm" => Some(Script::Bengali),
                 // Punjabi in Gurmukhi, its default script; Shahmukhi (`pa-Arab`) is not Brahmic.
                 "pa" | "pan" if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "guru") => Some(Script::Gurmukhi),
@@ -487,6 +492,7 @@ mod tests {
         assert_eq!(Script::of(ProofLang::Hi), Some(Script::Devanagari));
         let packs = [
             (Script::Devanagari, &["mr", "mr-IN", "mar"][..]),
+            (Script::Devanagari, &["ne", "ne-NP", "npi", "sa", "san", "mai", "bho", "kok", "gom", "ks-Deva", "kas-Deva"][..]),
             (Script::Bengali, &["bn", "bn-BD", "ben", "as", "as-IN", "asm"]),
             (Script::Gurmukhi, &["pa", "pa-IN", "pa-Guru", "pan"]),
             (Script::Odia, &["or", "or-IN", "ori", "ory"]),
@@ -501,7 +507,9 @@ mod tests {
             }
         }
         assert_eq!(Script::of(ProofLang::from_tag(Some("pa-Arab"))), None, "Shahmukhi");
-        assert_eq!(Script::of(ProofLang::from_tag(Some("ne"))), None);
+        assert_eq!(Script::of(ProofLang::from_tag(Some("ks-Arab"))), None, "Kashmiri in Arabic");
+        assert_eq!(Script::of(ProofLang::from_tag(Some("ks"))), None, "Kashmiri defaults to Arabic");
+        assert_eq!(Script::of(ProofLang::from_tag(Some("kok-Latn"))), None, "Konkani in Latin");
         assert_eq!(Script::of(ProofLang::En), None);
         assert_eq!(Script::of(ProofLang::Bg), None);
     }

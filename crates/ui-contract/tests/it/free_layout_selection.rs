@@ -559,6 +559,42 @@ fn a_press_on_a_declared_part_moves_the_selection_when_the_collection_says_so() 
     assert_eq!(sorted(&selection), [0], "the selection is as it was");
 }
 
+/// A material graph applies each preview offset to the card while the same press is held.
+#[trial]
+fn a_spatial_drag_follows_the_grabbed_card_after_it_leaves_the_press_origin() {
+    let shown = Shown::default();
+    let delta = Cell::new(Vec2::ZERO);
+    let mut events = Vec::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut rects = three_items();
+        rects[0] = rects[0].translate(delta.get());
+        let out = Board::new(rects).id_salt("moving board").show_items(ui, &Count(3), &mut |key, row| {
+            shown.note(*key, row.rect);
+            Row::new()
+        });
+        for event in out.events {
+            if let CollectionEvent::Move(edit) = event {
+                if let EditEvent::Update { value, .. } = &edit {
+                    delta.set(*value);
+                }
+                events.push(edit);
+            }
+        }
+    };
+    frames.idle(3, &mut show);
+    let from = shown.rect(0).center();
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in [40.0, 75.0, 100.0, 65.0] {
+        frames.frame(vec![moved(from + Vec2::new(step, 0.0))], &mut show);
+        frames.idle(1, &mut show);
+        assert!((delta.get().x - step).abs() < SAME, "each frame previews the pointer's current travel");
+    }
+    frames.frame(vec![release(from + delta.get())], &mut show);
+    assert_eq!(events.iter().filter(|edit| matches!(edit, EditEvent::Commit { .. })).count(), 1);
+}
+
 /// q151: a press-drag on an item outside the selection selects it alone, before the move begins, and moves it in the
 /// same gesture; a press-drag on an item of a multiple selection moves all of it and keeps it whole.
 #[trial]

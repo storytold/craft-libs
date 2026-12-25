@@ -16,7 +16,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::form_dialogs::ParamDialogWords;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind, with_env};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::Section;
 use craft_ui::style::TypeRole;
@@ -185,17 +185,23 @@ impl Rows<'_> {
     fn overlay(&mut self, ui: &mut Ui, words: &FillWords) {
         let base = self.base;
         self.check(ui, &words.show_sampling_area, base.show_overlay, |s, v| s.show_overlay = v);
-        self.slider(ui, &words.opacity, base.opacity, 0.0..=100.0, |s, v| s.opacity = v);
-        let [r, g, b] = base.color;
-        let color = Srgba::from(Color32::from_rgb(r, g, b));
-        Field::new(words.color.clone()).show(ui, |ui, _| {
-            let swatch = Swatch::new(words.color.clone(), color).picker(OVERLAY_COLOR_KEY).show(ui);
-            if swatch.pick_color.is_some() {
-                self.pass.pick_color = swatch.pick_color;
-            }
-        });
-        let kinds = [(false, &words.sampling_area), (true, &words.excluded_area)];
-        self.choose(ui, &words.indicates, base.excluded, &kinds, |s, v| s.excluded = v);
+        with_env(
+            ui,
+            |set| set.enabled = (!base.show_overlay).then_some(false),
+            |ui| {
+                self.slider(ui, &words.opacity, base.opacity, 0.0..=100.0, |s, v| s.opacity = v);
+                let [r, g, b] = base.color;
+                let color = Srgba::from(Color32::from_rgb(r, g, b));
+                Field::new(words.color.clone()).show(ui, |ui, _| {
+                    let swatch = Swatch::new(words.color.clone(), color).picker(OVERLAY_COLOR_KEY).show(ui);
+                    if swatch.pick_color.is_some() {
+                        self.pass.pick_color = swatch.pick_color;
+                    }
+                });
+                let kinds = [(false, &words.sampling_area), (true, &words.excluded_area)];
+                self.choose(ui, &words.indicates, base.excluded, &kinds, |s, v| s.excluded = v);
+            },
+        );
     }
 
     fn sampling_options(&mut self, ui: &mut Ui, words: &FillWords, sampling: SamplingMode) {

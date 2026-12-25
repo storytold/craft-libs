@@ -58,6 +58,10 @@ pub struct Imp<'a> {
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
+    /// Shape ids the slides read so far use. PowerPoint keeps a shape id unique within its slide
+    /// only; the model keeps it unique in the presentation, so a later slide's shape that repeats
+    /// one is given a fresh id (the slide's own references follow it through its [`shapes::IdCtx`]).
+    pub slide_shape_ids: HashSet<u32>,
     /// Warnings for content cut to fit a limit during import.
     pub warnings: Vec<String>,
 }
@@ -87,6 +91,7 @@ impl<'a> Imp<'a> {
             tag_bytes: 0,
             tags_capped: false,
             has_rels: HashMap::new(),
+            slide_shape_ids: HashSet::new(),
             warnings: vec![],
         }
     }
@@ -1084,6 +1089,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
         id: MasterId(0),
         theme: imp.defaults.theme(),
         preserve: root.attr_local("preserve").and_then(value::to_bool).unwrap_or(false),
+        body_style_present: Some(false),
         ..Default::default()
     };
     if let Some(t) = part.rels.first("theme")
@@ -1113,6 +1119,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
         }
         if let Some(s) = ts.child(Local("bodyStyle")) {
             m.body_style = dml::list_style(&mut Src(imp, &part), s);
+            m.body_style_present = Some(true);
         }
         if let Some(s) = ts.child(Local("otherStyle")) {
             m.other_style = dml::list_style(&mut Src(imp, &part), s);
@@ -1195,7 +1202,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         color_map: color_map_override(root),
         ..Default::default()
     };
-    let mut ctx = shapes::IdCtx::default();
+    let mut ctx = shapes::IdCtx { used: std::mem::take(&mut imp.slide_shape_ids), ..Default::default() };
     if let Some(csld) = root.child(Local("cSld")) {
         s.name = csld.attr_local("name").unwrap_or("").to_string();
         s.tags = tags(imp, part, csld);
@@ -1218,25 +1225,31 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
+    imp.slide_shape_ids = ctx.used;
     s
 }
 
 fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
     let Some(tree) = root.path(&[Local("cSld"), Local("spTree")]) else { return TextBody::default() };
+    // The first untyped placeholder with a text body is a fallback, even if it precedes the notes body.
+    let mut selected = None;
     for sp in tree.children(Local("sp")) {
-        let ph = sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]);
-        let is_body = ph.is_some_and(|ph| matches!(ph.attr_local("type"), Some("body") | None) && ph.attr_local("type") != Some("sldImg"));
-        if is_body && let Some(tx) = sp.child(Local("txBody")) {
-            let mut t = dml::text_body(&mut Src(imp, part), tx);
-            // Notes keep only content: drop body formatting from the notes master placeholder.
-            t.list_style = Default::default();
-            if t.is_empty() {
-                return TextBody::default();
+        let Some(ph) = sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]) else { continue };
+        let Some(tx) = sp.child(Local("txBody")) else { continue };
+        match ph.attr_local("type") {
+            Some("body") => {
+                selected = Some(tx);
+                break;
             }
-            return t;
+            None if selected.is_none() => selected = Some(tx),
+            _ => {}
         }
     }
-    TextBody::default()
+    let Some(tx) = selected else { return TextBody::default() };
+    let mut t = dml::text_body(&mut Src(imp, part), tx);
+    // Notes keep only content: drop body formatting from the notes master placeholder.
+    t.list_style = Default::default();
+    if t.is_empty() { TextBody::default() } else { t }
 }
 
 fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Comment> {

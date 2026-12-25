@@ -114,11 +114,13 @@ struct Envelope<D> {
 /// or [`COMPOSITE`] refused. `full_composite` may name only [`FULL_COMPOSITE`]. A member that
 /// appears twice is refused.
 fn read<D: DeserializeOwned>(json: &[u8], budget: &Budget) -> Result<Envelope<D>, Error> {
-    read_with_items(json, budget, format::MAX_MANIFEST_ITEMS)
+    read_with_items(json, budget, format::MAX_MANIFEST_ITEMS, false)
 }
 
-/// Check the envelope with a caller-supplied structural item cap before deserializing `D`.
-fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items: usize) -> Result<Envelope<D>, Error> {
+/// Check the envelope with a caller-supplied structural item cap before deserializing `D`. When
+/// `newer` is true, a manifest whose version is newer than [`FORMAT_VERSION`] is read too, and
+/// gives [`Error::TooNew`] only when its envelope does not read as [`read`] describes.
+fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items: usize, newer: bool) -> Result<Envelope<D>, Error> {
     let mut limits = format::Limits::default();
     limits.max_manifest_bytes = json.len();
     limits.max_depth = (budget.limits.max_depth as usize).min(manifest_depth(MAX_GROUP_DEPTH));
@@ -133,18 +135,25 @@ fn read_with_items<D: DeserializeOwned>(json: &[u8], budget: &Budget, max_items:
         e => malformed(e),
     })?;
     let (version, _) = stamp(json, budget)?;
-    if version > FORMAT_VERSION {
+    let is_newer = version > FORMAT_VERSION;
+    if is_newer && !newer {
         return Err(too_new(Kind::PhotoCraft, version));
     }
+    // A newer format may change the envelope, so a newer manifest that does not read is too new
+    // rather than damaged.
+    let refused = |e: Error| match e {
+        Error::Malformed(_) if is_newer => too_new(Kind::PhotoCraft, version),
+        e => e,
+    };
     budget.check_cancelled()?;
-    let Object(m) = parse::<Object<Envelope<D>>>(json, budget)?;
+    let Object(m) = parse::<Object<Envelope<D>>>(json, budget).map_err(refused)?;
     for (member, entry, expected) in
         [("thumbnail", &m.thumbnail, THUMB), ("composite", &m.composite, COMPOSITE), ("full_composite", &m.full_composite, FULL_COMPOSITE)]
     {
         if let Some(entry) = entry
             && entry != expected
         {
-            return Err(malformed(format!("`{member}` names {entry:?}, not {expected:?}")));
+            return Err(refused(malformed(format!("`{member}` names {entry:?}, not {expected:?}"))));
         }
     }
     Ok(m)
@@ -155,10 +164,11 @@ pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<Str
     stamp(&json, budget)
 }
 
-/// Extract declared previews, retaining whether the selected composite names the full member.
+/// Extract declared previews, retaining whether the selected composite names the full member. A
+/// bundle of a newer version is read when its envelope still reads.
 pub(crate) fn renditions(bytes: &[u8], wanted: Option<RenditionKind>, budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
     let (zip, json) = manifest(bytes, budget)?;
-    let m: Envelope<IgnoredAny> = read(&json, budget)?;
+    let m: Envelope<IgnoredAny> = read_with_items(&json, budget, format::MAX_MANIFEST_ITEMS, true)?;
     let composite_is_full = m.full_composite.is_some();
     let mut out = vec![];
     for (kind, path) in [(RenditionKind::Thumbnail, m.thumbnail), (RenditionKind::Composite, m.full_composite.or(m.composite))] {
@@ -239,7 +249,7 @@ fn document_outline(d: DocM, budget: &Budget) -> Result<Outline, Error> {
 pub(crate) fn document_with_items<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Budget) -> Result<(Zip<'a>, D), Error> {
     let (zip, json) = manifest(bytes, budget)?;
     let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
-    Ok((zip, read_with_items::<D>(&json, budget, max_items)?.document))
+    Ok((zip, read_with_items::<D>(&json, budget, max_items, false)?.document))
 }
 
 /// The archive and the manifest's document read as `D`, checked as [`outline`] reads it.
@@ -254,5 +264,5 @@ pub(crate) fn document<'a, D: DeserializeOwned>(bytes: &'a [u8], budget: &mut Bu
 pub(crate) fn head<D: DeserializeOwned>(bytes: &[u8], budget: &mut Budget) -> Result<D, Error> {
     let (_, json) = manifest(bytes, budget)?;
     let max_items = usize::try_from(budget.limits.max_items).unwrap_or(usize::MAX);
-    Ok(read_with_items::<D>(&json, budget, max_items)?.document)
+    Ok(read_with_items::<D>(&json, budget, max_items, false)?.document)
 }

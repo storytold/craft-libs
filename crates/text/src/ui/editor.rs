@@ -50,6 +50,7 @@ pub use commands::TextEditorCommand;
 pub use edits::{click_count, click_selection, word_boundary};
 
 use crate::quotes::QuoteStyle;
+use crate::ui::character::TextAlign;
 use craft_keymap::{Chord, Key, Mods};
 use edits::{Edits, Session, char_slice, fingerprint};
 
@@ -214,6 +215,8 @@ pub enum StyleKey {
     Toggle(CharToggle),
     /// Hyphenate on the selected paragraphs.
     Hyphenate,
+    /// The alignment of every paragraph of the text, whatever the selection. Pressed again it stays.
+    Align(TextAlign),
     /// Leading by the given points (negative: less).
     Leading(f32),
     /// Baseline shift by the given points (positive: up).
@@ -223,6 +226,22 @@ pub enum StyleKey {
     /// Kerning of the pair around the caret, as [`StyleKey::Tracking`]. At a line or text edge there is no pair:
     /// the host does nothing and returns `true` (Photoshop), or returns `false` and the key moves by word.
     Kern(f32),
+    /// One character setting back to its default, the other settings unchanged.
+    Reset(CharReset),
+}
+
+/// A character setting that a formatting key puts back to its default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CharReset {
+    /// Tracking 0. The kerning of a pair stays.
+    Tracking,
+    /// Horizontal scale 100 %.
+    HorizontalScale,
+    /// Vertical scale 100 %.
+    VerticalScale,
+    /// Automatic leading.
+    Leading,
 }
 
 /// One bidi run of a [`HostLine`].
@@ -285,6 +304,10 @@ impl FacesCx for HostCx<'_> {
         self.faces.face(key, &mut || job.take().map(|job| Box::new(job()) as Load))
     }
 
+    fn retry_failed_document_face(&self, key: &str) {
+        self.faces.retry_failed(key);
+    }
+
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         self.faces.bytes(key)
     }
@@ -296,6 +319,7 @@ type Load = Box<dyn FnOnce() -> Option<FaceBytes> + Send>;
 /// [`FacesCx`] behind a reference: the editor's context, whose type names the editor's lifetimes.
 trait Faces {
     fn face(&self, key: &str, job: &mut dyn FnMut() -> Option<Load>) -> FaceState;
+    fn retry_failed(&self, key: &str);
     fn bytes(&self, key: &str) -> Option<FaceBytes>;
 }
 
@@ -305,6 +329,10 @@ impl<T: FacesCx> Faces for T {
             let load = job();
             move || load.and_then(|load| load())
         })
+    }
+
+    fn retry_failed(&self, key: &str) {
+        self.retry_failed_document_face(key);
     }
 
     fn bytes(&self, key: &str) -> Option<FaceBytes> {
@@ -396,6 +424,12 @@ pub trait TextEditorHost {
     /// is a line move.
     fn caret_stop(&mut self, _offset: usize, _stop: CaretStop, _forward: bool) -> Option<usize> {
         None
+    }
+
+    /// The next stop for a paragraph key, with `extend` set when the move extends the selection.
+    /// By default, this uses the host's existing paragraph caret rule. `None` falls back to a line move.
+    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, _extend: bool) -> Option<usize> {
+        self.caret_stop(offset, CaretStop::Paragraph, forward)
     }
 
     /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
@@ -569,10 +603,9 @@ impl Outcome for TextEditorOutput {
 /// the text's screen bounds while the session is open and drops it when the session ends.
 ///
 /// What the user sees and does:
-/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks in Photoshop's rhythm for
-///   as long as the session runs, also while another control holds the keys, solid while dragging and restarting at
-///   each edit or move. Marked text is underlined, the converted segment
-///   thicker.
+/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks at the system's rate even
+///   while another control holds the keys and restarts at each edit or move. It stays steady while dragging or when
+///   the system or reduced motion calls for a steady caret. Marked text is underlined, with a thicker converted segment.
 /// - Clicks: one places the caret, Shift-click extends; quick clicks in one spot select more: two a word, three the
 ///   laid-out line, four the paragraph, five all text with [`ClickRuns::Lines`]. [`ClickRuns::Paragraphs`] skips
 ///   the line: three selects the paragraph and four all text. Each run starts over at the caret. Dragging extends
@@ -581,7 +614,8 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when the host asks for it
+///   ([`keypad_enter_commits`](Self::keypad_enter_commits)); Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -610,6 +644,10 @@ pub struct TextEditor<'a> {
     /// field again.
     #[prop]
     returns_focus: bool,
+    /// Whether a physical keypad Enter, where the backend reports it apart from Return, commits a canvas session
+    /// instead of breaking the line (off by default: Enter is a line break whichever key sent it). Form fields ignore it.
+    #[prop]
+    keypad_enter_commits: bool,
     /// What the editor is: the canvas text editor, or a one-line or multi-line form field.
     #[prop]
     mode: EditorMode,
@@ -640,6 +678,7 @@ impl<'a> TextEditor<'a> {
             smart_quotes: None,
             esc_commits: true,
             returns_focus: true,
+            keypad_enter_commits: false,
             mode: EditorMode::Canvas,
             click_runs: ClickRuns::Lines,
             masked: false,
@@ -753,6 +792,7 @@ fn apply_steps(
     edits: &mut Edits<'_>,
     steps: Vec<EditorStep<TextEditorCommand>>,
     mode: EditorMode,
+    keypad_enter_commits: bool,
     masked: bool,
     pasted: Option<&str>,
     fallback: Rect,
@@ -789,7 +829,11 @@ fn apply_steps(
                 // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
                 ending = edits.session.preedit.clone();
             }
+            EditorInput::EndComposition => edits.end_composition(),
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
+            EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
+                edits.command(TextEditorCommand::Commit, &mut character_panel);
+            }
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
             }
@@ -853,9 +897,12 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
-    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it. A lone Alt in the
+    /// canvas editor does nothing (`KeyUse::quiet_alt`): Alt is a modifier of its own keys, so a tap of it refuses
+    /// nothing and plays no alert. A form field's lone Alt still alerts, as in the other fields that hold drafts.
     fn keys(&self) -> KeyUse {
-        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+        let keys = if self.mode == EditorMode::Canvas { Self::KEYS.with_quiet_alt() } else { Self::KEYS };
+        if self.mode.takes_tab() && !self.host_tabs { keys.with_shift_tab_leaves() } else { keys }
     }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
@@ -870,7 +917,7 @@ impl Component for TextEditor<'_> {
             }),
             caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
-            underline: cx.color(cx.tokens.color.accent.solid),
+            underline: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
@@ -912,7 +959,7 @@ impl Component for TextEditor<'_> {
         let press = *cx.press();
         let now = cx.now();
         let pasted = pasted_text(cx, &steps);
-        let (mode, masked) = (self.mode, self.masked);
+        let (mode, masked, keypad_enter_commits) = (self.mode, self.masked, self.keypad_enter_commits);
         let mut session = std::mem::take(cx.memory::<Session>());
         let mut edits = Edits {
             host: &mut *self.host,
@@ -930,7 +977,7 @@ impl Component for TextEditor<'_> {
         }
         let fallback = space.doc_rect(cx.rect);
 
-        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, masked, pasted.as_deref(), fallback);
+        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, keypad_enter_commits, masked, pasted.as_deref(), fallback);
         // runtime::pointer::begin feeds only this pass's presses, so a second pass repeats no click. A press is the
         // pass's last pointer event (H0), after its editor input.
         match press.phase {
@@ -1140,4 +1187,42 @@ const EDITOR: craft_behavior::PartKey = craft_behavior::PartKey::new("editor");
 fn byte_range_to_chars(text: &str, bytes: Range<usize>) -> Range<usize> {
     let chars = |at: usize| text[..at.min(text.len())].chars().count();
     chars(bytes.start)..chars(bytes.end)
+}
+
+#[cfg(test)]
+pub(crate) mod face_tests {
+    use super::{FaceBytes, FaceState, FacesCx, HostCx};
+    use craft_ui::testing::trial;
+    use std::cell::Cell;
+
+    #[trial]
+    fn a_host_retry_reaches_the_editors_face_registry() {
+        struct Registry(Cell<bool>);
+
+        impl FacesCx for Registry {
+            fn document_face<L>(&self, _key: &str, _job: impl FnOnce() -> L) -> FaceState
+            where
+                L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+            {
+                if self.0.get() { FaceState::Unavailable } else { FaceState::Loading }
+            }
+
+            fn retry_failed_document_face(&self, key: &str) {
+                if key == "restored" {
+                    self.0.set(false);
+                }
+            }
+
+            fn document_face_bytes(&self, _key: &str) -> Option<FaceBytes> {
+                None
+            }
+        }
+
+        let registry = Registry(Cell::new(true));
+        let host = HostCx { faces: &registry };
+        let ask = || host.document_face("restored", || || None);
+        assert!(matches!(ask(), FaceState::Unavailable));
+        host.retry_failed_document_face("restored");
+        assert!(matches!(ask(), FaceState::Loading));
+    }
 }

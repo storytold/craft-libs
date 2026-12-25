@@ -12,11 +12,10 @@ use std::{
 use craft_atomic::{AtomicFs, NewFilePermissions, RenameRetry, WriteOptions, retry_rename};
 
 use crate::backend::LockError;
-use crate::backend::{FileStamp, LibraryFile, WriteError};
+use crate::backend::{FileKind, FileStamp, LibraryFile, WriteError};
 
 const SELECTION: &str = "selection.json";
 const LOCK: &str = "selection.lock";
-const LIBRARY: &str = "library";
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 pub(crate) struct Disk {
@@ -33,8 +32,12 @@ impl Disk {
         self.dir.join(SELECTION)
     }
 
-    pub fn theme_path(&self, stem: &str) -> PathBuf {
-        self.dir.join(LIBRARY).join(format!("{stem}.json"))
+    fn folder(&self, kind: FileKind) -> PathBuf {
+        self.dir.join(kind.folder())
+    }
+
+    pub fn file_path(&self, kind: FileKind, stem: &str) -> PathBuf {
+        self.folder(kind).join(format!("{stem}.json"))
     }
 
     /// `selection.lock` is never deleted: removing it while another process holds it would let a
@@ -80,8 +83,8 @@ impl Disk {
         self.write_guarded(&path, bytes, Expected::Bytes(expected))
     }
 
-    pub fn replace_theme(&self, stem: &str, bytes: &[u8], expected: FileStamp) -> Result<FileStamp, WriteError> {
-        let path = self.theme_path(stem);
+    pub fn replace_file(&self, kind: FileKind, stem: &str, bytes: &[u8], expected: FileStamp) -> Result<FileStamp, WriteError> {
+        let path = self.file_path(kind, stem);
         self.write_guarded(&path, bytes, Expected::Stamp(expected))?;
         match self.stamp(&path) {
             Ok(Some(stamp)) => Ok(stamp),
@@ -116,8 +119,8 @@ impl Disk {
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many broken copies of selection.json"))
     }
 
-    pub fn list(&self) -> io::Result<Vec<LibraryFile>> {
-        let entries = match fs::read_dir(self.dir.join(LIBRARY)) {
+    pub fn list(&self, kind: FileKind) -> io::Result<Vec<LibraryFile>> {
+        let entries = match fs::read_dir(self.folder(kind)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
@@ -126,7 +129,7 @@ impl Disk {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
-            // Hidden names are craft-atomic's staging files; other extensions aren't themes.
+            // Hidden names are craft-atomic's staging files and deletes in progress; other extensions aren't library files.
             let Some(stem) = name.to_str().filter(|n| !n.starts_with('.')).and_then(|n| n.strip_suffix(".json")) else {
                 continue;
             };
@@ -145,34 +148,34 @@ impl Disk {
         retry_rename(RenameRetry::platform(), || self.fs.rename(moved, &self.selection_path()))
     }
 
-    /// `library/.<stem>.json.deleting`: hidden, so listings skip it.
-    fn hidden_theme_path(&self, stem: &str) -> PathBuf {
-        self.dir.join(LIBRARY).join(format!(".{stem}.json.deleting"))
+    /// `<folder>/.<stem>.json.deleting`: hidden, so listings skip it.
+    fn hidden_path(&self, kind: FileKind, stem: &str) -> PathBuf {
+        self.folder(kind).join(format!(".{stem}.json.deleting"))
     }
 
-    pub fn hide_theme(&self, stem: &str) -> io::Result<()> {
-        retry_rename(RenameRetry::platform(), || self.fs.rename(&self.theme_path(stem), &self.hidden_theme_path(stem)))
+    pub fn hide_file(&self, kind: FileKind, stem: &str) -> io::Result<()> {
+        retry_rename(RenameRetry::platform(), || self.fs.rename(&self.file_path(kind, stem), &self.hidden_path(kind, stem)))
     }
 
-    pub fn unhide_theme(&self, stem: &str) -> io::Result<()> {
-        retry_rename(RenameRetry::platform(), || self.fs.rename(&self.hidden_theme_path(stem), &self.theme_path(stem)))
+    pub fn unhide_file(&self, kind: FileKind, stem: &str) -> io::Result<()> {
+        retry_rename(RenameRetry::platform(), || self.fs.rename(&self.hidden_path(kind, stem), &self.file_path(kind, stem)))
     }
 
-    pub fn purge_hidden_theme(&self, stem: &str) -> io::Result<()> {
-        self.fs.remove(&self.hidden_theme_path(stem))
+    pub fn purge_hidden_file(&self, kind: FileKind, stem: &str) -> io::Result<()> {
+        self.fs.remove(&self.hidden_path(kind, stem))
     }
 
-    pub fn create_theme(&self, stem: &str, bytes: &[u8]) -> io::Result<()> {
-        fs::create_dir_all(self.dir.join(LIBRARY))?;
-        match private().write_new_custom(&*self.fs, &self.theme_path(stem), bytes) {
+    pub fn create_file(&self, kind: FileKind, stem: &str, bytes: &[u8]) -> io::Result<()> {
+        fs::create_dir_all(self.folder(kind))?;
+        match private().write_new_custom(&*self.fs, &self.file_path(kind, stem), bytes) {
             // The file exists now, so the import goes on as if it had been flushed.
             Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
             written => written,
         }
     }
 
-    pub fn remove_theme(&self, stem: &str) -> io::Result<()> {
-        self.fs.remove(&self.theme_path(stem))
+    pub fn remove_file(&self, kind: FileKind, stem: &str) -> io::Result<()> {
+        self.fs.remove(&self.file_path(kind, stem))
     }
 }
 
@@ -198,6 +201,11 @@ fn locking_unsupported(e: &io::Error) -> bool {
 /// delete removes it), each a new file, so their stamps are the only change check: a hand edit in
 /// place that keeps length and modification time goes unnoticed. `selection.json`, which is
 /// replaced on every write, also gets byte comparisons.
+/// The stamp of the file at `path`, following a symlink; `None` when it is missing or not a file.
+pub(crate) fn stamp_at(path: &Path) -> Option<FileStamp> {
+    fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| stamp_of(&meta))
+}
+
 fn stamp_of(meta: &fs::Metadata) -> FileStamp {
     let modified_nanos = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
     #[cfg(unix)]

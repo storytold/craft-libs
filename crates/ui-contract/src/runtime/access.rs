@@ -30,6 +30,7 @@ pub use emit::report_sub;
 pub use emit::sub_node_id;
 pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
 pub use live::announce;
+pub use live::announce_focus_entry;
 pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass};
 pub use scope::{FieldLabel, FieldLabelRole};
 
@@ -335,13 +336,27 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
-    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    /// The own node's rectangle when it is not the component's (`bounds`).
     pub(crate) bounds: Option<egui::Rect>,
     /// The own node reports no automation key: a part or a child the component shows carries it.
     pub(crate) key_moved: bool,
+    /// The name given here stays when a label scope would name the node; the scope's label describes it.
+    pub(crate) keeps_name: bool,
+    /// The tooltip does not describe the node.
+    pub(crate) untipped: bool,
+    /// The own node declares no `Click` though the component senses a click.
+    pub(crate) no_click: bool,
 }
 
 impl Access {
+    /// The component's own node declares no `Click`, for a component whose press acts on the part under the pointer
+    /// (a lane of steps): a click on the whole would name none of them. The parts declare theirs
+    /// ([`SubNode::click`]).
+    pub fn no_click(&mut self) -> &mut Self {
+        self.no_click = true;
+        self
+    }
+
     /// The component's own node reports no automation key, because the component gave its key to one of its parts
     /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
     pub fn key_moved(&mut self) -> &mut Self {
@@ -349,8 +364,10 @@ impl Access {
         self
     }
 
-    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
-    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect (a
+    /// canvas control showing a picture inside its canvas) or that draws what its node stands for at one spot of the
+    /// area it is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node. Without
+    /// it the node takes the component's rect.
     pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
         self.bounds = Some(rect);
         self
@@ -473,6 +490,20 @@ impl Access {
         self
     }
 
+    /// The name given with [`name`](Access::name) stays this pass when a label scope (an enclosing field label) would
+    /// name the node; the scope's label describes it, as for a component built with `keeps_name`.
+    pub fn keeps_name(&mut self) -> &mut Self {
+        self.keeps_name = true;
+        self
+    }
+
+    /// The tooltip does not describe the node this pass: without a description of its own, a hint or a validity
+    /// message, it has none.
+    pub fn untipped(&mut self) -> &mut Self {
+        self.untipped = true;
+        self
+    }
+
     /// The mnemonic letter.
     pub fn access_key(&mut self, key: char) -> &mut Self {
         self.access_key = Some(key);
@@ -556,10 +587,35 @@ pub(crate) struct TextEnd {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RunFacts {
     pub(crate) text: String,
-    /// Each character's start offset from the run's left edge, and its advance.
+    /// Each character's start offset from the run's leading edge (from its left edge when `from_left`), and its
+    /// advance.
     pub(crate) positions: Vec<f32>,
     pub(crate) widths: Vec<f32>,
-    pub(crate) rtl: bool,
+    pub(crate) direction: RunDirection,
+    /// The positions count from the left edge whatever the direction ([`Access::text_run`]).
+    pub(crate) from_left: bool,
+}
+
+/// The way a text run reads: the edge its character positions are measured from is the run's leading edge (left,
+/// right, top or bottom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunDirection {
+    /// Left to right: positions run from the left edge.
+    LeftToRight,
+    /// Right to left: positions run from the right edge.
+    RightToLeft,
+    /// Top to bottom (vertical text): positions run from the top edge.
+    TopToBottom,
+    /// Bottom to top (vertical text): positions run from the bottom edge.
+    BottomToTop,
+}
+
+impl RunDirection {
+    /// The direction of horizontal text.
+    pub fn horizontal(rtl: bool) -> Self {
+        if rtl { Self::RightToLeft } else { Self::LeftToRight }
+    }
 }
 
 /// A node below a component's node, for a part, a cell or a line of a content painter.
@@ -585,6 +641,9 @@ pub struct SubNode {
     pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
+    /// Whether the part is selected (a picked key of a line), written as a component node's selected state is; `None`
+    /// says nothing.
+    pub selected: Option<bool>,
     /// The place in a closed set.
     pub position: Option<SetPosition>,
     /// The indexes of a cell.
@@ -608,6 +667,8 @@ pub struct SubNode {
     pub flags: Flags,
     pub(crate) custom_actions: Vec<(i32, Label)>,
     pub(crate) steps: bool,
+    /// The node declares `Click` though its part senses none.
+    pub(crate) click: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -615,7 +676,8 @@ pub struct SubNode {
     /// The whole key the node reports as its author id.
     pub(crate) key: Option<std::sync::Arc<str>>,
     /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
-    /// body is document content (`Collection::body_is_document`).
+    /// body is document content (`Collection::body_is_document`), or a member or a part's face
+    /// that declares `Props::ltr_axis`.
     pub(crate) ltr_axis: bool,
 }
 
@@ -636,6 +698,7 @@ impl SubNode {
             color: None,
             orientation: None,
             expanded: None,
+            selected: None,
             position: None,
             grid: GridPlace::default(),
             level: None,
@@ -653,6 +716,7 @@ impl SubNode {
             flags: Flags::empty(),
             custom_actions: Vec::new(),
             steps: false,
+            click: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -686,7 +750,17 @@ impl SubNode {
     /// is a `TextRun` whatever role it was given, takes its [`bounds`](Self::bounds) as the line's rectangle, and is
     /// a valid end of [`Access::text_selection`].
     pub fn text_run(&mut self, text: impl Into<String>, positions: Vec<f32>, widths: Vec<f32>, rtl: bool) -> &mut Self {
-        self.run = Some(RunFacts { text: text.into(), positions, widths, rtl });
+        self.text_run_in(text, positions, widths, RunDirection::horizontal(rtl));
+        if let Some(run) = &mut self.run {
+            run.from_left = true;
+        }
+        self
+    }
+
+    /// [`text_run`](Self::text_run) for any direction, vertical included: `positions` are each character's start
+    /// offset from the run's leading edge (see [`RunDirection`]) and `widths` its advance along the direction.
+    pub fn text_run_in(&mut self, text: impl Into<String>, positions: Vec<f32>, widths: Vec<f32>, direction: RunDirection) -> &mut Self {
+        self.run = Some(RunFacts { text: text.into(), positions, widths, direction, from_left: false });
         self
     }
 
@@ -695,6 +769,13 @@ impl SubNode {
     #[doc(hidden)]
     pub fn steps(&mut self) -> &mut Self {
         self.steps = true;
+        self
+    }
+
+    /// Declares `Click` on the node of a focusable part whose press the whole component takes (a step of a lane): the
+    /// click moves the focus to the part and activates it, as Enter on it does.
+    pub fn click(&mut self) -> &mut Self {
+        self.click = true;
         self
     }
 
