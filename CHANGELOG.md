@@ -10,14 +10,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
   a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
 
-### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
-
-- `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
-- `TargetNote` is a short text beside a part of the window that a `TargetMark` rings. It takes no presses and no focus.
-- A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
-  (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
-- `commands::shown_all` lists every control that shows or holds a command, not only the first.
-
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
@@ -143,6 +135,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
+
+- `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
+- `TargetNote` is a short text beside a part of the window that a `TargetMark` rings. It takes no presses and no focus.
+- A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
+  (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
+- `commands::shown_all` lists every control that shows or holds a command, not only the first.
 
 ### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
 
