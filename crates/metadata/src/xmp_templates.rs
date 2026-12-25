@@ -505,6 +505,8 @@ impl TemplatePacket {
     /// Replace the selected fields, preserving opaque properties and other subjects' values.
     /// A field the replacement leaves out is removed from every subject, so no other value takes its place.
     /// A new value takes the place of the one it replaces, so it is read in its stead.
+    /// If this leaves the preferred subject without a selected field, another subject is preferred on the next read,
+    /// and a field left unchanged can then be read from that subject's value.
     /// The replacement must be a complete packet with at most one subject and only selected fields.
     /// The fields are those the supplied predicate selects.
     pub fn replace_selected(self, replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
@@ -625,6 +627,15 @@ fn room(sizes: &[usize]) -> Result<()> {
         .ok_or_else(|| error("the resulting XMP packet exceeds 4 MiB"))
 }
 
+/// The expanded name of the property an attribute of a description states. A namespace declaration states none,
+/// and an RDF attribute belongs to the description's form: a field with an RDF name is an element.
+fn property_attr(name: &str, namespaces: &Namespaces) -> Option<(String, String)> {
+    if name == "xmlns" || name.starts_with("xmlns:") {
+        return None;
+    }
+    expanded(name, namespaces, true).ok().filter(|(uri, _)| uri != RDF)
+}
+
 /// The `changed` fields of the replacement's descriptions, moved to `subject` with their contents as written.
 /// A description declares the bindings in scope around it, and an empty default namespace when the
 /// destination has `destination_default` in scope and the replacement has none.
@@ -632,7 +643,7 @@ fn room(sizes: &[usize]) -> Result<()> {
 fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &str)], destination_default: &str, used: usize) -> Result<String> {
     // The event reader takes text without a byte-order mark.
     let replacement = replacement.strip_prefix('\u{feff}').unwrap_or(replacement);
-    let wanted = |(uri, local): &(String, String)| uri != RDF && changed.contains(&(uri.as_str(), local.as_str()));
+    let wanted = |(uri, local): &(String, String)| changed.contains(&(uri.as_str(), local.as_str()));
     let mut output = String::new();
     let mut stack: Vec<Open> = Vec::new();
     // The description being read: its start tag, its name, whether the tag holds a changed field, and the changed elements.
@@ -646,11 +657,10 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
                 let (namespaces, name, level) = enter(&element, stack.last())?;
                 let mut cut = None;
                 if matches!(level, Level::Description(_)) {
-                    room(&[used, output.len(), subject.len()])?;
                     let mut description = El::new(&element.name).with_attr("xmlns:rdf", RDF).with_attr("rdf:about", subject);
                     let mut has_attrs = false;
                     for (name, value) in &element.attrs {
-                        if name != "xmlns" && !name.starts_with("xmlns:") && expanded(name, &namespaces, true).is_ok_and(|key| wanted(&key)) {
+                        if property_attr(name, &namespaces).is_some_and(|key| wanted(&key)) {
                             description.set_attr(name, value);
                             has_attrs = true;
                         }
@@ -662,7 +672,6 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
                     }
                     let tag = description.to_xml();
                     let head = format!("{}>", tag.strip_suffix("/>").ok_or_else(|| error("invalid replacement description"))?.trim_end());
-                    room(&[used, output.len(), head.len()])?;
                     open = Some((head, element.name, has_attrs, String::new()));
                 } else if let Some(Open { level: Level::Description(_), .. }) = stack.last()
                     && wanted(&name)
@@ -701,6 +710,8 @@ fn descriptions_as_written(replacement: &str, subject: &str, changed: &[(&str, &
 /// The new values come from `replacement`, a complete packet with at most one subject, whose descriptions may declare
 /// the namespaces they use above them, with `rdf` as the RDF prefix. Only its `changed` fields are used; a changed field
 /// it leaves out is removed from every subject. New values go to the preferred subject.
+/// Each read chooses the preferred subject from the fields then present. Clearing a field can therefore make another
+/// subject the preferred one, and a field this edit left alone is then read from that subject's value.
 /// The packet's `rdf:RDF` element must have an end tag.
 pub fn edit_in_place(source: &str, changed: &[(&str, &str)], replacement: &str, editable: impl Fn(&str, &str) -> bool) -> Result<String> {
     let ParsedPacket { subject, fields, .. } = parse_with_subject(source, &editable)?;
@@ -737,7 +748,7 @@ pub fn edit_in_place(source: &str, changed: &[(&str, &str)], replacement: &str, 
                     }
                     let tag = source.get(span.clone()).ok_or_else(|| error("invalid XML span"))?;
                     for (name, _) in &element.attrs {
-                        if expanded(name, &namespaces, true).is_ok_and(|key| cuts(&key, about))
+                        if property_attr(name, &namespaces).is_some_and(|key| cuts(&key, about))
                             && let Some(found) = attr_span(tag, name)
                         {
                             edits.push((span.start + found.start..span.start + found.end, String::new()));
@@ -1079,6 +1090,26 @@ mod tests {
         let changed = [("urn:example:basic", "title")];
         assert!(descriptions_as_written(&rdf(&descriptions), &subject, &changed, "", 0).is_err());
         assert!(descriptions_as_written(&rdf(&descriptions[..descriptions.len() / 8]), &subject, &changed, "", 0).is_ok());
+    }
+
+    #[test]
+    fn edit_in_place_replaces_a_field_with_an_rdf_name_and_keeps_the_subject() -> Result<()> {
+        let base = rdf(r#"<rdf:Description rdf:about="doc"><rdf:value>Old</rdf:value></rdf:Description>"#);
+        let new = rdf("<rdf:Description><rdf:value>New</rdf:value></rdf:Description>");
+        let value = |uri: &str, local: &str| uri == RDF && local == "value";
+        let output = edit_in_place(&base, &[(RDF, "value"), (RDF, "about")], &new, value)?;
+        assert!(output.contains("<rdf:value>New</rdf:value>") && !output.contains("Old"));
+        assert!(output.contains(r#"<rdf:Description rdf:about="doc"></rdf:Description>"#));
+        Ok(())
+    }
+
+    #[test]
+    fn edit_in_place_does_not_charge_for_a_description_it_drops() -> Result<()> {
+        let padded = |padding: &str| rdf(&format!(r#"<!--{padding}--><rdf:Description rdf:about="doc"><b:title>Old</b:title></rdf:Description>"#));
+        let base = padded(&"x".repeat(MAX_TEMPLATE_BYTES - 32 - padded("").len()));
+        let output = edit_in_place(&base, &[("urn:example:basic", "title")], &rdf("<rdf:Description/>"), editable)?;
+        assert!(!output.contains("Old"));
+        Ok(())
     }
 
     #[test]
