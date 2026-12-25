@@ -127,6 +127,15 @@ fn built_in_page_border_art_and_point_sizes_survive_save_and_reopen() {
     let cleared = document_xml(&craft_docx::write(&doc).unwrap());
     assert_eq!(cleared.matches("<w:pgBorders").count(), 1, "{cleared}");
     assert!(cleared.contains(r#"w:val="double" w:sz="8""#), "{cleared}");
+
+    // Art values added to the built-in list keep their token and size on save.
+    let added = craft_docx::read(&docx(
+        r#"<w:sectPr><w:pgBorders w:offsetFrom="text"><w:top w:val="shapes1" w:sz="4" w:space="2"/><w:bottom w:val="triangleCircle2" w:sz="4" w:space="2"/></w:pgBorders></w:sectPr>"#,
+    ))
+    .unwrap();
+    let added_xml = document_xml(&craft_docx::write(&added).unwrap());
+    assert!(added_xml.contains(r#"<w:top w:val="shapes1" w:space="2" w:sz="4"/>"#), "{added_xml}");
+    assert!(added_xml.contains(r#"<w:bottom w:val="triangleCircle2" w:space="2" w:sz="4"/>"#), "{added_xml}");
 }
 
 const ART_SECTION: &str = r#"<w:sectPr><w:pgBorders w:offsetFrom="text">

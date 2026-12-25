@@ -657,8 +657,10 @@ impl Default for Columns {
     }
 }
 
-/// A built-in DOCX art border retained for one page edge.
+/// A built-in DOCX art border retained for one page edge. Build one with
+/// [`PageBorderArtSide::new`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct PageBorderArtSide {
     pub token: String,
@@ -682,6 +684,7 @@ impl PageBorderArtSide {
 /// The built-in DOCX art borders a section was read with, per page edge. Build one from
 /// `Default` and set the edges.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageBorderArt {
     pub top: Option<PageBorderArtSide>,
