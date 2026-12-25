@@ -31,6 +31,7 @@ Grouped by gallery level, then shape, then name.
 | `Pasteboard` | Leaf | `craft_ui_canvas::canvas::pasteboard` | The pasteboard and page frames under a document |
 | `Picture` | Leaf | `craft_ui_widgets::display::picture` | A picture of an image the caller makes (`new`), of what a content painter paints (`painter`) or of an SVG asset (`svg`); all sit in a rect of the same token sizes |
 | `PixelGrid` | Leaf | `craft_ui_canvas::canvas_controls::pixel_grid` | The pixel grid over a raster document |
+| `PlaceholderBlock` | Leaf | `craft_ui_widgets::display::placeholder_block` | A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing moves when it arrives |
 | `RasterDisplay` | Leaf | `craft_ui_canvas::canvas::raster` | The document display of one canvas: the document drawn through the view of the [`Canvas`](super::Canvas) it is shown in, at the canvas rect |
 | `RotateView` | Leaf | `craft_ui_canvas::canvas::rotate` | The compass of a turned view: a dial whose needle points where the document's up lies on screen |
 | `Rulers` | Leaf | `craft_ui_canvas::canvas::rulers` | The rulers of a canvas: ticks and labels counted from a zero point, level whatever the view's rotation, a pointer marker, the guide drag-out and the zero point's corner |
@@ -259,7 +260,7 @@ Grouped by gallery level, then shape, then name.
 
 | Type | Shape | Module | Purpose |
 |---|---|---|---|
-| `BarGrip` | Leaf | `craft_ui_shell::shell::options_place` | The grip of an options bar: a drag on it starts a drag session that moves the bar and docks or floats it on the release |
+| `BarGrip` | Leaf | `craft_ui_shell::shell::options_place` | The grip of an options bar: a drag on it starts a drag session in which the bar follows the pointer, and docks or floats on the release |
 | `CaptionButton` | Leaf | `craft_ui_shell::shell::caption_button` | One caption button of a title bar |
 | `DocumentWindow` | Body | `craft_ui_shell::shell::document_window` | A document's window: the container of one entry of the app's window list, in its own OS window |
 | `ShellRegion` | Body | `craft_ui_shell::shell::app_shell` | A region of the window skeleton: the root window's content, the scope that carries the shell to its slots, or one pane (a bar, a rail or the body) |

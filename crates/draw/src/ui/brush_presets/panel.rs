@@ -56,6 +56,11 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// The selected preset, which the host keeps.
     #[prop]
     selected: Option<K>,
+    /// Lets a click select a group (off by default), which the panel then outlines in place of the preset. The change
+    /// comes as [`PresetEvent::Selection`] in [`BrushPick::List`]; the host's `selected` stays the preset. In the grid
+    /// the click still opens or closes the group too.
+    #[prop]
+    select_groups: bool,
     /// Where files dropped on the panel go.
     #[prop]
     drop_zone: Option<DropZone>,
@@ -65,6 +70,9 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// Shows a Brush Settings button right of the Size field; a click picks [`BrushPick::OpenSettings`].
     #[prop]
     settings: bool,
+    /// Whether the footer's New can be clicked (on by default): off while the host's current tool has no brush preset.
+    #[prop]
+    new_available: bool,
     /// Delete and Backspace delete the selected preset or group (on by default). Off, the keys go on to the app; the
     /// row menu's Delete still deletes.
     #[prop]
@@ -117,6 +125,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             diameter,
             max_size,
             selected: None,
+            select_groups: false,
             drop_zone: None,
             import: false,
             size_available: true,
@@ -124,6 +133,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             delete_keys: true,
             label_double_click_rename: false,
             settings: false,
+            new_available: true,
         }
     }
 
@@ -137,11 +147,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             mut diameter,
             max_size,
             selected,
+            select_groups,
             drop_zone,
             import,
             delete_keys,
             label_double_click_rename,
             settings,
+            new_available,
             size_available,
             size_scale,
         } = self;
@@ -171,7 +183,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             } else {
                 Some(size_row(ui))
             };
-            let mut footer = PresetFooterOptions::new().new_group(false);
+            let mut footer = PresetFooterOptions::new().new_group(false).can_create(new_available);
             if import {
                 footer = footer.action(FooterAction::new(IconId::new("folder_open"), words.menu_import.clone()));
             }
@@ -182,11 +194,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .select(SelectMode::Multi)
                 // Select All with the panel focused stays the app's (a document's pixels).
                 .select_all(false)
+                .select_groups(select_groups)
+                .toggle_picked_groups(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .delete_keys(delete_keys)
                 .label_double_click_rename(label_double_click_rename)
-                .footer(footer);
+                .footer(footer)
+                .row_menu_needs_row(true);
             if let Some(id) = browser_id {
                 browser = browser.browser_id(id);
             }

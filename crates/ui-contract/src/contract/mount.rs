@@ -16,6 +16,7 @@ use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
+use craft_behavior::overlay::MinWidth;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
@@ -294,6 +295,11 @@ impl Host for LayerHost {
             placement.size = Some(size.into());
         }
         if let Some(pos) = placement.pos {
+            // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
+            // opener's panel keeps the least width it had there.
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|first| first.active(&ctx, None).0.on_panel) {
+                overlay.min_width = MinWidth::Points(overlay::anchor_floor(&ctx, id, &overlay, self.exiting));
+            }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }
         // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
@@ -305,7 +311,7 @@ impl Host for LayerHost {
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
         // parent's cursor.
         let own = Rect::from_min_max(parent.cursor().min, parent.cursor().min);
-        let anchor = overlay::resolve_anchor(&ctx, id, &overlay, own, to_screen);
+        let anchor = overlay::resolve_anchor(&ctx, (id, self.exiting), &overlay, own, to_screen);
         // The layer is placed by the size the container takes in this pass: its placed rect or the size the user gave
         // it, else what it measured.
         let size = at.map_or(sized.unwrap_or(self.size), |shown| match shown {

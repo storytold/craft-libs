@@ -13,7 +13,7 @@ use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_mixed_ring, paint_ring, paint_ring_edges};
+use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_mixed_ring, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Validity,
@@ -426,9 +426,14 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
 }
 
 /// The mixed well of `PaintChip` and `SwatchPair` with `ring(true)`: a neutral ring with `mark` in its open middle
-/// ([`paint_mixed_ring`]), in `state`: `Disabled` for a component that is disabled and not faded as a whole.
-pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, style: &WellLook, state: State) {
-    paint_mixed_ring(&ui.draw(), well, mark, &style.swatch, &still(state), style.radius);
+/// ([`paint_mixed_ring`]), or in the part of the middle in `room`, in `state`: `Disabled` for a component that is disabled
+/// and not faded as a whole.
+pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, room: Option<Rect>, style: &WellLook, state: State) {
+    let (draw, state) = (ui.draw(), still(state));
+    match room {
+        Some(room) => paint_mixed_ring_in(&draw, well, mark, room, &style.swatch, &state, style.radius),
+        None => paint_mixed_ring(&draw, well, mark, &style.swatch, &state, style.radius),
+    }
 }
 
 /// `state` with nothing animated, for a well's outlines: a well shows its paint the same whatever the pointer does.
@@ -936,7 +941,7 @@ impl Component for PaintChip<'_> {
         let mut look = cx.style.well_look(self.ring);
         let Some(paint) = cx.value().cloned() else {
             if self.ring {
-                paint_mixed_ring_well(ui, well, self.mixed_mark, &look, State::Rest);
+                paint_mixed_ring_well(ui, well, self.mixed_mark, None, &look, State::Rest);
             } else {
                 ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
             }

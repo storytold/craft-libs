@@ -350,9 +350,17 @@ impl Keymap {
     pub fn with_reserved(mut self, chords: Vec<Chord>) -> Keymap {
         self.reserved = chords;
         let mut defaults = std::mem::take(&mut self.defaults);
-        defaults.iter_mut().for_each(|list| list.retain(|(trigger, _)| !self.reserves(trigger)));
+        let mut dropped = false;
+        for list in &mut defaults {
+            let bound = list.len();
+            list.retain(|(trigger, _)| !self.reserves(trigger));
+            dropped |= list.len() != bound;
+        }
         self.defaults = defaults;
-        self.reload();
+        // Without overrides the bindings are the defaults: they and their index are current when none was dropped.
+        if dropped || !self.overrides.is_empty() {
+            self.reload();
+        }
         self
     }
 

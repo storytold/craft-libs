@@ -62,7 +62,7 @@ use craft_behavior::edit_history::Step;
 use craft_keymap::{Chord, Overrides};
 use egui::{Context, Id, ViewportId};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -90,8 +90,9 @@ impl AppCatalog {
     /// context scope, so the app could never fire it.
     pub fn new(defs: Vec<CommandDef>, generation: u64) -> Result<Self, CommandDefError> {
         let mut index = HashMap::with_capacity(defs.len());
+        let contexts = context_scopes();
         for (at, def) in defs.iter().enumerate() {
-            if is_context_scope(&def.scope) {
+            if contexts.contains(def.scope.as_str()) {
                 return Err(CommandDefError::NotApp { command: def.command.id.clone() });
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
@@ -152,12 +153,10 @@ impl AppCatalog {
     }
 }
 
-/// Whether `scope` is a context scope of a linked set: one its momentary commands hold or one it types in.
-fn is_context_scope(scope: &Scope) -> bool {
-    let name = scope.as_str();
-    registry::sets()
-        .iter()
-        .any(|set| set.typing.is_some_and(|typing| typing.name() == name) || (set.holds)().iter().any(|(_, held)| held.name() == name))
+/// The context scopes of the linked sets: those their momentary commands hold and those they type in.
+fn context_scopes() -> HashSet<&'static str> {
+    let sets = registry::sets();
+    sets.iter().flat_map(|set| set.typing.into_iter().chain((set.holds)().into_iter().map(|(_, held)| held))).map(|scope| scope.name()).collect()
 }
 
 /// A typed set of commands, written by `#[derive(CommandSet)]`.
@@ -215,6 +214,10 @@ pub struct Fired {
     pub cycle: bool,
     /// The chord pressed was a bound chord of the command with Alt added, and the command opted in.
     pub alt_variant: bool,
+    /// A hold binding of the key (`Hold L`) fired it, whatever ended the key's wait: its deadline, its release, another
+    /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
+    /// key's other bindings, a tap that settles a wait among them, and for the other sources.
+    pub from_hold: bool,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -237,7 +240,7 @@ pub struct Fired {
 
 impl Fired {
     /// `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group
-    /// cycle, the Alt variant or paste content.
+    /// cycle, the Alt variant, a hold binding or paste content.
     pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired {
         Fired {
             command,
@@ -246,6 +249,7 @@ impl Fired {
             phase,
             cycle: false,
             alt_variant: false,
+            from_hold: false,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -1065,7 +1069,8 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
     board::set_modal_open(ctx, open, viewport, root);
 }
 
-/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
-    board::fall_through(ctx, command, place);
+/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
+/// with whether a hold binding fired it (`Fired::from_hold`).
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+    board::fall_through(ctx, command, place, from_hold);
 }

@@ -208,19 +208,51 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
 }
 
-/// Resolves the row move and applies the host's rule to its actual layer destination.
-/// Effects and Smart Filter moves keep their existing acceptance rules.
+/// The layer drop the list's move `mv` means: [`layer_drop`], or for a copy that no other row can name a place for,
+/// [`copy_beside_itself`]. `gap` is the position in `order` of the gap the list landed the drag in. The host's rule is
+/// applied to the layer destination either names; effects and Smart Filter moves keep their existing acceptance rules.
 pub(super) fn accepted_layer_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
+    gap: usize,
     relaxed: bool,
 ) -> Option<LayerDrop<T::Id>> {
-    let drop = layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed)?;
+    let drop = copy_beside_itself(tree, mv, order, gap)
+        .map(LayerDrop::Layers)
+        .or_else(|| layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed))?;
     match &drop {
         LayerDrop::Layers(movement) if !tree.accepts_layer_move(movement) => None,
         _ => Some(drop),
     }
+}
+
+/// Where a copy of every layer the list shows lands, such as the only layer of a document: beside the dragged layer at
+/// `gap`, since [`landing`] leaves no row to name the place by, and its position is the same above and below. Never below
+/// a Background. `None` for a move and when the list shows a layer the drag does not carry.
+fn copy_beside_itself<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    gap: usize,
+) -> Option<LayerMove<T::Id>> {
+    if !mv.copy || !mv.keys.iter().all(LayerRowKey::is_layer) {
+        return None;
+    }
+    let dragged = |id: &T::Id| mv.keys.iter().any(|key| key.layer() == id);
+    let inside_dragged = |id: &T::Id| std::iter::successors(tree.parent(id), |group| tree.parent(group)).any(|group| dragged(&group));
+    if !order.iter().all(|key| dragged(key.layer()) || inside_dragged(key.layer())) {
+        return None;
+    }
+    let beside = |key: &&LayerRowKey<T::Id>| key.is_layer() && !inside_dragged(key.layer());
+    let (above, below) = order.split_at(gap.min(order.len()));
+    let (target, position) = match (below.iter().find(beside), above.iter().rev().find(beside)) {
+        (Some(next), _) => (next.layer(), LayerPosition::Before),
+        (None, Some(previous)) if tree.info(previous.layer()).background => (previous.layer(), LayerPosition::Before),
+        (None, Some(previous)) => (previous.layer(), LayerPosition::After),
+        (None, None) => return None,
+    };
+    Some(LayerMove::new(mv.keys.iter().map(|key| key.layer().clone()).collect(), target.clone(), position, true))
 }
 
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
@@ -252,15 +284,17 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
 }
 
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
-/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
+/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order`, `gap` and `relaxed`), in the
+/// group it lands in.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
+    gap: usize,
     relaxed: bool,
     mods: Mods,
 ) -> bool {
-    match accepted_layer_drop(tree, mv, order, relaxed) {
+    match accepted_layer_drop(tree, mv, order, gap, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target),
@@ -373,11 +407,12 @@ pub(super) fn drop_event<T: LayerTree>(
     tree: &T,
     edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
     order: &[LayerRowKey<T::Id>],
+    gap: usize,
     relaxed: bool,
 ) -> Option<LayersEvent<T::Id>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = accepted_layer_drop(tree, &after, order, relaxed)?;
+            let drop = accepted_layer_drop(tree, &after, order, gap, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,

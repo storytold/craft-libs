@@ -162,6 +162,8 @@ store.remove_family(&own_source("my-app")?, &family.family)?;
 - a folder, or a file the manifest doesn't list, with other bytes, is where one of the fonts goes;
 - a link is in the place of the family's folder. Removing the family takes only the link out, and removing one of its styles fails.
 
+`install_own_family_with_cancel(app, files, &cancel)` is the same call for an install the user can cancel. `cancel` stops it while it waits for another program to release `.lock`, and before each file it reads, compares with the installed one or writes to the temporary folder. The error is then `OwnInstallError::Store(Error::Cancelled)`: the build installed before stays whole, and nothing of the new one is left. Once files begin to move into the family's folder, or all of them are already there, the call goes on to its end. A flag made with `Cancel::with_commit_notification` reports that moment, so the app can take its Cancel button away.
+
 `replace_own_family(&installed, files, &cancel)` is for an update the user didn't ask for right then. `installed` is the `InstalledFamily` the app read with `installed_family`, and `files` are the whole new build under the same family name:
 
 ```rust
