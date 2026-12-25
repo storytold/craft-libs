@@ -16,6 +16,12 @@ fn monitor(origin: [i32; 2], size: [u32; 2], tag: u8) -> ScreenImage {
     ScreenImage { origin, size, scale: 1.0, rgba: Arc::new(rgba), icc_profile: None, name: format!("monitor {tag}") }
 }
 
+/// The snapshot of the small monitor the capture stories show.
+#[expect(clippy::expect_used, reason = "`monitor` gives each of its pixels four bytes, which every snapshot accepts")]
+fn snapshot() -> Snapshot {
+    Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor")
+}
+
 /// The story's pick: story values are `Clone + PartialEq + Sync`, which `ScreenPick` is not.
 #[derive(Clone)]
 struct SharedPick(Arc<Mutex<ScreenPick>>);
@@ -71,7 +77,7 @@ fn capture_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     if !*open {
         return StoryOutput::default();
     }
-    let image = Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor");
+    let image = snapshot();
     let [x, y, w, h] = capture::area(&image).cover();
     let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
     let hints = [Label::from("Click to pick"), Label::from("Scroll to zoom")];
@@ -88,7 +94,7 @@ fn capture_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(CaptureView<'static>, covers = [Default], drive = Drive::Never)]
 fn capture_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let image = Snapshot::new(monitor([0, 0], [96, 72], 1)).ok().expect("a valid monitor");
+    let image = snapshot();
     let hints = [Label::from("Click to pick"), Label::from("Scroll to zoom")];
     StoryOutput::from(CaptureView::new("monitor 1", &image, 1, LOUPE_ZOOM.1, hints).show(ui))
 }
