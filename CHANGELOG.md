@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: a click outside the artboards hands over to the app's move tool
+
+- Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
+  `ArtboardEvent::HandOffClick`, with the clicked point and the modifiers. It used to report nothing. While a board is
+  being placed the click still places it, and a drag still draws.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

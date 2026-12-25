@@ -21,6 +21,7 @@ use egui::Pos2;
 ///   nothing. Esc cancels the drag; Cmd held is the app's momentary Move tool (`ToolHost::momentary`).
 /// - Under [`ArtboardRules::move_by_label`] a press inside a board off its [`content`](ArtboardItem::content) reports
 ///   `HandOff` and keeps the press open with nothing more to do, so the app's move tool, made current, takes its drag.
+///   A click on the pasteboard, outside placing, reports `HandOffClick`: that tool's click.
 /// - Illustrator's rules add: Shift-drag on the pasteboard is a marquee that selects the boards it touches, a click on
 ///   an object outside the boards reports `FitObject`, Esc with no drag reports `Leave`.
 /// - With the canvas focused and no board part focused, the arrows, Delete and Enter act on the selection by the same
@@ -52,6 +53,8 @@ struct Drag {
     press: Pos2,
     start: Point,
     at: Point,
+    /// The pressed point unsnapped and the modifiers held there: what a click hands over.
+    click: (Point, Mods),
 }
 
 impl ArtboardTool {
@@ -186,7 +189,8 @@ impl CanvasTool for ArtboardTool {
             let label = label(&cx.words::<ArtboardToolWords>().new_board);
             Some(Run::new(self.fresh(), label, Rect::from_origin_size(at, (0.0, 0.0))))
         };
-        self.drag = Some(Drag { run, press: pointer.pos, start: at, at });
+        let unsnapped = cx.space().map_or(at, |space| space.view.to_doc(pointer.pos));
+        self.drag = Some(Drag { run, press: pointer.pos, start: at, at, click: (unsnapped, pointer.mods) });
         ToolAction::Claimed
     }
 
@@ -209,6 +213,8 @@ impl CanvasTool for ArtboardTool {
         let mods: Mods = pointer.mods;
         // A marquee press (no run) never places.
         let on_board_press = drag.run.is_some();
+        // A drag that drew a board and came back to its start is no click to hand over.
+        let drew = drag.run.as_ref().is_some_and(Run::began);
         match drag.run {
             None if moved => {
                 let touched = Rect::from_points(drag.start, to);
@@ -225,11 +231,14 @@ impl CanvasTool for ArtboardTool {
                 }
             }
             _ => {
-                // A click with no drag: place a board while placing, else the product's fit rule.
+                // A click with no drag: place a board while placing, else the product's rule.
                 if let (Some(size), true) = (self.placing, on_board_press) {
                     self.events.push(ArtboardEvent::Place { rect: Rect::from_origin_size(drag.start.round(), size) });
                 } else if self.rules.fit_object {
                     self.events.push(ArtboardEvent::FitObject { at: drag.start });
+                } else if self.rules.move_by_label && !drew {
+                    let (at, mods) = drag.click;
+                    self.events.push(ArtboardEvent::HandOffClick { at, mods });
                 }
             }
         }

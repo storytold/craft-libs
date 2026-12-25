@@ -76,7 +76,8 @@ fn shown(placing: Option<Size>) -> Shown {
 }
 
 /// While placing, a click on the pasteboard reports a board of the placing size at the click in whole pixels, and a drag
-/// still draws; with no placing size a click reports nothing under Photoshop's rules.
+/// still draws; with no placing size a click hands over to the app's move tool (photocraft#33116), and a drag that comes
+/// back to its start does not.
 #[trial]
 fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
     let size = Size::new(180.0, 240.0);
@@ -103,7 +104,14 @@ fn placing_puts_a_board_at_a_click_and_a_drag_still_draws() {
 
     placing.set(None);
     fixture.press_at(at).release_at(at);
-    assert!(log.borrow().is_empty(), "a click with no placing size reports nothing: {:?}", log.borrow());
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.as_slice(), [ArtboardEvent::HandOffClick { .. }]), "a click with no placing size hands over: {events:?}");
+
+    fixture.press_at(at).move_to(at + Vec2::new(60.0, 40.0));
+    fixture.move_to(at).release_at(at);
+    let events: Vec<ArtboardEvent> = log.borrow_mut().drain(..).collect();
+    assert!(matches!(events.first(), Some(ArtboardEvent::Draw(EditEvent::Begin { .. }))), "the drag drew: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ArtboardEvent::HandOffClick { .. })), "a drag back to its start is no click: {events:?}");
 }
 
 /// Over the pasteboard the cursor is the crosshair with the tool's board icon, the hotspot on the crosshair's centre;
