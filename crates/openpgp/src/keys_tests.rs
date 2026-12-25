@@ -472,6 +472,71 @@ fn a_copy_of_a_subkey_without_its_back_signature_never_stops_it() {
     }
 }
 
+/// Of two signatures of the same second that bind a subkey, the one that ends first holds,
+/// whatever order they come in: in one copy of the subkey, in two, and one after the other in the
+/// ring.
+#[test]
+fn of_two_bindings_of_a_second_the_one_that_ends_first_holds() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let message = signed_at(&alice, made(&alice) + 100);
+    let key = SignedPublicKey::from(alice.clone());
+    let sub = &key.public_subkeys[0];
+    let binding = |expiry: Option<ExpirationDuration>| {
+        let mut flags = pgp::packet::KeyFlags::default();
+        flags.set_sign(true);
+        let back = sub.signatures[0].embedded_signature().unwrap().clone();
+        let mut extra = vec![SubpacketData::KeyFlags(flags), SubpacketData::EmbeddedSignature(Box::new(back))];
+        extra.extend(expiry.map(SubpacketData::KeyExpirationTime));
+        config(&alice.primary_key, SignatureType::SubkeyBinding, made(&alice) + 10, extra)
+            .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &sub.key)
+            .unwrap()
+    };
+    let (short, long) = (binding(Some(seconds(50))), binding(None));
+    let copy = |sigs: &[&pgp::packet::Signature]| SignedPublicSubKey::new(sub.key.clone(), sigs.iter().map(|&s| s.clone()).collect());
+    let ring = |copies: Vec<SignedPublicSubKey>| ring_of(&SignedPublicKey { public_subkeys: copies, ..key.clone() });
+    let expired = |keys: &KeyRing| matches!(outcome(&message, ALICE, keys), Outcome::CantCheck { why: CantCheck::KeyExpired, .. });
+    assert!(matches!(outcome(&message, ALICE, &ring(vec![copy(&[&long])])), Outcome::Verified(_)));
+    for [first, second] in [[&long, &short], [&short, &long]] {
+        assert!(expired(&ring(vec![copy(&[first, second])])), "one copy");
+        assert!(expired(&ring(vec![copy(&[first]), copy(&[second])])), "two copies");
+        let mut keys = ring(vec![copy(&[first])]);
+        for sig in [second, first, second] {
+            keys.insert(ring(vec![copy(&[sig])]).keys()[0].clone());
+        }
+        assert!(expired(&keys), "in the ring");
+    }
+    // The same signature with something more where anybody can add it pushes nothing out.
+    let mut more = short.clone();
+    more.unhashed_subpacket_push(pgp::packet::Subpacket::regular(SubpacketData::IssuerKeyId(pgp::types::KeyId::from([7; 8]))).unwrap()).unwrap();
+    let mut keys = ring(vec![copy(&[&short])]);
+    assert!(!keys.insert(ring(vec![copy(&[&more])]).keys()[0].clone()), "nothing new in the copy");
+}
+
+/// A subkey's signature back to the primary key counts only with a hash that any other of a key's
+/// signatures may have.
+#[test]
+fn a_subkey_signed_back_with_md5_is_not_the_keys() {
+    use pgp::crypto::hash::HashAlgorithm;
+    let alice = secret(ALICE, Make { subkey: true, rsa: Some(2048), ..Make::default() });
+    let message = signed_at(&alice, made(&alice) + 10);
+    let key = SignedPublicKey::from(alice.clone());
+    let sub = &key.public_subkeys[0];
+    let with = |hash: HashAlgorithm| {
+        let mut back = config(&alice.secret_subkeys[0].key, SignatureType::KeyBinding, made(&alice), vec![]);
+        back.hash_alg = hash;
+        let back = back.sign_primary_key_binding(&alice.secret_subkeys[0].key, &sub.key, &Password::empty(), &key.primary_key).unwrap();
+        let mut flags = pgp::packet::KeyFlags::default();
+        flags.set_sign(true);
+        let extra = vec![SubpacketData::KeyFlags(flags), SubpacketData::EmbeddedSignature(Box::new(back))];
+        let binding = config(&alice.primary_key, SignatureType::SubkeyBinding, made(&alice), extra)
+            .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &sub.key)
+            .unwrap();
+        ring_of(&SignedPublicKey { public_subkeys: vec![SignedPublicSubKey::new(sub.key.clone(), vec![binding])], ..key.clone() })
+    };
+    assert!(matches!(outcome(&message, ALICE, &with(HashAlgorithm::Sha256)), Outcome::Verified(_)));
+    assert!(!matches!(outcome(&message, ALICE, &with(HashAlgorithm::Md5)), Outcome::Verified(_)));
+}
+
 /// Copies of a User ID or a subkey take no room in the ring from the parts a later copy of the key
 /// brings.
 #[test]

@@ -162,6 +162,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   out a new subkey of the owner.
 - A signing subkey keeps working when a copy of it lacks its signature back to the primary key. Before,
   `KeyRing::insert` could take such a copy's binding for the newest one, and the subkey's signatures no longer counted.
+- Of a subkey's binding signatures made in the same second, the one that ends first counts, whatever order they come in.
+  Before, it was the last one, and a copy of the key could change it.
+- A signing subkey whose signature back to the primary key uses MD5 no longer signs for the key.
 - `PublicKey::parse`, `parse_autocrypt` and `keys_in_message` leave out a key with a malformed revocation after a User ID
   or a subkey, as they did for one after the primary key. One after a user attribute or a subkey that can't be read is
   still passed over.

@@ -114,6 +114,28 @@ fn a_key_with_a_malformed_signature_is_refused() {
     assert_eq!(PublicKey::parse(&with(&body)).err(), Some(Error::Unreadable), "a byte more in it");
 }
 
+/// Signatures of version 2 and 3 never count for a key: a malformed revocation of these versions
+/// is passed over as a well formed one is, and doesn't refuse the key.
+#[test]
+fn a_revocation_of_an_old_version_is_passed_over_malformed_or_not() {
+    let alice = secret(ALICE, Make::default());
+    let bytes = public_bytes(&alice);
+    let mut key = Vec::new();
+    alice.primary_key.public_key().to_writer_with_header(&mut key).unwrap();
+    let after_the_key = |body: &[u8]| [&key, &packet(2, body), &bytes[key.len()..]].concat();
+    let after_the_user_id = |body: &[u8]| [&bytes[..], &packet(2, body)].concat();
+    for version in [2, 3] {
+        // The length, the type, a time, a key id, RSA with SHA-256, two bytes of the hash, a number.
+        let body = |typ: u8, more: &[u8]| [&[version, 5, typ, 0, 0, 0, 1][..], &[7; 8], &[1, 8, 0, 0, 0, 1, 1], more].concat();
+        for more in [&[][..], &[0]] {
+            // Of the whole key (0x20), and of its User ID (0x30).
+            for made in [after_the_key(&body(0x20, more)), after_the_user_id(&body(0x30, more))] {
+                assert_eq!(PublicKey::parse(&made).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "version {version}, {more:?} after it");
+            }
+        }
+    }
+}
+
 /// rPGP leaves a malformed signature after a User ID or a subkey out of the key it reads: when it
 /// is a revocation, the key isn't read without it there either.
 #[test]

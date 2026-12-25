@@ -17,7 +17,8 @@ use crate::{Error, mime};
 pub(crate) const MAX_KEY_BYTES: usize = 1 << 20;
 /// How many keys one block (a file, an attachment) is read for.
 pub(crate) const MAX_KEYS_PER_BLOCK: usize = 16;
-/// How many User IDs and subkeys one key may have: more is not a key anybody sends.
+/// How many User IDs and subkeys one key may have, each copy counted as it is read: more is not a
+/// key anybody sends.
 const MAX_USERS: usize = 64;
 const MAX_SUBKEYS: usize = 32;
 /// How long a User ID may be: a name and an address are far shorter. (User attributes, such as
@@ -466,14 +467,19 @@ impl PublicKey {
             }
             // A subkey that signs must sign back that it belongs to this key (§5.2.1): else
             // anybody's key could claim somebody else's subkey. That signature may be where anybody
-            // can take it away from a copy, so of the newest bindings one that has it is used.
+            // can take it away from a copy, so of the newest bindings one that has it is used: the
+            // one that ends first, whatever order they come in, and of equal ones the first, so
+            // that a copy never pushes out what the ring holds.
+            let sub_created = sub.key.created_at().as_secs();
+            let until = |binding: &Signature| earlier(expiry(sub_created, binding), signature_until(binding));
+            bindings.sort_by_key(|binding| until(binding).unwrap_or(u64::MAX));
             let backed = bindings.iter().copied().find(|binding| {
                 flags(binding).is_some_and(|f| f.sign())
                     && binding
                         .embedded_signature()
-                        .is_some_and(|back| spend(&mut local, total) && back.verify_primary_key_binding(&sub.key, primary).is_ok())
+                        .is_some_and(|back| usable(back) && spend(&mut local, total) && back.verify_primary_key_binding(&sub.key, primary).is_ok())
             });
-            let Some(binding) = backed.or(bindings.last().copied()) else {
+            let Some(binding) = backed.or(bindings.first().copied()) else {
                 // Its revocation is kept: it counts for a copy of the key that binds the subkey.
                 subkeys.extend(sub_revocation.map(|sig| SignedPublicSubKey::new(sub.key.clone(), vec![sig.clone()])));
                 continue;
@@ -483,7 +489,6 @@ impl PublicKey {
             if !flags(binding).is_some_and(|f| f.sign()) {
                 continue;
             }
-            let sub_created = sub.key.created_at().as_secs();
             signing.push(Signing {
                 subkey: Some(place),
                 fingerprint,
@@ -491,7 +496,7 @@ impl PublicKey {
                 version: sub.key.version(),
                 algorithm: sub.key.algorithm(),
                 created: sub_created,
-                expires: earlier(expiry(sub_created, binding), signature_until(binding)),
+                expires: until(binding),
                 revoked: sub_revocation.map(Revoked::of),
                 may_sign: backed.is_some(),
                 weak: weak_key(&sub.key),
@@ -619,7 +624,9 @@ fn malformed_revocation(block: &[u8]) -> bool {
 }
 
 /// The type of the version 4 or 6 signature whose packet starts at `at`: the octet after its
-/// version (RFC 9580 §5.2.3). rPGP doesn't tell that of a malformed one.
+/// version (RFC 9580 §5.2.3). rPGP doesn't tell that of a malformed one. In versions 2 and 3 that
+/// octet is a length, always 5 (§5.2.2), which is no revocation: one of those versions is passed
+/// over malformed as it is well formed ([`usable`]).
 fn signature_type(bytes: &[u8], at: usize) -> Option<SignatureType> {
     let tag = *bytes.get(at)?;
     let mut body = at.saturating_add(1);
