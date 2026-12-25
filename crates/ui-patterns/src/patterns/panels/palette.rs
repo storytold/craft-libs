@@ -564,8 +564,18 @@ impl<'a> CommandPalette<'a> {
                     closed = Some(CloseReason::Requested);
                 }
                 if chosen.picked.is_some() {
-                    // The field may hold the focus: an edit command must reach the window, not the search text.
+                    // The field may hold the focus: an edit command must reach the window, not the search text. The
+                    // release applies at the pass's end, after the command is routed by the focus as it is now, so
+                    // the field gives up egui's focus at once (the release commits its draft first).
+                    let in_field = focus::is_focused(&ctx, field_id);
                     focus::release_keyboard(&ctx);
+                    if in_field {
+                        ctx.memory_mut(|memory| {
+                            if let Some(held) = memory.focused() {
+                                memory.surrender_focus(held);
+                            }
+                        });
+                    }
                     run_pick(cx, &ctx, &chosen, &label, recent, &mut recents);
                 }
             }
