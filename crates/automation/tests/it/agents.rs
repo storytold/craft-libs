@@ -14,7 +14,8 @@ use craft_automation::agents::{
 };
 use craft_automation::server;
 use craft_automation::ui::agents::AgentsPage;
-use craft_host::{AppInfo, Host, PickId, Picked, ScriptedFiles};
+use craft_host::{AppInfo, Host, InlineJobs, ManualJobs, PickId, Picked, ScriptedFiles};
+use craft_testkit::port::ReservedPort;
 use craft_ui::contract::Role;
 use craft_ui::patterns::preferences::SettingsDraft;
 use craft_ui::runtime::windows::WindowHost;
@@ -203,20 +204,30 @@ fn a_damaged_foreign_or_stale_connection_file_counts_as_none() {
     assert!(dir.join(CONNECTION_FILE).is_dir(), "anything but a regular file is left alone");
     std::fs::remove_dir(dir.join(CONNECTION_FILE)).unwrap();
 
-    let live = TcpListener::bind("127.0.0.1:0").unwrap();
-    let live_port = live.local_addr().unwrap().port();
-    write_connection(dir, &Connection { pid: 1, ..Connection::new(live_port, dir.join(TOKEN_FILE), "x") }).unwrap();
+    let reserved = reserved_port();
+    let port = reserved.port();
+    let live = reserved.listen().unwrap();
+    write_connection(dir, &Connection { pid: 1, ..Connection::new(port, dir.join(TOKEN_FILE), "x") }).unwrap();
     remove_stale_connection(dir);
-    assert!(dir.join(CONNECTION_FILE).is_file(), "something listens on {live_port}");
+    assert!(dir.join(CONNECTION_FILE).is_file(), "something listens on {port}");
     drop(live);
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    write_connection(dir, &Connection { pid: 1, ..Connection::new(closed, dir.join(TOKEN_FILE), "x") }).unwrap();
     remove_stale_connection(dir);
-    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {closed}");
+    assert!(!dir.join(CONNECTION_FILE).exists(), "nothing listens on {port}");
 }
 
 fn host() -> WindowHost {
     WindowHost::of(&Context::default())
+}
+
+/// A link over the settings folder `dir` whose file work runs inside each sync, so a test reads its result at once.
+fn link_in(dir: &std::path::Path, app: &str) -> AgentLink {
+    AgentLink::new(Some(dir.to_path_buf()), app).jobs(Arc::new(InlineJobs))
+}
+
+/// A link over the settings folder `dir` whose file work waits until the test runs it.
+fn held_link(dir: &std::path::Path) -> (AgentLink, Arc<ManualJobs>) {
+    let jobs = Arc::new(ManualJobs::new());
+    (AgentLink::new(Some(dir.to_path_buf()), "x").jobs(jobs.clone()), jobs)
 }
 
 fn on(port: u32) -> AgentSettings {
@@ -225,31 +236,34 @@ fn on(port: u32) -> AgentSettings {
     s
 }
 
-/// A port nothing listens on: bound, then closed.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+/// A port nothing listens on, which no other test or program gets while the value lives.
+fn reserved_port() -> ReservedPort {
+    ReservedPort::new().unwrap()
 }
 
-/// Off publishes nothing; on publishes the bound port and this process, and something answers there; a folder-only
+/// Off publishes nothing; on publishes the port and this process, and something answers there; a folder-only
 /// change keeps the port and gives no new channel; off removes the file and frees the port.
 #[trial]
 fn turning_agents_on_publishes_a_reachable_connection_and_off_removes_it() {
     let dir = temp_dir("link");
+    let reserved = reserved_port();
+    let wanted = on(u32::from(reserved.port()));
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "MyApp 1.0");
+    let mut link = link_in(dir.path(), "MyApp 1.0");
     let off = link.sync(None, &host);
     assert!(off.requests.is_none() && !off.stopped && !off.changed);
     assert_eq!(read_connection(dir.path()).unwrap(), None);
 
-    let started = link.sync(Some(&on(0)), &host);
-    assert!(started.requests.is_some() && started.changed);
+    let started = link.sync(Some(&wanted), &host);
+    assert!(started.requests.is_some() && started.changed, "{:?}", link.status());
     let port = link.status().port.expect("listening");
+    assert_eq!(port, reserved.port());
     let c = read_connection(dir.path()).unwrap().expect("published");
     assert_eq!((c.port, c.pid, c.app.as_str()), (port, std::process::id(), "MyApp 1.0"));
     assert!(probe(port, PROBE_TIMEOUT));
     let token = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap();
 
-    let mut folders = on(0);
+    let mut folders = wanted;
     folders.read_root = "/in".into();
     let kept = link.sync(Some(&folders), &host);
     assert!(kept.requests.is_none() && !kept.stopped && kept.changed, "a folder change keeps the server");
@@ -260,7 +274,254 @@ fn turning_agents_on_publishes_a_reachable_connection_and_off_removes_it() {
     assert!(stopped.stopped && stopped.changed);
     assert_eq!(link.status().port, None);
     assert!(!dir.path().join(CONNECTION_FILE).exists());
-    TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
+    reserved.listen().expect("the port is free");
+}
+
+/// Sync leaves every file to the jobs: a start writes nothing before they run and is taken in by the sync after them,
+/// and a stop frees the port at once and leaves the connection file's removal to them.
+#[trial]
+fn sync_leaves_the_files_to_the_jobs() {
+    let dir = temp_dir("link-jobs");
+    let reserved = reserved_port();
+    let wanted = on(u32::from(reserved.port()));
+    let host = host();
+    let (mut link, jobs) = held_link(dir.path());
+    let asked = link.sync(Some(&wanted), &host);
+    assert!(asked.changed && asked.requests.is_none());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "sync wrote a file on the calling thread");
+    assert!(link.status().starting && link.status().port.is_none());
+    assert!(!link.sync(Some(&wanted), &host).changed, "nothing new while the start waits");
+
+    jobs.run_all();
+    let started = link.sync(Some(&wanted), &host);
+    assert!(started.changed && started.requests.is_some(), "{:?}", link.status());
+    assert!(!link.status().starting);
+    let port = link.status().port.expect("listening");
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, port);
+
+    assert!(link.sync(None, &host).stopped);
+    reserved.listen().expect("the port is free before the jobs run");
+    assert!(dir.path().join(CONNECTION_FILE).exists(), "sync removed the file on the calling thread");
+    jobs.run_all();
+    assert!(!dir.path().join(CONNECTION_FILE).exists());
+}
+
+/// A start the settings have overtaken gives the app nothing and leaves nothing behind, whether it had run or not: the
+/// port is free for the next start, and the connection file names the last server asked for.
+#[trial]
+fn an_overtaken_start_leaves_nothing_behind() {
+    let dir = temp_dir("link-overtaken");
+    let reserved = reserved_port();
+    let port = reserved.port();
+    let host = host();
+    let (mut link, jobs) = held_link(dir.path());
+    // Turned off before it ran.
+    link.sync(Some(&on(0)), &host);
+    link.sync(None, &host);
+    jobs.run_all();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a start that was turned off wrote a file");
+    // It failed, and no sync has taken that in.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    link.sync(Some(&on(u32::from(taken.local_addr().unwrap().port()))), &host);
+    jobs.run_all();
+    link.sync(None, &host);
+    assert_eq!(link.status(), &AgentLinkStatus::default(), "the failure of a start that was turned off is shown");
+
+    // It ran, and no sync has taken it in.
+    link.sync(Some(&on(u32::from(port))), &host);
+    jobs.run_all();
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, port);
+    let off = link.sync(None, &host);
+    assert!(off.requests.is_none() && !off.stopped, "the app never had that server");
+    assert_eq!(link.status(), &AgentLinkStatus::default());
+
+    // Asked for again, then for any port, before the jobs run.
+    link.sync(Some(&on(u32::from(port))), &host);
+    link.sync(Some(&on(0)), &host);
+    jobs.run_all();
+    let last = link.sync(Some(&on(0)), &host);
+    assert!(last.requests.is_some(), "{:?}", link.status());
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, link.status().port.expect("listening"));
+
+    // The same port right after a start on it that was overtaken.
+    link.sync(Some(&on(u32::from(port))), &host);
+    jobs.run_all();
+    link.sync(None, &host);
+    link.sync(Some(&on(u32::from(port))), &host);
+    jobs.run_all();
+    assert!(link.sync(Some(&on(u32::from(port))), &host).requests.is_some(), "{:?}", link.status());
+    assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, port);
+}
+
+/// A setting that is not the port leaves a start alone, whether it waits or has published its server.
+#[trial]
+fn another_setting_keeps_the_start_under_way() {
+    let dir = temp_dir("link-start-kept");
+    let host = host();
+    let (mut link, jobs) = held_link(dir.path());
+    let mut wanted = on(0);
+    link.sync(Some(&wanted), &host);
+    wanted.read_root = "in".to_owned();
+    assert!(link.sync(Some(&wanted), &host).changed);
+    assert!(link.status().starting);
+    jobs.run_all();
+    let published = read_connection(dir.path()).unwrap().expect("published").port;
+    wanted.write_root = "out".to_owned();
+    assert!(link.sync(Some(&wanted), &host).requests.is_some(), "the published server was given up: {:?}", link.status());
+    assert_eq!(link.status().port, Some(published));
+    assert_eq!(jobs.waiting(), 0, "a second start was asked for");
+}
+
+/// What the app notes while a start waits stays shown after the start succeeds, until the settings change.
+#[trial]
+fn an_app_note_outlasts_the_start_it_was_made_during() {
+    let dir = temp_dir("link-note");
+    let host = host();
+    let (mut link, jobs) = held_link(dir.path());
+    link.sync(Some(&on(0)), &host);
+    link.note(LinkProblem::App("no such folder".to_owned()));
+    jobs.run_all();
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    assert_eq!(link.status().problem, Some(LinkProblem::App("no such folder".to_owned())), "the start hid the app's note");
+    link.sync(None, &host);
+    assert_eq!(link.status().problem, None);
+}
+
+/// A stopped server's removal that runs late keeps the file of another link that took its port in the meantime.
+#[trial]
+fn a_late_removal_keeps_the_file_of_the_next_server_on_the_port() {
+    let dir = temp_dir("link-late-removal");
+    let reserved = reserved_port();
+    let port = reserved.port();
+    let host = host();
+    let (mut first, jobs) = held_link(dir.path());
+    first.sync(Some(&on(u32::from(port))), &host);
+    jobs.run_all();
+    assert!(first.sync(Some(&on(u32::from(port))), &host).requests.is_some(), "{:?}", first.status());
+    assert!(first.sync(None, &host).stopped);
+
+    let mut second = link_in(dir.path(), "second");
+    assert!(second.sync(Some(&on(u32::from(port))), &host).requests.is_some(), "{:?}", second.status());
+    jobs.run_all();
+    let published = read_connection(dir.path()).unwrap().expect("the first link removed the second one's file");
+    assert_eq!(published.port, port);
+    drop(second);
+    assert!(!dir.path().join(CONNECTION_FILE).exists());
+}
+
+/// The same when the other link reaches the folder by another path.
+#[cfg(unix)]
+#[trial]
+fn a_late_removal_keeps_the_next_file_behind_a_linked_folder() {
+    let dir = temp_dir("link-late-removal-alias");
+    let (folder, alias) = (dir.path().join("settings"), dir.path().join("alias"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &alias).unwrap();
+    let reserved = reserved_port();
+    let port = reserved.port();
+    let host = host();
+    let (mut first, jobs) = held_link(&folder);
+    first.sync(Some(&on(u32::from(port))), &host);
+    jobs.run_all();
+    assert!(first.sync(Some(&on(u32::from(port))), &host).requests.is_some(), "{:?}", first.status());
+    assert!(first.sync(None, &host).stopped);
+    let mut second = link_in(&alias, "second");
+    assert!(second.sync(Some(&on(u32::from(port))), &host).requests.is_some(), "{:?}", second.status());
+    jobs.run_all();
+    assert_eq!(read_connection(&folder).unwrap().expect("the first link removed the second one's file").port, port);
+}
+
+/// Closing the app finishes the file work that waits: the connection file of a server that ran is gone, also when a
+/// stop or a new start had not reached the jobs yet.
+#[trial]
+fn dropping_the_link_finishes_the_waiting_file_work() {
+    for last in [Some(on(0)), None] {
+        let dir = temp_dir("link-drop-waiting");
+        let host = host();
+        let (mut link, jobs) = held_link(dir.path());
+        link.sync(Some(&on(0)), &host);
+        jobs.run_all();
+        assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+        assert!(dir.path().join(CONNECTION_FILE).exists());
+        link.sync(last.as_ref(), &host);
+        drop(link);
+        assert!(!dir.path().join(CONNECTION_FILE).exists(), "the removal was dropped with the link: {last:?}");
+    }
+}
+
+/// The jobs ask for a frame when their result changes what the link shows, and for none when a check finds the
+/// connection file in place or fails as the last one did.
+#[trial]
+fn a_result_that_changes_nothing_asks_for_no_frame() {
+    let dir = temp_dir("link-frames");
+    let ctx = Context::default();
+    let frames = Arc::new(AtomicUsize::new(0));
+    let seen = frames.clone();
+    ctx.set_repaint_observer(move |_| {
+        seen.fetch_add(1, Ordering::Relaxed);
+    });
+    let host = WindowHost::of(&ctx);
+    let (link, jobs) = held_link(dir.path());
+    let mut link = link.retry_after(Duration::ZERO);
+    let frames_of_a_run = |link: &mut AgentLink| {
+        link.sync(Some(&on(0)), &host);
+        frames.store(0, Ordering::Relaxed);
+        assert_eq!(jobs.run_all(), 1, "each sync asks for one piece of work");
+        frames.load(Ordering::Relaxed)
+    };
+    assert!(frames_of_a_run(&mut link) > 0, "a server started");
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
+    assert_eq!(frames_of_a_run(&mut link), 0, "the connection file is there");
+
+    std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
+    std::fs::remove_file(dir.path().join(TOKEN_FILE)).unwrap();
+    assert!(frames_of_a_run(&mut link) > 0, "the connection can't be published");
+    assert_eq!(frames_of_a_run(&mut link), 0, "it still can't, for the same reason");
+    assert!(matches!(link.status().problem, Some(LinkProblem::Publish(_))), "{:?}", link.status());
+}
+
+/// A frame before a failed start's retry is due asks again for the frame that runs it, so an idle window retries.
+#[trial]
+fn an_early_frame_keeps_the_retry_scheduled() {
+    let dir = temp_dir("link-retry-frame");
+    let ctx = Context::default();
+    let later = Arc::new(AtomicUsize::new(0));
+    let seen = later.clone();
+    ctx.set_repaint_observer(move |info| {
+        if !info.delay.is_zero() {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let host = WindowHost::of(&ctx);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::from_secs(24 * 3600));
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wanted = on(u32::from(taken.local_addr().unwrap().port()));
+    link.sync(Some(&wanted), &host);
+    assert!(matches!(link.status().problem, Some(LinkProblem::Listen { .. })), "{:?}", link.status());
+    later.store(0, Ordering::Relaxed);
+    assert!(!link.sync(Some(&wanted), &host).changed);
+    assert_eq!(later.load(Ordering::Relaxed), 1, "nothing wakes an idle window for the retry");
+}
+
+/// By default the work runs on a thread, which wakes the window once the server can be taken in.
+#[trial]
+fn the_link_starts_on_a_thread_by_default() {
+    let dir = temp_dir("link-thread");
+    let ctx = Context::default();
+    let (woken, wakes) = mpsc::channel();
+    ctx.set_repaint_observer(move |info| {
+        if info.delay.is_zero() {
+            let _ = woken.send(());
+        }
+    });
+    let host = WindowHost::of(&ctx);
+    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x");
+    link.sync(Some(&on(0)), &host);
+    // A hang guard only: the thread wakes the window as soon as the server listens.
+    wakes.recv_timeout(Duration::from_secs(60)).expect("the link woke the window");
+    assert!(link.sync(Some(&on(0)), &host).requests.is_some(), "{:?}", link.status());
+    drop(link);
+    assert!(!dir.path().join(CONNECTION_FILE).exists());
 }
 
 /// A new port restarts the server with the same token; a taken port is named, publishes nothing, and is tried again
@@ -268,20 +529,20 @@ fn turning_agents_on_publishes_a_reachable_connection_and_off_removes_it() {
 #[trial]
 fn a_new_port_restarts_with_the_same_token_and_a_taken_port_is_retried() {
     let dir = temp_dir("link-port");
+    let (free, busy) = (reserved_port(), reserved_port());
+    let (wanted, taken_port) = (free.port(), busy.port());
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let token = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap();
 
-    let wanted = free_port();
     let moved = link.sync(Some(&on(u32::from(wanted))), &host);
-    assert!(moved.stopped && moved.requests.is_some());
+    assert!(moved.stopped && moved.requests.is_some(), "{:?}", link.status());
     assert_eq!(link.status().port, Some(wanted));
     assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, wanted);
     assert_eq!(std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap(), token, "the token is kept across restarts");
 
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken_port = taken.local_addr().unwrap().port();
+    let taken = busy.listen().unwrap();
     let failed = link.sync(Some(&on(u32::from(taken_port))), &host);
     assert!(failed.stopped && failed.requests.is_none());
     assert!(matches!(link.status().problem, Some(LinkProblem::Listen { port, .. }) if port == taken_port), "{:?}", link.status());
@@ -311,7 +572,7 @@ fn a_new_port_restarts_with_the_same_token_and_a_taken_port_is_retried() {
 fn an_unchanged_sync_starts_nothing() {
     let dir = temp_dir("link-same");
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x");
+    let mut link = link_in(dir.path(), "x");
     let updates: Vec<_> = (0..10).map(|_| link.sync(Some(&on(0)), &host)).collect();
     assert_eq!(updates.iter().filter(|u| u.requests.is_some()).count(), 1);
     assert_eq!(updates.iter().filter(|u| u.changed).count(), 1);
@@ -326,11 +587,11 @@ fn an_unchanged_sync_starts_nothing() {
 fn closing_one_of_two_windows_keeps_the_other_discoverable() {
     let dir = temp_dir("link-two");
     let host = host();
-    let mut first = AgentLink::new(Some(dir.path().to_path_buf()), "first").retry_after(Duration::ZERO);
+    let mut first = link_in(dir.path(), "first").retry_after(Duration::ZERO);
     assert!(first.sync(Some(&on(0)), &host).requests.is_some());
     let first_port = first.status().port.expect("first listening");
     let second = {
-        let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "second");
+        let mut link = link_in(dir.path(), "second");
         assert!(link.sync(Some(&on(0)), &host).requests.is_some());
         link
     };
@@ -343,7 +604,7 @@ fn closing_one_of_two_windows_keeps_the_other_discoverable() {
     let c = read_connection(dir.path()).unwrap().expect("the open window is published again");
     assert_eq!((c.port, c.app.as_str()), (first_port, "first"));
 
-    let mut third = AgentLink::new(Some(dir.path().to_path_buf()), "third");
+    let mut third = link_in(dir.path(), "third");
     assert!(third.sync(Some(&on(0)), &host).requests.is_some());
     let third_port = third.status().port.expect("third listening");
     drop(first);
@@ -358,12 +619,12 @@ fn closing_one_of_two_windows_keeps_the_other_discoverable() {
 fn recovery_requires_the_listeners_token_and_keeps_the_problem_across_folder_changes() {
     let dir = temp_dir("link-recovery-token");
     let host = host();
-    let mut first = AgentLink::new(Some(dir.path().to_path_buf()), "first").retry_after(Duration::ZERO);
+    let mut first = link_in(dir.path(), "first").retry_after(Duration::ZERO);
     assert!(first.sync(Some(&on(0)), &host).requests.is_some());
     let first_port = first.status().port.expect("first listening");
     let token_file = dir.path().join(TOKEN_FILE);
     let original = std::fs::read_to_string(&token_file).unwrap();
-    let mut second = AgentLink::new(Some(dir.path().to_path_buf()), "second");
+    let mut second = link_in(dir.path(), "second");
     assert!(second.sync(Some(&on(0)), &host).requests.is_some());
     assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, second.status().port.unwrap());
 
@@ -416,7 +677,7 @@ fn recovery_requires_the_listeners_token_and_keeps_the_problem_across_folder_cha
 fn recovery_checks_an_unchanged_token_file_once() {
     let dir = temp_dir("link-recovery-check");
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let port = link.status().port.expect("listening");
     for _ in 0..3 {
@@ -444,8 +705,7 @@ fn recovery_checks_an_unchanged_token_file_once() {
 fn recovery_checks_an_unchanged_refused_token_file_once() {
     let dir = temp_dir("link-recovery-refused");
     let host = host();
-    let mut link =
-        AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let port = link.status().port.expect("listening");
     let token_file = dir.path().join(TOKEN_FILE);
@@ -474,8 +734,7 @@ fn recovery_checks_an_unchanged_refused_token_file_once() {
 fn recovery_checks_a_linked_refused_token_file_once() {
     let dir = temp_dir("link-recovery-symlink");
     let host = host();
-    let mut link =
-        AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::from_secs(24 * 3600));
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let port = link.status().port.expect("listening");
     let token_file = dir.path().join(TOKEN_FILE);
@@ -527,7 +786,7 @@ fn recovery_checks_a_linked_refused_token_file_once() {
 fn recovery_checks_an_unchanged_refused_token_file_again_after_the_recheck_time() {
     let dir = temp_dir("link-recovery-recheck");
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::ZERO);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO).refused_recheck_after(Duration::ZERO);
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let token_file = dir.path().join(TOKEN_FILE);
     std::fs::remove_file(&token_file).unwrap();
@@ -546,7 +805,7 @@ fn recovery_checks_an_unchanged_refused_token_file_again_after_the_recheck_time(
 fn a_settings_change_that_keeps_the_server_runs_a_due_connection_check() {
     let dir = temp_dir("link-change-check");
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
     assert!(link.sync(Some(&on(0)), &host).requests.is_some());
     let port = link.status().port.expect("listening");
     std::fs::remove_file(dir.path().join(CONNECTION_FILE)).unwrap();
@@ -564,10 +823,11 @@ fn a_settings_change_that_keeps_the_server_runs_a_due_connection_check() {
 fn recovery_checks_a_token_file_that_a_retry_did_not_read() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = temp_dir("link-retry-token");
+    let reserved = reserved_port();
+    let port = u32::from(reserved.port());
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = u32::from(taken.local_addr().unwrap().port());
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
+    let taken = reserved.listen().unwrap();
     assert!(link.sync(Some(&on(port)), &host).requests.is_none());
     let token_file = dir.path().join(TOKEN_FILE);
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -602,16 +862,17 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) {
 fn allow_agent_control_off_and_no_settings_folder_keep_agents_out() {
     let host = host();
     let dir = temp_dir("link-off");
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x");
-    assert!(link.sync(Some(&on(0)), &host).requests.is_some());
-    let port = link.status().port.expect("listening");
-    let mut off = on(0);
+    let reserved = reserved_port();
+    let port = u32::from(reserved.port());
+    let mut link = link_in(dir.path(), "x");
+    assert!(link.sync(Some(&on(port)), &host).requests.is_some(), "{:?}", link.status());
+    let mut off = on(port);
     off.allow_agent_control = false;
     let refused = link.sync(Some(&off), &host);
     assert!(refused.stopped && refused.requests.is_none());
     assert_eq!(link.status().problem, Some(LinkProblem::NotAllowed));
     assert!(!dir.path().join(CONNECTION_FILE).exists());
-    TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
+    reserved.listen().expect("the port is free");
 
     let mut homeless = AgentLink::new(None, "x");
     assert!(homeless.sync(Some(&on(0)), &host).requests.is_none());
@@ -619,12 +880,11 @@ fn allow_agent_control_off_and_no_settings_folder_keep_agents_out() {
 
     let bad = temp_dir("link-token");
     std::fs::create_dir(bad.path().join(TOKEN_FILE)).unwrap();
-    let wanted = free_port();
-    let mut link = AgentLink::new(Some(bad.path().to_path_buf()), "x");
-    assert!(link.sync(Some(&on(u32::from(wanted))), &host).requests.is_none());
+    let mut link = link_in(bad.path(), "x");
+    assert!(link.sync(Some(&on(port)), &host).requests.is_none());
     assert!(matches!(link.status().problem, Some(LinkProblem::TokenFile(_))), "{:?}", link.status());
     assert!(!bad.path().join(CONNECTION_FILE).exists());
-    TcpListener::bind(("127.0.0.1", wanted)).expect("nothing listens");
+    reserved.listen().expect("nothing listens");
     let status = serde_json::to_value(link.status()).unwrap();
     assert!(status["error"].as_str().unwrap().starts_with("Agents can't connect: the token file"), "{status}");
 }
@@ -636,30 +896,30 @@ fn a_token_file_that_cannot_be_written_keeps_agents_out() {
     let dir = temp_dir("link-token-folder");
     let settings = dir.path().join("not-a-folder");
     std::fs::write(&settings, b"").unwrap();
-    let port = free_port();
-    let mut link = AgentLink::new(Some(settings), "x");
-    assert!(link.sync(Some(&on(u32::from(port))), &host()).requests.is_none());
+    let reserved = reserved_port();
+    let mut link = link_in(&settings, "x");
+    assert!(link.sync(Some(&on(u32::from(reserved.port()))), &host()).requests.is_none());
     assert_eq!(link.status().port, None);
     assert!(matches!(link.status().problem, Some(LinkProblem::TokenFile(_))), "{:?}", link.status());
-    TcpListener::bind(("127.0.0.1", port)).expect("the port was let go");
+    reserved.listen().expect("the port was let go");
 }
 
 /// A refused token file is not tried again with the same settings: a retry can't succeed until someone changes the
-/// file, and each check runs on the UI thread, where a slow one retried every few seconds was a stall that often
-/// (photocraft#17006). Changing the settings tries again.
+/// file (photocraft#17006). Changing the settings tries again.
 #[trial]
 fn a_refused_token_file_is_not_retried_until_the_settings_change() {
     let dir = temp_dir("link-token-no-retry");
     std::fs::create_dir(dir.path().join(TOKEN_FILE)).unwrap();
+    let reserved = reserved_port();
+    let wanted = on(u32::from(reserved.port()));
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
-    let wanted = free_port();
-    assert!(link.sync(Some(&on(u32::from(wanted))), &host).requests.is_none());
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
+    assert!(link.sync(Some(&wanted), &host).requests.is_none());
     assert!(matches!(link.status().problem, Some(LinkProblem::TokenFile(_))), "{:?}", link.status());
 
     // The file is fixed, but the same settings don't look at it again.
     std::fs::remove_dir(dir.path().join(TOKEN_FILE)).unwrap();
-    let same = link.sync(Some(&on(u32::from(wanted))), &host);
+    let same = link.sync(Some(&wanted), &host);
     assert!(same.requests.is_none() && !same.changed, "no retry with the same settings");
     assert!(matches!(link.status().problem, Some(LinkProblem::TokenFile(_))), "{:?}", link.status());
 
@@ -677,7 +937,7 @@ fn a_refused_token_file_is_replaced_with_a_new_token() {
     let file = dir.path().join(TOKEN_FILE);
     std::fs::write(&file, "not a token\n").unwrap();
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x");
+    let mut link = link_in(dir.path(), "x");
     assert!(link.sync(Some(&on(0)), &host).requests.is_some(), "{:?}", link.status());
     assert_eq!(link.status().problem, None);
     let token = std::fs::read_to_string(&file).unwrap();
@@ -686,15 +946,16 @@ fn a_refused_token_file_is_replaced_with_a_new_token() {
     assert_eq!(read_connection(dir.path()).unwrap().expect("published").port, link.status().port.expect("listening"));
 }
 
-/// A retry of a taken port reuses the token its first try checked instead of reading the token file again on the UI
-/// thread (photocraft#17006); a start that succeeded reads it afresh next time.
+/// A retry of a taken port reuses the token its first try checked instead of reading the token file again
+/// (photocraft#17006); a start that succeeded reads it afresh next time.
 #[trial]
 fn a_taken_port_retry_reuses_the_checked_token() {
     let dir = temp_dir("link-token-reuse");
+    let reserved = reserved_port();
+    let port = u32::from(reserved.port());
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = u32::from(taken.local_addr().unwrap().port());
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
+    let taken = reserved.listen().unwrap();
     assert!(link.sync(Some(&on(port)), &host).requests.is_none());
     assert!(matches!(link.status().problem, Some(LinkProblem::Listen { .. })), "{:?}", link.status());
 
@@ -718,7 +979,7 @@ fn a_taken_port_retry_reuses_the_checked_token() {
 fn a_settings_change_reads_the_token_file_again() {
     let dir = temp_dir("link-token-settings");
     let host = host();
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x").retry_after(Duration::ZERO);
+    let mut link = link_in(dir.path(), "x").retry_after(Duration::ZERO);
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = u32::from(taken.local_addr().unwrap().port());
     assert!(link.sync(Some(&on(port)), &host).requests.is_none());
@@ -738,12 +999,12 @@ fn a_settings_change_reads_the_token_file_again() {
 #[trial]
 fn dropping_the_link_removes_its_connection_file() {
     let dir = temp_dir("link-drop");
-    let mut link = AgentLink::new(Some(dir.path().to_path_buf()), "x");
-    assert!(link.sync(Some(&on(0)), &host()).requests.is_some());
-    let port = link.status().port.expect("listening");
+    let reserved = reserved_port();
+    let mut link = link_in(dir.path(), "x");
+    assert!(link.sync(Some(&on(u32::from(reserved.port()))), &host()).requests.is_some(), "{:?}", link.status());
     drop(link);
     assert!(!dir.path().join(CONNECTION_FILE).exists());
-    TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
+    reserved.listen().expect("the port is free");
 }
 
 /// A server the launch options started is reported with its port, and the settings change nothing.
@@ -807,6 +1068,27 @@ fn with_the_flag_the_page_points_to_the_launcher() {
 
     let on = page(true, AgentLinkStatus { port: Some(4321), ..AgentLinkStatus::default() });
     assert!(shows(&on.fixture, "Agents can connect on 127.0.0.1:4321."));
+    let starting = page(true, AgentLinkStatus { starting: true, ..AgentLinkStatus::default() });
+    assert!(shows(&starting.fixture, "Starting the connection for agents…"), "a slow start is not shown as off");
+}
+
+/// A start that ends while the page is open is announced once; the line the page opens with is not.
+#[trial]
+fn a_changed_status_is_announced_once() {
+    let status = Rc::new(RefCell::new(AgentLinkStatus { starting: true, ..AgentLinkStatus::default() }));
+    let shown = Rc::clone(&status);
+    let mut draft = SettingsDraft::default();
+    let mut fixture = Fixture::new(move |ui| {
+        AgentsPage::new("integrations", &mut draft, &shown.borrow()).mcp_flag(true).show(ui);
+    });
+    fixture.settle();
+    let said = |fixture: &Fixture| craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    assert_eq!(said(&fixture), Vec::<String>::new());
+
+    *status.borrow_mut() = AgentLinkStatus { port: Some(4321), ..AgentLinkStatus::default() };
+    fixture.settle();
+    fixture.frame(Vec::new());
+    assert_eq!(said(&fixture), ["Agents can connect on 127.0.0.1:4321."]);
 }
 
 /// Without the flag only the settings the app had before the switch show.
@@ -816,6 +1098,23 @@ fn without_the_flag_only_the_earlier_settings_show() {
     assert!(shows(&legacy.fixture, "Allow Agent Control") && shows(&legacy.fixture, "Control Port"));
     assert!(!shows(&legacy.fixture, "Folder agents can open from"));
     assert!(!shows(&legacy.fixture, "Off: turn on AI agents in ArtCraft Launcher › Settings › AI agents."));
+}
+
+/// The settings the Preferences search lists for the page are the ones it draws, under the same labels.
+#[trial]
+fn every_setting_the_search_lists_is_on_the_page() {
+    use craft_ui::patterns::preferences::{PageInfo, PreferencesModel, SettingsDocument};
+    for mcp_flag in [false, true] {
+        let shown = page(mcp_flag, AgentLinkStatus::default());
+        let listed = PageInfo::new("integrations", "Integrations").settings(AgentsPage::settings("integrations", "Studio", mcp_flag));
+        let doc = SettingsDocument::new(AgentSettings::default()).expect("serializes").pages(vec![listed]).custom_page("integrations");
+        let pages = PreferencesModel::pages(&doc);
+        let settings = &pages.iter().find(|page| page.id == "integrations").expect("the page").settings;
+        assert!(!settings.is_empty());
+        for setting in settings {
+            assert!(shows(&shown.fixture, setting.label), "{} with the flag {mcp_flag}", setting.label);
+        }
+    }
 }
 
 /// Browse on the open-from folder asks the host for a folder; the answer lands in that key of the draft only.

@@ -26,6 +26,8 @@ craft_ui::words! {
         close_window: "floatingGroup.close" = "Close panel window";
         /// The tooltip and accessible name of the panel-menu button.
         panel_menu: "dockGroup.panelMenu" = "Panel Menu";
+        /// The tooltip of a panel's tab that its command gives no hint: what a click on it does.
+        panel_tab: template "dockGroup.panelTab" = "Click to show {panel}";
         /// The tooltip and accessible name of the Float button in a flyout's header.
         float_panel: "dockGroup.float" = "Float";
         /// The name of the close button in a titled group's header.

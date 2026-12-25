@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
@@ -12,7 +13,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
@@ -1255,6 +1256,31 @@ fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
 }
 
+/// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
+/// editor window's own Select All), not the document behind the window.
+#[trial]
+fn a_modeless_windows_own_instance_takes_select_all_from_its_focus() {
+    let taken = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&taken);
+    let mut fixture = Fixture::new(move |ui| {
+        Dialog::new("Editor").modeless().show(ui, |ui, body| {
+            body.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, _)) = body.take_command::<EditCommands>() {
+                if matches!(command, EditCommands::SelectAll) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+            Button::new("Play").show(ui);
+        });
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the button shows");
+    fixture.click(&play).settle();
+    take_output(fixture.ctx());
+    fixture.key(egui::Key::A, Modifiers::COMMAND).settle();
+    assert_eq!(taken.get(), 1, "the window's own instance takes the Select All");
+}
+
 /// A prompt can carry an icon beside its message and a muted note under it: the message starts after the icon, the
 /// note under it at the content's start.
 #[trial]
@@ -2254,6 +2280,61 @@ fn a_new_question_in_place_of_another_waits_again_for_its_armed_answer() {
     assert!(host.borrow().is_empty(), "after its delay the OK answers it");
 }
 
+/// An idle window draws no frames, so its next pass comes after a gap of any length. The gap does not count toward an
+/// armed answer's delay when the question opens after it, the window gets the focus back after it, a pointer button was
+/// held through it, or the window lost the focus and got it back within it.
+#[trial]
+fn a_gap_without_frames_does_not_arm_an_answer() {
+    const GAP: f64 = 10.0;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    let waits = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("OK").expect("the OK button is shown").node);
+    fixture.frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+
+    host.borrow_mut().open(Approval { key: "a" });
+    fixture.advance(GAP).idle(2);
+    assert!(waits(&fixture), "the question opened after the gap");
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms once its delay has passed on the screen");
+
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window was without the focus through the gap");
+
+    let corner = Pos2::new(1.0, 1.0);
+    fixture.frame(vec![pointer::press(corner)]);
+    fixture.advance(GAP).frame(vec![pointer::release(corner)]).idle(2);
+    assert!(waits(&fixture), "the button was held through the gap");
+
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms again");
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window lost the focus and got it back within the gap");
+}
+
+/// An armed answer waits for the focus of its window and then its delay where the window system tells no window
+/// position, as on Wayland: the button stayed disabled there for as long as the question was open.
+#[trial]
+fn an_armed_answer_arms_in_a_window_that_reports_no_position() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Approval { key: "a" });
+    let mut armed_after = |focused: bool, frames: usize| {
+        windows.root_info(egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+        let mut armed = None;
+        for _ in 0..frames {
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            let (_, tree) = out.trees.iter().rfind(|(window, _)| *window == ViewportId::ROOT).expect("the root's tree");
+            let ok = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::BUTTON) && tree.name_of(*key) == Some("OK"));
+            armed = ok.map(|key| !tree.is_disabled_key(key));
+        }
+        armed
+    };
+    assert_eq!(armed_after(false, 60), Some(false), "the delay does not count in a window without the focus");
+    assert_eq!(armed_after(true, 10), Some(false), "the focused window waits the delay");
+    assert_eq!(armed_after(true, 60), Some(true), "after its delay the answer takes input");
+}
+
 /// A dialog is padded `space.pad.dialog` and its footer buttons stand `size.dialog.button_height` high (VectorCraft's
 /// 22-point margin and 28-point buttons); an app that sets neither keeps a panel's padding and a push button's height.
 #[trial]
@@ -2710,6 +2791,46 @@ fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answer
     let dont_save = reply(&fixture, |words| &words.unsaved_dont_save);
     fixture.click(&dont_save).idle(4);
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
+}
+
+/// An app's own egui text field in a modeless resizable dialog keeps the focus and takes the typing in a frame that
+/// measures the body again, here because the least size the dialog may be resized to changes for that frame.
+#[trial]
+fn an_app_field_keeps_its_focus_while_the_dialog_measures_its_body() {
+    const LEAST: f32 = 384.0;
+    let least = Rc::new(Cell::new(LEAST));
+    let text = Rc::new(RefCell::new(String::new()));
+    let field = Rc::new(Cell::new(None));
+    let measures = Rc::new(Cell::new(0_usize));
+    let (width, typed, shown, runs) = (Rc::clone(&least), Rc::clone(&text), Rc::clone(&field), Rc::clone(&measures));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let min = vec2(width.get(), 0.0);
+        Dialog::new("Tool options").opened(Bind::bound(&mut open)).modeless().resizable(true).overlay(|overlay| overlay.min_size(min)).show(
+            ui,
+            |ui, _| {
+                let response = ui.add(egui::TextEdit::singleline(&mut *typed.borrow_mut()));
+                if ui.is_sizing_pass() {
+                    runs.set(runs.get() + 1);
+                } else {
+                    shown.set(Some((response.id, response.rect)));
+                }
+            },
+        );
+    });
+    fixture.settle();
+    let Some((id, rect)) = field.get() else { panic!("the body shows the app's field") };
+    fixture.click_at(rect.center()).settle();
+    assert_eq!(fixture.focused(), Some(id), "the click focuses the field");
+    for (now, key) in [(LEAST + 1.0, "a"), (LEAST, "b")] {
+        measures.set(0);
+        least.set(now);
+        fixture.frame(vec![egui::Event::Text(key.into())]);
+        assert!(measures.get() > 0, "the frame measures the body again");
+        assert_eq!(fixture.focused(), Some(id), "the measuring run leaves the field its focus");
+    }
+    fixture.settle();
+    assert_eq!(*text.borrow(), "ab", "the field takes each key once, in the run that shows it");
 }
 
 /// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the
@@ -3345,6 +3466,42 @@ fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
         assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// A push button in a dialog's footer content is as high as the dialog's own buttons and stands on their line, also
+/// under a scope's own button height; its width stays its label's. A button of a popover opened there keeps a control's
+/// height.
+#[trial]
+fn a_button_in_a_dialogs_footer_content_is_as_high_as_the_buttons_beside_it() {
+    for size in [None, Some(craft_ui::buttons::DialogButtonSize::new(120.0, 40.0))] {
+        let mut fixture = Fixture::new(|ui| {
+            let (mut open, mut presets) = (true, true);
+            Dialog::new("Presets")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .footer(|ui, _| {
+                    let opener = craft_ui::buttons::Button::new("In").show(ui);
+                    Popover::new("Presets", Bind::bound(&mut presets)).opened_by(&opener.response).show(ui, |ui, _| {
+                        craft_ui::buttons::Button::new("Popover").show(ui);
+                    });
+                })
+                .show(ui, |ui, _| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                });
+        });
+        if let Some(size) = size {
+            fixture.root_value(size);
+        }
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+        let (content, ok, body, popover) = (rect("In"), rect("OK"), rect("Body"), rect("Popover"));
+        assert!((content.top() - ok.top()).abs() < 0.5 && (content.bottom() - ok.bottom()).abs() < 0.5, "{size:?}: {content:?} beside {ok:?}");
+        assert!(content.width() < ok.width(), "{size:?}: {content:?} beside {ok:?}");
+        if size.is_some() {
+            assert!(body.height() < ok.height(), "a button of the body keeps a control's height: {body:?}");
+            assert!(popover.height() < ok.height(), "and so does one of the popover: {popover:?}");
+        }
     }
 }
 

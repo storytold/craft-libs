@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
+use crate::contract::overlay::{DragBounds, FloatPlace, Outside, OverlayFit, Place, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -20,7 +20,6 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
-use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
 use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
@@ -481,6 +480,14 @@ impl<'a> Dialog<'a> {
 }
 
 impl Dialog<'_> {
+    /// Whether the dialog is a modeless window, on a layer or in an OS window of its own.
+    fn is_modeless(&self) -> bool {
+        match &self.props.mount {
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => !overlay.rank.is_modal(),
+            _ => false,
+        }
+    }
+
     /// Whether the outer gesture runs: it was asked for and the dialog is not a modeless layer, whose open time would
     /// fold edits made elsewhere into the step.
     fn holds_outer_gesture(&self) -> bool {
@@ -493,7 +500,10 @@ impl Dialog<'_> {
     fn keep_window_draggable(&self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // A dialog in its own OS window covers no title bar of the window below.
-        let covers_window = matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal());
+        // An absorbing backdrop owns presses over the window's title bar too. A drag strip would count
+        // as a child of the dialog and turn that part of the backdrop into an inside press.
+        let covers_window =
+            matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal() && overlay.dismiss.outside != Outside::Absorb);
         let Some(dialog) = overlay::drawing_parent(&ctx).filter(|dialog| covers_window && on_top(&ctx, *dialog)) else { return };
         let Some(entry) = overlay::entry(&ctx, dialog) else { return };
         for (at, strip) in covered_strips(&ctx, WindowHost::of(&ctx).current(), entry.rect).into_iter().enumerate() {
@@ -616,8 +626,8 @@ impl Container for ModalDragStrip {
         if cx.band_double_pressed() {
             let host = WindowHost::of(ui.ctx());
             let viewport = host.current();
-            let shell = windows::shell_of(ui.ctx(), viewport);
-            if let Some(action) = windows::double_click_action(&host.frame(), shell.double_click, shell.window.state == WindowState::Maximized) {
+            let setting = windows::shell_of(ui.ctx(), viewport).double_click;
+            if let Some(action) = windows::double_click_action(&host.frame(), setting, host.maximized_now(viewport)) {
                 host.act(viewport, action);
             }
         }
@@ -649,6 +659,14 @@ impl Component for Dialog<'_> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> DialogOutput {
         let output = DialogOutput { response: cx.response.clone(), closed: self.closed, picked: self.picked };
+        // A modeless dialog stands among the floating windows, so the front-to-back report names it: a host's dialog
+        // by the host's id, a tool window by its own. A dialog opened inside another layer's body (a tool window shown
+        // from a host dialog) is not the host's own dialog, so it keeps its own name.
+        if self.is_modeless() && self.closed.is_none() {
+            let core = &cx.core;
+            let name = if overlay::drawing_parent(&core.ctx).is_none() { overlay::running_dialog(&core.ctx).unwrap_or(core.id) } else { core.id };
+            crate::contract::overlay::note_floating_dialog(&core.ctx, name, core.id);
+        }
         if self.holds_outer_gesture() {
             // The dialog's answer decides the end: an OK commits, every other close cancels.
             let end = output.result(|| OuterEnd::Commit).map(|answer| answer.ok().unwrap_or(OuterEnd::Cancel));
@@ -698,9 +716,13 @@ impl Container for Dialog<'_> {
     }
 
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
+    /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
+        }
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            super::host::show_in_window(ui);
         }
     }
 

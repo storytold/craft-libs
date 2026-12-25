@@ -40,11 +40,14 @@ pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 #[doc(hidden)]
+pub use input::held_in;
+#[doc(hidden)]
 pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, sent, stirred, take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
+    take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -57,14 +60,14 @@ pub use intents::settle;
 pub use intents::take_submit;
 pub(crate) use intents::{
     ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
-    lend, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
+    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_node};
+pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
-pub use route::{escape_mods, focus_holds, leftover_events};
+pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
 /// A key release and the dismissal inputs that arrived before it in this pass.
 #[derive(Clone, Debug)]
@@ -159,6 +162,9 @@ impl HoverKeys {
 pub(crate) struct NavKeys {
     pub(crate) tabs: Vec<bool>,
     pub(crate) panes: Vec<bool>,
+    /// Moves of the window cycle (`window.nextToolWindow` with no tool window open): F6's pane moves that also visit
+    /// the windows a pane holds behind its shown one (`focus::pane_windows`).
+    pub(crate) windows: Vec<bool>,
 }
 
 struct Press {
@@ -386,6 +392,8 @@ struct Item {
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
     reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// A hold binding fired this edit command (`Fired::from_hold`); `false` for every other intent.
+    from_hold: bool,
 }
 
 /// The press or text an intent came from.
@@ -424,8 +432,12 @@ struct Node {
     numeric: bool,
     /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
     enabled: bool,
+    /// A press on the node leaves key focus where it is (`nodes::register_keeps_focus`), and so does a Click request.
+    keeps_focus: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
+    /// A submenu row opens on activation even when already open. Forward the requested direction.
+    submenu: bool,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
@@ -536,8 +548,8 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component.
-    queued_edits: Vec<EditCommand>,
+    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
+    queued_edits: Vec<(EditCommand, bool)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
@@ -563,6 +575,8 @@ pub(crate) struct Stage {
     lent_taken: u64,
     /// The pane moves that menu, palette or automation fires of `NavCommand` asked for: `true` is forward.
     fired_panes: Vec<bool>,
+    /// The window-cycle moves asked for (`queue_window_cycle`): `true` is forward.
+    fired_windows: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
 }

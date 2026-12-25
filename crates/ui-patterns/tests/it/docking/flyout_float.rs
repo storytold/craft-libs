@@ -1,7 +1,7 @@
-//! A collapsed column's flyout floats its panel from its header: the Float button floats the shown panel where the
-//! flyout was, and the menu's Float row or a drag of its tab floats it too. The panel floats expanded, and the flyout
-//! closes. Dragging the band beside the tabs or using the menu's group float row floats the group with the tab the
-//! flyout showed.
+//! A collapsed column's flyout floats its panel from its header: the menu's Float row or a drag of its tab floats the
+//! shown panel, and so does the Float button, where the flyout was, when the dock turns it on
+//! (`DockConfig::flyout_float_button`). The panel floats expanded, and the flyout closes. Dragging the band beside the
+//! tabs or using the menu's group float row floats the group with the tab the flyout showed.
 
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
 use craft_ui::buttons::Button;
@@ -46,13 +46,13 @@ type Events = Rc<RefCell<Vec<DockEvent<usize>>>>;
 type Check = fn(&Arc<Workspace<usize>>) -> Validity<Arc<Workspace<usize>>>;
 
 /// An End dock column collapsed to icons that holds a group of each of `panels`, with [`PANEL`]'s flyout open: the
-/// fixture, the workspace it edits and the events it reports from there on.
+/// fixture, the workspace it edits and the events it reports from there on. The dock leaves the Float button off.
 fn open_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
-    open_flyout_with(panels, |_| Validity::Ok)
+    open_flyout_with(panels, DockConfig::default(), |_| Validity::Ok)
 }
 
-/// [`open_flyout`] with the workspace the host's `check` accepts.
-fn open_flyout_with(panels: &[usize], check: Check) -> (Fixture, Held, Events) {
+/// [`open_flyout`] with the dock's `config` and the workspace the host's `check` accepts.
+fn open_flyout_with(panels: &[usize], config: DockConfig, check: Check) -> (Fixture, Held, Events) {
     let mut iconic = Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0);
     iconic.iconic = true;
     let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new());
@@ -62,7 +62,7 @@ fn open_flyout_with(panels: &[usize], check: Check) -> (Fixture, Held, Events) {
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let bound = Bind::bound(&mut workspace).check(check);
-        let config = DockConfig::default().panel_menu_always(true);
+        let config = config.clone().panel_menu_always(true);
         let out = DockArea::new("Dock", bound, &specs, &mut Body, config).show(ui);
         heard.borrow_mut().extend(out.events);
         *held.borrow_mut() = workspace;
@@ -106,7 +106,8 @@ fn assert_floats_open(workspace: &Held, events: &Events, from: &str) {
 /// The flyout's Float button floats the shown panel in a window over the room the flyout took, and the flyout closes.
 #[trial]
 fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
-    let (mut fixture, workspace, events) = open_flyout(&[PANEL]);
+    let config = DockConfig::default().flyout_float_button(true);
+    let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], config, |_| Validity::Ok);
     let float = fixture.by_label("Float").expect("the flyout's header shows the Float button").rect;
     let inside = fixture.by_label("Inside").expect("the flyout shows the panel").rect;
     let flyout = float.union(inside);
@@ -115,6 +116,14 @@ fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
     let rect = window(&workspace).rect;
     assert!(rect.intersects(flyout), "the window {rect:?} stands where the flyout {flyout:?} was");
     assert_floats_open(&workspace, &events, "Float button");
+}
+
+/// A dock that leaves the setting off shows the flyout's header without a Float button.
+#[trial]
+fn a_flyout_has_no_float_button_by_default() {
+    let (fixture, _, _) = open_flyout(&[PANEL]);
+    assert!(fixture.by_label("Inside").is_some(), "the flyout shows the panel");
+    assert!(fixture.by_label("Float").is_none(), "the flyout's header shows no Float button");
 }
 
 /// A drag of the flyout's tab into empty room floats the only panel of a collapsed dock column expanded, as the flyout
@@ -235,7 +244,8 @@ fn a_flyout_stays_closed_when_its_column_expands_and_collapses_again() {
 /// A host that refuses the float keeps the panel in its column, and its flyout stays open.
 #[trial]
 fn a_float_the_host_refuses_leaves_the_flyout_open() {
-    let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], |workspace| {
+    let config = DockConfig::default().flyout_float_button(true);
+    let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], config, |workspace| {
         if workspace.layout().floating.is_empty() { Validity::Ok } else { Validity::Refuse(Message::new("Panels stay docked")) }
     });
     let stays_open = |fixture: &Fixture, from: &str| {

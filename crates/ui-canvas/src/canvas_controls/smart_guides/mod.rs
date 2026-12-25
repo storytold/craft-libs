@@ -11,7 +11,7 @@ use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole};
 use craft_behavior::geometry::{EqualGap, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{Axis, CanvasView, Metrics, Sense};
+use craft_behavior::{Axis, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
@@ -217,7 +217,7 @@ impl<'a> SmartGuides<'a> {
                 draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
             }
         });
-        paint_lines(painter, view, self.lines, &style, self.color);
+        paint_lines(painter, space, self.lines, &style, self.color);
         paint_measures(painter, space, self.measures, &style, self.color, &env.units());
     }
 
@@ -251,7 +251,7 @@ fn label_rect(middle: Pos2, size: Vec2, style: &SmartGuidesStyle, ppp: f32) -> e
 /// lines through it outside a canvas body, where `SmartGuides` paints nothing.
 pub(crate) fn paint_lines(
     painter: &ContentPainterCx<'_>,
-    view: &CanvasView,
+    space: &CanvasSpace,
     lines: &[SmartLine],
     style: &SmartGuidesStyle,
     color: Option<DataColor>,
@@ -260,15 +260,45 @@ pub(crate) fn paint_lines(
     let ppp = painter.pixels_per_point();
     let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
     for smart in lines {
-        let (a, b) = (view.to_screen(smart.a), view.to_screen(smart.b));
+        let (a, b) = (space.view.to_screen(smart.a), space.view.to_screen(smart.b));
         if smart.dotted {
             painter.painter.extend(Rule::dotted(&line, a, b, style.width, ppp));
         } else if smart.extension {
             painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
-        } else {
+        } else if space.whole_pixel_smart_lines() {
             painter.painter.extend(Rule::shapes(&line, a, b, ppp));
+        } else {
+            painter.painter.extend(line_on_edge(&line, a, b, ppp));
         }
     }
+}
+
+/// The solid line from `a` to `b`, centred on its document position: a level or upright line one physical pixel wide is
+/// drawn on the two pixels it reaches into, each as strong as the share of the line on it, so what is under it shows
+/// through. On a pixel boundary, where a layer's edge lies, that is half on each side; on a pixel's middle it is that
+/// one pixel, opaque. [`Rule::shapes`] would put it opaque on one pixel wherever it lies. A slanted line, a wider one
+/// and any other scale than one pixel per point are drawn as [`Rule::shapes`] draws them.
+fn line_on_edge(line: &RuleLook, a: Pos2, b: Pos2, ppp: f32) -> Vec<egui::Shape> {
+    /// How far (points) the ends of a level or upright line may be apart across it: the view's rounding.
+    const STRAIGHT: f32 = 0.01;
+    let one_to_one = (ppp - 1.0).abs() < f32::EPSILON && line.width.pixels(ppp) < 1.5;
+    let (level, upright) = ((a.y - b.y).abs() < STRAIGHT, (a.x - b.x).abs() < STRAIGHT);
+    if !one_to_one || level == upright {
+        return Rule::shapes(line, a, b, ppp);
+    }
+    // The line's near side, the pixel it lies in, and how much of the line reaches into the next one.
+    let near = if level { a.y } else { a.x } - 0.5;
+    let pixel = near.floor();
+    let next = near - pixel;
+    [(pixel + 0.5, 1.0 - next), (pixel + 1.5, next)]
+        .into_iter()
+        // A share too small to show is the view's rounding.
+        .filter(|(_, share)| *share > STRAIGHT)
+        .flat_map(|(middle, share)| {
+            let (from, to) = if level { (Pos2::new(a.x, middle), Pos2::new(b.x, middle)) } else { (Pos2::new(middle, a.y), Pos2::new(middle, b.y)) };
+            Rule::shapes(&RuleLook { color: line.color.gamma_multiply(share), width: line.width }, from, to, ppp)
+        })
+        .collect()
 }
 
 /// `rect` (on whole physical pixels) as square-cornered rects that leave out a square of `notch` physical pixels,

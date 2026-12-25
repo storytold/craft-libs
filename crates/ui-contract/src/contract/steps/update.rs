@@ -22,7 +22,12 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if super::label::click_blocked(core) && !core.activation.is_some_and(|activation| activation.by_key) {
+    // Only a pointer activation or a reported click can be cleared here. Keep routing
+    // keyboard and accessibility intents even on passes with neither.
+    if (core.activation.is_some() || core.response.flags.contains(egui::response::Flags::CLICKED))
+        && !core.activation.is_some_and(|activation| activation.by_key)
+        && super::label::click_blocked(core)
+    {
         core.activation = None;
         core.response.flags.remove(egui::response::Flags::CLICKED);
     }

@@ -432,6 +432,7 @@ impl<C: Component> Edit for Cx<'_, C> {
         response.left_by_tab = self.core.texts.as_ref().and_then(|(_, text)| text.left_by_tab());
         response.text_lost_focus = self.core.texts.as_ref().is_some_and(|(_, text)| text.text_lost_focus());
         response.tab = self.core.texts.as_ref().and_then(|(_, text)| text.tab());
+        response.up_down = self.core.texts.as_ref().and_then(|(_, text)| text.up_down());
         response.caret = self.core.texts.as_ref().and_then(|(_, text)| text.caret());
         response.line_break = self.core.texts.as_ref().and_then(|(_, text)| text.line_break());
         response.unparsed = self.core.text_invalid;
@@ -508,9 +509,10 @@ impl<C: Component> Cx<'_, C> {
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime
     /// hands when a new gesture begins in the pass the last one ended, commits the running run first, so its notch
     /// begins the next run. A notch inside a gesture a press carries joins that gesture; inside one no press carries
-    /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A run a host change
-    /// or a removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches
-    /// left in its wheel gesture change nothing either; the next gesture begins a run.
+    /// (an open list's key preview) it makes the gesture a wheel run, which the wheel's end commits. A scrub's drag that
+    /// starts while a run is running commits it first, so the drag is an edit of its own. A run a host change or a
+    /// removal cancelled stays cancelled; the end then changes nothing. After Escape cancels a run, the notches left in
+    /// its wheel gesture change nothing either; the next gesture begins a run.
     pub fn wheel_run(&mut self, phase: WheelPhase, next: Option<ValueOf<C>>) {
         if self.core.wheel_blocked() {
             return;
@@ -519,7 +521,7 @@ impl<C: Component> Cx<'_, C> {
             self.commit();
         }
         if let Some(next) = next {
-            let pressed = self.core.press_held();
+            let pressed = self.core.press_held() || self.label_scrub_held();
             self.propose(next);
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {

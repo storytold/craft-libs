@@ -17,12 +17,27 @@ FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
 `edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
 like this repository. The reader and the matching to installed fonts are new.
 
+## Barcode symbols
+
+`crates/barcode` (`craft-barcode`) uses the unmodified
+[`qrcodegen` 1.8.0](https://crates.io/crates/qrcodegen/1.8.0) dependency by Project Nayuki, licensed MIT, to build
+QR Code symbols. Its Code 128 encoder is new code. The table of bar and space widths in
+`crates/barcode/src/code128.rs` holds the symbology's published values (ISO/IEC 15417), taken from
+Wikipedia's [Code 128 article](https://en.wikipedia.org/w/index.php?title=Code_128&oldid=1380899430).
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
 dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
 (Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
 and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
+## Open font file paths
+
+`craft-font-catalog` uses the unmodified [`rustix` 1.1.6](https://crates.io/crates/rustix/1.1.6)
+(Unix; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) and
+[`winx` 0.36.4](https://crates.io/crates/winx/0.36.4) (Windows; Apache-2.0 WITH LLVM-exception)
+dependencies by Dan Gohman and Jakub Konka.
 
 ## PPTX aspect-lock regression input
 

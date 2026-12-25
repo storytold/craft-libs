@@ -997,7 +997,7 @@ impl BodyHooks<'_> {
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
-            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+            let band_name = props.move_name.as_deref().map(|name| at.env.resolve(name).as_str().to_owned());
             let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
@@ -1040,7 +1040,7 @@ impl BodyHooks<'_> {
             Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl(), super::placement::dropped_side(&ctx, at.id))
         });
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
-        let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+        let grip_name = props.resize_name.as_deref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
             // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
             let edge_grip = dx == 0 || dy == 0;
@@ -1103,6 +1103,29 @@ impl BodyHooks<'_> {
         let this_pass = viewports::pass_number(ctx);
         let allowed = viewports::movable_record(ctx).is_some_and(|(pass, movable)| pass == this_pass && movable);
         viewports::write_movable(ctx, allowed || takes_press);
+    }
+}
+
+/// How far each line of a corner grip's mark crosses the corner, in points along both edges.
+const CORNER_MARK: [f32; 3] = [3.0, 6.0, 9.0];
+
+/// Paints the mark of each corner grip `move_parts` declared, where the overlay asks for it (`Resize::corner_marks`):
+/// diagonal lines across the corner, `space.gap.tight` inside the frame, in `text.muted`, which the theme keeps
+/// readable on a surface (`line.grip` is quieter than the 3:1 a control needs).
+pub(super) fn paint_corner_marks(ui: &egui::Ui, props: &ContainerProps, env: &crate::runtime::env::Env, core: &CxCore<'_>) {
+    if !overlay_of(props).is_some_and(|overlay| overlay.resize.corner_marks) {
+        return;
+    }
+    let tokens = &env.tokens;
+    let stroke = egui::Stroke::new(tokens.stroke.thin, crate::style::rgba_color(tokens.color.text.muted));
+    for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate().filter(|(_, (dx, dy, _))| *dx != 0 && *dy != 0) {
+        let Some(grip) = core.results.get(&(GRIP, Some(index as u64))) else { continue };
+        let inward = -Vec2::new(f32::from(dx), f32::from(dy));
+        // The grip's own outer corner is the frame's.
+        let corner = grip.rect.center() - inward * grip.rect.size() / 2.0 + inward * tokens.tokens().space.gap.tight;
+        for reach in CORNER_MARK {
+            ui.painter().line_segment([corner + Vec2::new(inward.x * reach, 0.0), corner + Vec2::new(0.0, inward.y * reach)], stroke);
+        }
     }
 }
 

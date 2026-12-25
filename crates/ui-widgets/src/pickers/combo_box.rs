@@ -16,7 +16,7 @@ use crate::contract::{
     Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
     step_stop, step_stops,
 };
-use crate::list::{List, ListRow};
+use crate::list::{List, ListRow, TreeLeaves};
 use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
@@ -94,7 +94,7 @@ pub struct ComboBox<'a> {
     #[prop(into)]
     placeholder: Option<Label>,
     edit_target: Option<egui::IdSalt>,
-    /// Adds the host's content to each option's row.
+    /// Adds the host's content to each option's row. `ListRow::depth` nests an option: each level is one indent step.
     #[prop(func = "Fn(&String, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, String>>,
     empty: String,
@@ -310,10 +310,12 @@ impl Component for ComboBox<'_> {
         let mut over_rows = false;
         let mut under_pointer: Option<usize> = None;
         let list = cx.id.with("options");
-        let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
+        let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
+        let events = ui.show(popup, overlay, |ui, _| {
             let selection = current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
             let shown = List::<usize>::options(name.clone())
                 .id(list)
+                .tree_leaves(TreeLeaves::NoDisclosure)
                 .selection(Bind::given(selection))
                 .filter(&query, |key| vec![labels[*key].clone()])
                 .ranked(true)
