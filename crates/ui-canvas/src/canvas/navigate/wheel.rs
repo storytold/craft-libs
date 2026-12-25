@@ -7,7 +7,7 @@
 
 use super::{NavigationOptions, WheelScheme};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::{Rect as DocRect, Size};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use egui::{Pos2, Vec2};
@@ -119,6 +119,8 @@ impl WheelInput {
 /// - [`WheelScheme::Acrobat`]: Cmd/Ctrl + wheel zooms about the pointer, [`WheelScheme::ACROBAT_NOTCH`] a line;
 ///   Shift + wheel scrolls sideways; there is no ladder step.
 /// - A trackpad pinch zooms about the pointer (Zoom with Trackpad Pinch).
+/// - A trackpad rotation turns the view about the pointer, and a twist of touch fingers about their middle, once the
+///   gesture has turned 5° (Rotate View with Trackpad).
 ///
 /// That is [`WheelScheme::Scroll`]. Under [`WheelScheme::Document`], a document editor's scheme:
 ///
@@ -137,6 +139,24 @@ pub struct WheelNavigation {
     /// Separate from the broad sideways option: raw scroll carriers can contain fine motion too.
     fine_page_wheel: bool,
     last_page_wheel: Option<f64>,
+    /// The latest rotation gesture.
+    turn: Option<TurnGesture>,
+}
+
+/// A rotation of the trackpad or a twist of touch fingers, as [`WheelNavigation::turn`] has read it so far.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TurnGesture {
+    /// The degrees it turned in all, clockwise on screen.
+    total: f64,
+    /// When its last rotation came, in seconds.
+    last: f64,
+    /// Fingers on a touch screen made it.
+    touch: bool,
+    /// It has left the dead zone.
+    turning: bool,
+    /// The document's nearest point where the gesture first turned the view from off the document, about which the rest
+    /// of it turns: each step moves the point nearest the pointer along the document's edge.
+    about: Option<Point>,
 }
 
 impl WheelNavigation {
@@ -229,8 +249,49 @@ impl WheelNavigation {
         action
     }
 
-    /// The degrees `input` adds to the view's rotation: the trackpad's with `trackpad_rotate`, the fingers' twist with
-    /// `touch_gestures`; `None` for none.
+    /// The degrees a rotation gesture turns before it turns the view: 5, less what rounding takes off a device's `f32`
+    /// radians.
+    const TURN_DEAD_ZONE: f64 = 5.0 - 1e-6;
+
+    /// The degrees, clockwise on screen, that `input`'s [`rotation`](Self::rotation) turns the view at `now`, in
+    /// seconds. A gesture turns nothing until it has turned 5° in all, so a pinch that twists a little only zooms. It
+    /// then turns the view by all of it, and by each later rotation as it comes. A trackpad's gesture ends
+    /// [`GESTURE_GAP`] after its last rotation. A gesture of `touch` fingers lasts until they lift
+    /// ([`end_touch_turn`](Self::end_touch_turn)).
+    pub(crate) fn turn(&mut self, input: &WheelInput, touch: bool, options: &NavigationOptions, now: f64) -> Option<f64> {
+        let degrees = Self::rotation(input, options)?;
+        let runs = |turn: &TurnGesture| turn.touch == touch && (touch || (0.0..=GESTURE_GAP).contains(&(now - turn.last)));
+        let mut turn = self.turn.filter(runs).unwrap_or(TurnGesture { total: 0.0, last: now, touch, turning: false, about: None });
+        turn.total += degrees;
+        turn.last = now;
+        let by = if turn.turning {
+            Some(degrees)
+        } else {
+            turn.turning = turn.total.abs() >= Self::TURN_DEAD_ZONE;
+            turn.turning.then_some(turn.total)
+        };
+        self.turn = Some(turn);
+        by
+    }
+
+    /// The screen point the running gesture turns `view` about with the pointer, or the middle of the fingers, at `at`:
+    /// `at` where a factor zoom would anchor there, else the document's point nearest it as the gesture first turned
+    /// the view.
+    pub(crate) fn turn_anchor(&mut self, view: &CanvasView, at: Pos2, document: DocRect, options: &NavigationOptions) -> Pos2 {
+        let nearest = Self::factor_anchor(view, at, document, options);
+        match &mut self.turn {
+            Some(turn) if nearest != at => view.to_screen(*turn.about.get_or_insert_with(|| view.to_doc(nearest))),
+            _ => nearest,
+        }
+    }
+
+    /// Ends the rotation gesture of touch fingers, which have lifted.
+    pub(crate) fn end_touch_turn(&mut self) {
+        self.turn = self.turn.filter(|turn| !turn.touch);
+    }
+
+    /// The degrees `input` adds to a rotation gesture: the trackpad's with `trackpad_rotate`, the fingers' twist with
+    /// `touch_gestures`; `None` for none. A canvas turns its view by them only once the gesture has turned 5°.
     /// The trackpad's rotation wins when the trackpad and the fingers both report one.
     pub fn rotation(input: &WheelInput, options: &NavigationOptions) -> Option<f64> {
         if !options.trackpad_rotate {

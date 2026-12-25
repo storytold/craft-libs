@@ -519,6 +519,24 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
 }
 
 #[trial]
+fn a_trackpad_rotation_leaves_the_pages_where_they_are() {
+    let start = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 1.0;
+        s.offset = (700.0, 200.0);
+    });
+    let mut navigation = NavigationOptions::default();
+    navigation.trackpad_rotate = true;
+    let Rig { mut fixture, state, out, .. } = rig_over(UnequalPages(DemoPages::new(2)), start, navigation, true);
+    let at = out.borrow().view.center() + vec2(200.0, 100.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    let before = state.borrow().offset;
+    fixture.frame(vec![egui::Event::Rotate(0.35)]).settle();
+    let after = state.borrow().offset;
+    assert!((after.0 - before.0).abs() < 0.1 && (after.1 - before.1).abs() < 0.1, "the pages do not scroll: {before:?} -> {after:?}");
+}
+
+#[trial]
 fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
     for zoom in [1.0, 2.0, 4.0] {
         for fraction in [0.1, 0.5, 0.9] {

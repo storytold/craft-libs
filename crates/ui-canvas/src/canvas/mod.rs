@@ -127,7 +127,6 @@ use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
-use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
@@ -135,7 +134,7 @@ use craft_behavior::{
     ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
-use navigate::{MiddleAutoscroll, PanRest};
+use navigate::{MiddleAutoscroll, PanRest, turn_about};
 use std::sync::Arc;
 use zoom_motion::{MiddleContent, Steer, ViewMotion};
 
@@ -673,6 +672,13 @@ impl<'a> Canvas<'a> {
         // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
         // reads it or pays any of it, as a pan of the canvas's own does.
         motion.wheel_zoom.stop_if(self.app_jumped());
+        // Fingers that lift and land again in one pass never leave the touch: their landing starts a new gesture.
+        let twisting = crate::runtime::pointer::with_pass_pointer(&ctx, |pointer| {
+            !pointer.gesture && pointer.frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some())
+        });
+        if !twisting {
+            motion.wheel.end_touch_turn();
+        }
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
@@ -967,9 +973,14 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
-        // A trackpad rotation or a twist of two fingers turns the view; a mirrored view turns the other way.
-        if let Some(degrees) = WheelNavigation::rotation(&WheelInput::of(wheel, line, os), &self.navigation) {
-            view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
+        // A trackpad rotation turns the view about the pointer, a twist of touch fingers about their middle, which the
+        // pan above has moved the document under. Off the document both turn about its nearest point, as a pinch zooms,
+        // so the document does not swing out of the window.
+        let fingers = wheel.touch_center.filter(|_| self.navigation.touch_gestures);
+        if let Some(degrees) = motion.wheel.turn(&WheelInput::of(wheel, line, os), fingers.is_some(), &self.navigation, now) {
+            let at = fingers.or(wheel.at).unwrap_or_else(|| view.rect.center());
+            let anchor = motion.wheel.turn_anchor(view, at, document, &self.navigation);
+            turn_about(view, anchor, degrees);
             read.jumped = true;
             read.zoomed = true;
         }
