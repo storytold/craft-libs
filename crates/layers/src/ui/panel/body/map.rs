@@ -27,6 +27,7 @@ pub(super) fn map_events<T: LayerTree>(
     cx: &PanelContext<'_, T>,
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
+    gap: usize,
     relaxed: bool,
     filtered: bool,
     lock_name: &Label,
@@ -153,7 +154,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { at, .. } => {
                 session.menu = Some(OpenMenu::Row { target: MenuTarget::new(None), at: MenuAt::Point(at) });
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, relaxed)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, gap, relaxed)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
@@ -170,12 +171,11 @@ pub(super) fn map_events<T: LayerTree>(
                     LayerRowKey::Layer(id) => Some(tree.info(id).name),
                     sub => sub_row_of(tree, sub).map(|row| row.label),
                 };
-                let text = after.name.trim();
                 if let Some(current) = current
-                    && !text.is_empty()
-                    && text != current
+                    && !after.name.is_empty()
+                    && after.name != current
                 {
-                    events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
+                    events.push(LayersEvent::Rename { row: after.key.clone(), text: after.name.clone() });
                 }
             }
             CollectionEvent::Item(row, RowEvent::LinkToggled { thumb, linked, .. }) => {

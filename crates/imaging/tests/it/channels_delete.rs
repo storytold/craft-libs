@@ -7,7 +7,7 @@ use egui::{Event, Key, Modifiers, PointerButton, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::ui::channels::{ChannelKind, ChannelRow, ChannelsCommands, ChannelsEvent, ChannelsFooterButton, ChannelsPanel};
+use crate::ui::channels::{ChannelKind, ChannelRow, ChannelsCommands, ChannelsEvent, ChannelsFooterButton, ChannelsPanel, states};
 
 const RGB: u8 = 0;
 const GREEN: u8 = 1;
@@ -159,6 +159,68 @@ fn revoking_process_channel_delete_during_a_drag_blocks_the_drop() {
     fixture.frame(vec![Event::PointerButton { pos: trash, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
     fixture.idle(3);
     assert!(deleted(&events).is_empty(), "the current row revokes delete before the drop");
+}
+
+/// A row the host refuses to delete takes neither a click on the trash button nor a drop on it; its neighbour still does.
+#[trial]
+fn a_refused_row_is_not_deleted_from_the_footer() {
+    const INK: u8 = 4;
+    const ALPHA: u8 = 5;
+    for (target, refused) in [(INK, true), (INK, false), (ALPHA, true)] {
+        let mut rows = [
+            ChannelRow::new(INK, ChannelKind::Spot(craft_theme::Srgba::rgb(0.0, 1.0, 1.0)), "Cyan"),
+            ChannelRow::new(ALPHA, ChannelKind::Alpha(Default::default()), "Alpha 1"),
+        ];
+        rows[0].refuse_footer_delete = refused;
+        for row in &mut rows {
+            row.targeted = row.key == target;
+        }
+        let expected = if target == INK && refused { vec![] } else { vec![target] };
+        let events = Events::default();
+        let reported = Rc::clone(&events);
+        let mut fixture = Fixture::new(move |ui| {
+            reported.borrow_mut().extend(ChannelsPanel::new(&rows).show(ui).events);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+        let trash = fixture.by_label("Delete current channel").expect("the trash button");
+        fixture.click(&trash).idle(2);
+        assert_eq!(deleted(&events), expected, "a click with {target} targeted, refused: {refused}");
+        events.borrow_mut().clear();
+        let row = fixture.by_label(if target == INK { "Cyan" } else { "Alpha 1" }).expect("the targeted row");
+        fixture.drag(&row, trash.center() - row.center()).idle(3);
+        assert_eq!(deleted(&events), expected, "a drop of {target}, refused: {refused}");
+    }
+}
+
+/// The panel menu's Delete Channel acts on a targeted Quick Mask row only when the host takes it, as the footer's Delete
+/// does, and on the alpha channel when that is the target (photocraft#28365).
+#[trial]
+fn the_panel_menu_deletes_the_targeted_quick_mask_when_the_host_allows_it() {
+    const ALPHA: u8 = 3;
+    const MASK: u8 = 4;
+    for (target, opted_in, deletes) in
+        [(MASK, false, None), (MASK, true, Some(MASK)), (ALPHA, true, Some(ALPHA)), (RGB, true, None), (GREEN, true, None)]
+    {
+        let rows = [
+            (RGB, ChannelKind::Composite),
+            (GREEN, ChannelKind::Color),
+            (ALPHA, ChannelKind::Alpha(Default::default())),
+            (MASK, ChannelKind::QuickMask(Default::default())),
+        ]
+        .map(|(key, kind)| {
+            let mut row = ChannelRow::new(key, kind, "");
+            row.targeted = key == target;
+            row.quick_mask_footer = opted_in && key == MASK;
+            row
+        });
+        let enabled = states(&rows).into_iter().any(|(command, state)| command == ChannelsCommands::Delete && state.is_enabled());
+        assert_eq!(enabled, deletes.is_some(), "Delete Channel with row {target} targeted, opted in: {opted_in}");
+        let key = match ChannelsCommands::Delete.event(&rows, Default::default()) {
+            Some(ChannelsEvent::Command { key, .. }) => key,
+            _ => None,
+        };
+        assert_eq!(key, deletes, "the row Delete Channel reports, opted in: {opted_in}");
+    }
 }
 
 #[trial]

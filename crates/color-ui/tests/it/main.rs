@@ -5,6 +5,8 @@ pub(crate) mod balance_wheel;
 pub(crate) mod choice;
 pub(crate) mod color_parts;
 pub(crate) mod gradient_bar;
+pub(crate) mod hud_geometry;
+pub(crate) mod hud_ring;
 pub(crate) mod info_units;
 pub(crate) mod ink_decimals;
 pub(crate) mod lut_picker;

@@ -8,7 +8,8 @@ use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, R
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
-    BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
+    BarZoom, CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RenameTab, RowState,
+    ShownRow,
 };
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _, THUMB_END, THUMB_START};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
@@ -135,7 +136,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.renaming = stage.session::<Renaming<C::Key>>(sub(id, "rename")).clone();
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
-        let kept = self.renaming.key.clone().or_else(|| request::peek_rename::<C::Key>(&ctx, id));
+        // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
+        // of the view and the Tab ends there, so no selection is made for a row that is not shown.
+        let kept = self.renaming.key.clone().or_else(|| {
+            let (key, picks) = request::peek_rename::<C::Key>(&ctx, id)?;
+            (!picks || comp.rename_tab(&key) != Some(RenameTab::Select)).then_some(key)
+        });
         if let Source::Given(given) = self.source
             && let Some(view) = comp.filtered(given, env, kept.as_ref())
         {
@@ -388,6 +394,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.open_lead(comp);
         self.requested_lead(comp);
         self.follow_lead_source(comp);
+        self.user_events_from = self.events.len();
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.
         if self.lead.rested != self.lead.key {
@@ -434,6 +441,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.switch_page(comp, cx, &props, &layout);
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key)).or(lead_at);
         if matches!(props.select, crate::contract::SelectMode::Multi | crate::contract::SelectMode::Cells)
+            && props.escape_clears
             && !header_held
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
@@ -525,7 +533,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let node = matches!(C::ROLE, Role::Node(_));
         // The rows sit on the surface the collection paints, else on the one the collection sits on.
         let own = surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)));
-        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| scoped.extend_values(values));
+        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| {
+            scoped.extend_values(values);
+            // The rows see the panel around the collection through the transform they are shown through.
+            if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
+                let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
+            }
+        });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
         let declared = self.offset;
@@ -936,6 +952,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let before = Rename { key, name };
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
+        }
+        if self.renaming.key.is_some() && self.renaming.held && !self.ended_rename && comp.items().rename_plain_enter {
+            // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
+            // hold lasts through the next frame's input, so a rename that ended in this pass takes none, and a rename
+            // whose editor never held the focus (`Collection::rename_editor` gives none) holds none.
+            // Off macOS `CMD` is the Ctrl key; the Control key of macOS still commits.
+            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD] {
+                keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
+            }
         }
         self.continue_tab_rename(comp, (&ctx, id), &layout);
         self.settle_rename(&ctx, id);
@@ -1550,9 +1575,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A rename left by Tab continues on the next renamable row that is shown, past the rows of a closed group; past
-    /// the last one focus returns to the collection.
+    /// the last one focus returns to the collection. Where the collection says what Tab does at its items
+    /// (`Collection::rename_tab`), the next pass selects the item it stops at.
     fn continue_tab_rename(&mut self, comp: &C, (ctx, id): (&Context, Id), layout: &C::ItemLayout) {
         let Some((at, forward)) = self.tab_rename.take() else { return };
+        // Asked at the row left, which the collection answers as it does every other one.
+        if comp.rename_tab(&self.source.key(at)).is_some() {
+            let stop = |row: &usize| self.rename_tab_at(comp, layout, *row);
+            let next = if forward {
+                (at + 1..self.source.len()).find(|row| stop(row).is_some())
+            } else {
+                let ends = || (at + 1..self.source.len()).rev().find(|row| stop(row) == Some(RenameTab::Select));
+                (0..at).rev().find(|row| stop(row).is_some()).or_else(ends)
+            };
+            self.refocus = next.is_none_or(|row| stop(&row) == Some(RenameTab::Select));
+            if let Some(next) = next {
+                request::request_pick(ctx, id, &self.source.key(next));
+            }
+            return;
+        }
         let renamable = |row: &usize| layout.shown(*row) && self.can_rename_at(comp, *row);
         let next = if forward { (at + 1..self.source.len()).find(renamable) } else { (0..at).rev().find(renamable) };
         self.refocus = next.is_none();
@@ -1567,7 +1608,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         &mut self,
         comp: &mut C,
         row_ui: &mut Ui,
-        (ctx, _id, rtl): (&Context, Id, bool),
+        (ctx, id, rtl): (&Context, Id, bool),
         (at, key): (usize, &C::Key),
         label: Rect,
     ) {
@@ -1595,6 +1636,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // framework tooltip to the response that already exists.
                 let tip = crate::contract::TooltipSpec::new(message).when(crate::contract::TooltipWhen::Now).into();
                 crate::contract::tooltip::attach(&editor.response, &tip);
+                // The field keeps the focus (requested above), so the hold goes on through the refused name.
+                if comp.items().rename_ignores_down && !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx) {
+                    hold_down(ctx, id);
+                }
                 return;
             }
             let gesture = self.renaming.gesture;
@@ -1664,12 +1709,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 _ => {}
             }
+            if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
+                hold_down(ctx, id);
+            }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
                 self.tab_rename = Some((at, forward));
             }
         }
     }
+}
+
+/// Holds the plain Down arrow for the next input pass of the collection `id`, whose rename field has the focus. The hold
+/// is for an owner nothing reads, so the key reaches neither the collection (a toggle column's key would flip its cell)
+/// nor a command of the app. A hold takes the key wherever the focus is, so it stands only while the field has the focus.
+fn hold_down(ctx: &Context, id: Id) {
+    keys::capture(ctx, sub(id, "rename-hold"), Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
 }
 
 /// The width `item` gives its cell in `column` at its ideal width in `ui`; `None` when it has no cell there.
