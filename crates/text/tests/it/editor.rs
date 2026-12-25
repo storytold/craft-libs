@@ -11,8 +11,10 @@ use craft_behavior::CancelReason;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
+use craft_text::ui::character::TextAlign;
 use craft_text::ui::editor::{
-    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
+    AltDeleteKeys, CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost,
+    TextSelection,
 };
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
@@ -63,6 +65,10 @@ struct Host {
     keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
+    /// The editor is shown read-only.
+    read_only: bool,
+    /// The Alt deletes the host was given, `true` for Alt+Delete.
+    alt_deletes: Vec<bool>,
 }
 
 /// The chars of one line.
@@ -229,6 +235,10 @@ impl TextEditorHost for Host {
         if self.own_keys { Some(self) } else { None }
     }
 
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        if self.own_keys { Some(self) } else { None }
+    }
+
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
         if !self.own_keys {
             return None;
@@ -254,6 +264,17 @@ impl TextEditorHost for Host {
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         let range = selection.range();
         self.own_keys.then(|| format!("<b>{}</b>", self.text.chars().skip(range.start).take(range.len()).collect::<String>()))
+    }
+}
+
+impl AltDeleteKeys for Host {
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        self.alt_deletes.push(forward);
+        // Alt+Delete deletes one char, Alt+Backspace is left untaken.
+        forward.then(|| {
+            self.text = self.text.chars().enumerate().filter(|(at, _)| *at != selection.caret).map(|(_, char)| char).collect();
+            selection
+        })
     }
 }
 
@@ -316,11 +337,13 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
             let esc_commits = !host.esc_cancels;
             let keypad_commits = host.keypad_commits;
             let click_runs = host.click_runs;
+            let read_only = host.read_only;
             let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection))
                 .esc_commits(esc_commits)
                 .keypad_enter_commits(keypad_commits)
                 .mode(mode)
-                .click_runs(click_runs);
+                .click_runs(click_runs)
+                .read_only(read_only);
             let editor = if masked { editor.masked() } else { editor };
             let output = if let Some(style) = quotes { editor.smart_quotes(style) } else { editor }.show_at(ui, bounds);
             let commits = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Commit { .. })).count() as u32;
@@ -649,6 +672,47 @@ fn a_click_during_composition_keeps_the_marked_text_and_interrupts_the_compositi
     assert_eq!(editor.commits.get(), 0, "a press in the text keeps the session open");
 }
 
+/// The window losing the focus ends the composition with its marked text kept as typed, also when the platform clears the
+/// preedit behind the focus event (Wayland), and leaves the session open.
+#[trial]
+fn the_window_losing_the_focus_keeps_the_marked_text() {
+    for behind in [None, Some(preedit(""))] {
+        let mut editor = session("abc", None);
+        editor.focus();
+        editor.fixture.frame(vec![preedit("kzk")]).settle();
+        editor.fixture.frame(std::iter::once(Event::WindowFocused(false)).chain(behind.clone()).collect());
+        assert!(editor.fixture.ime().is_some_and(|ime| ime.interrupt), "the composition is interrupted, behind the focus: {behind:?}");
+        editor.fixture.settle();
+        assert_eq!(editor.text(), "abckzk", "behind the focus: {behind:?}");
+        assert_eq!(editor.commits.get() + editor.cancels.get(), 0, "the session stays open");
+    }
+}
+
+/// Another input of the frame in which the window loses the focus ends the composition too. Whichever comes first, the
+/// marked text is in the text once.
+#[trial]
+fn the_window_losing_the_focus_beside_another_input_adds_no_second_copy_of_the_marked_text() {
+    let others = [
+        ("paste", Event::Paste("5".into()), "abckzk5"),
+        ("typing", Event::Text("5".into()), "abckzk5"),
+        ("select all", key_press(Key::A, Modifiers::COMMAND), "abckzk"),
+        ("arrow", key_press(Key::ArrowLeft, Modifiers::NONE), "abckzk"),
+    ];
+    for (name, other, expected) in others {
+        for window_first in [false, true] {
+            let mut editor = session("abc", None);
+            editor.focus();
+            editor.fixture.frame(vec![preedit("kzk")]).settle();
+            let mut events = vec![other.clone(), Event::WindowFocused(false)];
+            if window_first {
+                events.reverse();
+            }
+            editor.fixture.frame(events).settle();
+            assert_eq!(editor.text(), expected, "{name}, the window first: {window_first}");
+        }
+    }
+}
+
 /// An input method that counts the text around the caret in bytes (winit on macOS and Wayland) deletes the characters
 /// those bytes cover: "é" is two bytes, "€" three, and a character the range only partly covers stays. Each accepted
 /// replacement keeps the host's complete selection, including its direction and affinity.
@@ -741,6 +805,24 @@ fn escape_ends_an_untouched_session_and_a_typed_one() {
     assert_eq!(editor.cancels.get(), 1, "the typed session's gesture is cancelled");
 }
 
+/// Each reset key asks the host for its own setting's default (storytold/photocraft#28588).
+#[trial]
+fn reset_keys_ask_the_host_for_their_setting() {
+    use craft_text::ui::editor::CharReset;
+    let mut editor = session_on(Host { text: "abcdefgh".to_owned(), formats: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let tracking = if cfg!(target_os = "macos") { shift | Modifiers::CTRL } else { shift };
+    for (key, modifiers) in [(Key::Q, tracking), (Key::X, shift), (Key::X, shift | Modifiers::ALT), (Key::A, shift | Modifiers::ALT)] {
+        editor.fixture.key(key, modifiers).settle();
+    }
+    assert_eq!(
+        editor.host.borrow().styles,
+        [CharReset::Tracking, CharReset::HorizontalScale, CharReset::VerticalScale, CharReset::Leading].map(StyleKey::Reset)
+    );
+    assert_eq!(editor.text(), "abcdefgh", "Cmd+Shift+X cuts nothing");
+}
+
 /// In vertical text Alt+Down follows the flow and loosens the tracking; a host that applies no formatting leaves
 /// Alt+Up to move the caret a line up.
 #[trial]
@@ -759,6 +841,23 @@ fn formatting_keys_follow_the_flow_and_fall_back_to_caret_moves() {
     plain.fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
     assert!(!plain.host.borrow().styles.is_empty(), "the host was asked for the leading step");
     assert_eq!(plain.selection.borrow().caret, before.saturating_sub(LINE), "the step the host did not take moved the caret a line up");
+}
+
+/// The alignment keys ask the host for their alignment and leave the text and the selection alone
+/// (storytold/photocraft#28586).
+#[trial]
+fn alignment_keys_ask_the_host_for_their_alignment() {
+    let mut editor = session_on(Host { text: "abcdefgh".to_owned(), formats: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let selection = *editor.selection.borrow();
+    for key in [Key::C, Key::R, Key::J, Key::F, Key::L] {
+        editor.fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    }
+    assert_eq!(
+        editor.host.borrow().styles,
+        [TextAlign::Center, TextAlign::Right, TextAlign::JustifyLeft, TextAlign::JustifyAll, TextAlign::Left].map(StyleKey::Align)
+    );
+    assert_eq!((editor.text().as_str(), *editor.selection.borrow()), ("abcdefgh", selection));
 }
 
 /// A focused editor in `mode` over "abc", `masked` or not, with the caret after the text.
@@ -919,6 +1018,33 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
     editor.fixture.key(Key::A, ctrl).settle();
     editor.fixture.frame(vec![Event::Copy]);
     assert_eq!(editor.fixture.copied().to_vec(), ["ab.cd ef\t\n".to_owned()], "Copy offers the plain text beside the host's HTML");
+}
+
+/// Off the Mac, Alt+Backspace and Alt+Delete go to a host that has them, in their place among a frame's other keys;
+/// without one, and in a read-only editor, they do nothing (storytold/photocraft#28594).
+#[trial]
+fn a_host_takes_alt_backspace_and_alt_delete() {
+    use craft_ui::testing::input::key_press;
+    for (own_keys, read_only) in [(true, false), (false, false), (true, true)] {
+        let host = Host { text: "ab cde".to_owned(), own_keys, read_only, ..Host::default() };
+        let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+        editor.fixture.os(craft_host::target::Os::Linux);
+        editor.focus();
+        *editor.selection.borrow_mut() = TextSelection::caret_at(3);
+        editor.fixture.settle();
+        let (alt, none) = (Event::ModifiersChanged(Modifiers::ALT), Event::ModifiersChanged(Modifiers::NONE));
+        let deletes = [Key::Delete, Key::Backspace].map(|key| key_press(key, Modifiers::ALT));
+        editor.fixture.frame([vec![alt], deletes.to_vec(), vec![none, key_press(Key::ArrowRight, Modifiers::NONE)]].concat()).settle();
+        let taken = own_keys && !read_only;
+        assert_eq!(editor.host.borrow().alt_deletes, if taken { vec![true, false] } else { vec![] });
+        assert_eq!(editor.text(), if taken { "ab de" } else { "ab cde" }, "the delete comes before Right");
+        assert_eq!(editor.selection.borrow().caret, if read_only { 3 } else { 4 });
+        // The caret stays where it is, so only the text's change can report this one.
+        let updates = editor.updates.get();
+        editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT), key_press(Key::Delete, Modifiers::ALT)]).settle();
+        assert_eq!(editor.text(), if taken { "ab d" } else { "ab cde" });
+        assert_eq!(editor.updates.get() > updates, taken, "the delete is reported as an Update");
+    }
 }
 
 /// A masked editor puts nothing on the clipboard for Copy or Cut, and a Cut keeps the text; the same editor

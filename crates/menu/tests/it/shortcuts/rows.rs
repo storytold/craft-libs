@@ -409,6 +409,33 @@ fn area_label_names_the_show_dropdown_and_the_tabs() {
     assert!(boxes.iter().any(|name| name.contains("Show")), "unset: the framework word: {boxes:?}");
 }
 
+/// An app's own entry with a heading and a search hint names the command column and the search field's placeholder
+/// while it is shown; switching to an entry without them brings back the dialog's "Command" and no placeholder.
+#[trial]
+fn an_entrys_heading_and_search_hint_follow_the_shown_entry() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.own_areas = true;
+        options.areas = vec![
+            Area::new("tools", "Tools", is_tool).heading("Tool Panel Command").search_hint("Search in Tools"),
+            Area::new("menu", "Menu Commands", |def| !is_tool(def)),
+        ];
+    });
+    let placeholders = |rig: &Rig| -> Vec<String> {
+        rig.fixture.tree().update().nodes.iter().filter_map(|(_, node)| node.placeholder().map(str::to_owned)).collect()
+    };
+    assert_eq!(area(&rig), "tools");
+    assert!(rig.has_role(Role::COLUMN_HEADER, "Tool Panel Command"), "the entry names the command column");
+    assert!(!rig.has_role(Role::COLUMN_HEADER, "Command"), "in place of the dialog's word");
+    assert!(placeholders(&rig).iter().any(|hint| hint == "Search in Tools"), "the search field says where it searches");
+
+    rig.click("Menu Commands");
+    assert_eq!(area(&rig), "menu");
+    assert!(rig.has_role(Role::COLUMN_HEADER, "Command"), "an entry without a heading keeps the dialog's word");
+    assert!(!rig.has_role(Role::COLUMN_HEADER, "Tool Panel Command"), "the other entry's heading is gone");
+    assert!(!placeholders(&rig).iter().any(|hint| hint == "Search in Tools"), "and so is its search hint");
+}
+
 /// A dialog opened with a command selected, with Show listing only the app's entries, opens on the entry that lists it.
 #[trial]
 fn own_areas_open_on_the_selected_commands_entry() {

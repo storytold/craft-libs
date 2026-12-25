@@ -286,6 +286,10 @@ pub enum ThumbTargetLook {
 /// Paints into a thumbnail's rect through the content painter, which is clipped to it.
 pub type ThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 
+/// Paints into a thumbnail's rect, given the ink of the row's icon; returns whether the row strokes its frame round the
+/// thumbnail's slot.
+pub(in crate::list) type InkedThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect, crate::style::StyleColor) -> bool + 'a>;
+
 /// A thumbnail after the first: its painter and the link glyph before it.
 pub(in crate::list) struct Thumb<'a> {
     pub paint: Option<ThumbPaint<'a>>,

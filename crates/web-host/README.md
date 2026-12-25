@@ -5,23 +5,35 @@ The host messages between a Craft app's web build and the page that hosts it, as
 The crate has three parts:
 
 - **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode is read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
-- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
-- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves` so saves and writes post the bytes through the connection `Host::connect` made; when no page takes a save, the browser picker or download handles it. New code uses the platform service directly.
+- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_save_kind`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
+- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves_for` so Save and Save As post the bytes through the connection `Host::connect` made, and a copy does so only when the host advertised export; when no page takes a write, the browser picker or download handles it. New code uses the platform service directly.
 
 ## Messages
 
 | Kind | Direction | Fields | Meaning |
 |---|---|---|---|
 | `ready` | app → host | `version`, `appVersion?`, `file?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices |
-| `host` | host → app | `version`, `handoff?` | what the host supports; `handoff: true` means it routes hand-offs |
+| `host` | host → app | `version`, `handoff?`, `export?` | `handoff: true` means the host routes hand-offs. `export: true` means it stores copies separately |
 | `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `fonts` | host → app | `indexes` | font indexes the host supplies: each `{bytes}` or `{url, sha256}` |
-| `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` | Save, Save As or Export: the host stores the file |
+| `save` | app → host | `name`, `bytes`, `id?`, `saveAs?`, `export?` | Save, Save As or a copy: the host stores the file (see below) |
 | `saved` | host → app | `id` | the save with that `id` is stored; the app clears dirty |
 | `dirty` | app → host | `dirty` | unsaved changes appeared or went away |
 | `failed` | app → host | `error`, `id?` | a document or a save could not be taken, or a `fonts` list was refused (no `id`; `error` starts `fonts:`) |
 | `handoff` | app → host | `name`, and `bytes` or `file` + `size` | this file belongs to another app |
 | `handoff-done` | host → app | `name`, `app` | the host gave it to the app that edits it |
+
+`saveAs` and `export` say which file the document keeps. Every `save` the bridge posts carries both as booleans, as GridCraft's does; a host that predates `export` reads it as absent.
+
+| Write | `saveAs` | `export` | The host |
+|---|---|---|---|
+| Save | `false` | `false` | writes the document's own file |
+| Save As | `true` | `false` | stores a new file; the document is that file from now on, so its next Save writes there |
+| Save a Copy, Export | `false` | `true` | stores a separate file; the document keeps its own, so its next Save writes the original |
+
+`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair. Before receiving exports, the host replies to `ready` with `export: true` on its `<app>:host` message. It must do so again after each reload. In page mode, each newly mounted canvas needs its own `host` reply with `export: true`. `Host::post_save_kind` refuses an export until this reply arrives. `Host::post_save(.., save_as)` still posts `Save` or `SaveAs` to older hosts.
+
+In an app's file service, install `craft_web_host::files::page_save_for` with `BrowserFiles::page_saves_for` to send a `WriteIntent::Copy` to an export-capable host. The browser downloads the copy when the host does not advertise export support or when the app uses the older boolean `page_saves` hook.
 
 `fonts` (RFC-0034, storytold/craft-libs#2331) hands an app indexes in craft-font-index format; the app fetches a face from one only when type in a document uses it. `indexes` holds 1 to 16 entries, each either `{bytes}` (an `ArrayBuffer` or `Uint8Array`, JSON or gzipped JSON, 1 byte to 32 MiB) or `{url, sha256}`. `undefined` and `null` count as an absent field. The bridge catches honest mistakes only, as it does for `open`, and refuses the whole list when any part is wrong, with one `FontsProblem` for the first fault:
 
@@ -57,7 +69,7 @@ if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
         _ => {}
     });
     let _ = host.post_ready(env!("CARGO_PKG_VERSION"), false);
-    // Saves: host.post_save(name, &bytes, None, save_as); unsaved state: host.post_dirty(dirty).
+    // Saves: host.post_save(name, &bytes, None, save_as); exports and copies: host.post_save_kind(name, &bytes, None, SaveKind::Export); unsaved state: host.post_dirty(dirty).
 }
 ```
 

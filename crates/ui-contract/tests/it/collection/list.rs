@@ -4,6 +4,7 @@ use super::kit::{Count, Dismissed, List, ROW_H, Row, Words};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, SizeHint};
 use craft_keymap::{Chord, Mods};
 use craft_ui::contract::{Bind, CollectionEvent, CollectionResponse, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::keys;
 use craft_ui::testing::layout::in_region;
@@ -92,6 +93,60 @@ fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&
 fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) {
     request(&frames.ctx, FocusTarget::Id(seen.id()));
     frames.idle(2, &mut *show);
+}
+
+/// A host testing the exposed row can hand off a press on the bar without guessing
+/// whether the content overflowed or how wide the theme draws the bar.
+#[trial]
+fn a_shown_row_excludes_the_docked_bar_only_while_it_scrolls() {
+    for count in [6, ROWS] {
+        let mut frames = Frames::new();
+        let words = Count(count);
+        let area = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let list = List::new(SelectMode::None).docked();
+                let out = list.show_items(ui, &words, &mut |_, _| Row::new());
+                area.set(out.shown.first().map(|row| (row.rect, row.visible_rect)));
+            });
+        };
+        frames.idle(3, &mut show);
+        let (row, visible) = area.get().expect("a visible row");
+        assert!(visible.contains(row.center()));
+        assert_eq!(visible.right() < row.right(), count == ROWS);
+    }
+}
+
+/// The end of each row remains clickable until the list actually needs its vertical scroll bar.
+#[trial]
+fn the_end_of_a_row_picks_it_only_while_the_scroll_bar_is_absent() {
+    for count in [6, ROWS] {
+        let words = Count(count);
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut held = selection.borrow().clone();
+                let list = List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held));
+                seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                *selection.borrow_mut() = held;
+            });
+        };
+        frames.idle(3, &mut show);
+        let first = seen.range().start;
+        let view = seen.rect.get();
+        // On the long list this is on the scroll bar track below the thumb.
+        let at = view.right_top() + Vec2::new(-3.0, ROW_H * 4.5);
+        pointer::click(&mut frames, at, &mut show);
+        frames.idle(3, &mut show);
+        if count == ROWS {
+            assert!(seen.range().start > first, "the visible track pages the list");
+            assert_eq!(selection.borrow().items, vec![0], "paging leaves the selection alone");
+        } else {
+            assert_eq!(selection.borrow().items, vec![4], "the click reaches the row under the pointer");
+        }
+    }
 }
 
 /// A list inside a scrolling panel takes the wheel while it can scroll and hands a gesture that starts at its end to the
@@ -391,6 +446,31 @@ fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
     assert!(seen.selections().len() >= 3);
 }
 
+/// A list whose arrows move a cursor of its own (`ItemKeys::Cursor`) gets each arrow, with a modifier too, as a move
+/// in its `update` and moves no lead with it; End and Home still move the lead.
+#[trial]
+fn a_list_whose_arrows_move_its_own_cursor_takes_them_and_keeps_its_lead() {
+    use craft_behavior::NavMove;
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let moves = RefCell::new(Vec::<NavMove>::new());
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| show_words(ui, List::new(SelectMode::Single).cursor(&moves), &words, &seen);
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::End, Modifiers::NONE, &mut show);
+    let end = *seen.leads().last().expect("End moves the lead");
+    let before = seen.leads().len();
+    for (key, mods) in [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowUp, Modifiers::COMMAND), (Key::ArrowDown, Modifiers::SHIFT)] {
+        press(&mut frames, key, mods, &mut show);
+    }
+    assert_eq!(seen.leads().len(), before, "the arrows move no lead: {:?}", seen.leads());
+    assert_eq!(moves.borrow().as_slice(), &[NavMove::Up, NavMove::Up, NavMove::Down], "each arrow reaches the list's update once");
+    press(&mut frames, Key::Home, Modifiers::NONE, &mut show);
+    assert!(seen.leads().last().is_some_and(|lead| *lead < end), "Home still moves the lead: {:?}", seen.leads());
+}
+
 /// Where the arrows move the lead only, an arrow leaves the selection and Enter selects the lead and activates it.
 #[trial]
 fn enter_picks_the_lead_where_arrows_leave_the_selection() {
@@ -562,6 +642,40 @@ fn stacking_keys_move_the_selected_rows() {
     assert_eq!(seen.moves(), vec![(vec![2, 3], 1)], "Cmd+] moves both selected rows one place up");
     press(&mut frames, Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT, &mut show);
     assert_eq!(seen.moves(), vec![(vec![2, 3], 4)], "Shift+Cmd+[ moves them to the bottom");
+}
+
+/// A row drag of a collection set to `RowPreview::Item` shows the picture its `drag_picture` maps from the grabbed row,
+/// and none for a row the map gives no picture: that drag shows a name chip.
+#[trial]
+fn a_row_drag_with_an_item_preview_shows_the_picture_mapped_from_the_grabbed_row() {
+    use super::table::Table;
+    use craft_ui::contract::{CollectionProps, DragPicture, ListDrag, ReorderRule, RowPreview};
+    const PICTURE: egui::TextureId = egui::TextureId::User(11);
+    let source = Count(labels().len());
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let picture = DragPicture::new(|drag: &ListDrag<usize>| (drag.grabbed == 1).then_some(PICTURE));
+        let items =
+            CollectionProps::new().select(SelectMode::Single).reorder(ReorderRule::new()).drag_preview(RowPreview::Item).drag_picture(picture);
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+    };
+    frames.idle(3, &mut show);
+    for (row, shown) in [(1usize, true), (2, false)] {
+        let from = Pos2::new(ORIGIN.x + 20.0, ORIGIN.y + ROW_H * (row as f32 + 0.5));
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        for step in 1..=4 {
+            frames.frame(vec![pointer::moved(from + Vec2::new(0.0, ROW_H * 2.0 * step as f32 / 4.0))], &mut show);
+        }
+        frames.idle(1, &mut show);
+        let count = frames.frame_shapes(&mut show).iter().filter(|shape| shape.texture_id() == PICTURE).count();
+        assert_eq!(count > 0, shown, "row {row}: the ghost shows the mapped picture only for the row the map gives one for");
+        frames.frame(vec![pointer::release(from + Vec2::new(0.0, ROW_H * 2.0))], &mut show);
+        frames.idle(2, &mut show);
+    }
 }
 
 /// Under the Alt+arrow scheme Alt+Down moves the selected row one place later and Alt+Up one place earlier, and the
@@ -747,6 +861,114 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
+/// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.
+#[trial]
+fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+            seen.take(list.show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    let sorted = || {
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        items
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(sorted(), vec![1], "a plain click selects the row");
+    click_with(&mut frames, at(3), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![1, 3], "Cmd adds the row and keeps the other");
+    // Past the double-click time, so the next press on row 1 is a click of its own.
+    frames.advance(1.0);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![3], "Cmd on a selected row takes only that row out");
+}
+
+/// The context-menu key and Shift+F10 ask for the menu of the lead row, which need not be selected, and leave the
+/// selection as it is.
+#[trial]
+fn the_menu_key_asks_for_the_lead_rows_menu_and_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(0));
+    let mut frames = Frames::new();
+    // The Menu key is a PC key: macOS keyboards have none, and Shift+F10 stands in there.
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        show_words(ui, List::new(SelectMode::Multi).selection(Bind::bound(&mut held)), &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+    let lead = *seen.leads().last().expect("the lead moved");
+    assert!(!selection.borrow().contains(&lead), "the lead stands on an unselected row");
+    for (key, mods) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+        seen.events.borrow_mut().clear();
+        press(&mut frames, key, mods, &mut show);
+        let menus: Vec<usize> = seen
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| if let CollectionEvent::ContextMenu(request) = event { Some(request.key) } else { None })
+            .collect();
+        assert_eq!(menus, vec![lead], "{key:?} asks for the lead row's menu once");
+        assert!(seen.selections().is_empty(), "{key:?} reports no selection change");
+        assert_eq!(selection.borrow().items, vec![0], "{key:?} leaves the selection");
+    }
+}
+
+/// Copy on a collection that copies its rows puts the selected rows' text on the clipboard, one row per line in display
+/// order whatever order they were picked in. With nothing selected Copy is inactive: it resolves disabled and copies
+/// nothing.
+#[trial]
+fn a_copy_puts_the_selected_rows_text_on_the_clipboard_in_display_order_and_is_inactive_without_a_selection() {
+    use super::table::Table;
+    use craft_ui::contract::CollectionProps;
+    use craft_ui::runtime::commands::{EditCommands, resolve};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let items = CollectionProps::new().select(SelectMode::Multi).copy_rows(true);
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+    };
+    frames.idle(3, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    assert!(!resolve(&frames.ctx, EditCommands::Copy).enabled, "with nothing selected Copy resolves disabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    assert!(frames.copied().is_empty(), "a Copy with nothing selected writes nothing: {:?}", frames.copied());
+
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(3), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    frames.idle(1, &mut show);
+    assert!(resolve(&frames.ctx, EditCommands::Copy).enabled, "with rows selected Copy resolves enabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    let lines = labels();
+    assert_eq!(frames.copied(), [format!("{}\n{}", lines[1], lines[3])], "the picked rows, one per line, in display order");
+}
+
 /// Command-click toggles one row while a plain click replaces the selection.
 #[trial]
 fn a_command_click_toggles_and_a_plain_click_replaces() {
@@ -774,6 +996,50 @@ fn a_command_click_toggles_and_a_plain_click_replaces() {
     assert_eq!(selection.borrow().items, vec![0]);
     click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
     assert_eq!(selection.borrow().items, vec![1]);
+}
+
+/// The selection after a click on row 1 of a list of `source` shown in `direction`, two points inside the list's end
+/// edge (its left edge under right-to-left): where the scroll bar's track lies while it shows.
+fn click_at_row_end(source: &dyn ItemSource<usize>, direction: Direction) -> Vec<usize> {
+    let selection = RefCell::new(Selection::<usize>::default());
+    let (list, row) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                    let list_out =
+                        List::new(SelectMode::Single).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, source, &mut |key, cx| {
+                            if *key == 1 {
+                                row.set(cx.rect);
+                            }
+                            Row::new()
+                        });
+                    list.set(list_out.response.rect);
+                });
+            },
+        );
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let edge = list.get();
+    let x = if matches!(direction, Direction::Rtl) { edge.min.x + 2.0 } else { edge.max.x - 2.0 };
+    pointer::click(&mut frames, Pos2::new(x, row.get().center().y), &mut show);
+    selection.into_inner().items
+}
+
+/// Rows that all fit show no scroll bar, so a click at the list's end edge picks the row there; once the rows run past
+/// the view the bar's track along that edge takes the click.
+#[trial]
+fn a_click_at_the_end_edge_of_a_row_picks_it_while_the_rows_fit() {
+    let words = Words::flat(&labels());
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        assert_eq!(click_at_row_end(&words, direction), vec![1], "{direction:?}: no bar shows, so the row takes the click");
+    }
+    assert!(click_at_row_end(&Count(ROWS), Direction::Ltr).is_empty(), "the bar shows, so its track takes the click");
 }
 
 /// A context request retains a selected group, but selects an unselected row before asking for its menu.
