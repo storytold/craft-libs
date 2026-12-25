@@ -1,0 +1,16 @@
+[package]
+name = "craft-barcode"
+description = "Code 128 and QR Code symbols made from text, as dark bars or modules on a grid for an app to draw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Builds the QR Code symbol. MIT, pure Rust, no dependencies of its own.
+qrcodegen = "1.8"
+thiserror = { workspace = true }

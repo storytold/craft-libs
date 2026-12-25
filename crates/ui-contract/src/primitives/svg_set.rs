@@ -29,6 +29,9 @@ pub(crate) mod inspector_trials;
 /// that colour, and `on`/`off` affect visibility only. Shared `defs` and `style` do not consume run positions.
 /// Visibility wrappers sit inside colour wrappers, and differing fill and stroke colours use consecutive parts,
 /// fill first. Adjacent equal-colour runs retain source order; disabled icons form one silhouette.
+/// A painted pointer draws an icon in its mark color. When unclassed parts in a dark or strong color stand beside opaque
+/// plain white ones, the white takes the color of the pointer's halo, and a pale color is a shade between the two. An
+/// icon with a pale `accent` part is drawn in the mark color alone.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct AppIcons {
@@ -226,6 +229,9 @@ impl Registry {
 struct IconRuns {
     documents: Vec<Arc<[u8]>>,
     order: Arc<[(u16, Class)]>,
+    /// How far the one-ink icon's strongest color is from white, in 255ths, when it has white parts beside its marks;
+    /// found when a pointer first draws it.
+    marks_ink: OnceLock<Option<u8>>,
 }
 
 /// How many icons of the registered set called `name` have been split into runs, refused ones included.
@@ -243,7 +249,11 @@ fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
         let run = u16::try_from(run).map_err(|e| e.to_string())?;
         order.push((run, *class));
     }
-    Ok(IconRuns { documents: documents.into_iter().map(|(_, document)| Arc::from(document.into_bytes())).collect(), order: Arc::from(order) })
+    Ok(IconRuns {
+        documents: documents.into_iter().map(|(_, document)| Arc::from(document.into_bytes())).collect(),
+        order: Arc::from(order),
+        marks_ink: OnceLock::new(),
+    })
 }
 
 /// Process-wide like the generated catalog: it is the icon catalog, not pass state.
@@ -265,6 +275,7 @@ impl IconPack {
                 svg: Arc::clone(svg),
                 directional: find(name).is_some_and(|index| DIRECTIONAL[index]),
                 parses: OnceLock::new(),
+                marks_ink: OnceLock::new(),
             })
             .collect();
         let base = match &def.base {
@@ -481,7 +492,7 @@ pub(crate) fn fill_of(entry: Entry) -> Option<(&'static [u8], [u8; 4])> {
 /// A fill document in white at `px` x `px` physical pixels, drawn as drawn and never mirrored: no app icon is
 /// directional.
 pub(crate) fn rasterise_fill(svg: &[u8], px: u32) -> ColorImage {
-    image(draw(svg, None, None, px, 0.0, false), px, false, || "app icon fill".to_owned())
+    image(draw(svg, None, None, px, 0.0, false), px, Layer::Silhouette, || "app icon fill".to_owned())
 }
 
 /// The position of the icon called `name` in the catalog.
@@ -556,6 +567,70 @@ pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
     registry.runs_at(set, icon).map_or_else(|| Arc::from([]), |runs| Arc::clone(&runs.order))
 }
 
+/// The [`Layer::Marks`] a pointer draws apart from the white parts of `entry`, found once for each drawing; `None` for an
+/// icon it draws whole. Catalog drawings are in one ink. `pack` is the pack a pack entry was found in.
+pub(crate) fn marks_of(entry: Entry, pack: Option<&IconPack>) -> Option<Layer> {
+    let ink = match entry {
+        Entry::Catalog(_) => None,
+        Entry::App { set, icon } => {
+            let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
+            let svg = registry.sets[set].icons[icon].1;
+            *registry.runs_at(set, icon)?.marks_ink.get_or_init(|| find_marks_ink(svg, Layer::Silhouette.style_sheet_for(svg)))
+        }
+        Entry::Pack { icon, .. } => {
+            let drawing = pack?.icons.get(icon as usize)?;
+            *drawing.marks_ink.get_or_init(|| find_marks_ink(drawing.svg.as_bytes(), None))
+        }
+    };
+    ink.map(|ink| Layer::Marks { ink })
+}
+
+/// The side, in pixels, an icon is drawn at to look for its white parts: four to a unit of the usual 24-unit box, so a
+/// thin line has pixels of its own.
+const WHITE_CHECK_PX: u32 = 96;
+/// Hides every part but the unclassed ones.
+const UNCLASSED: &str = ".accent, .accent *, .fixed, .fixed *, .on, .on *, .off, .off * { visibility: hidden }";
+/// Hides every part but the `accent` ones.
+const ACCENTS: &str = "* { visibility: hidden } .accent, .accent * { visibility: visible }";
+
+/// How far the strongest unclassed color of `svg` is from white, in 255ths, when the icon has white parts to draw apart:
+/// it shows opaque plain white and a mark (a color nearer black than white) under the style sheet `whole`, and its
+/// unclassed parts show a mark by themselves. Unclassed parts all in white are a drawing for a dark ground, whose white
+/// is its mark; a faint shadow or a part under the white does not change that. An `accent` part's color stands for the
+/// accent ink, so an icon with a pale accent has no white parts. Neither has a drawing that fails.
+fn find_marks_ink(svg: &[u8], whole: Option<&str>) -> Option<u8> {
+    let drawn = |sheet| draw(svg, sheet, None, WHITE_CHECK_PX, 0.0, false).ok();
+    let icon = drawn(whole)?;
+    let shows_white = icon.pixels().iter().any(|p| [p.red(), p.green(), p.blue(), p.alpha()] == [u8::MAX; 4]);
+    if !shows_white || !icon.pixels().iter().any(|p| without_white(*p) > u8::MAX / 2) {
+        return None;
+    }
+    // A translucent accent is as pale as its color. The channels are rounded up for the color and again for the edge's
+    // coverage, which alone makes the faintest edge pixel of a dark accent look pale. `whole` comes last, so an accent the
+    // icon hides stays hidden.
+    const ROUNDING: u8 = 2;
+    let pale = |p: &tiny_skia::PremultipliedColorU8| without_white(*p).saturating_add(ROUNDING) <= p.alpha() / 2;
+    let accents = format!("{ACCENTS} {}", whole.unwrap_or_default());
+    if svg_may_match_class(svg, b"accent") && drawn(Some(&accents))?.pixels().iter().any(pale) {
+        return None;
+    }
+    let unclassed = drawn(Some(UNCLASSED))?;
+    let strongest = unclassed.pixels().iter().max_by_key(|p| without_white(**p))?;
+    let mark = without_white(*strongest);
+    (mark > u8::MAX / 2).then(|| share_of(mark, strongest.alpha()))
+}
+
+/// The alpha of `pixel` less the white in its color: all of it for black, nothing for white. tiny-skia's pixels are
+/// premultiplied.
+fn without_white(pixel: tiny_skia::PremultipliedColorU8) -> u8 {
+    pixel.alpha().saturating_sub(pixel.red().min(pixel.green()).min(pixel.blue()))
+}
+
+/// `part` as a share of `whole` in 255ths, at most all of it.
+fn share_of(part: u8, whole: u8) -> u8 {
+    (u16::from(part) * 255 / u16::from(whole).max(1)).min(255) as u8
+}
+
 /// The working point of `entry` in `set` (a pen's nib), in the 24-unit icon box as drawn unmirrored; `None` for an
 /// app icon, a library pack's icon and a catalog icon the manifest names no tip for.
 pub(crate) fn entry_tip(entry: Entry, set: IconSet) -> Option<[f32; 2]> {
@@ -565,7 +640,7 @@ pub(crate) fn entry_tip(entry: Entry, set: IconSet) -> Option<[f32; 2]> {
     }
 }
 
-/// One run under its class sheet, or the whole icon as one silhouette.
+/// One run under its class sheet, the whole icon as one silhouette, or that silhouette less its white parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Layer {
     /// A run in document order, painted under its class sheet.
@@ -577,6 +652,11 @@ pub(crate) enum Layer {
     },
     /// The whole icon in one ink.
     Silhouette,
+    /// The silhouette without the white it shows: a pointer's marks over the halo color of its white parts.
+    Marks {
+        /// How far the icon's strongest color is from white, in 255ths: 255 for black, less for gray.
+        ink: u8,
+    },
 }
 
 impl Layer {
@@ -591,9 +671,22 @@ impl Layer {
             Layer::Run { class: Class::Fixed, .. } => {
                 "* { visibility: hidden } .fixed, .fixed * { visibility: visible } .off, .off * { visibility: hidden }"
             }
-            Layer::Silhouette => ".on, .on * { visibility: hidden }",
+            Layer::Silhouette | Layer::Marks { .. } => ".on, .on * { visibility: hidden }",
         })
     }
+
+    /// The texel of the layer for a pixel of its drawing: as drawn for a fixed run, otherwise white with the drawing's
+    /// alpha, for [`Layer::Marks`] less the white in the pixel's color, so that the strongest ink keeps all its alpha.
+    fn texel(self, pixel: tiny_skia::PremultipliedColorU8) -> Color32 {
+        let [r, g, b, a] = [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()];
+        // Both tiny-skia's pixels and egui's colours are premultiplied.
+        match self {
+            Layer::Run { class: Class::Fixed, .. } => Color32::from_rgba_premultiplied(r, g, b, a),
+            Layer::Marks { ink } => Color32::from_white_alpha(share_of(without_white(pixel), ink).min(a)),
+            Layer::Run { .. } | Layer::Silhouette => Color32::from_white_alpha(a),
+        }
+    }
+
     /// `style_sheet` when `svg` may match any class selector this layer hides; `None` when none of those classes can
     /// match, saving CSS parsing and selector matching in `usvg`.
     fn style_sheet_for(self, svg: &[u8]) -> Option<&'static str> {
@@ -603,7 +696,7 @@ impl Layer {
             {
                 None
             }
-            Layer::Silhouette if !svg_may_match_class(svg, b"on") => None,
+            Layer::Silhouette | Layer::Marks { .. } if !svg_may_match_class(svg, b"on") => None,
             _ => self.style_sheet(),
         }
     }
@@ -625,8 +718,8 @@ fn svg_may_match_class(svg: &[u8], class: &[u8]) -> bool {
 }
 
 /// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. Catalog and
-/// pack entries have only a silhouette, drawn with their set's or pack's stroke width; their run layers are
-/// transparent. An app entry is drawn with its set's stroke width, the layer's parts only. `pack` is the pack a pack
+/// pack entries have only a silhouette and its marks, drawn with their set's or pack's stroke width; their run layers
+/// are transparent. An app entry is drawn with its set's stroke width, the layer's parts only. `pack` is the pack a pack
 /// entry was found in.
 pub(crate) fn rasterise_entry(
     entry: Entry,
@@ -638,14 +731,17 @@ pub(crate) fn rasterise_entry(
     layer: Layer,
 ) -> ColorImage {
     match (entry, layer) {
-        (Entry::Catalog(index), Layer::Silhouette) => rasterise(index, set, px, stroke_px, mirrored),
-        (Entry::Pack { icon, .. }, Layer::Silhouette) => match pack.and_then(|pack| Some((pack, pack.icons.get(icon as usize)?))) {
-            Some((pack, drawing)) => {
-                let drawn = draw(drawing.svg.as_bytes(), None, pack.stroke_width, px, stroke_px, mirrored);
-                image(drawn, px, false, || format!("icon {} in pack {}", drawing.name, pack.id.as_str()))
+        // A catalog drawing has no white parts, so its marks are its silhouette.
+        (Entry::Catalog(index), Layer::Silhouette | Layer::Marks { .. }) => rasterise(index, set, px, stroke_px, mirrored),
+        (Entry::Pack { icon, .. }, Layer::Silhouette | Layer::Marks { .. }) => {
+            match pack.and_then(|pack| Some((pack, pack.icons.get(icon as usize)?))) {
+                Some((pack, drawing)) => {
+                    let drawn = draw(drawing.svg.as_bytes(), None, pack.stroke_width, px, stroke_px, mirrored);
+                    image(drawn, px, layer, || format!("icon {} in pack {}", drawing.name, pack.id.as_str()))
+                }
+                None => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
             }
-            None => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
-        },
+        }
         (Entry::Catalog(_) | Entry::Pack { .. }, _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
         (Entry::App { set: s, icon }, layer) => {
             let (name, svg, own) = app_icon(s, icon);
@@ -654,7 +750,7 @@ pub(crate) fn rasterise_entry(
                     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
                     registry.runs_at(s, icon).and_then(|runs| runs.documents.get(usize::from(run)).cloned())
                 }
-                Layer::Silhouette => None,
+                Layer::Silhouette | Layer::Marks { .. } => None,
             };
             let doc = run.as_deref().unwrap_or(svg);
             let style = layer.style_sheet_for(doc);
@@ -662,21 +758,17 @@ pub(crate) fn rasterise_entry(
                 (None, Layer::Run { .. }) => Err("unknown icon run".to_owned()),
                 _ => draw(doc, style, own, px, stroke_px, mirrored),
             };
-            image(drawn, px, matches!(layer, Layer::Run { class: Class::Fixed, .. }), || format!("app icon {name}"))
+            image(drawn, px, layer, || format!("app icon {name}"))
         }
     }
 }
 
-/// The image of a drawn pixmap, in white with the drawing's alpha or, when `as_drawn`, in its own colours; a failed
-/// drawing gives a transparent image and a log line.
-fn image(drawn: Result<tiny_skia::Pixmap, String>, px: u32, as_drawn: bool, label: impl FnOnce() -> String) -> ColorImage {
+/// The image of a drawn pixmap as `layer` keeps it ([`Layer::texel`]); a failed drawing gives a transparent image and a
+/// log line.
+fn image(drawn: Result<tiny_skia::Pixmap, String>, px: u32, layer: Layer, label: impl FnOnce() -> String) -> ColorImage {
     let size = [px as usize; 2];
     match drawn {
-        // Both tiny-skia's pixels and egui's colours are premultiplied.
-        Ok(pixmap) if as_drawn => {
-            ColorImage::new(size, pixmap.pixels().iter().map(|p| Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha())).collect())
-        }
-        Ok(pixmap) => ColorImage::new(size, pixmap.pixels().iter().map(|p| Color32::from_white_alpha(p.alpha())).collect()),
+        Ok(pixmap) => ColorImage::new(size, pixmap.pixels().iter().map(|pixel| layer.texel(*pixel)).collect()),
         Err(error) => {
             log::error!("{}: {error}", label());
             ColorImage::filled(size, Color32::TRANSPARENT)
@@ -690,7 +782,7 @@ fn image(drawn: Result<tiny_skia::Pixmap, String>, px: u32, as_drawn: bool, labe
 /// flips the drawing horizontally. A document that fails to parse gives a transparent image and a log line.
 pub(crate) fn rasterise(index: usize, set: IconSet, px: u32, stroke_px: f32, mirrored: bool) -> ColorImage {
     let drawn = draw(svg(index, set), None, stroke_width(index, set), px, stroke_px, mirrored);
-    image(drawn, px, false, || format!("icon {} in {}", NAMES[index], set.id()))
+    image(drawn, px, Layer::Silhouette, || format!("icon {} in {}", NAMES[index], set.id()))
 }
 
 /// `svg` under `style_sheet` (one class set, see [`Layer`]); `own` is the document's own stroke width in view-box
@@ -893,7 +985,7 @@ pub(crate) mod trials {
             br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12 H20" fill="none" stroke="black" stroke-width="2"/></svg>"#;
         const SINGLE: &[u8] =
             br#"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M4 12 H20' fill='none' stroke='black' stroke-width='2'/></svg>"#;
-        let drawn = |svg, own| image(draw(svg, None, own, 24, 1.0, false), 24, false, || String::from("stroke width test"));
+        let drawn = |svg, own| image(draw(svg, None, own, 24, 1.0, false), 24, Layer::Silhouette, || String::from("stroke width test"));
 
         let unscaled = drawn(DOUBLE, None);
         let double = drawn(DOUBLE, Some(2.0));
@@ -927,7 +1019,7 @@ pub(crate) mod trials {
                         let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
                         registry.runs_at(s, icon).and_then(|runs| runs.documents.get(usize::from(run)).cloned())
                     }
-                    Layer::Silhouette => None,
+                    Layer::Silhouette | Layer::Marks { .. } => None,
                 };
                 let doc = run_doc.as_deref().unwrap_or(svg);
                 if matches!(name, PLAIN_NAME | STROKED_NAME) {
@@ -935,12 +1027,7 @@ pub(crate) mod trials {
                 }
                 for mirrored in [false, true] {
                     let actual = rasterise_entry(entry, IconSet::Lucide, None, 24, 1.5, mirrored, layer);
-                    let expected = image(
-                        draw(doc, layer.style_sheet(), own, 24, 1.5, mirrored),
-                        24,
-                        matches!(layer, Layer::Run { class: Class::Fixed, .. }),
-                        || format!("test {name}"),
-                    );
+                    let expected = image(draw(doc, layer.style_sheet(), own, 24, 1.5, mirrored), 24, layer, || format!("test {name}"));
                     assert_eq!(actual, expected, "{name} {layer:?} mirrored={mirrored} pixel mismatch when style sheet omitted");
                 }
             }

@@ -1,4 +1,4 @@
-//! Display and status components: `AppIcon`, `Badge`, `Kbd`, `Progress`, `Spinner`, `StatusCard`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
+//! Display and status components: `AppIcon`, `Badge`, `Lamp`, `Kbd`, `Progress`, `PlaceholderBlock`, `Spinner`, `StatusCard`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
 //!
 //! None of them takes input or a Tab stop. A tooltip, or a label no text paints, gives the root a hover sense so the
 //! tooltip can show.
@@ -6,28 +6,37 @@
 pub(crate) mod app_icon;
 pub(crate) mod badge;
 pub(crate) mod divider;
+mod empty_face;
 pub(crate) mod icon;
 pub(crate) mod inspect_overlay;
 pub(crate) mod kbd;
+pub(crate) mod lamp;
 pub(crate) mod picture;
+pub(crate) mod placeholder_block;
 pub(crate) mod progress;
 pub(crate) mod spinner;
 pub(crate) mod status_card;
 pub(crate) mod target_mark;
+pub(crate) mod target_note;
 pub(crate) mod text;
 mod words;
 
 pub use app_icon::{AppIcon, AppIconSize, AppIconStyle};
 pub use badge::{Badge, BadgeShape, BadgeStyle};
 pub use divider::{Divider, DividerStyle};
+pub use empty_face::EmptyFace;
+pub(crate) use empty_face::empty_edge;
 pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
+pub use lamp::{Lamp, LampStyle};
 pub use picture::{Picture, PictureSize, PictureStyle};
+pub use placeholder_block::{PlaceholderBlock, PlaceholderBlockStyle, PlaceholderSize};
 pub use progress::{Progress, ProgressStyle, bar_fill, bar_track, bar_well};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};
+pub use target_note::{TargetNote, TargetNoteStyle};
 pub use text::{Elide, Shade, Text, TextStyle, grown_role};
 pub use words::DisplayWords;
 

@@ -33,7 +33,7 @@ pub mod native;
 
 pub use config::{DockConfig, DockMenuOrder, DockSides};
 #[doc(hidden)]
-pub use drop::{Arrangement, end_replaced_drags};
+pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
 pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
@@ -88,6 +88,7 @@ use tree::{FrameRules, SplitHandle};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>;
+pub(crate) type SourceHintFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Label>;
 
 const HANDLE: PartKey = PartKey::new("handle");
 /// The fold button at the centre of a pair's handle (`SplitArea::fold_second`).
@@ -346,6 +347,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
+    /// The hint the host gives each handle ([`DockPanels::source_hint`]); none from
+    /// the host, no hint.
+    #[prop]
+    source_hint: Option<SourceHintFn<'a, P>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
     /// The path of the split whose handle was double-clicked this pass.
@@ -360,6 +365,8 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// Whether the root split shows only its first body when both bodies' least sizes do not fit
     /// ([`Self::first_alone_when_tight`]).
     first_alone: bool,
+    /// The area shows no divider ([`Self::without_dividers`]).
+    bare: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -375,12 +382,14 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             revision,
             divider_label: None,
             source_key: None,
+            source_hint: None,
             declared: Vec::new(),
             reset: None,
             frames: None,
             fold: None,
             asked: None,
             first_alone: false,
+            bare: false,
         }
         .label(label)
     }
@@ -442,6 +451,14 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         self
     }
 
+    /// Shows no divider, for a host that shows its groups after this area: a second area over the same layout, shown
+    /// after them with an empty body, has the dividers. `revision` moves with this, too.
+    #[must_use]
+    pub fn without_dividers(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
     /// the layout with only the root's first child; else `None`, the layout itself. A folded pair keeps its fold
     /// handle, so its fold button stays to unfold it.
@@ -470,7 +487,11 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// where [`Self::alone`] says so.
     fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
         let alone = self.alone(layout, rect, sizes);
-        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded())
+        let mut frames = SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded());
+        if self.bare {
+            frames.handles.clear();
+        }
+        frames
     }
 }
 
@@ -753,7 +774,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
-            divider::declare(cx, rect, HANDLE, at as u64, &divider);
+            let hint = self.source_hint.and_then(|source_hint| source_hint(&SourceKind::Divider(DividerKind::Split(handle.path.clone()))));
+            let part = divider::declare(cx, rect, HANDLE, at as u64, &divider);
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
+            }
         }
         if self.fold.is_some()
             && let Some((handle, _)) = frames.handles.first()
@@ -804,7 +829,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                         edited = true;
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    // The final moves can share a pass with the release. In that case the press reports
+                    // only Release, at the button-up position even if the pointer has since moved away.
+                    let press = cx.part(HANDLE.at(at as u64)).press;
+                    if cx.gesture().is_some()
+                        && let craft_behavior::PressPhase::Release { pos, .. } = press.phase
+                        && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, divider.along(rect, rtl, pos) - divider.at)
+                    {
+                        cx.propose(whole(next));
+                        edited = true;
+                    }
+                    cx.commit();
+                }
                 None => {}
             }
         }

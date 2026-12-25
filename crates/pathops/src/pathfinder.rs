@@ -10,7 +10,7 @@ use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    to_seg, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, unite_all, unite_all_with,
 };
 
 #[cfg(test)]
@@ -95,7 +95,7 @@ impl Region {
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
     let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
     let mut arr = Arrangement::new(bps).ok()?;
-    arr.tidy.precision = precision;
+    arr.refit_to(precision);
     Some(arr)
 }
 
@@ -298,8 +298,12 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
         return None;
     }
     let mut out = Vec::new();
-    for (sources, paths) in masks.iter().zip(faces) {
-        out.extend(paths.into_iter().filter(|p| !p.is_empty()).map(|path| Region { path, sources: sources.clone() }));
+    for (sources, paths) in masks.into_iter().zip(faces) {
+        let mut paths = paths.into_iter().filter(|p| !p.is_empty());
+        if let Some(last) = paths.next_back() {
+            out.extend(paths.map(|path| Region { path, sources: sources.clone() }));
+            out.push(Region { path: last, sources });
+        }
     }
     Some(out)
 }
@@ -911,11 +915,13 @@ fn add_slivers(arr: &Arrangement, faces: &[&Region], rest: Option<&Rest>, raw: &
     }
 }
 
-/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points of the
-/// contours move together first ([`snap_points`]) when two copies of an edge in `raw` differ, which
-/// sets `snap`, or when `snap` is already set. The edges two faces share go before the sweep
-/// ([`without_shared_edges`]).
+/// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
+/// are welded first, as in the faces themselves. Then the points of the contours move together
+/// ([`snap_points`]) when two copies of an edge in `raw` differ, which sets `snap`, or when `snap`
+/// is already set. The edges two faces share go before the sweep ([`without_shared_edges`]).
 fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Option<PathData> {
+    let welded = tidy.welds.as_ref().and_then(|w| w.weld_path(raw));
+    let raw = welded.as_ref().unwrap_or(raw);
     // The planar map joins the ends of copies of an edge within 16 eps too.
     let eps = eps_for([raw]).ok()?;
     let (snapped, differ) = snap_points(raw, 16.0 * eps);
@@ -925,7 +931,7 @@ fn unite_faces(raw: &BezPath, tidy: &Tidy, snap: &std::cell::Cell<bool>) -> Opti
     let contours = if snap.get() { &snapped } else { raw };
     let apart = without_shared_edges(contours, (16.0 * eps).min(DEFAULT_PRECISION));
     let merged = normalize_bez(apart.as_ref().unwrap_or(contours), FillRule::NonZero).ok()?;
-    Some(all_contours_to_path(&merged, tidy))
+    Some(swept_again_to_path(&merged, tidy))
 }
 
 /// `raw` without its pairs of pieces that run opposite ways between the same two points with their

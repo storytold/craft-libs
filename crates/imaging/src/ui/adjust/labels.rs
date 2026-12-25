@@ -25,6 +25,8 @@ craft_ui::words! {
         gray: "adjust.gray" = "Gray";
         /// The Levels panel's Auto button.
         auto: "adjust.auto" = "Auto";
+        /// The Levels panel's button that asks the host for its Auto options.
+        auto_options: "adjust.autoOptions" = "Options…";
         /// The Levels panel's group name (AccessKit) and Posterize's slider.
         levels: "adjust.levels" = "Levels";
         /// The Curves panel's group name (AccessKit).
@@ -167,5 +169,7 @@ craft_ui::words! {
         threshold: "adjust.threshold" = "Threshold";
         gradient_map: "adjust.gradientMap" = "Gradient Map";
         color_lookup: "adjust.colorLookup" = "Color Lookup";
+        /// The Adjustments panel's tooltip on a disabled button: the kind's title and why it can't be used now.
+        disabled_reason: template "adjust.disabledReason" = "{name}: {reason}";
     }
 }

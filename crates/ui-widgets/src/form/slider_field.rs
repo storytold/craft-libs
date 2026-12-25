@@ -660,6 +660,8 @@ impl Look {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
+        let whole = !self.round_trip_f32 && typed_decimals == Some(0) && self.typing_decimals.unwrap_or(0) == 0;
+        let field = if whole { field.whole_scalar_values() } else { field };
         // Fixed decimals win over the most decimals and over the percent look.
         let shown = match self.field_decimals {
             FieldDecimals::Look | FieldDecimals::AtMost(_) => None,
@@ -842,9 +844,9 @@ impl Component for SliderField<'_> {
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
             SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
-            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row),
+            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row.max(self.field_size.y)),
         };
-        let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
+        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.

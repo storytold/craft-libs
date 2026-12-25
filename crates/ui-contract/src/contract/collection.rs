@@ -13,7 +13,7 @@ pub use events::{
     ToggleEdit,
 };
 pub use props::{
-    ActivateOn, CollectionProps, DragPayload, DragPicture, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource,
+    ActivateOn, CollectionProps, DragPayload, DragPicture, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line,
     ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, SpaceAction,
 };
 pub(crate) use response::Gestures;
