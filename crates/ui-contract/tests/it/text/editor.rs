@@ -1528,3 +1528,41 @@ fn the_enter_that_confirms_a_composition_held_behind_an_undo_is_no_newline() {
     let inputs = rig.take();
     assert!(inputs.iter().any(newline), "the Enter after a canceled composition is a newline: {inputs:?}");
 }
+
+/// A commit guards the keys of the frame after it arrived, also when it waits behind an Undo for one frame, or behind two
+/// for two frames. An Enter that arrives in the second frame after it is a newline.
+#[trial]
+fn an_enter_two_frames_after_a_commit_held_behind_an_undo_is_a_newline() {
+    let typed = |text: &str| Event::Text(text.into());
+    let one = vec![typed("b"), undo(), commit("k")];
+    let two = vec![typed("b"), undo(), typed("c"), undo(), commit("k")];
+    for (waits, events) in [("one frame", one), ("two frames", two)] {
+        let mut rig = undo_rig(Some(History::default()));
+        rig.frame(events);
+        rig.frame(Vec::new());
+        rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+        rig.frame(Vec::new());
+        let inputs = rig.take();
+        let at = |wanted: fn(&EditorInput) -> bool| inputs.iter().position(wanted);
+        let committed = at(|input| matches!(input, EditorInput::ImeCommit));
+        let newline = at(|input| matches!(input, EditorInput::Newline { .. }));
+        assert!(committed.is_some() && committed < newline, "the Enter after a commit that waited {waits} is a newline: {inputs:?}");
+    }
+}
+
+/// The completion of a reset and a commit after it wait behind an Undo together. The commit is not one of the interrupted
+/// composition's, so it guards the Enter of the frame after it arrived.
+#[trial]
+fn the_enter_that_confirms_a_commit_held_with_the_reset_completion_is_no_newline() {
+    let mut rig = undo_rig(None);
+    rig.frame(vec![preedit("x")]);
+    let resets = rig.click_resets(AT.center());
+    let [reset] = resets[..] else { panic!("a press in the text interrupts the composition with one reset: {resets:?}") };
+    rig.take();
+    rig.frame(vec![Event::Text("b".into()), undo(), Event::ImeResetCompleted { request_id: reset }, commit("k")]);
+    rig.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    rig.frame(Vec::new());
+    let inputs = rig.take();
+    let expected = [EditorInput::Text("b".into()), EditorInput::ImeCommit, EditorInput::Text("k".into())];
+    assert_eq!(inputs, expected, "the commit lands and the Enter that confirmed it is no newline");
+}

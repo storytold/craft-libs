@@ -53,7 +53,7 @@ struct Engine {
     /// The framework text stop and the egui widget the focus was on at the last end hook.
     focus: (Option<Id>, Option<Id>),
     guard: u8,
-    /// The commits queued this pass that set the key guard and have not been dropped.
+    /// The commits queued this pass that have not been dropped; the key guard ends with the last of them.
     guarded_commits: usize,
     /// A reset was asked for; events of the old composition are dropped until its completion arrives.
     stale: bool,
@@ -260,14 +260,17 @@ impl Engine {
                 os::Raw::DeleteSurroundingBytes { before, after } => {
                     self.edits.push((EditorInput::delete_surrounding_bytes(before, after), place));
                 }
-                os::Raw::Commit(text) => {
+                os::Raw::Commit { text, waited } => {
                     self.preedit.clear();
                     // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
                     // ends no composition whose confirming key needs the guard.
                     if text.is_empty() && !marked {
                         continue;
                     }
-                    self.guard = GUARD_FRAMES;
+                    // The frame after a commit that waited is this one: `held_guards` guarded its keys already.
+                    if !waited {
+                        self.guard = GUARD_FRAMES;
+                    }
                     self.guarded_commits += 1;
                     self.edits.push((EditorInput::ImeCommit, place));
                     self.edits.push((EditorInput::Text(text.into()), place));
@@ -289,15 +292,21 @@ impl Engine {
 
     /// Whether the IME events in `events` that waited from an earlier frame (`defer_after`) guard the keys that arrive in
     /// this one: they commit text or leave a composition running. Without the wait, `deliver` would have set `guard` or
-    /// `composing` for them in the frame they arrived in. An interrupted composition's events are dropped and guard none.
+    /// `composing` for them in the frame they arrived in. A commit guards one frame only, however long it waits. An
+    /// interrupted composition's events are dropped and guard none; those after the reset's completion do guard.
     fn held_guards(&self, events: &[Arrived]) -> bool {
-        let (mut marked, mut cleared) = (self.composing, self.cleared);
+        let (mut marked, mut cleared, mut stale) = (self.composing, self.cleared, self.stale);
         let mut committed = false;
-        for raw in events.iter().filter(|arrived| arrived.past_ime).filter_map(|arrived| os::read(&arrived.event)) {
-            committed |= matches!(&raw, os::Raw::Commit(text) if marked || !text.is_empty());
+        for arrived in events.iter().filter(|arrived| arrived.past_ime) {
+            let Some(raw) = os::read(arrived) else { continue };
+            if stale {
+                stale = !matches!(&raw, os::Raw::ResetCompleted(id) if self.reset == Some(*id));
+                continue;
+            }
+            committed |= !arrived.guarded && matches!(&raw, os::Raw::Commit { text, .. } if marked || !text.is_empty());
             follow_marked(&mut marked, &mut cleared, &raw);
         }
-        !self.stale && (committed || marked)
+        !stale && (committed || marked)
     }
 
     /// Whether the IME events go to a framework editor or to the fence of a pending reset.
@@ -318,9 +327,9 @@ impl Engine {
         let (mut marked, mut cleared) = (self.composing, self.cleared);
         let mut parted = false;
         for arrived in events {
-            if let Some(raw) = os::read(&arrived.event) {
+            if let Some(raw) = os::read(arrived) {
                 // An empty commit with nothing marked ends no composition (`deliver`).
-                let committed = matches!(&raw, os::Raw::Commit(text) if marked || !text.is_empty());
+                let committed = matches!(&raw, os::Raw::Commit { text, .. } if marked || !text.is_empty());
                 follow_marked(&mut marked, &mut cleared, &raw);
                 parted &= !marked && !committed;
             } else if parted {
@@ -398,7 +407,7 @@ impl Engine {
     fn watch_host(&mut self, events: &[Arrived]) {
         let Some(host) = self.host.as_mut() else { return };
         for arrived in events {
-            match (os::read(&arrived.event), &arrived.event) {
+            match (os::read(arrived), &arrived.event) {
                 (Some(raw), _) => follow_marked(&mut host.composing, &mut self.cleared, &raw),
                 (None, Event::PointerButton { pressed: true, .. }) if host.composing => {
                     host.composing = false;
@@ -419,7 +428,7 @@ fn follow_marked(composing: &mut bool, cleared: &mut bool, raw: &os::Raw) {
             *cleared = text.is_empty() && (*composing || *cleared);
             *composing = !text.is_empty();
         }
-        os::Raw::Commit(_) => (*composing, *cleared) = (false, false),
+        os::Raw::Commit { .. } => (*composing, *cleared) = (false, false),
         _ => {}
     }
 }
@@ -487,7 +496,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
         let start = engine.queue.len();
-        engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
+        engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(arrived).map(|raw| (raw, *place))));
         engine.guard = engine.guard.saturating_sub(1);
         engine.guarded_commits = 0;
         for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
@@ -551,6 +560,7 @@ pub(crate) fn defer_after(
     let mut inserted = 0;
     for (mut arrived, place) in taken {
         if place > last_ime_place {
+            arrived.guarded = arrived.past_ime;
             arrived.past_ime = true;
             later.insert((place - first_held + inserted).min(later.len()), arrived);
             inserted += 1;
@@ -585,7 +595,7 @@ pub(crate) fn defer_after(
         // can be among them. An interrupted composition stays ended. The queue that is left moves a framework editor's.
         if !engine.stale {
             let (mut composing, mut cleared) = engine.before_hook;
-            for raw in events.iter().filter_map(|arrived| os::read(&arrived.event)) {
+            for raw in events.iter().filter_map(os::read) {
                 follow_marked(&mut composing, &mut cleared, &raw);
             }
             if let Some(host) = &mut engine.host {
@@ -899,7 +909,7 @@ pub(crate) fn any_composing(ctx: &Context, viewport: ViewportId) -> bool {
     with(ctx, viewport, |engine| {
         let arriving = engine.queue.iter().rev().find_map(|(raw, _)| match raw {
             os::Raw::Preedit { text, .. } => Some(!text.is_empty()),
-            os::Raw::Commit(_) => Some(false),
+            os::Raw::Commit { .. } => Some(false),
             _ => None,
         });
         arriving.unwrap_or(engine.composing) || engine.host.is_some_and(|host| host.composing)

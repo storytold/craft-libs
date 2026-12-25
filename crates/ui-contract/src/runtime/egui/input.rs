@@ -34,6 +34,8 @@ pub(crate) struct Arrived {
     /// been committed since (`ime::take_events`), as does one after a new Undo in the frame it arrives in
     /// (`Engine::part_keys`). An IME event guards the keys that arrive after its own frame (`Engine::held_guards`).
     pub(crate) past_ime: bool,
+    /// The key stage held the IME event again in the frame after its own, whose keys were the last ones a commit guards.
+    pub(crate) guarded: bool,
 }
 
 impl Arrived {
@@ -72,7 +74,7 @@ impl Arrived {
                 } else {
                     None
                 };
-                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false }
+                Arrived { event, at: None, reported, physical_pointer, injected_step, past_ime: false, guarded: false }
             })
             .collect()
     }
@@ -1489,7 +1491,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None, past_ime: false, guarded: false }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
