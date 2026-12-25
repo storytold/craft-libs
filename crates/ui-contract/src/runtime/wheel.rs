@@ -539,7 +539,9 @@ impl State {
         // An open sideways zone under the pointer (a timeline) gives the wheel under the zoom modifier its own meaning:
         // that wheel scrolls, and the split routes it by its modifiers (`SidewaysWheel::Command`). The zoom keeps only
         // the turn's pinch, which `zoom_and_rotation` multiplied in the same order.
-        let in_zone = under_pointer(&eligible, at, turn.captured.or(latched.running))
+        // A held press whose owner takes no wheel leaves it to the running gesture, as in the split.
+        let takes_wheel = |owner: &Id| eligible.iter().any(|taker| taker.owner == *owner && (taker.horizontal || taker.vertical || taker.zoom));
+        let in_zone = under_pointer(&eligible, at, turn.captured.filter(takes_wheel).or(latched.running))
             .into_iter()
             .any(|taker| taker.sideways.is_some() && (!taker.gated || focused == Some(taker.owner) || self.armed == Some(taker.owner)));
         let mut share = turn.share.at(at);
