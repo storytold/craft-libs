@@ -1202,6 +1202,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-draw: the Shape bar's Weight keeps a typed unit
+
+- `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
+  length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
+  (storytold/photocraft#28400). Only the units of the units menu are reported; a length typed in another one, such as
+  feet, converts and leaves the shown unit. The value stays in pixels. Without it the Weight shows pixels as before.
+
 ### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
 
 - A panel, group or window released on the boundary between the canvas and the row of panels under it becomes a new row
