@@ -29,6 +29,11 @@ fn revoked(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::CantCheck { why: CantCheck::KeyRevoked, .. })
 }
 
+/// The subkey that made the signature didn't sign back that it belongs to the key.
+fn not_signing(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::CantCheck { why: CantCheck::NotASigningKey, .. })
+}
+
 /// `secret`'s public key revoked at `at`, for `reason` (none: no reason given).
 fn key_revoked(secret: &SignedSecretKey, at: u32, reason: Option<RevocationCode>) -> SignedPublicKey {
     let mut key = SignedPublicKey::from(secret.clone());
@@ -462,7 +467,7 @@ fn a_copy_of_a_subkey_without_its_back_signature_never_stops_it() {
     let of = |copies: Vec<SignedPublicSubKey>| SignedPublicKey { public_subkeys: copies, ..key.clone() };
     let (good, bad) = (copy(with), copy(without));
     assert!(matches!(outcome(&message, ALICE, &ring_of(&of(vec![good.clone()]))), Outcome::Verified(_)));
-    assert!(!matches!(outcome(&message, ALICE, &ring_of(&of(vec![bad.clone()]))), Outcome::Verified(_)));
+    assert!(not_signing(&outcome(&message, ALICE, &ring_of(&of(vec![bad.clone()])))));
     for [first, second] in [[good.clone(), bad.clone()], [bad, good]] {
         // Both in one key, then one after the other in the ring.
         assert!(matches!(outcome(&message, ALICE, &ring_of(&of(vec![first.clone(), second.clone()]))), Outcome::Verified(_)));
@@ -496,7 +501,7 @@ fn the_newest_binding_holds_with_the_back_signature_of_another() {
     };
     let at = |after: u32, keys: &KeyRing| outcome(&signed_at(&alice, t + after), ALICE, keys);
     let expired = |outcome: Outcome| matches!(outcome, Outcome::CantCheck { why: CantCheck::KeyExpired, .. });
-    let not_signing = |outcome: Outcome| matches!(outcome, Outcome::CantCheck { why: CantCheck::NotASigningKey, .. });
+    let no_match = |outcome: Outcome| matches!(outcome, Outcome::CantCheck { why: CantCheck::NoMatchingKey, .. });
     let backed = binding(t, true, None, true);
     // Each way round: both in one key, then one after the other in the ring, then what is kept
     // read back and offered both again.
@@ -515,16 +520,17 @@ fn the_newest_binding_holds_with_the_back_signature_of_another() {
     };
     // A newer one without the signature back, which alone doesn't let the subkey sign.
     let bare = binding(t + 5, true, None, false);
-    assert!(not_signing(at(10, &ring(vec![bare.clone()]))));
+    assert!(not_signing(&at(10, &ring(vec![bare.clone()]))));
     both_ways(bare, &|keys| matches!(at(10, keys), Outcome::Verified(_)));
     // One that ends sooner, newer or of the same second: its end counts.
     for made_at in [t + 5, t] {
         let short = binding(made_at, true, Some(seconds(50)), false);
         both_ways(short, &|keys| matches!(at(10, keys), Outcome::Verified(_)) && expired(at(100, keys)));
     }
-    // One that no longer lets the subkey sign: an older one doesn't bring that back.
+    // One that no longer lets the subkey sign: an older one doesn't bring that back, and the
+    // subkey isn't among the keys a signature is checked with.
     let no_longer = binding(t + 5, false, None, false);
-    both_ways(no_longer.clone(), &|keys| !matches!(at(10, keys), Outcome::Verified(_)));
+    both_ways(no_longer.clone(), &|keys| no_match(at(10, keys)));
     // One after it that lets the subkey sign again still finds the signature back in the ring.
     let mut keys = ring(vec![backed.clone(), no_longer]);
     offer(&mut keys, &ring(vec![binding(t + 8, true, None, false)]).keys()[0].to_bytes());
@@ -593,7 +599,7 @@ fn a_subkey_signed_back_with_md5_is_not_the_keys() {
         ring_of(&SignedPublicKey { public_subkeys: vec![SignedPublicSubKey::new(sub.key.clone(), vec![binding])], ..key.clone() })
     };
     assert!(matches!(outcome(&message, ALICE, &with(HashAlgorithm::Sha256)), Outcome::Verified(_)));
-    assert!(!matches!(outcome(&message, ALICE, &with(HashAlgorithm::Md5)), Outcome::Verified(_)));
+    assert!(not_signing(&outcome(&message, ALICE, &with(HashAlgorithm::Md5))));
 }
 
 /// Copies of a User ID or a subkey take no room in the ring from the parts a later copy of the key
