@@ -369,6 +369,7 @@ android-res = ["dep:craft-android-res"]
 anicraft-format = ["dep:craft-anicraft-format"]
 
 artcraft-account = ["dep:craft-artcraft-account"] # native only: HTTPS through ring, the keychain and a lock file
+artcraft-account-generate = ["artcraft-account", "craft-artcraft-account/generate"]
 
 artcraft-ui = ["dep:craft-artcraft-ui"]
 
