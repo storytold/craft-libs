@@ -3,9 +3,10 @@
 //! dialog wider, they keep to the line length by default, and under `ParagraphSpan::Column` lay their lines out across
 //! the dialog's width.
 
+use craft_behavior::overlay::MinWidth;
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::{Bind, FieldLayout, Props as _, Role, Show as _, ShowContainer as _, SideLabel, WrapWidth};
+use craft_ui::contract::{Bind, FieldLayout, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, SideLabel, WrapWidth};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout::ParagraphSpan;
@@ -233,6 +234,55 @@ fn options_in_a_dialog_at_its_most_width_wrap_at_the_dialogs_width() {
     assert!(dialog.width() < 1600.0 * 0.9 && text.width() > dialog.width() * 0.95, "the table holds the dialog at its most width: {dump}");
     assert!(options.width() > line + 0.5, "the options run past the line length: {dump}");
     assert!(last.top() < first.bottom(), "the options stay on one line across the dialog: {dump}");
+}
+
+/// The width of a dialog of a row wider than any window of the test, in a window `window` points wide, with or without a most width of
+/// the line length.
+fn filled_dialog(window: f32, most: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        let dialog = Dialog::prompt("Details").overlay(|overlay| if most { overlay.most_width(LeastWidth::Line) } else { overlay });
+        let _ = dialog.show(ui, |ui, _| {
+            row_of(ui, &[COLUMNS.as_slice(), MORE_COLUMNS.as_slice()].concat());
+        });
+    });
+    fixture.window(Vec2::new(window, 900.0)).settle();
+    fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+}
+
+/// A dialog of a wide row grows with the window; one that names its most width stops there, and a narrow
+/// window still narrows it.
+#[trial]
+fn a_dialog_with_a_most_width_does_not_grow_with_the_window() {
+    let (wide, wider) = (filled_dialog(1200.0, false), filled_dialog(1600.0, false));
+    assert!(wider > wide, "without a most width it follows the window: {wide}, {wider}");
+    let (capped, still) = (filled_dialog(1200.0, true), filled_dialog(1600.0, true));
+    assert!(capped < wide && (capped - still).abs() <= 1.0, "with one it stays: {capped}, {still}");
+    let narrow = filled_dialog(300.0, true);
+    assert!(narrow < 300.0 && narrow < capped, "it stays inside a narrow window: {narrow}");
+}
+
+/// A most width below a dialog's least width does not narrow the dialog.
+#[trial]
+fn a_most_width_below_the_least_width_does_not_narrow_a_dialog() {
+    let shown = |most: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let dialog = Dialog::prompt("Details").overlay(|overlay| {
+                let overlay = overlay.min_width(MinWidth::Points(1000.0));
+                if most { overlay.most_width(LeastWidth::Line) } else { overlay }
+            });
+            let _ = dialog.show(ui, |ui, _| {
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    for name in COLUMNS {
+                        Text::new(name).show(ui);
+                    }
+                });
+            });
+        });
+        fixture.window(Vec2::new(1030.0, 900.0)).settle();
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.size()
+    };
+    let (free, held) = (shown(false), shown(true));
+    assert!((free - held).length() <= 1.0, "{held:?}, without a most width {free:?}");
 }
 
 /// A sentence longer than the paragraph line and shorter than the message line.

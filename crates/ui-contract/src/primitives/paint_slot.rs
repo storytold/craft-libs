@@ -2,6 +2,7 @@
 //! that holds no painter.
 
 use crate::runtime::egui::areas::Layer;
+use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
 use egui::{Context, Painter, Rect, Shape};
 
@@ -53,6 +54,14 @@ impl PaintSlot {
                     taken
                 })
                 .collect()
+        })
+    }
+
+    /// The shapes painted on the slot's layer after it, in paint order, left in place, each with its clip.
+    pub fn shapes_after(self, ctx: &Context) -> Vec<ClippedShape> {
+        ctx.graphics(|graphics| {
+            let entries = graphics.get(self.layer).map(|list| list.all_entries().skip(self.idx.0 + 1));
+            entries.into_iter().flatten().cloned().collect()
         })
     }
 }

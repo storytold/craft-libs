@@ -380,8 +380,8 @@ impl Row {
     }
 
     /// Centre the line vertically when the row is given a height, including when it fills the
-    /// height of a taller sibling. The line keeps its inline padding. Wrapping rows and rows
-    /// that scroll vertically keep their usual placement.
+    /// height of a taller sibling, and in its [`least_height`](Row::least_height). The line keeps its inline padding.
+    /// Wrapping rows and rows that scroll vertically keep their usual placement.
     #[must_use]
     pub fn center_line(mut self) -> Self {
         self.props.center_line = true;
