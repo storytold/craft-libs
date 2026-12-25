@@ -868,9 +868,9 @@ impl<'s, 'a> Reader<'s, 'a> {
             None => {}
             Some(Painted::Flat(Paint::Solid(color), look, overprint)) => {
                 let (space, value): (ImageSpace, Vec<u8>) = match &color {
-                    InkColor::Tints(tints) => (ImageSpace::Inks(tints.iter().map(|t| t.0).collect()), tints.iter().map(|t| to_byte(t.1)).collect()),
+                    InkColor::Tints(tints) => (ImageSpace::Inks(tints.iter().map(|t| t.0).collect()), tints.iter().map(|t| ink_byte(t.1)).collect()),
                     InkColor::All(t) => {
-                        (ImageSpace::Inks(self.shared.inks.iter().map(|(id, _)| id).collect()), vec![to_byte(*t); self.shared.inks.len()])
+                        (ImageSpace::Inks(self.shared.inks.iter().map(|(id, _)| id).collect()), vec![ink_byte(*t); self.shared.inks.len()])
                     }
                     InkColor::None => return,
                 };
@@ -1202,6 +1202,12 @@ fn cells(lo: f64, hi: f64, c0: f64, c1: f64, step: f64) -> Option<(i64, i64)> {
     let (a, z) = if step > 0.0 { (a, z) } else { (z, a) };
     let (a, z) = (a.ceil(), z.floor());
     (a.is_finite() && z.is_finite() && a <= z && z - a < 1e9).then_some((a as i64, z as i64))
+}
+
+/// A stencil fallback's tint as a sample: a nonzero tint stays nonzero, so under nonzero
+/// overprint mode the image names the same inks the traced fill would.
+fn ink_byte(v: f32) -> u8 {
+    if v > 0.0 { to_byte(v).max(1) } else { 0 }
 }
 
 fn to_byte(v: f32) -> u8 {
