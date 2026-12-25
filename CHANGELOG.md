@@ -79,6 +79,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
 
+### craft-openpgp: revocations and secret keys that reading missed
+
+- `secret::read` returns `Error::Unreadable` for a file with a public subkey that can't be read or that no signature
+  binds, and `Error::SeveralKeys` for one with more packets after the end of its key, such as a Public key. Before, a
+  revocation there was left out, and `can_sign` could be true for a revoked subkey.
+- `secret::read` also returns `Error::Unreadable` for a file with a signature that can't be read, or with a revocation
+  by the key itself that doesn't check, such as one after another part of the key than the one it is for. Before, both
+  were left out.
+- `can_sign` is false when the primary key is revoked.
+- When a key holds the same subkey more than once, a revocation on any copy counts. Before, it could be missed.
+- `KeyRing::insert` takes a subkey's revocation from a copy of the key that lacks the signature binding the subkey.
+- `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
+  message.
+
 ### craft-svg: long styles are read in time that grows with their length
 
 - `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
