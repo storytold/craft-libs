@@ -38,6 +38,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
 
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
+
 ### craft-testkit: a loopback port a test can close and open again
 
 - `port::ReservedPort` holds a port number for one test, so a test that stops a server and binds the same port again,
@@ -78,6 +86,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
+
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
 
 ### craft-svg: the checks before parsing read a damaged document type once
 
