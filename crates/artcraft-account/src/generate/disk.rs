@@ -19,6 +19,8 @@ const CHANGE_LOCK: &str = "change.lock";
 /// How long to wait for another window to release a lock.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(10);
+/// How often the records are read until the system gives every one of them, with [`LOCK_POLL`] between.
+const READ_TRIES: u32 = 50;
 /// A larger file is not read, and a larger record is not written.
 const MAX_RECORD: u64 = 256 * 1024;
 /// How long the record of a removed row is kept after its last change.
@@ -66,6 +68,9 @@ pub(super) struct Kept {
 pub(super) struct Listed {
     pub kept: Vec<Kept>,
     pub unreadable: usize,
+    /// Why the system did not give one of the unreadable files. What that record says is not known, and
+    /// a later try can work. `None` when each of them was read and cannot be used.
+    pub not_read: Option<Error>,
 }
 
 /// Holds a lock until it is dropped.
@@ -179,10 +184,12 @@ impl Disk {
 
     /// The record in its file. `None` when there is none, and an error when it cannot be read.
     fn read_file(&self, id: &JobId) -> Result<Option<Record>, Error> {
-        let bytes = match read_up_to(&self.record_file(id), MAX_RECORD) {
+        let file = self.record_file(id);
+        let bytes = match read_up_to(&file, MAX_RECORD) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(storage("read", &error)),
+            // It holds up the next picture, so the person has to know which file it is.
+            Err(error) => return Err(Error::new(ErrorKind::Storage, format!("couldn't read the record {} ({error})", file.display()))),
         };
         let damaged = || Error::new(ErrorKind::Damaged, "the record of this picture cannot be read");
         let ours = |record: &Record| record.id == *id && record.account == self.account;
@@ -226,15 +233,26 @@ impl Disk {
             let id = name.to_str().and_then(|name| JobId::parse(name.strip_suffix(".json")?));
             ids.extend(id.filter(|id| !memory.newer.contains_key(id)));
         }
-        let mut listed = Listed { kept: Vec::new(), unreadable: 0 };
+        let mut listed = Listed { kept: Vec::new(), unreadable: 0, not_read: None };
         for id in ids {
             match self.current(&memory, &id) {
                 Ok(kept) => listed.kept.extend(kept),
-                Err(_) => listed.unreadable += 1,
+                Err(error) => {
+                    listed.unreadable += 1;
+                    if error.kind == ErrorKind::Storage {
+                        listed.not_read = Some(error);
+                    }
+                }
             }
         }
         listed.kept.sort_by(|a, b| (b.record.pressed_at, &b.record.id).cmp(&(a.record.pressed_at, &a.record.id)));
         Ok(listed)
+    }
+
+    /// Like [`Self::records`], for a decision that needs all of them. Another program can keep a file
+    /// from being read for a moment, so it waits a little for such a file.
+    pub fn every_record(&self) -> Result<Listed, Error> {
+        read_again(|| self.records())
     }
 
     /// Writes the first record of a job. When its file or the folder cannot be flushed, the record counts
@@ -306,6 +324,8 @@ impl Disk {
 
     /// Deletes the record. One that cannot be deleted counts as deleted in this process.
     pub fn delete(&self, id: &JobId) {
+        // Another window that has read the file for a change would write it back.
+        let _lock = self.lock_change();
         let mut memory = self.memory();
         if self.delete_file(id) {
             memory.newer.remove(id);
@@ -429,6 +449,18 @@ impl Newer {
         }
         record
     }
+}
+
+/// Reads the records until the system gives all of their files, up to [`READ_TRIES`] times.
+pub(super) fn read_again(mut read: impl FnMut() -> Result<Listed, Error>) -> Result<Listed, Error> {
+    for _ in 1..READ_TRIES {
+        let listed = read()?;
+        if listed.not_read.is_none() {
+            return Ok(listed);
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+    read()
 }
 
 /// The text of a record's file. A record that is too large to be read again is an error.

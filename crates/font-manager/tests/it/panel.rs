@@ -4397,6 +4397,28 @@ fn a_wide_toolbar_gives_its_room_to_the_fields() {
     assert!(rig.says("0123456789"), "{:?}", rig.shown_texts());
 }
 
+/// The empty fields of a wide toolbar show their hints whole on both tabs. In a column the installed search field has the
+/// row nearly to itself and names its list.
+#[trial]
+fn the_toolbars_hints_are_whole() {
+    let mut rig = setup("toolbar-hints");
+    for room in [Vec2::new(860.0, 720.0), Vec2::new(900.0, 720.0), COLUMN_ROOM] {
+        rig.fx.room(room);
+        let wide = room != COLUMN_ROOM;
+        for tab in [Tab::Catalogue, Tab::Installed] {
+            rig.panel.borrow_mut().set_tab(tab);
+            rig.fx.settle();
+            let search = if !wide && tab == Tab::Installed { "Search installed fonts" } else { "Search fonts" };
+            let hints = [("Search", Some(search)), ("Sample Text", wide.then_some("Sample Text"))];
+            for (field, hint) in hints.into_iter().filter_map(|(field, hint)| Some((field, hint?))) {
+                let rect = rig.named(Role::TEXT_INPUT, field).rect;
+                let shown: Vec<_> = rig.fx.texts().iter().filter(|painted| rect.contains(painted.rect.center())).collect();
+                assert!(shown.iter().any(|run| run.text == hint && !run.elided), "{field} on {tab:?} in {room:?}: {shown:?}");
+            }
+        }
+    }
+}
+
 /// A popover of the toolbar ends where the toolbar's row ends, whichever button opened it, stands clear of the row's
 /// fields, and stays inside a panel narrower than itself.
 #[trial]

@@ -51,8 +51,9 @@ const ANSWERED: f64 = 0.5;
 const SOON: u64 = 3;
 
 /// What the account screens remember between passes: the notice shown, whether it was announced or dismissed, and a
-/// Refresh under way. Keep one for the whole app and give it to every [`AccountPage`](crate::AccountPage) and
-/// [`AccountRow`](crate::AccountRow), so that a notice is announced once however many of them show it.
+/// Refresh under way. Keep one for the whole app and give it to every [`AccountPage`](crate::AccountPage),
+/// [`AccountRow`](crate::AccountRow) and [`LibraryPanel`](crate::LibraryPanel), so that a notice is announced once however
+/// many of them show it.
 #[derive(Clone, Debug, Default)]
 pub struct AccountNotices {
     marks: [Mark; 5],
@@ -204,6 +205,16 @@ impl AccountNotices {
         step
     }
 
+    /// Forgets the notices that are over with `account`, so that the next time is news again. A panel that shows no notice
+    /// of a signed-in account calls it in place of [`settle`](Self::settle).
+    pub(crate) fn close_over(&mut self, account: &Account) {
+        for kind in Kind::ALL {
+            if kind.is_over(account) {
+                self.marks[kind as usize] = Mark::default();
+            }
+        }
+    }
+
     fn advance(&mut self, pass: Pass, account: &Account) -> Step {
         let owner = pass.owner;
         let name = account.name();
@@ -214,11 +225,7 @@ impl AccountNotices {
             }
             self.asked = Asked::No;
         }
-        for kind in Kind::ALL {
-            if kind.is_over(account) {
-                self.marks[kind as usize] = Mark::default();
-            }
-        }
+        self.close_over(account);
         let due = Kind::due(account).filter(|kind| !self.marks[*kind as usize].dismissed);
         // A new notice waits until the person lets go of what they drag.
         let kind = due.filter(|_| !pass.dragging || due == self.shown);
