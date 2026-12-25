@@ -11,6 +11,7 @@ for wasm: opening a port, writing to it and waiting for the device stay with the
 | DMPL | `dmpl` | `;:` `EC1` `A`, then `Ux,y` / `Dx,y,…` per path, `U0,0`, `@`. Absolute coordinates in 0.001 in units, origin bottom-left. One command per line. Experimental. |
 | GP-GL, plain | `gpgl` | `!<speed>` when set, `M<down>,<right>` / `D<down>,<right>` at 0.1 mm steps, park `M<below>,0`. Each command ends with ETX. |
 | GP-GL, Silhouette dialect | `gpgl::silhouette` | Setup preamble per generation (legacy, Cameo 3, Cameo 4 line), registration marks, `M`/`D` at 0.05 mm units, park `M<below>,0` `SO0`. Each command ends with ETX. Status, firmware-version and tool-setup queries and their reply parsers. |
+| Summa OPOS print-and-cut | `summa_opos` | The marker parameters, `LOAD_MARKERS`, then DM/PL under `ECN` (0.025 mm), origin at the lower right mark, X up the page. For one sheet, following sheets or copies on a roll. Experimental. |
 
 G-code is not here: it is [`craft-gcode`](../gcode/src/lib.rs).
 
@@ -52,12 +53,39 @@ value or the one an earlier operation sent. `hpgl::encode_with` also takes an
   refused when an operation that leaves a speed, force or acceleration unset cuts in a later band
   before another operation sets it (`Error::BandSettings`).
 
-A program with registration marks has `registration_wait`: send the first part
+A Silhouette program with registration marks has `registration_wait`: send the first part
 (`Program::split_at_registration`), wait until the device reports the marks found
 (`parse_status` gives `Status::Ready`), then send the rest.
 
 The optional `serde` feature gives `gpgl::silhouette::Mat` `Serialize` and `Deserialize`, as its
 short name (`"12x24"`).
+
+## Summa OPOS
+
+`summa_opos` takes the mark layout and the cut paths, both in page millimetres, and gives the
+squares to print and the program for the cutter:
+
+```rust
+use craft_plotter::{Job, Operation, summa_opos};
+
+// The lower right corner of the lower right mark, then the distances between the mark columns
+// and rows, and the number of rows.
+let marks = summa_opos::Marks::new((190.0, 280.0), 160.0, 180.0, 2);
+let squares = marks.rects()?; // print these black
+let job = Job {
+    operations: vec![Operation { paths: vec![vec![(50.0, 200.0), (80.0, 200.0)]], ..Operation::default() }],
+    ..Job::default()
+};
+let program = summa_opos::encode(&marks, &job, summa_opos::Run::Sheets)?;
+```
+
+`Run::Sheets` turns on the cutter's sheet mode: each further sheet is loaded and cut without
+sending the job again, until RESET on the cutter. `Run::Roll` cuts copies printed
+`Marks::roll_pitch_mm` apart. None of this has been tried on a cutter.
+
+Refused: columns outside 30 to 1600 mm apart, rows outside 30 to 1300 mm apart and a roll offset
+over 4000 mm (the ranges the commands take), more than 64 rows or fewer than 2, and marks outside
+2 to 10 mm (the guide's advice on size; the size commands themselves take 1.2 to 10 mm).
 
 ## Limits
 
@@ -101,6 +129,17 @@ They were not verified on hardware by this crate's authors.
 - DMPL: [Summa Cutters Programmer's Guide](https://support.summa.eu/helpdesk/attachments/43536422444),
   section 2.1, documents language selection, coordinate resolution, absolute addressing, vector
   commands, and deselect. Hardware coverage is experimental: test on scrap.
+- Summa OPOS: the same guide, sections 3 and 4 (marker parameters, `LOAD_MARKERS`, `RECUT`, mark
+  layout, sheet and roll samples). Where it differs from itself, `summa_opos` sends: `ESC ; @ :`
+  to start the command interpreter, as in the samples (the text of section 3 lists the bytes in
+  another order); `SET name value.` as in the automation samples, with `SET SPECIAL_LOAD=OPOS.`;
+  at most 64 rows (section 3.1.5 also says 128); `RECUT n.` with the period; `@` to end a sheet and
+  `e @` to end a roll job. It sends `SET OPOS_SHEET_MODE OFF.` for one sheet and for a roll, which
+  the samples don't, and no `RECUT_OFFSET` for sheets, which one sample does. `RELOAD_MARKERS` is
+  not used. Marks are at least 2 mm (section 4.4.2; section 3.1.3 takes 1.2 mm; its 5 mm ceiling is
+  for the camera sensor). Coordinates are separated by spaces as in the section 4.6 samples, not
+  written `x,y` as in section 2.1.8. The margin past the last row on sheets is the 80 mm of section
+  4.4.3's text, not the 40 mm of its illustration. Not tried on a cutter.
 
 Those drivers were read as specifications only: for the facts of what a device accepts, not for
 code. No GPL code was ported or adapted; the Rust here was written from the facts, and the crate

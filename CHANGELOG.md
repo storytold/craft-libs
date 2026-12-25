@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plotter: print-and-cut with OPOS marks on Summa cutters
+
+- The new `summa_opos` module takes a mark layout and cut paths in page millimetres. It gives the squares to print
+  and the program for the cutter: the marker parameters, the command to read the marks, and the DM/PL contour.
+- One sheet, following sheets without sending the job again (the cutter's sheet mode), or a repeat count for copies
+  on a roll. Built from Summa's programmer's guide and not tried on a cutter.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just

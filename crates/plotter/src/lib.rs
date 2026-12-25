@@ -22,6 +22,7 @@
 pub mod dmpl;
 pub mod gpgl;
 pub mod hpgl;
+pub mod summa_opos;
 
 use gpgl::silhouette::{Mat, su};
 
@@ -155,8 +156,9 @@ pub struct Job {
     pub end_feed_mm: f64,
     /// Trace only the bounding rectangle, with the first operation's tool (placement preview).
     pub bbox_only: bool,
-    /// Registration marks. Every language shifts the design by the mark origin; only the
-    /// Silhouette dialect has the commands that make the device look for the marks.
+    /// Registration marks. Every language except [`summa_opos`], which takes its own
+    /// [`summa_opos::Marks`] and ignores this, shifts the design by the mark origin; besides it, only the Silhouette
+    /// dialect has the commands that make the device look for the marks.
     pub registration: Option<Registration>,
 }
 
