@@ -68,9 +68,10 @@ pub struct Entry {
     #[serde(rename = "type")]
     pub type_name: String,
     pub key: String,
-    /// Qualifier string, e.g. `fr`, `es-rMX`, `night-xhdpi`, or `default`.
+    /// Qualifier string, e.g. `fr`, `es-rMX`, `night-xhdpi`, or `default`. A field value Android
+    /// has no name for appears as `field=value`, so such configurations stay distinguishable.
     pub config: String,
-    /// Android locale qualifier, empty for the default locale.
+    /// Android locale as a BCP 47 tag, empty for the default locale.
     pub locale: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -143,6 +144,67 @@ fn locale_qualifier(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize
     locale
 }
 
+/// Locale tag in BCP 47 form, as AOSP's ResTable_config::getBcp47Locale()
+/// produces (e.g. `zh-Hant-TW`, `es-MX`, `zh-TW`, or a numbering extension
+/// `...-u-nu-latn`). Unlike the directory qualifier this never carries the
+/// `b+` prefix or `+` separators, so it can be handed to a locale
+/// canonicaliser or compared against device locale tags.
+fn locale_bcp47(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize) -> Option<u8>) -> String {
+    let lang = if size >= 12 { r.slice(off + 8, 2).map(|b| unpack_code(b, b'a')).unwrap_or_default() } else { String::new() };
+    let region = if size >= 12 { r.slice(off + 10, 2).map(|b| unpack_code(b, b'0')).unwrap_or_default() } else { String::new() };
+    let subtag = |start: usize, len: usize| {
+        if start + len <= size { r.slice(off + start, len).map(ascii2).unwrap_or_default() } else { String::new() }
+    };
+    let script = if get8(52).unwrap_or(0) == 0 { subtag(36, 4) } else { String::new() };
+    let variant = subtag(40, 8);
+    let numbering = subtag(53, 8);
+
+    // Matches ResTable_config::getBcp47Locale: an empty language and country
+    // means the "any" locale, represented by the empty string.
+    if lang.is_empty() && region.is_empty() {
+        return String::new();
+    }
+
+    let mut tag = lang;
+    if !script.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&script);
+    }
+    if !region.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&region);
+    }
+    if !variant.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&variant);
+    }
+    if !numbering.is_empty() && !tag.is_empty() {
+        tag.push_str("-u-nu-");
+        tag.push_str(&numbering);
+    }
+    tag
+}
+
+/// One packed configuration field: the qualifier Android uses for a value it names, and
+/// `field=value` for any other, so configurations from tables that Android's own parser could
+/// not have produced still decode to different qualifiers instead of all reading as "default".
+fn push_axis(q: &mut Vec<String>, field: &str, value: u8, names: &[(u8, &str)]) {
+    match names.iter().find(|(named, _)| *named == value) {
+        Some((_, name)) => q.push((*name).to_owned()),
+        None => {
+            if value != 0 {
+                q.push(format!("{field}={value}"));
+            }
+        }
+    }
+}
+
 /// Qualifier string and locale for a `ResTable_config` at `off`.
 fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     let size = r.u32_le(off).unwrap_or(0) as usize;
@@ -155,24 +217,16 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
         q.push(format!("mnc{}", mnc));
     }
-    let locale = locale_qualifier(r, off, size, get8);
-    if !locale.is_empty() {
-        q.push(locale.clone());
+    let dir_locale = locale_qualifier(r, off, size, get8);
+    let bcp_locale = locale_bcp47(r, off, size, get8);
+    if !dir_locale.is_empty() {
+        q.push(dir_locale.clone());
     }
-    let axis = |q: &mut Vec<String>, v: Option<u8>, mask, names: &[(u8, &str)]| {
-        if let Some(key) = v.map(|n| n & mask)
-            && let Some((_, name)) = names.iter().find(|(value, _)| *value == key)
-        {
-            q.push((*name).to_owned());
-        }
-    };
-    axis(&mut q, get8(19), 0x03, &[(1, "neuter"), (2, "feminine"), (3, "masculine")]);
+    if let Some(v) = get8(19) {
+        push_axis(&mut q, "grammaticalInflection", v & 0x03, &[(1, "neuter"), (2, "feminine"), (3, "masculine")]);
+    }
     if let Some(sl) = get8(28) {
-        match sl & 0xc0 {
-            0x40 => q.push("ldltr".into()),
-            0x80 => q.push("ldrtl".into()),
-            _ => {}
-        }
+        push_axis(&mut q, "layoutDir", sl & 0xc0, &[(0x40, "ldltr"), (0x80, "ldrtl")]);
     }
     if let Some(sw) = get16(30).filter(|&v| v != 0) {
         q.push(format!("sw{sw}dp"));
@@ -184,43 +238,24 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(format!("h{h}dp"));
     }
     if let Some(sl) = get8(28) {
-        match sl & 0x0f {
-            1 => q.push("small".into()),
-            2 => q.push("normal".into()),
-            3 => q.push("large".into()),
-            4 => q.push("xlarge".into()),
-            _ => {}
-        }
-        match sl & 0x30 {
-            0x10 => q.push("notlong".into()),
-            0x20 => q.push("long".into()),
-            _ => {}
-        }
+        push_axis(&mut q, "screenLayoutSize", sl & 0x0f, &[(1, "small"), (2, "normal"), (3, "large"), (4, "xlarge")]);
+        push_axis(&mut q, "screenLayoutLong", sl & 0x30, &[(0x10, "notlong"), (0x20, "long")]);
     }
-    axis(&mut q, get8(48), 0x03, &[(1, "notround"), (2, "round")]);
-    axis(&mut q, get8(49), 0x03, &[(1, "nowidecg"), (2, "widecg")]);
-    axis(&mut q, get8(49), 0x0c, &[(4, "lowdr"), (8, "highdr")]);
-    match get8(12) {
-        Some(1) => q.push("port".into()),
-        Some(2) => q.push("land".into()),
-        Some(3) => q.push("square".into()),
-        _ => {}
+    if let Some(sl) = get8(48) {
+        push_axis(&mut q, "screenRound", sl & 0x03, &[(1, "notround"), (2, "round")]);
+    }
+    if let Some(cm) = get8(49) {
+        push_axis(&mut q, "wideColorGamut", cm & 0x03, &[(1, "nowidecg"), (2, "widecg")]);
+        push_axis(&mut q, "hdr", cm & 0x0c, &[(4, "lowdr"), (8, "highdr")]);
+    }
+    if let Some(v) = get8(12) {
+        push_axis(&mut q, "orientation", v, &[(1, "port"), (2, "land"), (3, "square")]);
     }
     if let Some(ui) = get8(29) {
-        match ui & 0x0f {
-            2 => q.push("desk".into()),
-            3 => q.push("car".into()),
-            4 => q.push("television".into()),
-            5 => q.push("appliance".into()),
-            6 => q.push("watch".into()),
-            7 => q.push("vrheadset".into()),
-            _ => {}
-        }
-        match ui & 0x30 {
-            0x10 => q.push("notnight".into()),
-            0x20 => q.push("night".into()),
-            _ => {}
-        }
+        // Android's formatter prints this field through the screen-layout size bits, which would
+        // give uiMode 8 and 9 the same qualifier; print this field's own value.
+        push_axis(&mut q, "uiModeType", ui & 0x0f, &[(2, "desk"), (3, "car"), (4, "television"), (5, "appliance"), (6, "watch"), (7, "vrheadset")]);
+        push_axis(&mut q, "uiModeNight", ui & 0x30, &[(0x10, "notnight"), (0x20, "night")]);
     }
     if let Some(d) = get16(14).filter(|&v| v != 0) {
         q.push(match d {
@@ -236,26 +271,20 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
             d => format!("{d}dpi"),
         });
     }
-    match get8(13) {
-        Some(1) => q.push("notouch".into()),
-        Some(2) => q.push("stylus".into()),
-        Some(3) => q.push("finger".into()),
-        _ => {}
+    if let Some(v) = get8(13) {
+        push_axis(&mut q, "touchscreen", v, &[(1, "notouch"), (2, "stylus"), (3, "finger")]);
     }
-    axis(&mut q, get8(18), 0x03, &[(1, "keysexposed"), (2, "keyshidden"), (3, "keyssoft")]);
-    match get8(16) {
-        Some(1) => q.push("nokeys".into()),
-        Some(2) => q.push("qwerty".into()),
-        Some(3) => q.push("12key".into()),
-        _ => {}
+    if let Some(v) = get8(18) {
+        push_axis(&mut q, "inputFlagsKeysHidden", v & 0x03, &[(1, "keysexposed"), (2, "keyshidden"), (3, "keyssoft")]);
     }
-    axis(&mut q, get8(18), 0x0c, &[(4, "navexposed"), (8, "navhidden")]);
-    match get8(17) {
-        Some(1) => q.push("nonav".into()),
-        Some(2) => q.push("dpad".into()),
-        Some(3) => q.push("trackball".into()),
-        Some(4) => q.push("wheel".into()),
-        _ => {}
+    if let Some(v) = get8(16) {
+        push_axis(&mut q, "keyboard", v, &[(1, "nokeys"), (2, "qwerty"), (3, "12key")]);
+    }
+    if let Some(v) = get8(18) {
+        push_axis(&mut q, "inputFlagsNavHidden", v & 0x0c, &[(4, "navexposed"), (8, "navhidden")]);
+    }
+    if let Some(v) = get8(17) {
+        push_axis(&mut q, "navigation", v, &[(1, "nonav"), (2, "dpad"), (3, "trackball"), (4, "wheel")]);
     }
     if let (Some(w), Some(h)) = (get16(20), get16(22))
         && (w != 0 || h != 0)
@@ -275,7 +304,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(v);
     }
     let s = if q.is_empty() { "default".to_string() } else { q.join("-") };
-    (s, locale)
+    (s, bcp_locale)
 }
 
 /// A type's configuration is part of its header, not the entry offsets or payload.
@@ -703,17 +732,31 @@ mod tests {
         cfg[0] = 64;
         cfg[8..12].copy_from_slice(b"zhTW");
         cfg[36..40].copy_from_slice(b"Hant");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hant+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hant-TW");
         cfg[36..40].copy_from_slice(b"Hans");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hans+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hans-TW");
         cfg[52] = 1; // The inferred script is not part of the requested locale.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
         cfg[40..45].copy_from_slice(b"POSIX");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX");
         cfg[53..57].copy_from_slice(b"latn");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX+u+nu+latn");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX-u-nu-latn");
         cfg[0] = 36; // Bytes beyond the declared configuration are unrelated.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
+    }
+
+    #[test]
+    fn locale_is_reported_as_a_bcp47_tag() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[8..12].copy_from_slice(b"zhTW");
+        cfg[36..40].copy_from_slice(b"Hant");
+        let (qualifier, locale) = config_qualifiers(&Reader::new(&cfg), 0);
+        // The directory qualifier keeps the b+ / + form.
+        assert_eq!(qualifier, "b+zh+Hant+TW");
+        // Entry.locale (and thus strings_by_locale keys) uses the BCP 47 tag.
+        assert_eq!(locale, "zh-Hant-TW");
+        assert_ne!(locale, qualifier);
     }
 
     #[test]
@@ -727,7 +770,7 @@ mod tests {
         cfg[12] = 2;
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
-        assert_eq!(l, "es-rMX");
+        assert_eq!(l, "es-MX");
     }
     #[test]
     fn version_qualifier_includes_minor_version() {
@@ -788,6 +831,42 @@ mod tests {
         let mut cfg = cfg;
         cfg[0] = 64;
         assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).0, "default");
+    }
+
+    /// Android's formatter keeps an unrecognised field value (`field=value`) instead of dropping
+    /// it, so tables from other toolchains still decode to distinct configurations.
+    #[test]
+    fn unrecognised_config_field_values_stay_distinguishable() {
+        let qualifier = |offset: usize, value: u8| {
+            let mut cfg = vec![0u8; 64];
+            cfg[0] = 64;
+            cfg[offset] = value;
+            config_qualifiers(&Reader::new(&cfg), 0).0
+        };
+        for (what, offset, value, expected) in [
+            ("layout direction", 28, 0xc0, "layoutDir=192"),
+            ("screen size", 28, 5, "screenLayoutSize=5"),
+            ("screen length", 28, 0x30, "screenLayoutLong=48"),
+            ("keyboard", 16, 4, "keyboard=4"),
+            ("touchscreen", 13, 4, "touchscreen=4"),
+            ("orientation", 12, 4, "orientation=4"),
+            ("navigation", 17, 5, "navigation=5"),
+            ("screen round", 48, 3, "screenRound=3"),
+            ("wide colour gamut", 49, 3, "wideColorGamut=3"),
+            ("hdr", 49, 12, "hdr=12"),
+            ("nav hidden", 18, 12, "inputFlagsNavHidden=12"),
+        ] {
+            assert_eq!(qualifier(offset, value), expected, "{what}: {value:#04x} was dropped");
+        }
+        // Values Android does name keep their qualifier; 2 is stylus, not an unknown touchscreen.
+        assert_eq!(qualifier(16, 2), "qwerty");
+        assert_eq!(qualifier(13, 2), "stylus");
+        // The defect: unnamed values of one field must not all read as the same configuration.
+        for (what, offset) in [("screen size", 28), ("keyboard", 16), ("orientation", 12), ("uiMode type", 29)] {
+            let (eight, nine) = (qualifier(offset, 8), qualifier(offset, 9));
+            assert_ne!(eight, nine, "{what}: values 8 and 9 must stay apart");
+            assert_ne!(eight, "default", "{what}: an unnamed value must not read as default");
+        }
     }
 
     fn le_u16(v: &mut Vec<u8>, x: u16) {

@@ -18,6 +18,7 @@ pub(crate) mod stories;
 
 use self::pictures::{PageMetrics, PagePictures, detail_needed, page_stores, picture_options};
 use super::access::AccessDescriber;
+use super::view_rulers::nearest_beside;
 use crate::layout::{
     Fit, LayoutOptions, PageDisplay, PageSpacing, PagedLayout, SCREEN_POINTS_PER_POINT, ViewDefaults, ZOOM_RANGE, fit_scale, place_pages, shown_row,
 };
@@ -273,6 +274,10 @@ pub struct PlacedPage {
     pub scale: f64,
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
+    /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
+    /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
+    /// own. The rulers read a spread's spine from it, which a scroll that leaves the other page out of view must not move.
+    pub partner: Option<Box<PlacedPage>>,
     /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback.
     pub picture: TextureState,
     /// The source's document and page revision when `picture` is ready; `None` for a stand-in or an unknown stamp.
@@ -283,13 +288,20 @@ impl PlacedPage {
     /// Page `page` at `rect` on screen, `scale` screen points to a page point, with `band` the visible part of its height in
     /// screen points; its picture `Missing` until [`showing`](Self::showing) says what it shows.
     pub const fn new(page: usize, rect: Rect, scale: f64, band: (f32, f32)) -> Self {
-        PlacedPage { page, rect, scale, band, picture: TextureState::Missing, picture_revision: None }
+        PlacedPage { page, rect, scale, band, partner: None, picture: TextureState::Missing, picture_revision: None }
     }
 
     /// The page with `picture` as what its picture shows this pass.
     #[must_use]
     pub fn showing(mut self, picture: TextureState) -> Self {
         self.picture = picture;
+        self
+    }
+
+    /// The page with `partner` as the page beside it in its row ([`partner`](Self::partner)).
+    #[must_use]
+    pub fn beside(mut self, partner: PlacedPage) -> Self {
+        self.partner = Some(Box::new(partner));
         self
     }
 
@@ -1258,18 +1270,30 @@ fn run_pass(
         let ppp = ctx.pixels_per_point();
         // At the page's exact size in pixels, so `PagePictures` can show the picture texel for texel.
         let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::exact(side, ppp), priority);
+        // A page as the view places it this pass, with no picture and no partner.
+        let place = |page: usize| {
+            let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
+            let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
+            PlacedPage::new(page, rect, drawn.scale * ratio, band)
+        };
+        // The page beside `placed` in its row, though it is out of view: a spread keeps its spine while one of its pages shows.
+        let columns = drawn.layout.columns.max(1);
+        let partner_of = |placed: &PlacedPage| -> Option<Box<PlacedPage>> {
+            let near = placed.page.saturating_sub(columns - 1)..(placed.page + columns).min(drawn.layout.rects.len());
+            let others: Vec<PlacedPage> = near.filter(|&p| p != placed.page && drawn.row.contains(&p)).map(place).collect();
+            nearest_beside(placed, &others).cloned().map(Box::new)
+        };
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {
-                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
-                let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
                 // The side from the page's unsnapped size: gapless pages snap both edges, so their size in pixels
                 // changes by one as the view scrolls, and each change would ask for a new picture.
                 let unsnapped = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, None, state.page_gaps).size();
                 let picture = ask(page, unsnapped.x.max(unsnapped.y), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
-                let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
+                let mut placed = place(page).showing(picture);
                 placed.picture_revision = picture_revision;
+                placed.partner = partner_of(&placed);
                 placed
             })
             .collect();

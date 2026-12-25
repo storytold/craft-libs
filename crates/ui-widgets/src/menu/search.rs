@@ -31,7 +31,7 @@ pub struct HelpEntry {
 }
 
 impl HelpEntry {
-    /// A command found by `label`, the label its menu row shows.
+    /// A command found by `label`, the label its menu row shows. It is plain text: an `&` in it shows as written.
     pub fn new(command: impl Into<CommandRef>, label: impl Into<Label>) -> Self {
         HelpEntry {
             command: command.into(),

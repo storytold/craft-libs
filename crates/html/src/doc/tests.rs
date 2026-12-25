@@ -1348,6 +1348,233 @@ fn container_background_color_does_not_leak_into_character_shading() {
     }
 }
 
+/// `<mark>` is a highlighter colour, which tools that clear or look for highlights find, while
+/// CSS `background-color` on a span stays character shading (storytold/wordcraft#8694).
+#[test]
+fn mark_is_a_highlight_while_a_span_background_stays_shading() {
+    let doc = import(r#"<p><mark>reference</mark></p><p><span style="background-color:#ffff00">that</span></p>"#);
+    let runs = |i: usize| match &*doc.body[i] {
+        craft_wordmodel::Block::Para(p) => p.runs.clone(),
+        b => panic!("expected paragraph, got {b:?}"),
+    };
+    let marked = runs(0);
+    assert!(!marked.is_empty(), "expected a run for the marked text");
+    for r in &marked {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "mark is a highlight");
+        assert_eq!(r.props.shading, None, "a highlight is not character shading");
+    }
+    let spanned = runs(1);
+    assert!(!spanned.is_empty(), "expected a run for the spanned text");
+    for r in &spanned {
+        assert_eq!(r.props.highlight, None, "a span's background is not a highlight");
+        assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 255, 0)), "a span's background stays shading");
+    }
+}
+
+/// A `<mark>` that states its own background shows that colour, not the default yellow: its own
+/// `background-color` that no highlighter has, or one on a span inside it, replaces the highlight
+/// (storytold/wordcraft#8694).
+#[test]
+fn a_mark_that_states_its_own_background_is_not_a_highlight() {
+    let doc =
+        import(r#"<p><mark style="background-color:#ff8800">own</mark></p><p><mark><span style="background-color:#ff8800">inside</span></mark></p>"#);
+    let runs = |i: usize| match &*doc.body[i] {
+        craft_wordmodel::Block::Para(p) => p.runs.clone(),
+        b => panic!("expected paragraph, got {b:?}"),
+    };
+    for (i, what) in [(0, "the mark's own background"), (1, "a span's background inside the mark")] {
+        let marked = runs(i);
+        assert!(!marked.is_empty(), "expected a run for {what}");
+        for r in &marked {
+            assert_eq!(r.props.highlight, None, "{what} replaces the highlight");
+            assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 136, 0)), "{what} stays visible as shading");
+        }
+    }
+}
+
+/// Every way a `<mark>`'s yellow meets a background, and the colour that shows: what the old
+/// code painted, with a plain `<mark>` now a highlight instead of shading
+/// (storytold/wordcraft#8694). `None` shading with a `None` highlight is uncoloured text.
+///
+/// The one row that is not parity is a transparent child: the old code cleared the mark's yellow
+/// with it, where a browser shows the mark's colour through the child.
+#[test]
+fn a_marks_yellow_meets_every_background_as_it_did() {
+    use craft_wordmodel::props::Highlight::{BrightGreen, Red, Yellow};
+    let orange = Some(craft_wordmodel::Rgb(255, 136, 0));
+    let red = Some(craft_wordmodel::Rgb(255, 0, 0));
+    let yellow = Some(craft_wordmodel::Rgb(255, 255, 0));
+    for (html, want_shading, want_highlight, what) in [
+        (r#"<p><mark>x</mark></p>"#, None, Some(Yellow), "a plain mark"),
+        (r#"<p><mark style="background-color:#ff8800">x</mark></p>"#, orange, None, "the mark's own background"),
+        (r#"<p><mark style="background-color:#ff0000">x</mark></p>"#, None, Some(Red), "the mark's own highlighter colour"),
+        (
+            r#"<p><span style="background-color:#ff0000"><mark style="background-color:#00ff00">x</mark></span></p>"#,
+            red,
+            Some(BrightGreen),
+            "a painted parent of a mark in a highlighter colour",
+        ),
+        (r#"<p><mark bgcolor="red">x</mark></p>"#, None, Some(Yellow), "an inline bgcolor, which is never applied"),
+        (r#"<p><mark style="background-color:not-a-color">x</mark></p>"#, None, Some(Yellow), "a colour the parser drops"),
+        (r#"<p><mark><span style="background-color:#ff0000">x</span></mark></p>"#, red, None, "a painted child"),
+        (r#"<p><mark><span style="background:none">x</span></mark></p>"#, None, Some(Yellow), "a transparent child"),
+        (r#"<p><mark><span style="background-color:inherit">x</span></mark></p>"#, yellow, None, "a child inheriting the mark"),
+        (r#"<p><span style="background-color:#ff0000"><mark>x</mark></span></p>"#, red, Some(Yellow), "a painted parent"),
+        (
+            r#"<p><span style="background-color:#ff0000"><mark><span style="background-color:inherit">x</span></mark></span></p>"#,
+            yellow,
+            None,
+            "a child inheriting through the mark",
+        ),
+        (r#"<p><mark><mark>x</mark></mark></p>"#, None, Some(Yellow), "a nested mark"),
+        (r#"<p><mark style="background-color:transparent">x</mark></p>"#, None, None, "a transparent mark"),
+        (r#"<p><mark style="background:url(a.png)">x</mark></p>"#, None, None, "a mark with a background image"),
+        (r#"<p><mark><span style="background:url(a.png)">x</span></mark></p>"#, None, None, "a child with a background image"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert!(!p.runs.is_empty(), "expected a run for {what}");
+        for r in &p.runs {
+            assert_eq!(r.props.shading, want_shading, "shading of {what}: {html}");
+            assert_eq!(r.props.highlight, want_highlight, "highlight of {what}: {html}");
+        }
+    }
+}
+
+/// A `<mark>`'s default does not cross into a block, as its background did not (#1786): a block
+/// inside a mark takes its own background, or none (storytold/wordcraft#8694).
+#[test]
+fn a_marks_highlight_does_not_cross_into_a_block() {
+    let red = Some(craft_wordmodel::Rgb(255, 0, 0));
+    for (html, want_block_shading, what) in [
+        (r#"<mark><div>x</div></mark>"#, None, "a plain block"),
+        (r#"<mark><div bgcolor="red">x</div></mark>"#, red, "a block's bgcolor"),
+        (r#"<mark><div style="background-color:#ff0000">x</div></mark>"#, red, "a block's CSS background"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert_eq!(p.props.shading, want_block_shading, "block shading of {what}: {html}");
+        for r in &p.runs {
+            assert_eq!(r.props.highlight, None, "{what} takes no highlight: {html}");
+            assert_eq!(r.props.shading, None, "{what} takes no run shading: {html}");
+        }
+    }
+}
+
+/// A mark's highlight survives what paints no background of its own: a `bgcolor` attribute an
+/// inline element never applies, a transparent child, and a colour the CSS parser drops
+/// (storytold/wordcraft#8694).
+#[test]
+fn a_marks_highlight_survives_what_paints_no_background() {
+    for (html, what) in [
+        (r#"<p><mark bgcolor="red">x</mark></p>"#, "an inline bgcolor"),
+        (r#"<p><mark><span style="background:none">x</span></mark></p>"#, "a transparent child"),
+        (r#"<p><mark style="background-color:not-a-color">x</mark></p>"#, "a colour the parser drops"),
+    ] {
+        let doc = import(html);
+        let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
+        assert!(!p.runs.is_empty(), "expected a run for {what}");
+        for r in &p.runs {
+            assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "{what} keeps the highlight");
+            assert_eq!(r.props.shading, None, "{what} paints no shading");
+        }
+    }
+}
+
+/// A run with a highlight and character shading exports both: the shading on a span outside the
+/// mark, so the highlight shows over it, and the colour inside the mark, so the mark's default
+/// text colour does not override it. Both come back on import (storytold/wordcraft#8694).
+#[test]
+fn a_highlight_exports_as_a_mark_over_its_shading() {
+    let flow = parse(r#"<p><span style="background-color:#ff0000"><mark><span style="color:#0000ff">marked</span></mark></span></p>"#);
+    let html = export_flow(&flow, "en").to_ascii_lowercase();
+    let shading = html.find("background-color:#ff0000").expect("the shading under it is kept");
+    let mark = html.find("<mark>").expect("the highlight is a mark");
+    let colour = html.find("color:#0000ff").expect("the colour is kept");
+    assert!(shading < mark, "the shading is outside the mark: {html}");
+    assert!(mark < colour, "the colour is inside the mark: {html}");
+
+    let doc = import(&html);
+    let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph") };
+    assert!(!p.runs.is_empty(), "expected a run");
+    for r in &p.runs {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "the highlight comes back");
+        assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 0, 0)), "and so does the shading");
+        assert_eq!(r.props.color, Some(craft_wordmodel::TextColor::Rgb(craft_wordmodel::Rgb(0, 0, 255))), "and the colour");
+    }
+}
+
+/// A highlight goes out as the `<mark>` that means one, so it comes back as a highlight
+/// (storytold/wordcraft#8694).
+#[test]
+fn a_flows_highlight_exports_as_a_mark() {
+    let flow = parse("<p><mark>marked</mark></p>");
+    let html = export_flow(&flow, "en");
+    assert!(html.contains("<mark>marked</mark>"), "the mark goes out as a mark: {html}");
+}
+
+/// A browser's default `<mark>` style sets the text colour, so the `<mark>` is written outside
+/// the span that carries the run's own colour, which then wins.
+#[test]
+fn a_highlight_is_written_outside_the_runs_colour_span() {
+    let flow = parse(r#"<p><mark><span style="color:#ff0000">marked</span></mark></p>"#);
+    let html = export_flow(&flow, "en").to_ascii_lowercase();
+    let mark = html.find("<mark>").expect("a mark");
+    let span = html.find("<span style=\"color:#ff0000").expect("a colour span");
+    assert!(mark < span, "the mark opens outside the span: {html}");
+    assert!(html.find("</span>").unwrap() < html.find("</mark>").unwrap(), "and closes outside it: {html}");
+}
+
+/// A highlight of another colour keeps it: `<mark>` paints yellow, so the colour goes with it.
+/// `Highlight::None` is no highlight and is left out (storytold/wordcraft#8694).
+#[test]
+fn a_highlight_of_another_colour_keeps_it_on_export() {
+    let doc_with = |highlight: craft_wordmodel::props::Highlight| {
+        let mut doc = craft_wordmodel::Document::new();
+        doc.body.push(std::sync::Arc::new(craft_wordmodel::Block::Para(craft_wordmodel::para::Paragraph::with_text(
+            "marked",
+            craft_wordmodel::props::CharProps { highlight: Some(highlight), ..Default::default() },
+        ))));
+        doc
+    };
+
+    let html = export(&doc_with(craft_wordmodel::props::Highlight::BrightGreen));
+    assert!(html.contains("background-color:#00FF00"), "the green keeps its colour: {html}");
+    assert!(html.contains("<mark"), "it is still a mark: {html}");
+    let back = import(&html);
+    let marked = back.body.iter().find_map(|b| match &**b {
+        craft_wordmodel::Block::Para(p) if !p.runs.is_empty() => Some(p),
+        _ => None,
+    });
+    let p = marked.expect("expected a run");
+    for r in &p.runs {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::BrightGreen), "the green highlight comes back");
+        assert_eq!(r.props.shading, None, "not as character shading");
+    }
+
+    // `Highlight::None` is the value a `.docx` writes to clear a style's highlight, and it is
+    // no highlight at all.
+    let html = export(&doc_with(craft_wordmodel::props::Highlight::None));
+    assert!(!html.contains("<mark"), "no highlight writes no mark: {html}");
+    assert!(!html.contains("background-color"), "and no colour of its own: {html}");
+}
+
+/// A document's highlight survives an HTML round trip: the export writes the `<mark>` that
+/// means one, and the import reads it back as a highlight (storytold/wordcraft#8694).
+#[test]
+fn a_documents_highlight_survives_an_html_round_trip() {
+    let doc = import("<p><mark>marked</mark></p>");
+    let html = export(&doc);
+    assert!(html.contains("<mark>"), "the export carries the mark: {html}");
+    let back = import(&html);
+    let craft_wordmodel::Block::Para(p) = &*back.body[0] else { panic!("expected paragraph") };
+    assert!(!p.runs.is_empty(), "expected a run");
+    for r in &p.runs {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "the highlight comes back");
+        assert_eq!(r.props.shading, None, "not as character shading");
+    }
+}
+
 /// Verify that table background colors cascade down to cell shading through implicit or explicit
 /// row groups (`tbody`, `thead`, `tfoot`), but do not leak into cell character shading.
 #[test]
@@ -2208,7 +2435,7 @@ fn zero_rowspan_covers_an_empty_trailing_row() {
 
 /// A copy's HTML has no style sheet, so its top-level paragraphs and headings carry their own
 /// spacing and indents (as margins and `text-indent`, in points), and a mail client lays the text
-/// out as the app does. A page saved as HTML doesn't write them.
+/// out as the app does. Full-page ordinary paragraphs carry their direct left indents.
 #[test]
 fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     let chr = craft_wordmodel::CharProps::default();
@@ -2240,16 +2467,45 @@ fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
     assert!(fragment.contains("<p style=\"margin-left:0pt\">Tiny</p>"), "{fragment}");
     assert!(fragment.contains("<h1 style=\"margin-top:24pt\">Heading</h1>"), "{fragment}");
     let page = export(&d);
-    assert!(!page.contains("margin-") && !page.contains("text-indent"), "{page}");
+    assert!(page.contains("<p style=\"margin-left:36pt\">Spaced</p>"), "{page}");
+    assert!(page.contains("<p>Plain</p>"), "{page}");
+    assert!(page.contains("<h1>Heading</h1>"), "{page}");
+    for fragment_only in ["margin-top:", "margin-right:", "margin-bottom:", "text-indent:"] {
+        assert!(!page.contains(fragment_only), "{page}");
+    }
+}
+
+#[test]
+fn full_html_preserves_direct_left_paragraph_indent() {
+    // An inline synthetic document with the reported direct indent and an unindented control.
+    let chr = craft_wordmodel::CharProps::default();
+    let plain = craft_wordmodel::Paragraph::with_text("Baseline", chr.clone());
+    let mut inset = craft_wordmodel::Paragraph::with_text("Inset", chr);
+    inset.props.indent_left = Some(48.0);
+    let mut doc = Document::new();
+    doc.body = vec![craft_wordmodel::para_block(plain), craft_wordmodel::para_block(inset)];
+
+    let page = export(&doc);
+    assert!(page.contains("<p>Baseline</p>"), "{page}");
+    assert!(page.contains("<p style=\"margin-left:48pt\">Inset</p>"), "{page}");
+
+    let reopened = import(&page);
+    let [plain, inset] = reopened.body.as_slice() else { panic!("expected two paragraphs") };
+    let (craft_wordmodel::Block::Para(plain), craft_wordmodel::Block::Para(inset)) = (&**plain, &**inset) else {
+        panic!("expected two ordinary paragraphs");
+    };
+    assert_eq!(plain.props.indent_left, None);
+    assert_eq!(inset.props.indent_left, Some(48.0));
 }
 
 /// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
 /// still writes its spacing.
 #[test]
-fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
+fn the_fragment_keeps_quotes_and_lists_plain() {
     let chr = craft_wordmodel::CharProps::default();
     let mut quote = craft_wordmodel::Paragraph::with_text("Quoted", chr.clone()).styled("Quote");
     quote.props.space_after = Some(10.0);
+    quote.props.indent_left = Some(18.0);
     let mut body = craft_wordmodel::Paragraph::with_text("Body", chr.clone());
     body.props.space_after = Some(8.0);
     let mut d = Document::new();
@@ -2257,11 +2513,114 @@ fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
     let mut item = craft_wordmodel::Paragraph::with_text("Item", chr).styled("ListParagraph");
     item.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
     item.props.space_after = Some(6.0);
+    item.props.indent_left = Some(24.0);
     d.body = vec![craft_wordmodel::para_block(quote), craft_wordmodel::para_block(body), craft_wordmodel::para_block(item)];
     let fragment = export_fragment(&d);
     assert!(fragment.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{fragment}");
     assert!(fragment.contains("<p style=\"margin-bottom:8pt\">Body</p>"), "{fragment}");
     assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
+    let page = export(&d);
+    assert!(page.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{page}");
+    assert!(page.contains("<ul><li>Item</li></ul>"), "{page}");
+}
+
+/// storytold/wordcraft#7133: two adjacent decimal lists with distinct numbering identities are
+/// separate lists; the export must not merge them into one `<ol>` (which would continue numbering).
+#[test]
+fn adjacent_independent_ordered_lists_stay_separate() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut d = Document::new();
+    let first = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let second = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let item = |text: &str, num: u32| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, chr.clone()).styled("ListParagraph");
+        p.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item("one", first), item("two", first), item("three", second), item("four", second)];
+
+    let out = export(&d);
+    assert_eq!(out.matches("<ol>").count(), 2, "two independent ordered lists must export as two <ol>: {out}");
+}
+
+#[test]
+fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut title = Paragraph::with_text("Name", CharProps::default());
+    title.props.space_after = Some(12.0);
+    title.props.line_spacing = Some(LineSpacing::Exactly(16.5));
+    let mut detail = Paragraph::with_text("Details", CharProps::default());
+    detail.props.space_before = Some(3.0);
+    detail.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+    let title_props = title.props.clone();
+    let detail_props = detail.props.clone();
+    let mut table = Table::new(1, 2, 240.0);
+    table.rows[0].cells[0].blocks = vec![para_block(title.clone())];
+    table.rows[0].cells[1].blocks = vec![para_block(title), para_block(detail)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    for cell in &table.rows[0].cells {
+        let Block::Para(title) = &*cell.blocks[0] else { panic!("the cell keeps its title") };
+        assert_eq!(title.props.space_before, Some(0.0), "the wrapper must not introduce a browser margin");
+        assert_eq!(title.props.space_after, title_props.space_after);
+        assert_eq!(title.props.line_spacing, title_props.line_spacing);
+    }
+    let Block::Para(detail) = &*table.rows[0].cells[1].blocks[1] else { panic!("the cell keeps its detail paragraph") };
+    assert_eq!(detail.props.space_before, detail_props.space_before);
+    assert_eq!(detail.props.line_spacing, detail_props.line_spacing);
+    assert!(!export(&doc).contains("line-height:16.5pt"));
+}
+
+#[test]
+fn clipboard_table_margins_follow_the_source_defaults() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.space_before = Some(7.0);
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let Block::Para(cell) = &*table.rows[0].cells[0].blocks[0] else { panic!("the clipboard keeps the cell paragraph") };
+    assert_eq!(cell.props.space_before, Some(7.0));
+    assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
+}
+
+#[test]
+fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
+    use craft_wordmodel::resolve::AUTO_SPACING;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut automatic = Paragraph::with_text("Automatic spacing", CharProps::default());
+    automatic.props.space_before_auto = Some(true);
+    automatic.props.space_after_auto = Some(true);
+    let mut explicit = Paragraph::with_text("Explicit spacing", CharProps::default());
+    explicit.props.space_before = Some(5.0);
+    explicit.props.space_after = Some(9.0);
+    let mut table = Table::new(1, 3, 240.0);
+    let cells = &mut table.rows[0].cells;
+    cells[0].blocks = vec![para_block(automatic.clone())];
+    cells[1].blocks = vec![para_block(automatic.clone()), para_block(automatic)];
+    cells[2].blocks = vec![para_block(explicit)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let spacing = |cell: usize, block: usize| {
+        let Block::Para(p) = &*table.rows[0].cells[cell].blocks[block] else { panic!("the clipboard keeps the paragraph") };
+        (p.props.space_before, p.props.space_after)
+    };
+    assert_eq!(spacing(0, 0), (Some(0.0), Some(0.0)));
+    assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
+    assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
+    assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
 }
 
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
@@ -2286,14 +2645,129 @@ fn the_fragment_leaves_a_list_items_further_paragraph_unspaced() {
     assert!(!fragment.contains("margin-"), "{fragment}");
 }
 
-/// Code blocks and the paragraphs of a table cell keep the fragment's plain markup, whatever their
-/// spacing.
+/// Paragraphs in tables keep their indents. Code blocks keep the fragment's plain markup.
 #[test]
-fn the_fragment_leaves_code_and_table_cells_unspaced() {
+fn the_fragment_keeps_table_cell_indents_and_plain_code() {
     let d = import(
         "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
     );
     let fragment = export_fragment(&d);
-    assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
-    assert!(!fragment.contains("margin-"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
+}
+
+/// A reopened ordered list (a distinct list identity, per the source) carries its own start
+/// number: its first item shows it instead of restarting at 1.
+#[test]
+fn a_reopened_ordered_list_carries_its_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let numbered = |id: u32, start: u32| {
+        let mut levels = levels_for(ListKind::Numbered);
+        levels[0].start = start;
+        AbstractNum { id, name: None, levels, ..Default::default() }
+    };
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![numbered(0, 1), numbered(1, 3)];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 1, ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    let mut mid = craft_wordmodel::Paragraph::with_text("mid", Default::default());
+    mid.props.style = Some("Normal".into());
+    d.body = vec![item(1, "first"), std::sync::Arc::new(craft_wordmodel::Block::Para(mid)), item(2, "reopened")];
+    let html = export(&d);
+    assert!(html.contains("<ol start=\"3\">"), "the reopened list keeps its start: {html}");
+}
+
+/// A heading numbered through its style keeps its number in the export: HTML has no heading
+/// numbering of its own, so the heading stays a list item and the list numbers it.
+#[test]
+fn a_style_numbered_heading_keeps_its_number() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }];
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    let heading = styles.styles.iter_mut().find(|s| s.id == "Heading1").expect("builtin Heading1");
+    heading.para.numbering = Some(NumRef { num: 1, level: 0 });
+    let mut p = craft_wordmodel::Paragraph::with_text("Chapter", Default::default());
+    p.props.style = Some("Heading1".into());
+    p.props.outline_level = Some(0);
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let html = export(&d);
+    assert!(html.contains("<ol>"), "the numbered heading renders as a list item: {html}");
+    assert!(html.contains("Chapter"), "{html}");
+}
+
+/// Items on different nums of one abstract list, with no start override, are one continuing
+/// sequence (the model counts per abstract list): one `<ol>`; a num that restarts the level
+/// opens another.
+#[test]
+fn nums_of_one_abstract_list_stay_one_list_unless_restarted() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![
+        Num { id: 1, abstract_id: 0, ..Default::default() },
+        Num { id: 2, abstract_id: 0, ..Default::default() },
+        Num { id: 3, abstract_id: 0, start_overrides: vec![(0, 1)], ..Default::default() },
+    ];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(1, "b"), item(2, "c"), item(2, "d")];
+    assert_eq!(export(&d).matches("<ol").count(), 1, "{}", export(&d));
+    d.body.push(item(3, "e"));
+    assert_eq!(export(&d).matches("<ol").count(), 2, "{}", export(&d));
+}
+
+/// A num whose start override sets the level's number (Word's "Set numbering value") exports its
+/// `<ol>` with that number as its start.
+#[test]
+fn a_start_override_sets_the_ol_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum { id: 0, levels: levels_for(ListKind::Numbered), ..Default::default() }];
+    numbering.nums =
+        vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 0, start_overrides: vec![(0, 5)], ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(2, "b")];
+    let html = export(&d);
+    assert_eq!(html.matches("<ol").count(), 2, "{html}");
+    assert!(html.contains("<ol start=\"5\">"), "{html}");
 }

@@ -27,10 +27,14 @@ pub(super) struct ShownRow {
     pub key: String,
     pub label: Label,
     pub help: Option<Label>,
+    /// What the setting does ([`RowSpec::description`]).
+    pub description: Option<Label>,
     /// The row's hover text; it paints no line of its own.
     pub tooltip: Option<Label>,
     pub enabled: bool,
     pub pills: Option<bool>,
+    /// The row stands in its group's second column.
+    pub second_column: bool,
     pub kind: Kind,
 }
 
@@ -109,11 +113,25 @@ impl ShownRow {
             key: row.key.to_owned(),
             label: Label::from(row.label.to_owned()),
             help: row.help.map(|help| Label::from(help.to_owned())),
+            description: row.description.map(|description| Label::from(description.to_owned())),
             tooltip: row.tooltip.map(|tooltip| Label::from(tooltip.to_owned())),
             enabled: row.enabled,
             pills: row.pills,
+            second_column: row.second_column,
             kind,
         }
+    }
+
+    /// The row with its description moved under the control, after the help: where no line under the page shows it.
+    fn described_in_place(&self) -> Self {
+        let mut row = self.clone();
+        if let Some(description) = row.description.take() {
+            row.help = Some(match &row.help {
+                Some(help) => Label::from(format!("{}\n{}", help.as_str(), description.as_str())),
+                None => description,
+            });
+        }
+        row
     }
 }
 
@@ -125,19 +143,17 @@ pub(super) struct ShownUnits {
     pub options: Vec<Entry<String>>,
 }
 
-/// `options` with owned ids.
+/// `options` with owned ids. Each option keeps all it says: a disabled option's reason, its description, its icon.
 fn owned_options(options: &[Entry<&str>]) -> Vec<Entry<String>> {
-    options
-        .iter()
-        .map(|option| match option.value() {
-            Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-            None => Entry::separator(),
-        })
-        .collect()
+    options.iter().map(|option| option.clone().map(str::to_owned)).collect()
 }
 
+/// A row's key and its description (`None` when it has none).
+pub(super) type Described = (String, Option<Label>);
+
 /// What a pass of rows asks of the host: the values the rows edited, in order, and the colour row whose swatch was
-/// pressed.
+/// pressed. With `describe` set, the rows also report their descriptions for the line under the page and for the
+/// live region. The description stays out of the help under each control.
 #[derive(Default)]
 pub(super) struct RowsOut {
     pub edits: Vec<(String, PrefValue)>,
@@ -145,6 +161,29 @@ pub(super) struct RowsOut {
     pub custom_changed: bool,
     /// The request of the swatch pressed this pass, keyed by the row.
     pub pick_color: Option<ColorRequest>,
+    /// The page shows the description of one row in a line of its own ([`RowSpec::description`]).
+    pub describe: bool,
+    /// The row with focus and whether its ring shows.
+    pub focused: Option<(Described, bool)>,
+    /// The row under the pointer.
+    pub hovered: Option<Described>,
+    /// Every row drawn.
+    pub drawn: Vec<Described>,
+}
+
+impl RowsOut {
+    /// The line names the row with a visible focus ring or the row under the pointer, in that order. It keeps naming
+    /// `last` while that row is still drawn and neither condition applies.
+    pub fn described(&self, last: Option<&str>) -> Option<Described> {
+        let kept = || last.and_then(|last| self.drawn.iter().find(|(key, _)| key == last));
+        let ringed = self.focused.as_ref().and_then(|(row, ring)| ring.then_some(row));
+        ringed.or(self.hovered.as_ref()).or_else(kept).cloned()
+    }
+
+    /// The focused row for the live region, regardless of whether its ring shows.
+    pub fn focused_description(&self) -> Option<&Described> {
+        self.focused.as_ref().map(|(row, _)| row)
+    }
 }
 
 /// The arrow-key step of a number row that names none: whole steps for whole numbers and wide ranges, else one unit
@@ -166,8 +205,8 @@ fn number(units: &Units, label: &Label, value: f64, unit: Option<UnitKind>, unit
 
 /// `option` labelled as its id counted in `kind`; an option whose id is not a number keeps its label.
 fn counted_option(units: &Units, kind: UnitKind, option: &Entry<String>) -> Entry<String> {
-    match option.value().map(|id| (id, id.parse::<f64>())) {
-        Some((id, Ok(n))) => Entry::new(id.clone(), units.show(kind, n)).enabled(option.is_enabled()),
+    match option.value().map(|id| id.parse::<f64>()) {
+        Some(Ok(n)) => option.clone().relabel(units.show(kind, n)),
         _ => option.clone(),
     }
 }
@@ -178,9 +217,9 @@ const SEGMENTS_MAX: usize = 5;
 const SEGMENTS_CHARS: usize = 48;
 
 /// Whether a choice of `options` shows as a segmented control: as the row's [`RowSpec::pills`] says, else on a card
-/// (`cards`) when it is short, and never with separators or fewer than two options.
+/// (`cards`) when it is short, and never with separators, headings or fewer than two options.
 fn as_segments(options: &[Entry<String>], unit: Option<UnitKind>, pills: Option<bool>, cards: bool) -> bool {
-    let plain = options.iter().all(|option| !option.is_separator());
+    let plain = options.iter().all(Entry::is_item);
     let count = options.len();
     let chars: usize = options.iter().map(|option| option.label().as_str().chars().count()).sum();
     match pills {
@@ -196,21 +235,25 @@ fn help_line(ui: &mut Ui, help: &Option<Label>) {
     }
 }
 
-/// The field a row's control stands in: named by the row, with its help line.
+/// The field a row's control stands in: named by the row, with its help line, and described by its hover text.
 fn field_of(row: &ShownRow) -> Field<'static> {
     let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
+    let field = match &row.tooltip {
+        Some(tooltip) => field.description(tooltip.as_str()),
+        None => field,
+    };
     match &row.help {
         Some(help) => field.help(Help::Text(help.clone())),
         None => field,
     }
 }
 
-/// The row's hover text, on a control the pointer can rest on. The field around it takes no pointer of its own
-/// (`Field::sense` is empty), so the sentence belongs on the control: that is what shows the tip and what the node's
-/// description carries.
+/// The row's hover text, on a control the pointer can rest on, shown while the row is greyed too. The field around it
+/// takes no pointer of its own (`Field::sense` is empty), so the sentence belongs on the control: that is what shows
+/// the tip and what the node's description carries.
 fn hinted<C: Props>(control: C, row: &ShownRow) -> C {
     match &row.tooltip {
-        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone())),
+        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone()).disabled_text(tooltip.clone())),
         None => control,
     }
 }
@@ -238,7 +281,48 @@ fn host_text(row: &ShownRow) -> Option<Label> {
 
 /// Shows `row` as `layout` lays rows out and records what it edited in `out`. Under a window keyed `owner`, the row's
 /// control is keyed `<owner>.<row key>` (a colour row's hex field `<owner>.<row key>.hex`).
+///
+/// With `out.describe`, the row reports pointer hover and focus on its controls. The live region uses any focus on
+/// the row. The line under the page uses hover and focus with the ring showing. With `out.describe` off, the
+/// description shows under the control after the help.
 pub(super) fn show_row<H: PreferencesModel + ?Sized>(
+    ui: &mut Ui,
+    host: &mut H,
+    row: &ShownRow,
+    units: &Units,
+    place: (PreferencesLayout, Option<&str>),
+    out: &mut RowsOut,
+) {
+    if !out.describe {
+        match row.description {
+            Some(_) => draw_row(ui, host, &row.described_in_place(), units, place, out),
+            None => draw_row(ui, host, row, units, place, out),
+        }
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let top = ui.cursor().min.y;
+    let ((), ring) = crate::runtime::focus::focus_in_run(&ctx, || draw_row(ui, host, row, units, place, out));
+    // A measuring run of the page reports nothing.
+    if ui.is_sizing_pass() || !ui.is_visible() {
+        return;
+    }
+    let bottom = ui.min_rect().bottom().max(top);
+    let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom);
+    // A pointer move over the row runs a pass even where the app lets moves that change nothing run none.
+    crate::runtime::pointer::follows_pointer(&ctx, ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default() * rect.intersect(ui.clip_rect()));
+    let described = (row.key.clone(), row.description.clone());
+    if let Some(ring) = ring {
+        out.focused = Some((described.clone(), ring));
+    }
+    if ring != Some(true) && ui.rect_contains_pointer(rect) {
+        out.hovered = Some(described.clone());
+    }
+    out.drawn.push(described);
+}
+
+/// Draws `row` for [`show_row`].
+fn draw_row<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
     host: &mut H,
     row: &ShownRow,
@@ -432,7 +516,8 @@ fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui))
     });
 }
 
-/// One row on a line, as a card draws it: the label, then the control, then the help under both.
+/// One row on a line, as a card draws it: the label, then the control, then the help under both; the row's hover text
+/// shows on its control.
 fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     let mut control = Some(control);
     Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {

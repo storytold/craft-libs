@@ -105,7 +105,12 @@ struct MediaOutput {
     master_ref: HashMap<usize, ([u8; 32], u32)>,
 }
 
-type FileMob = ((Option<String>, usize, CKind), [u8; 32], Vec<Obj>, usize);
+// A whole interleaved file and its first channel both use slot 1, but need different file mobs.
+fn whole_linked_audio(s: &Source) -> bool {
+    s.kind == CKind::Sound && s.embedded.is_none() && s.path.is_some() && s.channel.is_none() && s.file_channels > 1
+}
+
+type FileMob = ((Option<String>, usize, CKind, bool), [u8; 32], Vec<Obj>, usize);
 
 struct GroupSlots {
     master_id: [u8; 32],
@@ -247,7 +252,7 @@ impl GroupSlotBuilder<'_, '_> {
         let source = &self.doc.sources[source_index];
         let rate = source_rate(source);
         let embedded_key = if source.embedded.is_some() { source_index } else { usize::MAX };
-        let file_key = (source.path.clone(), embedded_key, source.kind);
+        let file_key = (source.path.clone(), embedded_key, source.kind, whole_linked_audio(source));
         let file_slot = source.channel.map_or(1, |channel| channel + 1);
         let len_units = w.u(source.length, rate);
         let file_index = match self.files.iter().position(|file| file.0 == file_key) {
@@ -298,7 +303,9 @@ fn add_file_slot(input: FileSlotInput<'_>) {
     let tape_slot_id = if has_timecode { 2 + member_index as u32 } else { 0 };
     let mob_id = if has_timecode { tape_id } else { [0; 32] };
     let clip = source_clip(source.kind, length, mob_id, tape_slot_id, 0);
-    slots.push(timeline_slot(file_slot, &slot_name(source.kind, file_slot), file_slot, rate, clip));
+    // PhysicalTrackNumber selects a channel. Omit it when the edit uses every channel.
+    let physical = if whole_linked_audio(source) { 0 } else { file_slot };
+    slots.push(timeline_slot(file_slot, &slot_name(source.kind, file_slot), physical, rate, clip));
 }
 
 fn add_master_markers(doc: &Document, members: &[usize], w: &mut W<'_>, master_slots: &mut Vec<Obj>) {

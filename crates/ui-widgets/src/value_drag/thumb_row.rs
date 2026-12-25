@@ -229,6 +229,7 @@ pub struct Thumb {
     split: bool,
     alt_reports: bool,
     locked: bool,
+    opens: bool,
 }
 
 impl Thumb {
@@ -250,7 +251,15 @@ impl Thumb {
             split: false,
             alt_reports: false,
             locked: false,
+            opens: false,
         }
+    }
+
+    /// A double click or Enter on this thumb reports [`ThumbRowOutput::opened`] instead of the reset.
+    #[must_use]
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
+        self
     }
 
     /// The triangle's fill, a colour from data; the theme's knob colour by default.
@@ -308,6 +317,10 @@ impl Thumb {
     /// half alone by the plain step: Alt is not the fine scale on a split thumb. Where the halves coincide they draw
     /// as one triangle, and a press takes the half on its side of the tip. A row does not combine a split thumb with
     /// wrapping.
+    ///
+    /// Several split thumbs that are [`Order::Free`] pass each other. A press takes the one nearest the pointer; where
+    /// two share a place, each draws on one side of the tip (two triangles: the first on the low side) and a press
+    /// takes the one on its side.
     #[must_use]
     pub fn split(mut self) -> Self {
         self.split = true;
@@ -400,6 +413,46 @@ impl<const N: usize> RowRules<'_, N> {
     /// The other half of the split thumb that thumb `i` is a half of.
     fn partner(&self, i: usize) -> Option<usize> {
         if self.thumbs[i].split { Some(i + 1).filter(|j| *j < N) } else { i.checked_sub(1).filter(|j| self.thumbs[*j].split) }
+    }
+
+    /// Whether the row holds several split thumbs that pass each other: a Blend If bar's two sliders.
+    fn free_pairs(&self) -> bool {
+        self.wrap.is_none() && self.thumbs.iter().all(|t| t.order == Order::Free) && self.thumbs.iter().filter(|t| t.split).count() > 1
+    }
+
+    /// The half of a triangle each thumb draws with the thumbs at `values`; none is a whole one. A split pair draws two
+    /// halves, or one triangle where they coincide. Where split thumbs pass each other, a triangle that another pair
+    /// shares its place with keeps the side the other leaves free: of two triangles, the first pair takes the low side.
+    /// Two halves of different pairs on one side of one place likewise part: the later pair's half moves to the free
+    /// side.
+    fn halves(&self, values: &[f64; N]) -> [Option<Half>; N] {
+        let own: [Option<Half>; N] = std::array::from_fn(|i| match self.partner(i) {
+            Some(j) if values[i] != values[j] => Some(if j > i { Half::Low } else { Half::High }),
+            _ => None,
+        });
+        if !self.free_pairs() {
+            return own;
+        }
+        std::array::from_fn(|i| {
+            if let Some(half) = own[i] {
+                // A half of another pair at the same place on the same side: the later pair's half takes the other.
+                let clash = (0..i).any(|k| values[k] == values[i] && own[k] == Some(half) && self.partner(i) != Some(k));
+                return Some(match (clash, half) {
+                    (false, half) => half,
+                    (true, Half::Low) => Half::High,
+                    (true, Half::High) => Half::Low,
+                });
+            }
+            let j = self.partner(i)?;
+            let others = || (0..N).filter(move |&k| k != i && k != j && values[k] == values[i]);
+            let taken = |half| others().any(|k| own[k] == Some(half));
+            match (taken(Half::Low), taken(Half::High)) {
+                (true, false) => Some(Half::High),
+                (false, true) => Some(Half::Low),
+                (false, false) => others().find(|&k| self.partner(k).is_some()).map(|k| if k > i { Half::Low } else { Half::High }),
+                (true, true) => None,
+            }
+        })
     }
 
     /// `value` in a wrapping row: from the start of `scale`, less than a period on.
@@ -717,6 +770,8 @@ struct Layout<'r, const N: usize> {
     /// The press moves only the half of a split thumb it grabs.
     alone: bool,
     off: OffThumbs,
+    /// A thumb's drawn width.
+    width: f32,
 }
 
 impl<'r, const N: usize> Layout<'r, N> {
@@ -728,7 +783,7 @@ impl<'r, const N: usize> Layout<'r, N> {
             Some(period) if rules.scale.span() > 0.0 => ((right - left) as f64 * period / rules.scale.span()) as f32,
             _ => 0.0,
         };
-        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off }
+        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off, width: thumb.x }
     }
 
     fn x_of(&self, value: f64) -> f32 {
@@ -752,6 +807,7 @@ impl<'r, const N: usize> Layout<'r, N> {
         // A locked thumb keeps its place but no press picks it: the pick runs over the unlocked thumbs, and its
         // indices map back to row indices before anything else reads them.
         let unlocked: Vec<usize> = (0..N).filter(|&i| !self.rules.thumbs[i].locked).collect();
+        let unlocked = self.slider_under(values, &xs, unlocked, x);
         let open: Vec<f32> = unlocked.iter().map(|&i| xs[i]).collect();
         let picked = match self.pick.press(&open, x)? {
             Press::Grab(i) => Press::Grab(unlocked[i]),
@@ -768,6 +824,38 @@ impl<'r, const N: usize> Layout<'r, N> {
             (Press::Jump(_), OffThumbs::Ignore) => None,
             _ => Some(press),
         }
+    }
+
+    /// Of the thumbs in `open`, those a press at `x` chooses among. Where split thumbs pass each other they are the two
+    /// halves of one of them: the thumb drawn under the pointer, or when none or several are, the one nearest the
+    /// pointer, and of thumbs at one place the one drawn on the pointer's side of the tip. Other rows choose among all
+    /// of `open`.
+    fn slider_under(&self, values: &[f64; N], xs: &[f32; N], open: Vec<usize>, x: f32) -> Vec<usize> {
+        if !self.rules.free_pairs() {
+            return open;
+        }
+        let halves = self.rules.halves(values);
+        let under: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let (left, right) = span(xs[i], self.width, halves[i], self.rtl);
+                (left..=right).contains(&x)
+            })
+            .collect();
+        if let [only] = under[..] {
+            let partner = self.rules.partner(only);
+            return open.into_iter().filter(|&i| i == only || Some(i) == partner).collect();
+        }
+        let among = if under.is_empty() { &open } else { &under };
+        let Some(nearest) = among.iter().copied().min_by(|&a, &b| (x - xs[a]).abs().total_cmp(&(x - xs[b]).abs())) else { return open };
+        let low_side = if self.rtl { x > xs[nearest] } else { x <= xs[nearest] };
+        let side = if low_side { Half::Low } else { Half::High };
+        let mut drawn = open.iter().copied().filter(|&i| xs[i] == xs[nearest] && halves[i].is_none_or(|half| half == side));
+        // The last is painted on top.
+        let top = drawn.next_back().unwrap_or(nearest);
+        let partner = self.rules.partner(top);
+        open.into_iter().filter(|&i| i == top || Some(i) == partner).collect()
     }
 
     /// `press` on a split thumb whose halves coincide, drawn as one triangle at `xs`, as a press on the half on the
@@ -905,6 +993,11 @@ pub struct ThumbRowOutput<const N: usize> {
     /// thumb sits at one end of it at the range minimum and at the other at the maximum (the right end under a
     /// right-to-left flow). An editor places a plot or bar over it so the thumbs line up with what they edit.
     pub travel: Rangef,
+    /// Where each thumb's centre sits horizontally, as the row draws it: a following thumb where its function places
+    /// it, mirrored under a right-to-left flow. An editor lines up what it prints per thumb with these.
+    pub xs: [f32; N],
+    /// The index of the `opens` thumb a double click or Enter opened this pass; `None` otherwise.
+    pub opened: Option<usize>,
 }
 
 impl<const N: usize> Outcome for ThumbRowOutput<N> {
@@ -978,6 +1071,8 @@ pub struct ThumbRow<'a, const N: usize> {
     value_texts: Option<[Label; N]>,
     /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
+    /// The `opens` thumb this pass's double click or Enter opened, for [`ThumbRowOutput::opened`].
+    opened: Option<usize>,
     /// The press, key or value step behind this pass's edit: the thumbs `thumb_events` names.
     pressed: Option<Press>,
 }
@@ -1019,6 +1114,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             scale: SliderScale::Linear,
             value_texts: None,
             track_face: None,
+            opened: None,
             pressed: None,
         }
     }
@@ -1041,13 +1137,6 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
         let wrap = (self.wrap || self.anchor.is_some()).then_some(scale.span()).filter(|period| *period > 0.0);
         let anchored = self.anchor.filter(|a| wrap.is_some() && a.first < N);
         RowRules { thumbs: &self.thumbs, scale, wrap, anchored, push: self.neighbours == Neighbours::Push }
-    }
-
-    fn halves(&self, rules: &RowRules<'_, N>, shown: &[f64; N]) -> [Option<Half>; N] {
-        std::array::from_fn(|i| match rules.partner(i) {
-            Some(j) if shown[i] != shown[j] => Some(if j > i { Half::Low } else { Half::High }),
-            _ => None,
-        })
     }
 }
 
@@ -1133,7 +1222,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let groove = self.track_face.is_some().then_some(cx.style.track.thickness);
         let thumbs = band(rect, groove);
         let top = thumbs.top();
-        let halves = self.halves(&rules, &shown);
+        let halves = rules.halves(&shown);
         if let Some(thickness) = groove {
             // The groove spans the thumbs' travel, so the end thumbs' tips sit on its ends.
             let span = travel(rect, cx.style.thumb.x);
@@ -1163,8 +1252,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 .focusable()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
-            if rules.thumbs[i].reset.is_some() {
-                part.own_reset();
+            // An `opens` thumb takes its own double click even with no default: the pipeline would otherwise reset the
+            // whole row.
+            let part = if rules.thumbs[i].reset.is_some() || rules.thumbs[i].opens { part.own_reset() } else { part };
+            // Enter opens an `opens` thumb; on any other thumb it stays for the host (a dialog's default button).
+            if rules.thumbs[i].opens {
+                part.activates(ActivateKeys::Enter);
             }
         }
     }
@@ -1243,12 +1336,19 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             }
         }
         let current = |cx: &Cx<'_, Self>| cx.value().cloned().unwrap_or_else(all_mixed);
+        // Kept apart from `self` while `rules` borrows it; stored on each way out.
+        let mut opened = None;
         if let Some(part) = cx.reset_part().filter(|part| part.key == Thumb::PART)
             && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N && !rules.thumbs[*i].locked)
-            && let Some(value) = rules.thumbs[thumb].reset
         {
-            cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
-            pressed = Some(Press::Grab(thumb));
+            // The pipeline hands a double click and the Reset key alike to an `own_reset` part; on an `opens` thumb
+            // the double click opens instead, told apart by the part's own press.
+            if rules.thumbs[thumb].opens && cx.part(part).press.double_pressed() {
+                opened = Some(thumb);
+            } else if let Some(value) = rules.thumbs[thumb].reset {
+                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
+            }
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
@@ -1265,6 +1365,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .map(|i| i as usize)
             .filter(|i| *i < N && !rules.thumbs[*i].locked);
         let Some(thumb) = focused else {
+            self.opened = opened;
             self.pressed = pressed;
             return;
         };
@@ -1292,6 +1393,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
             pressed = Some(Press::Grab(thumb));
         }
+        // Enter reaches the row only on an `opens` thumb, whose part declares it; on any other thumb it stays for the
+        // host. The pass has already turned its `Activate` intent into the keyed activation.
+        if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
+            opened = Some(thumb);
+        }
+        self.opened = opened;
         self.pressed = pressed;
     }
 
@@ -1344,7 +1451,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .and_then(|at| layout.press(&shown, at.x));
         let thumbs = band(cx.rect, self.track_face.is_some().then_some(style.track.thickness));
         let top = thumbs.top();
-        let halves = self.halves(&rules, &shown);
+        let halves = rules.halves(&shown);
         let span_height = self
             .spans
             .iter()
@@ -1381,7 +1488,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         }
         for i in 0..N {
             // Coinciding halves are one triangle, which the low half draws.
-            if halves[i].is_none() && rules.partner(i).is_some_and(|j| j < i) {
+            if rules.partner(i).is_some_and(|j| j < i && shown[i] == shown[j]) {
                 continue;
             }
             let part = Thumb::PART.at(i as u64);
@@ -1423,6 +1530,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
+        let rules = self.rules();
+        let row = cx.value().cloned().unwrap_or_else(all_mixed);
+        let layout = Layout::new(rules, cx.rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
+        let xs = layout.xs(&rules.placed(&row));
         let edit = cx.edit_response();
         let moved: Vec<usize> = self.pressed.map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect());
         let thumb_events = edit
@@ -1430,7 +1541,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .iter()
             .flat_map(|event| moved.iter().filter_map(move |&thumb| thumb_event(event, thumb).map(|event| (thumb, event))))
             .collect();
-        ThumbRowOutput { edit, thumb_events, held, travel }
+        ThumbRowOutput { edit, thumb_events, held, travel, xs, opened: self.opened }
     }
 }
 

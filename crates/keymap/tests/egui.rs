@@ -32,6 +32,7 @@ fn modifiers_convert_to_egui_and_back_on_every_platform() {
     let presses = [("Cmd+Shift+Z", Platform::Mac), ("Ctrl+Alt+K", Platform::Mac), ("Cmd+S", Platform::Windows), ("Ctrl+S", Platform::Linux)];
     for (text, platform) in presses {
         let c = chord(text);
-        assert!(matches(&c, c.key.to_egui(), &c.mods.to_egui(platform), platform), "{text} on {platform:?}");
+        let (key, mods) = c.to_egui_input(platform);
+        assert!(matches(&c, key, &mods, platform), "{text} on {platform:?}");
     }
 }

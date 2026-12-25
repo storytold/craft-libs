@@ -663,6 +663,92 @@ fn localized_default_styles_keep_their_default_flag() {
     assert!(fresh.contains(r#"w:styleId="Normal" w:default="1""#) || fresh.contains(r#"w:default="1" w:styleId="Normal""#), "{fresh}");
 }
 
+/// A file that flags both a localized and an English style of one kind as the default keeps the
+/// flag on both, so Word picks the same one (the last) after a save.
+#[test]
+fn an_english_default_style_keeps_its_flag_beside_a_localized_one() {
+    let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="character" w:default="1" w:styleId="Domylnaczcionkaakapitu"><w:name w:val="Default Paragraph Font"/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style><w:style w:type="table" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style></w:styles>"#;
+    let bytes =
+        package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", styles)]);
+    let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
+    let flagged = |id: &str| s.contains(&format!(r#"w:styleId="{id}" w:default="1""#));
+    assert!(flagged("Domylnaczcionkaakapitu") && flagged("DefaultParagraphFont") && flagged("Normal"), "{s}");
+    // The table style the file didn't flag stays the derived default, as before.
+    assert!(flagged("TableNormal"), "{s}");
+    assert_eq!(s.matches(r#"w:default="1""#).count(), 4, "{s}");
+}
+
+/// The paragraph styles a `styles.xml` flags `w:default`, in file order: Word takes the last.
+fn flagged_paragraph_styles(s: &str) -> Vec<&str> {
+    s.split("<w:style ")
+        .skip(1)
+        .filter(|st| {
+            let open = &st[..st.find('>').unwrap_or(st.len())];
+            open.contains(r#"w:type="paragraph""#) && open.contains(r#"w:default="1""#)
+        })
+        .filter_map(|st| st.split(r#"w:styleId=""#).nth(1)?.split('"').next())
+        .collect()
+}
+
+/// A localized Normal and an English `Normal` both flagged as the default paragraph style: after
+/// a save `Normal`, the later one, is still the last flagged, so Word keeps it as the default.
+#[test]
+fn a_localized_and_an_english_normal_keep_the_same_default_through_a_save() {
+    let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normalny"><w:name w:val="Normal"/><w:rPr><w:sz w:val="48"/></w:rPr></w:style><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#;
+    let bytes =
+        package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", styles)]);
+    let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
+    assert_eq!(flagged_paragraph_styles(&s), ["Normalny", "Normal"], "{s}");
+}
+
+/// A file whose only default paragraph style is the English `Normal` keeps it flagged, alone.
+#[test]
+fn an_english_normal_alone_stays_the_only_default_through_a_save() {
+    let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Normalny"><w:name w:val="Normalny"/><w:basedOn w:val="Normal"/></w:style></w:styles>"#;
+    let bytes =
+        package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", styles)]);
+    let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
+    assert_eq!(flagged_paragraph_styles(&s), ["Normal"], "{s}");
+}
+
+/// The names of the paragraph styles flagged as the default after a save of a `styles.xml`
+/// holding `styles`.
+fn flagged_after_save(styles: &str) -> Vec<String> {
+    let styles = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
+    let bytes =
+        package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", &styles)]);
+    let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
+    // By name: the reader may give the styles other ids (the default paragraph style is `Normal`).
+    s.split("<w:style ")
+        .skip(1)
+        .filter(|st| {
+            let open = &st[..st.find('>').unwrap_or(st.len())];
+            open.contains(r#"w:type="paragraph""#) && open.contains(r#"w:default="1""#)
+        })
+        .filter_map(|st| st.split(r#"<w:name w:val=""#).nth(1)?.split('"').next())
+        .map(String::from)
+        .collect()
+}
+
+/// An English `Normal` keeps its flag only as its kind's last flagged definition in the file: not
+/// when a later definition of it drops the flag, nor when a localized default is defined again
+/// after it (Word takes the last flagged one). When it is defined again after a localized
+/// default, it stays the only flagged one. `w:default="on"` flags it like "1".
+#[test]
+fn an_english_normal_keeps_its_flag_only_as_the_last_flagged_definition() {
+    let p = |id: &str, flag: &str| format!(r#"<w:style w:type="paragraph"{flag} w:styleId="{id}"><w:name w:val="{id}"/></w:style>"#);
+    let on = r#" w:default="1""#;
+    // Flagged, then defined again without the flag: the later definition is the one kept.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normal", "")].concat()), ["Normalny"]);
+    // A localized default defined again after Normal is the last flagged one.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normalny", on)].concat()), ["Normalny"]);
+    // Normal defined again after a localized default is the last flagged one, though the save
+    // writes Normal where it was first defined, before the localized one.
+    assert_eq!(flagged_after_save(&[p("Normal", on), p("Normalny", on), p("Normal", on)].concat()), ["Normal"]);
+    // "on" is a flag too.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", r#" w:default="on""#)].concat()), ["Normalny", "Normal"]);
+}
+
 #[test]
 fn list_identities_survive_and_a_copied_definition_gets_none() {
     let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:nsid w:val="1F2E3D4C"/><w:multiLevelType w:val="hybridMultilevel"/><w:tmpl w:val="0415000F"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
@@ -836,6 +922,158 @@ fn embedded_fonts_load_and_save_when_the_package_spells_the_font_table_in_capita
     let fonts = craft_docx::embedded_fonts(&again);
     assert_eq!(fonts.len(), 1, "the font survives a save: {:?}", files.keys());
     assert_eq!(fonts[0].data, font_bytes);
+}
+
+#[test]
+fn a_kept_font_table_that_isnt_xml_gives_way_on_save_to_one_naming_the_documents_fonts() {
+    // The file's own font table is written back as read. An empty one, or one with an end tag
+    // that doesn't match its start (which the reader reads past), would make the saved package
+    // hold a part that isn't XML.
+    let ty = format!("{REL}/fontTable");
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p>"#;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    let unmatched = format!(r#"<w:fonts xmlns:w="{W}"><w:font w:name="Liberation Serif"><w:family w:val="roman"/></w:fnt></w:fonts>"#);
+    for damaged in ["", unmatched.as_str()] {
+        let bytes = package(body, &[("rIdF", &ty, "fontTable.xml")], &[], &[("[Content_Types].xml", &ct), ("word/fontTable.xml", damaged)]);
+        let files = save(&craft_docx::read(&bytes).unwrap());
+        let table = craft_xml::Options::default()
+            .strict()
+            .parse(&files["word/fontTable.xml"])
+            .unwrap_or_else(|e| panic!("{damaged:?} is saved as a font table that isn't XML: {e}"));
+        assert!(table.children("w:font").any(|f| f.attr("w:name") == Some("Liberation Serif")), "{damaged:?}: the saved table names the text's font");
+        assert_eq!(text(&files, "word/_rels/document.xml.rels").matches("/fontTable\"").count(), 1, "{damaged:?}: one font table");
+    }
+}
+
+#[test]
+fn a_kept_font_table_that_isnt_xml_gives_way_also_when_an_embedded_object_relates_to_it() {
+    // An embedded object's kept parts are written before the font table, and one relating to
+    // the file's font table gets a copy of it. The writer's own table, in place of a damaged
+    // one, must not take that copy's name: two parts of one name make the save fail.
+    let ty = format!("{REL}/fontTable");
+    let body = r##"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p><w:p><w:r><w:object xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" w:dxaOrig="1440" w:dyaOrig="720"><v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:72pt;height:36pt" o:ole=""><v:imagedata r:id="rId8" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="rId9"/></w:object></w:r></w:p>"##;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    let embedding_rels = String::from_utf8(rels(&[("rId1", &ty, "../fontTable.xml")])).unwrap();
+    let bytes = package(
+        body,
+        &[
+            ("rIdF", &ty, "fontTable.xml"),
+            ("rId8", &format!("{REL}/image"), "media/image1.png"),
+            ("rId9", &format!("{REL}/oleObject"), "embeddings/oleObject1.bin"),
+        ],
+        &[],
+        &[
+            ("[Content_Types].xml", &ct),
+            ("word/media/image1.png", "\u{89}PNG stand-in"),
+            ("word/embeddings/oleObject1.bin", "\u{d0}\u{cf} opaque OLE storage"),
+            ("word/embeddings/_rels/oleObject1.bin.rels", &embedding_rels),
+            ("word/fontTable.xml", ""),
+        ],
+    );
+    let saved = craft_docx::write(&craft_docx::read(&bytes).unwrap()).unwrap_or_else(|e| panic!("the save fails: {e}"));
+    let files = unzip(&saved);
+    let document_rels = craft_xml::parse(&files["word/_rels/document.xml.rels"]).unwrap();
+    let target =
+        document_rels.children("Relationship").find(|r| r.attr("Type") == Some(ty.as_str())).and_then(|r| r.attr("Target")).expect("a font table");
+    craft_xml::Options::default()
+        .strict()
+        .parse(&files[&format!("word/{target}")])
+        .unwrap_or_else(|e| panic!("the document's font table isn't XML: {e}"));
+}
+
+#[test]
+fn a_kept_font_table_in_utf16_is_written_back_only_when_it_decodes_without_repair() {
+    // The reader repairs UTF-16 as it reads it: an unpaired surrogate becomes U+FFFD and a
+    // trailing odd byte is dropped. A table with either fault passed the check as repaired and
+    // was written back as read, so the saved package held a part that is neither UTF-16 nor XML.
+    // An intact table in UTF-16 is still written back as read.
+    let ty = format!("{REL}/fontTable");
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p>"#;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    // U+E000 marks the place of the lone surrogate.
+    let table = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><w:fonts xmlns:w="{W}"><w:font w:name="Quill Sans"><w:altName w:val="Quill {}"/></w:font></w:fonts>"#,
+        '\u{E000}'
+    );
+    let utf16 = |lone: Option<u16>| -> Vec<u8> {
+        let units = table.encode_utf16().map(|u| if u == 0xE000 { lone.unwrap_or(u) } else { u });
+        [0xFF, 0xFE].into_iter().chain(units.flat_map(u16::to_le_bytes)).collect()
+    };
+    let mut odd = utf16(None);
+    odd.push(b'\n');
+    for (name, kept, written_back) in
+        [("intact", utf16(None), true), ("a trailing odd byte", odd, false), ("a lone surrogate", utf16(Some(0xD800)), false)]
+    {
+        let mut files = unzip(&package(body, &[("rIdF", &ty, "fontTable.xml")], &[], &[("[Content_Types].xml", &ct)]));
+        files.insert("word/fontTable.xml".to_string(), kept.clone());
+        let entries: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let saved = save(&craft_docx::read(&zip(&entries)).unwrap());
+        assert_eq!(
+            saved["word/fontTable.xml"] == kept,
+            written_back,
+            "UTF-16 with {name}: the file's table is written back only when it decodes without repair"
+        );
+        if !written_back {
+            let table = craft_xml::Options::default()
+                .strict()
+                .parse(&saved["word/fontTable.xml"])
+                .unwrap_or_else(|e| panic!("UTF-16 with {name}: the writer's table isn't XML: {e}"));
+            assert!(
+                table.children("w:font").any(|f| f.attr("w:name") == Some("Liberation Serif")),
+                "UTF-16 with {name}: the writer's table names the text's font"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kept_font_table_with_bytes_that_arent_utf8_gives_way_to_one_naming_the_documents_fonts() {
+    // The strict read refuses bytes that aren't UTF-8 where it reads text, but it skips the XML
+    // declaration and a document type declaration, so a table with such bytes there was written
+    // back as read: a saved part that isn't UTF-8. A table that is UTF-8 throughout still is.
+    let ty = format!("{REL}/fontTable");
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p>"#;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    let decl: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+    let open = format!(r#"<w:fonts xmlns:w="{W}">"#);
+    let table = |decl: &[u8], fonts: &[u8]| [decl, open.as_bytes(), fonts, b"</w:fonts>"].concat();
+    let font = |name: &[u8]| [br#"<w:font w:name=""#.as_slice(), name, br#""><w:family w:val="swiss"/></w:font>"#].concat();
+    for (name, kept, written_back) in [
+        ("a multi-byte character in a font name", table(decl, &font("Quill Sans \u{20AC}".as_bytes())), true),
+        ("0xFF in a font name", table(decl, &font(b"Quill\xFF Sans")), false),
+        ("a truncated sequence in a font name", table(decl, &font(b"Quill Sans \xE2\x82")), false),
+        ("0xFF in an attribute name", table(decl, b"<w:font w:na\xFFme=\"Quill Sans\"><w:family w:val=\"swiss\"/></w:font>"), false),
+        ("a byte-order mark, then 0xFF in a font name", [b"\xEF\xBB\xBF".as_slice(), &table(decl, &font(b"Quill\xFF Sans"))].concat(), false),
+        ("0xFF in the XML declaration", table(b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\xFF\"?>", &font(b"Quill Sans")), false),
+        ("0xFF in a document type declaration", table(&[decl, b"<!DOCTYPE w:fonts SYSTEM \"fonts\xFF.dtd\">"].concat(), &font(b"Quill Sans")), false),
+    ] {
+        let mut files = unzip(&package(body, &[("rIdF", &ty, "fontTable.xml")], &[], &[("[Content_Types].xml", &ct)]));
+        files.insert("word/fontTable.xml".to_string(), kept.clone());
+        let entries: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let saved = save(&craft_docx::read(&zip(&entries)).unwrap());
+        let saved = &saved["word/fontTable.xml"];
+        assert_eq!(saved == &kept, written_back, "{name}: the file's table is written back only when it is UTF-8 throughout");
+        assert!(std::str::from_utf8(saved).is_ok(), "{name}: the saved table isn't UTF-8");
+        if !written_back {
+            let table = craft_xml::Options::default().strict().parse(saved).unwrap_or_else(|e| panic!("{name}: the writer's table isn't XML: {e}"));
+            assert!(
+                table.children("w:font").any(|f| f.attr("w:name") == Some("Liberation Serif")),
+                "{name}: the writer's table names the text's font"
+            );
+        }
+    }
 }
 
 #[test]

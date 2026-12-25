@@ -170,6 +170,31 @@ fn a_tap_off_the_thumbs_focuses_the_nearest_or_does_nothing_as_the_row_says() {
     }
 }
 
+/// A double click on an opening thumb that has no default reports it opened and changes no value: a thumb that did not
+/// take its own double click would let it reset the whole row.
+#[trial]
+fn a_double_click_on_an_opening_thumb_without_a_default_opens_it_and_changes_nothing() {
+    let start = Mixed::each([100.0, 150.0]);
+    let values = Rc::new(RefCell::new(start));
+    let travel = Rc::new(Cell::new(Rangef::NOTHING));
+    let opened = Rc::new(Cell::new(None));
+    let (held, span, seen) = (Rc::clone(&values), Rc::clone(&travel), Rc::clone(&opened));
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbs = [Thumb::new("low"), Thumb::new("high").opens()];
+        let out = ThumbRow::new(Bind::bound(&mut *held.borrow_mut()), 0.0..=255.0).step(1.0).thumbs(thumbs).label("Blend").show_at(ui, FIELD);
+        span.set(out.travel);
+        if let Some(thumb) = out.opened {
+            seen.set(Some(thumb));
+        }
+    });
+    fixture.motion(MotionMode::Off).settle();
+    // Just under the row's top, on the thumb's triangle itself rather than the row around it.
+    let at = Pos2::new(travel.get().min + travel.get().span() * (150.0 / 255.0), FIELD.top() + 2.0);
+    fixture.click_at(at).click_at(at).settle();
+    assert_eq!(opened.get(), Some(1), "the double click did not open the thumb");
+    assert_eq!(*values.borrow(), start, "the double click changed a value");
+}
+
 /// Equal frequency ratios occupy equal distances, and dragging a thumb cannot cross its neighbour.
 #[trial]
 fn a_log_row_spreads_equal_ratios_evenly_and_keeps_its_thumbs_in_order() {
@@ -365,4 +390,39 @@ fn a_locked_thumb_takes_no_drag_or_keys() {
     let [_, driven, high] = row.values();
     assert_eq!(driven, LOCKED_AT[1], "an arrow key moved the locked thumb");
     assert!(high > LOCKED_AT[2], "an arrow key did not step the focused unlocked thumb: {high}");
+}
+
+/// Enter on a thumb that does not open goes on to the host's default action, though another thumb of the row opens;
+/// on the opening thumb it opens it and stops there.
+#[trial]
+fn enter_on_a_thumb_that_does_not_open_reaches_the_default_action_beside_an_opening_thumb() {
+    use egui::Key;
+    let values = Rc::new(RefCell::new(Mixed::each([100.0, 150.0])));
+    let opened = Rc::new(Cell::new(None));
+    let defaults = Rc::new(Cell::new(0u32));
+    let (held, seen, submits) = (Rc::clone(&values), Rc::clone(&opened), Rc::clone(&defaults));
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbs = [Thumb::new("low"), Thumb::new("high").opens()];
+        let out = ThumbRow::new(Bind::bound(&mut *held.borrow_mut()), 0.0..=255.0).step(1.0).thumbs(thumbs).label("Blend").show_at(ui, FIELD);
+        if let Some(thumb) = out.opened {
+            seen.set(Some(thumb));
+        }
+        if craft_ui::testing::focus::take_submit(ui.ctx()) {
+            submits.set(submits.get() + 1);
+        }
+    });
+    fixture.motion(MotionMode::Off).settle();
+    // The keyboard reaches the thumbs by Tab: a thumb senses drags, so a click without one focuses nothing.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(0), "Tab did not focus the low thumb");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opened.get(), None, "Enter opened a thumb that does not open");
+    assert!(defaults.get() > 0, "Enter on a thumb that does not open was taken before the default action");
+
+    let before = defaults.get();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(1), "Tab did not focus the high thumb");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opened.get(), Some(1), "Enter did not open the opening thumb");
+    assert_eq!(defaults.get(), before, "Enter on the opening thumb also reached the default action");
 }

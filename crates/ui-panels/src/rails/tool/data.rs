@@ -1,5 +1,6 @@
 //! The data of a tool rail: tools, slots and the tool each slot showed last.
 
+use crate::contract::{Props as _, Show, TooltipSpec};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
@@ -97,11 +98,25 @@ pub trait ToolTips<T> {
     /// Shows the tip of `tool`.
     fn show(&self, tool: &T, ui: &mut Ui);
 
+    /// Whether these rich tips follow a separate host preference and may show when plain tooltips are disabled.
+    /// Only tools for which [`has`](Self::has) is true can show independently.
+    fn independent_of_plain_tooltips(&self) -> bool {
+        false
+    }
+
     /// A number the host changes when a tip's body changes while the tip may show without the pointer over the rail.
     /// `0` unless the host sets one.
     fn revision(&self) -> u64 {
         0
     }
+}
+
+/// Shows a toolbar control with the host's rich tip for `tool`, or with its normal tooltip.
+pub(crate) fn show_tooltip<T, C: Show>(control: C, ui: &mut Ui, tips: Option<&dyn ToolTips<T>>, tool: &T) -> C::Output {
+    let Some(tips) = tips.filter(|tips| tips.has(tool)) else { return control.show(ui) };
+    let control =
+        if tips.independent_of_plain_tooltips() { control.tooltip(TooltipSpec::new(Label::Empty).independent_rich_content()) } else { control };
+    control.show_with_tip(ui, |ui| tips.show(tool, ui))
 }
 
 /// The tool each slot showed last. Plain data the host keeps with its workspace.

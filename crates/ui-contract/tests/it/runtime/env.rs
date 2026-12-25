@@ -10,6 +10,29 @@ use craft_ui::testing::{Frames, trial};
 #[env(root = Units("pt"))]
 struct Units(&'static str);
 
+#[trial]
+fn length_conversions_require_representable_scales() {
+    use craft_ui::runtime::env::{LengthUnits, UnitKind};
+
+    Frames::new().frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        let tiny = f64::from_bits(1);
+        let overflow = LengthUnits::new(UnitKind::Pixels, UnitKind::Points, tiny);
+        let underflow = LengthUnits::new(UnitKind::Points, UnitKind::Pixels, tiny);
+        for lengths in [overflow, underflow] {
+            assert!(units.length_scale(lengths).is_none(), "{lengths:?}");
+            let reader = units.length_reader(lengths.bare_in(lengths.stored));
+            assert_eq!(reader.read("2", None), Ok(2.0), "bare input falls back to the shown unit");
+            let alias = units.symbol(lengths.stored);
+            assert!(reader.read(&format!("2{alias}"), None).is_err(), "the unusable conversion is omitted");
+        }
+
+        let normal = LengthUnits::new(UnitKind::Pixels, UnitKind::Points, 2.0 * units.points_per_inch());
+        assert_eq!(units.length_scale(normal), Some(0.5));
+        assert_eq!(units.length_reader(normal.bare_in(UnitKind::Pixels)).read("2", None), Ok(1.0));
+    });
+}
+
 /// 2.3 merge table: enabled ANDs and disables the child `Ui`, read-only ORs, motion takes the lowest mode, the
 /// innermost value wins, and `Env::of` follows the `Ui` tree.
 #[trial]
@@ -218,6 +241,28 @@ fn newly_read_geometry_cannot_replay_an_unkeyed_run() {
             }
         }
     }
+}
+
+/// A scope that lays words over the inherited ones may open in a measuring run, which reads the words the real run
+/// reads.
+#[trial]
+fn a_measuring_run_reads_the_words_a_scope_overlays() {
+    use craft_ui::runtime::env::{Word, WordRows, WordsOverride};
+    use craft_ui::testing::measuring_run;
+
+    const SAVE: Word = Word::plain("Save");
+    fn shown(ui: &mut egui::Ui) -> Option<String> {
+        with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(WordRows::new().row(SAVE, "Sichern"))),
+            |ui| Env::of(ui).words.translated_label(SAVE).map(|label| label.to_string()),
+        )
+    }
+    Frames::new().frame(vec![], |ui| {
+        let ctx = ui.ctx().clone();
+        assert_eq!(measuring_run(&ctx, || shown(ui)).as_deref(), Some("Sichern"));
+        assert_eq!(shown(ui).as_deref(), Some("Sichern"));
+    });
 }
 
 /// A measuring replay must pass absent reads to its new outer record too.
@@ -547,6 +592,32 @@ fn zoom_percent_follows_the_zoom_precision() {
         );
         assert!(fractional.contains('.') || fractional.contains(','), "the default keeps a fraction: {fractional}");
         assert!(!whole.contains('.') && !whole.contains(','), "whole has no decimal mark: {whole}");
+    });
+}
+
+#[trial]
+fn fractional_zoom_percent_agrees_with_the_codec_below_two_decimals() {
+    use craft_behavior::Codec;
+    use craft_ui::runtime::env::ZoomPrecision;
+    Frames::new().frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        let shown = units.zoom_percent(0.0004);
+        let codec = units.zoom_codec();
+        let number = codec.format(&Some(0.0004));
+        assert!(number == "0.0004" || number == "0,0004", "{number}");
+        assert!(shown.contains(&number), "{shown}");
+        let boundary = 0.00095;
+        let number = codec.format(&Some(boundary));
+        assert!(number == "0.0009" || number == "0,0009", "{number}");
+        assert!(units.zoom_percent(boundary).contains(&number), "{}", units.zoom_percent(boundary));
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(0.0004),
+        );
+        assert!(!whole.contains('.') && !whole.contains(','), "{whole}");
     });
 }
 

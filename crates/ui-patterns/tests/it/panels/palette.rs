@@ -450,6 +450,22 @@ fn unbound_faces_reset_the_query_and_selected_row_on_an_ordinary_opening() {
 }
 
 #[trial]
+fn clicking_the_closed_field_opens_search_and_runs_the_typed_match() {
+    for inside_text in [false, true] {
+        let (mut fixture, open, picked, _) = faced(PaletteFace::InPlace, trial_entries(), None, None, false);
+        fixture.settle();
+        let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the closed search field").rect;
+        let at = if inside_text { field.center() } else { field.left_center() + Vec2::X };
+        fixture.click_at(at).settle();
+        assert!(open.get(), "a click at {at:?} in {field:?} opens the palette");
+        fixture.type_text("flip").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+        assert!(!open.get());
+    }
+}
+
+#[trial]
 fn keys_of_the_opening_pass_go_into_the_field_and_enter_is_used_up() {
     let (mut fixture, open, picked, handed) = faced(PaletteFace::InPlace, trial_entries(), None, None, false);
     fixture.settle();

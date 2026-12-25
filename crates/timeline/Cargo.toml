@@ -20,7 +20,7 @@ workspace = true
 suite = ["screen-testing", "craft-ui/suite"]
 default = []
 # The timeline widgets (`craft_timeline::ui`).
-ui = ["dep:craft-behavior", "dep:craft-keymap", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
+ui = ["dep:craft-behavior", "dep:craft-host", "dep:craft-keymap", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 # The stories and the integration tests (`tests/it`).
 screen-testing = ["ui", "craft-ui/testing"]
 # Final Cut Pro 7 XML and FCPXML (`interchange` formats), read with craft-xml's bounded parser.
@@ -30,6 +30,7 @@ otio = ["dep:serde_json"]
 
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
+craft-host = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-time = { workspace = true }
 craft-theme = { workspace = true, optional = true }

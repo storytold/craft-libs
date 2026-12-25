@@ -23,7 +23,7 @@ use crate::layout_components::{Grid, Stack};
 
 use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, PresetWords as LibraryWords};
 
-use crate::runtime::env::{Env, Label, Units};
+use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::overlay::CloseReason;
 use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
@@ -518,7 +518,7 @@ pub enum DocumentTabs {
 ///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create. With
 ///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
 /// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
-///   [`thumbnails`](NewDocumentDialog::thumbnails).
+///   [`thumbnails`](NewDocumentDialog::thumbnails), or as the app paints it ([`pictures`](NewDocumentDialog::pictures)).
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
@@ -604,13 +604,23 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// The resolution screen presets open at, in pixels per inch, over the setup's.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
+    /// The unit print presets show their resolution in, over the setup's: pixels per inch or per centimetre. The
+    /// resolution itself stays in pixels per inch.
+    #[prop]
+    print_resolution_unit: Option<UnitKind>,
+    /// The unit screen presets show their resolution in, over the setup's, as `print_resolution_unit`.
+    #[prop]
+    screen_resolution_unit: Option<UnitKind>,
     /// Which tabs the dialog shows.
     #[prop]
     tabs: DocumentTabs,
     /// The dialog's title, in place of the word `newDocument.title`.
     #[prop(into)]
     title: Option<Label>,
-    /// Paints a card's picture from the borrowed thumbnail store; see [`NewDocumentDialog::thumbnails`].
+    /// Paints the picture of each card that has one (`DocumentCard::picture`), given the picture's name: for pictures
+    /// the app draws itself rather than loads ([`thumbnails`](NewDocumentDialog::thumbnails) loads them). A card without
+    /// a picture keeps its `PresetCardLook`.
+    #[prop(boxed = "Fn(&str, &ContentPainterCx<'_>, Rect) + 'a")]
     pictures: Option<Box<PicturePainter<'a>>>,
     reset_saved_card: bool,
 }
@@ -636,6 +646,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             setup: S::Setup::default(),
             print_resolution: None,
             screen_resolution: None,
+            print_resolution_unit: None,
+            screen_resolution_unit: None,
             tabs: DocumentTabs::default(),
             title: None,
             pictures: None,
@@ -646,12 +658,11 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
     /// Paints the picture of each card that has one (`DocumentCard::picture`) from `thumbnails`, which loads it from
     /// `source` under the key `key` maps the picture's name to. A card without a picture, or a dialog without
     /// thumbnails, keeps its `PresetCardLook`.
-    pub fn thumbnails<K: TextureKey>(mut self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
-        self.pictures = Some(Box::new(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
+    pub fn thumbnails<K: TextureKey>(self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
+        self.pictures(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
             // The card's tile has its own surface, so a picture the store does not paint needs no stand-in here.
             let _ = thumbnails.paint_cell(cx, rect, source, &key(picture), None);
-        }));
-        self
+        })
     }
 }
 
@@ -732,12 +743,15 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut setup,
             print_resolution,
             screen_resolution,
+            print_resolution_unit,
+            screen_resolution_unit,
             tabs,
             title,
             pictures,
             reset_saved_card,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
+        S::set_resolution_units(&mut setup, print_resolution_unit, screen_resolution_unit);
         let recent_is_bound = recent_bound.is_some();
         let recent: Vec<S> = match recent_bound.as_mut() {
             Some(bind) => read_bind(bind).unwrap_or_default(),
@@ -883,6 +897,14 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
 }
 
 impl<S: DocumentSettings> HostedNewDocument<S> {
+    /// Supplies the host's initial details memory before the dialog is opened or receives automation.
+    /// Callers that omit this keep [`Default::default`].
+    #[must_use]
+    pub fn memory(mut self, memory: S::Memory) -> Self {
+        self.memory = memory;
+        self
+    }
+
     /// Names the tab the dialog opens on.
     #[must_use]
     pub fn tab(mut self, key: impl Into<String>) -> Self {
@@ -964,6 +986,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
         let built = (self.build)(&mut self.options);
         let mut setup = self.setup.clone().unwrap_or(built.setup);
         S::set_resolutions(&mut setup, built.print_resolution, built.screen_resolution);
+        S::set_resolution_units(&mut setup, built.print_resolution_unit, built.screen_resolution_unit);
         setup
     }
 
@@ -1147,6 +1170,10 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
 
     fn cancelled(&mut self, _: &egui::Context) {
         self.requests.cancel();
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

@@ -155,7 +155,7 @@ impl Iterator for CachedBitReader {
 
     fn next(&mut self) -> Option<Self::Item> {
         // read the left most bit
-        let bit = self.cache & !(u64::max_value() >> 1);
+        let bit = self.cache & !(u64::MAX >> 1);
 
         self.read += 1;
         self.cache <<= 1;

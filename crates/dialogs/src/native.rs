@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Answer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request, SaveHint};
+use crate::{Answer, DialogAnswer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request, SaveHint};
 
-type Pending = Pin<Box<dyn Future<Output = Answer> + Send>>;
+type Pending<T = Answer> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
-/// raise; on Linux and the BSDs, the cancel of a portal Save in flight.
+/// raise; on Linux and the BSDs, the cancel of a portal Save in flight; on Windows, the windows it blocks.
 #[derive(Default)]
 pub(crate) struct Shown {
     /// The free-standing Open or Folder panel.
@@ -37,9 +37,19 @@ pub(crate) struct Shown {
     /// Stops the portal Save this dialog is.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     pub(crate) cancel: Option<crate::portal::Cancel>,
+    /// The windows beside the parent that take no input meanwhile.
+    #[cfg(windows)]
+    _blocked: crate::blocked::Blocked,
 }
 
 impl Shown {
+    /// Keeps `blocked` until the dialog closes.
+    #[cfg(windows)]
+    fn blocking(mut self, blocked: crate::blocked::Blocked) -> Self {
+        self._blocked = blocked;
+        self
+    }
+
     /// Closes the portal Save this dialog is; other dialogs cannot be closed from outside.
     pub(crate) fn cancel_save(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
@@ -52,13 +62,18 @@ impl Shown {
 pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
     // rfd quietly drops a parent whose handles it can't get; the checks below need to know.
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
-    match request {
+    #[cfg(windows)]
+    let blocked = parent.map(crate::blocked::Blocked::beside).unwrap_or_default();
+    let shown = match request {
         Request::File(dialog) => show_file(dialog, hint, parent, reply),
         Request::Message(message) => {
             show_message(message, parent, reply);
             Shown::default()
         }
-    }
+    };
+    #[cfg(windows)]
+    let shown = shown.blocking(blocked);
+    shown
 }
 
 /// Shows `d`; only the portal's Save dialog reads `hint`.
@@ -101,7 +116,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
     // The worker first, so a dialog once shown always has somewhere to answer.
     let Some(worker) = worker(reply) else { return Shown::default() };
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-    let (pending, shown): (Pending, Shown) = match d.kind {
+    let (pending, shown): (Pending<DialogAnswer>, Shown) = match d.kind {
         // The portal's own Save dialog, which reports the file type picked; rfd's when the portal
         // can't show it.
         Kind::Save => {
@@ -109,26 +124,34 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
             let request = crate::portal::SaveRequest::new(&d, hint, parent_id);
             let cancel = crate::portal::Cancel::default();
             let shown = Shown { cancel: Some(cancel.clone()) };
-            let pending: Pending = Box::pin(async move {
+            let pending: Pending<DialogAnswer> = Box::pin(async move {
                 match crate::portal::save_as(request, &cancel) {
-                    crate::portal::SaveOutcome::Saved(path, filter) => Answer::Saved { path, filter },
-                    crate::portal::SaveOutcome::Cancelled => Answer::Cancelled,
-                    crate::portal::SaveOutcome::Unavailable(why) => Answer::Unavailable(why),
+                    crate::portal::SaveOutcome::Saved(answer) => answer,
+                    crate::portal::SaveOutcome::Cancelled => Answer::Cancelled.into(),
+                    crate::portal::SaveOutcome::Ambiguous { path, started_on } => DialogAnswer {
+                        answer: Answer::Unavailable(crate::portal::AMBIGUOUS.into()),
+                        settled_portal_path: None,
+                        given: Some((path, started_on)),
+                    },
                     crate::portal::SaveOutcome::UseRfd(why) => {
                         log::info!("portal save dialog unavailable ({why}), using rfd");
-                        retried(dialog, bare, Kind::Save).await
+                        retried(dialog, bare, Kind::Save).await.into()
                     }
                 }
             });
             (pending, shown)
         }
-        kind => (retried(dialog, bare, kind), Shown::default()),
+        kind => (plain_answer(retried(dialog, bare, kind)), Shown::default()),
     };
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
-    let (pending, shown) = (rfd_pick(dialog, d.kind), Shown::default());
+    let (pending, shown) = (plain_answer(rfd_pick(dialog, d.kind)), Shown::default());
     // The worker can't be gone: it waits for this. If it were, its reply answers Unavailable.
     let _ = worker.send(pending);
     shown
+}
+
+fn plain_answer(pending: Pending) -> Pending<DialogAnswer> {
+    Box::pin(async move { pending.await.into() })
 }
 
 /// rfd's dialog of `kind`, as an answer. On macOS creating the future shows the dialog, so this
@@ -225,13 +248,14 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
             rfd::MessageDialogResult::No => MessageResult::No,
             rfd::MessageDialogResult::Custom(label) => MessageResult::Custom(label),
         })
+        .into()
     }));
 }
 
 /// Starts a thread that waits for the dialog sent to it and answers through `reply`. `None` when
 /// the thread couldn't start; `reply` is then dropped, which answers Unavailable.
-fn worker(reply: Reply) -> Option<mpsc::Sender<Pending>> {
-    let (tx, rx) = mpsc::channel::<Pending>();
+fn worker(reply: Reply) -> Option<mpsc::Sender<Pending<DialogAnswer>>> {
+    let (tx, rx) = mpsc::channel::<Pending<DialogAnswer>>();
     std::thread::Builder::new()
         .name("craft-dialogs".into())
         .spawn(move || {

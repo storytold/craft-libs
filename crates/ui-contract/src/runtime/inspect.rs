@@ -107,7 +107,7 @@ pub(crate) fn canvas_controls(ctx: &Context) -> Vec<&'static str> {
     pass_state::with::<Log, _>(ctx, |log| log.canvas_controls.clone())
 }
 
-/// What a node says, as step 16 reported it.
+/// What a node says in an inspected region.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Facts {
@@ -507,6 +507,8 @@ enum Step {
     Facts { id: Id, part: Option<PartRef>, rect: Rect, facts: Facts },
     /// [`labelled`].
     Label { node: Id, label: Id },
+    /// [`remove_click`].
+    RemoveClick { id: Id },
     /// [`note_text_value`].
     TextValue { id: Id, value: String },
 }
@@ -596,6 +598,13 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 }
             }
             Step::Label { node, label } => open.labels.push((*node, *label)),
+            Step::RemoveClick { id } => {
+                let owner = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id);
+                if let Some(facts) = owner.and_then(|(element, _)| element.facts.as_mut()) {
+                    facts.actions.retain(|&action| action != "click");
+                    facts.interactive = facts.actions.contains(&"focus");
+                }
+            }
             Step::TextValue { id, value } => {
                 // Kept for facts that arrive later in the pass, and written on facts that already did. A value the
                 // node states itself wins over the text the adapter wrote.
@@ -628,6 +637,11 @@ fn run(ctx: &Context, step: Step) -> bool {
 /// Records that a label scope named the node of the component `node` by the label's node `label`.
 pub(crate) fn labelled(ctx: &Context, node: Id, label: Id) {
     run(ctx, Step::Label { node, label });
+}
+
+/// Removes Click from a label's recorded actions and updates its derived interactive state.
+pub(crate) fn remove_click(ctx: &Context, id: Id) {
+    run(ctx, Step::RemoveClick { id });
 }
 
 /// Whether the components shown in `ui` report their nodes for an inspected region: a region is open and the run is

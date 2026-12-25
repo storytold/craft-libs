@@ -45,6 +45,12 @@ const BREEZE_CLOSE_STROKE: f32 = 1.2;
 const ADWAITA_FRAME_STROKE: f32 = 2.0;
 const ADWAITA_CLOSE_STROKE: f32 = 1.5;
 
+/// The alpha (0..=255) of the pressed close button over the bar, on `caption.close_hover`: Windows 11 draws the
+/// pressed close red at 90 %.
+const CLOSE_PRESSED_ALPHA: u8 = 0xe6;
+/// The alpha (0..=255) of the resting disc of an Adwaita button, on `text.normal`: libadwaita's 10 %.
+const ADWAITA_DISC_ALPHA: u8 = 26;
+
 /// The Windows restore glyph's offset of the front square from the back one.
 const RESTORE_OFFSET: f32 = 3.0;
 /// Breeze: down chevron to minimize, up chevron to maximize, diamond to restore, cross to close.
@@ -306,18 +312,18 @@ impl Component for CaptionButton {
             Face::Generic => CaptionFamily::Generic,
         });
         // A window that is not active tints the glyphs until the pointer lights the button.
-        let resting = if cx.active { normal } else { cx.color(colors.caption.inactive) };
+        let resting = if cx.active { normal } else { cx.color(colors.text.faint) };
         let (hover, pressed) = (cx.color(colors.state.hover), cx.color(colors.state.pressed));
         let close = cx.color(colors.caption.close_hover);
-        let close_pressed = cx.color(colors.caption.close_pressed);
+        let close_pressed = cx.color(colors.caption.close_hover.with_alpha(CLOSE_PRESSED_ALPHA));
         let close_text = cx.color(colors.caption.close_text);
         let (fill, lit) = match (key.face, key.close) {
             (Face::Windows, true) => (states(transparent, close, close_pressed), close_text),
             (Face::Windows, false) | (Face::Generic, _) => (states(transparent, hover, pressed), normal),
-            (Face::Adwaita, _) => (states(cx.color(colors.caption.disc), hover, pressed), normal),
+            (Face::Adwaita, _) => (states(cx.color(colors.text.normal.with_alpha(ADWAITA_DISC_ALPHA)), hover, pressed), normal),
             // KWin inverts a lit button: the disc takes the glyph colour (Close its red) and the glyph the bar's.
             (Face::Breeze, true) => (states(transparent, close, close_pressed), close_text),
-            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.caption.pressed)), cx.color(colors.surface.chrome)),
+            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(colors.surface.chrome)),
         };
         let glyph = IconLook::new(
             if key.face.round() { ROUND_GLYPH } else { WINDOWS_GLYPH },

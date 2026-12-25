@@ -9,7 +9,7 @@ use crate::runtime::windows;
 use craft_behavior::cursor::pick_index;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority, PaintedCursor};
 use craft_host::target::{Caps, Os, Runtime};
-use egui::{Context, Rect, ViewportId};
+use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -61,11 +61,50 @@ pub enum WindowsTextCursor {
     Painted,
 }
 
+/// How far the mouse pointer's picture reaches from its hot spot, so a tooltip opened by a hover stands clear of it. The
+/// default is the standard arrow or hand of a desktop at its standard size. A host that knows a larger pointer (an
+/// accessibility pointer size) sets its extent in `RootEnv::values`.
+#[derive(Clone, Copy, Debug, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub struct PointerExtent(Rect);
+
+/// What a desktop's standard arrow or hand covers around its hot spot, in logical pixels: the hand points with a finger,
+/// and its palm reaches left of the hot spot too.
+const STANDARD_POINTER: Rect = Rect { min: Pos2::new(-6.0, 0.0), max: Pos2::new(16.0, 24.0) };
+
+impl Default for PointerExtent {
+    fn default() -> Self {
+        PointerExtent(STANDARD_POINTER)
+    }
+}
+
+impl PointerExtent {
+    /// The extent of a pointer whose picture is `size` with its hot spot at `hotspot` from the picture's top left, both
+    /// in logical pixels of the display (its device pixels over the display's scale), whatever the interface zoom.
+    /// `None` for a size that is not finite and positive or a hot spot outside the picture.
+    pub fn new(size: Vec2, hotspot: Vec2) -> Option<Self> {
+        let picture = Rect::from_min_size(Pos2::ZERO, size);
+        let valid = size.is_finite() && picture.is_positive() && hotspot.is_finite() && picture.contains(hotspot.to_pos2());
+        valid.then(|| PointerExtent(picture.translate(-hotspot)))
+    }
+
+    /// The rect the pointer covers with its hot spot at `at`, in the points of `ctx`: the interface zoom grows the
+    /// points and leaves the system's pointer as it is.
+    pub(crate) fn rect_at(self, ctx: &Context, at: Pos2) -> Rect {
+        let scale = unzoomed(ctx);
+        Rect::from_min_max(at + self.0.min.to_vec2() * scale, at + self.0.max.to_vec2() * scale)
+    }
+}
+
+/// One over the interface zoom: the points a logical pixel of the display takes. 1 for a zoom that is not positive.
+fn unzoomed(ctx: &Context) -> f32 {
+    let zoom = ctx.zoom_factor();
+    if zoom.is_finite() && zoom > 0.0 { 1.0 / zoom } else { 1.0 }
+}
+
 /// The cursor a text field asks for under the pointer: the painted I-beam where `env` chooses it
 /// ([`WindowsTextCursor::Painted`]) in a native Windows window, else the system text cursor.
 pub(crate) fn text_field_cursor(env: &crate::runtime::env::Env) -> Cursor {
-    let shell = env.view().shell();
-    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && shell.os == Os::Windows && shell.runtime == Runtime::Native {
+    if env.get::<WindowsTextCursor>() == WindowsTextCursor::Painted && env.os == Os::Windows && env.view().runtime() == Runtime::Native {
         Cursor::Painted(PaintedCursor::IBeam)
     } else {
         Cursor::System(CursorIcon::Text)
@@ -130,6 +169,8 @@ pub(crate) struct State {
     /// The region of each request, in the order of `requests`.
     regions: Vec<Option<CursorRegion>>,
     record: Option<Cursor>,
+    /// The system fallback of the final cursor, for lifted windows.
+    lift_cursor: Option<CursorIcon>,
     /// The region of the recorded winner.
     region: Option<CursorRegion>,
     /// The last image handed to the window with the art and scale it was drawn from. egui-winit uploads an image to
@@ -175,7 +216,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let to_os = !blocked && over_os_resize_area(ctx, viewport);
     let hides = paints(ctx);
-    let won = PerViewport::<State>::with(ctx, viewport, |state| {
+    let (won, lift_changed) = PerViewport::<State>::with(ctx, viewport, |state| {
         let (won, region) = match pick_index(&state.requests) {
             _ if blocked && crate::runtime::sampler::window_pick_armed(ctx) => (Some(Cursor::System(CursorIcon::Crosshair)), None),
             _ if blocked => (Some(Cursor::System(CursorIcon::NotAllowed)), None),
@@ -189,9 +230,14 @@ pub(crate) fn end_pass(ctx: &Context) {
         if !matches!(won, Some(Cursor::Painted(_))) {
             state.image = None;
         }
+        let lift_cursor = system_fallback(won.as_ref(), hides);
+        let lift_changed = state.lift_cursor.replace(lift_cursor) != Some(lift_cursor);
         state.record = won.clone();
-        won
+        (won, lift_changed)
     });
+    if lift_changed {
+        windows::lift::owner_cursor_changed(ctx, viewport);
+    }
     output::set_cursor_image(ctx, None);
     match won {
         Some(Cursor::System(icon)) => output::set_cursor(ctx, icon),
@@ -226,19 +272,31 @@ pub fn current(ctx: &Context) -> Option<Cursor> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.record.clone())
 }
 
+/// The owner's last resolved cursor in the form a lifted window with no painted cursor can show.
+pub(crate) fn for_lift(ctx: &Context) -> CursorIcon {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.lift_cursor.unwrap_or(CursorIcon::Default))
+}
+
+fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
+    match won {
+        Some(Cursor::System(icon)) => *icon,
+        Some(Cursor::Painted(PaintedCursor::IBeam)) => CursorIcon::Text,
+        Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
+        Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
+        _ => CursorIcon::Default,
+    }
+}
+
 /// The region of the cursor the last pass settled on, when its requester gave one ([`request_within`]).
 pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.region)
 }
 
-/// How the running viewport's window takes a cursor image, or `None` where it takes none: only the root viewport (the
-/// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
-/// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
+/// How the running viewport's window takes a cursor image, or `None` where the shell cannot show
+/// images at the window's scale. Native immediate viewports deliver images through the same event-loop-aware
+/// output path as the root window. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
 pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
-    if pass::current_viewport(ctx) != ViewportId::ROOT {
-        return None;
-    }
     let shell = windows::base_shell(ctx);
     let zoom = ctx.zoom_factor();
     let pixels_per_point = ctx.pixels_per_point();
@@ -264,8 +322,7 @@ pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) ->
 /// zoom (`RootEnv::cursor_follows_zoom`), else one over the zoom, so the pointer keeps the size it has at zoom 1 on
 /// the display.
 pub(crate) fn art_scale(ctx: &Context) -> f32 {
-    let zoom = ctx.zoom_factor();
-    if crate::runtime::env::Env::of_root(ctx).cursor_follows_zoom || !zoom.is_finite() || zoom <= 0.0 { 1.0 } else { 1.0 / zoom }
+    if crate::runtime::env::Env::of_root(ctx).cursor_follows_zoom { 1.0 } else { unzoomed(ctx) }
 }
 
 /// A painted pointer the window can take as its cursor image: drawn at a scale, compared with the last one handed over.

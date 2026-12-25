@@ -277,6 +277,83 @@ fn a_footer_bar_too_narrow_for_its_actions_keeps_them_inside_it() {
     }
 }
 
+#[trial]
+fn each_wrapped_footer_end_group_line_reaches_the_end_edge() {
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let out = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&out);
+        let picked = Rc::new(Cell::new(None));
+        let activated = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more", "list", "grid"];
+            let result = FooterBar::actions(actions.map(|name| FooterAction::new(IconId::new(name), name))).at_start(2).show_footer(ui);
+            seen.set(result.response.rect);
+            if let Some(index) = result.picked {
+                activated.set(Some(index));
+            }
+        });
+        fixture.direction(direction).room(Vec2::new(180.0, 300.0)).settle();
+        let bar = out.get();
+        let end = ["copy", "trash", "plus", "more", "list", "grid"].map(|label| fixture.by_label(label).expect("every action has a target").rect);
+        let distance_to_end = |r: Rect| if direction == Direction::Ltr { bar.right() - r.right() } else { r.left() - bar.left() };
+        assert!(end.iter().any(|r| (r.top() - end[0].top()).abs() > 1.0), "the end group wraps");
+        assert!(distance_to_end(end[0]).abs() <= 0.5, "the first action sits against the end edge: {end:?} in {bar:?}");
+        let first_tab = fixture.by_label("grid").expect("first action in display order");
+        let next_tab = fixture.by_label("list").expect("second action in display order");
+        fixture.click(&first_tab).settle();
+        assert_eq!(picked.get(), Some(7), "a pointer click activates the visibly placed action");
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &first_tab).settle();
+        assert_eq!(fixture.tree().focused_key(), first_tab.node, "the first visible action takes focus");
+        fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), next_tab.node, "Tab follows the end group's reading order");
+        for action in &end {
+            let distance = end.iter().filter(|r| (r.top() - action.top()).abs() < 1.0).map(|r| distance_to_end(*r)).fold(f32::INFINITY, f32::min);
+            assert!(distance.abs() <= 0.5, "row of {action:?} ends {distance} points from the end edge of {bar:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_memoized_action_moves_with_its_wrapped_line() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::runtime::env::Direction;
+
+    fn memo_action(_: &mut (), ui: &mut Ui) {
+        IconButton::new(IconId::new("check")).label("Memo action").show(ui);
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let row = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&row);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = Row::new().fill_width().wrap(true).align(RowAlign::EndEachLine).show(ui, |ui, _| {
+                for icon in ["copy", "trash", "plus", "more", "list", "grid"] {
+                    IconButton::new(IconId::new(icon)).label(icon).show(ui);
+                }
+                MemoView::new("memo action", (), memo_action).show(ui);
+            });
+            seen.set(shown.output.rect);
+        });
+        fixture.direction(direction).room(Vec2::new(96.0, 300.0)).settle();
+        let placed = fixture.by_label("Memo action").expect("the memoized action appears").rect;
+        let previous = fixture.by_label("grid").expect("the action before the memoized one appears").rect;
+        let first = fixture.by_label("copy").expect("the first row is drawn").rect;
+        assert!(placed.top() > first.top(), "the memoized action is on a later line");
+        let edge = if direction == Direction::Ltr { placed.right() - row.get().right() } else { placed.left() - row.get().left() };
+        assert!(edge.abs() <= 0.5, "the memoized action reaches the end edge of the row, gap {edge}");
+        assert!(!placed.intersects(previous), "the memoized action and its neighbor do not overlap");
+        let on_end_side = |a: Rect, b: Rect| if direction == Direction::Ltr { a.right() > b.right() } else { a.left() < b.left() };
+        assert!(
+            placed.top() > previous.top() || on_end_side(placed, previous),
+            "the memoized action follows the other actions toward the end edge: {previous:?}, {placed:?}",
+        );
+        fixture.settle();
+        assert_eq!(fixture.by_label("Memo action").expect("the replayed action appears").rect, placed, "a replay keeps the end placement");
+    }
+}
+
 /// A bar too narrow for its start group and end group side by side, even with an action on each of their lines, keeps
 /// every action inside it, and a focused action keeps the focus as the bar narrows.
 #[trial]

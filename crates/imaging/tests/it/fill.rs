@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, vec2};
 
@@ -10,9 +11,9 @@ use craft_behavior::PixelSize;
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_behavior::kurbo::Rect;
 use craft_imaging::ui::fill::{
-    ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay, FillPreviewPane,
-    FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, PreviewFraming, RotationAdaptation, SamplingMode, SamplingPlane,
-    SamplingStroke,
+    ColorAdaptation, ContentAwareFillWorkspace, FillAreaEdit, FillCommands, FillEvent, FillLimit, FillLimits, FillOpen, FillOutputTo, FillOverlay,
+    FillPreviewPane, FillPreviewRequest, FillSession, FillSettings, FillSource, FillStrokeEvent, PreviewFraming, RotationAdaptation, SamplingMode,
+    SamplingPlane, SamplingStroke,
 };
 use craft_imaging::ui::select_mask::EditMode;
 use craft_imaging::ui::wide_angle::PreviewDone;
@@ -20,6 +21,7 @@ use craft_ui::canvas::{PixelRect, RasterSource};
 use craft_ui::dialog::{Alert, DialogHost, DialogResult, FullWindowView, FullWindowWorkspace as _, HostedAlert, HostedWorkspace, StackDialog as _};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::{SaveKey, saved_value};
 use craft_ui::runtime::pending::{Job, Pending};
@@ -56,7 +58,7 @@ impl RasterSource for Grey {
 }
 
 /// The app's side: a picture and no planes; its preview job fails.
-struct Source;
+struct Source(Arc<AtomicUsize>);
 
 impl FillSource for Source {
     fn image(&self) -> &dyn RasterSource {
@@ -80,6 +82,7 @@ impl FillSource for Source {
     }
 
     fn preview_job(&self, _: &FillPreviewRequest) -> Job<PreviewDone, String> {
+        self.0.fetch_add(1, Ordering::Relaxed);
         Job::new(|_, _| Err("no engine in this test".to_owned()))
     }
 }
@@ -93,6 +96,7 @@ struct Rig {
     fixture: Fixture,
     host: Rc<RefCell<DialogHost>>,
     events: Rc<RefCell<Vec<FillEvent>>>,
+    preview_jobs: Arc<AtomicUsize>,
 }
 
 impl Rig {
@@ -103,7 +107,8 @@ impl Rig {
 
     /// `workspace` on the host, settled.
     fn over(workspace: ContentAwareFillWorkspace) -> Rig {
-        let source: Arc<dyn FillSource> = Arc::new(Source);
+        let preview_jobs = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn FillSource> = Arc::new(Source(Arc::clone(&preview_jobs)));
         let mut host = DialogHost::new();
         host.open(HostedWorkspace::new(workspace, source));
         let host = Rc::new(RefCell::new(host));
@@ -116,7 +121,7 @@ impl Rig {
             kept.borrow_mut().extend(taken);
         });
         fixture.room(ROOM).settle();
-        let rig = Rig { fixture, host, events };
+        let rig = Rig { fixture, host, events, preview_jobs };
         rig.events();
         rig
     }
@@ -154,6 +159,21 @@ impl Rig {
     fn line(&mut self, steps: usize) {
         let through: Vec<Pos2> = (1..=steps).map(|i| self.canvas() + vec2(12.0 * i as f32, 0.0)).collect();
         self.stroke(self.canvas(), &through, NONE);
+    }
+
+    fn set(&self, field: &str, value: serde_json::Value) {
+        let ctx = self.fixture.ctx().clone();
+        let source = Source(Arc::clone(&self.preview_jobs));
+        self.with(|workspace| workspace.set_json_field(&ctx, &source, field, value)).expect("the workspace accepts the control field");
+    }
+
+    fn tool(&self) -> String {
+        let source = Source(Arc::clone(&self.preview_jobs));
+        self.with(|workspace| workspace.json_fields(&source).unwrap()["tool"].as_str().unwrap().to_owned())
+    }
+
+    fn preview_jobs(&self) -> usize {
+        self.preview_jobs.load(Ordering::Relaxed)
     }
 }
 
@@ -266,8 +286,30 @@ fn fill_overlay_tints_the_sampling_area_or_the_excluded_area() {
     };
     // Sampling Area: the sampled cells the fill area does not cover; nothing outside the plane.
     assert_eq!(tinted(false), [true, false, false, true, false, false]);
-    // Excluded Area: the cells inside the plane that are not sampled and not filled.
-    assert_eq!(tinted(true), [false, false, true, false, false, false]);
+    // Excluded Area: both the fill cell and the unsampled cell, with the same plane boundary.
+    assert_eq!(tinted(true), [false, true, true, false, false, false]);
+}
+
+#[trial]
+fn fill_overlay_controls_are_disabled_until_the_overlay_is_shown() {
+    let mut settings = FillSettings::default();
+    assert_eq!(settings.color, [133, 208, 68]);
+    settings.color = [12, 34, 56];
+    let mut rig = Rig::new(settings, FillLimits::new(10, 100));
+    let section = rig.fixture.by_label("Sampling Area Overlay").expect("the overlay section");
+    rig.fixture.click(&section).settle();
+
+    for visible in [true, false, true] {
+        let toggle = rig.fixture.by_label("Show Sampling Area").expect("the visibility checkbox");
+        assert!(!rig.fixture.tree().is_disabled_key(toggle.node));
+        assert_eq!(rig.with(|workspace| workspace.settings().show_overlay), visible);
+        for name in ["Opacity", "Color", "Indicates"] {
+            let target = rig.fixture.by_label(name).expect(name);
+            assert_eq!(rig.fixture.tree().is_disabled_key(target.node), !visible, "{name}, visibility {visible}");
+        }
+        assert_eq!(rig.with(|workspace| workspace.settings().color), [12, 34, 56], "a supplied colour survives visibility changes");
+        rig.fixture.click(&toggle).settle();
+    }
 }
 
 const REMEMBERED: SaveKey = SaveKey::new("trial.fill");
@@ -289,7 +331,7 @@ fn fill_remembers_its_settings_at_every_close() {
     assert!(stored.is_some_and(|settings| settings.opacity == 10.0), "Cancel stores the settings");
 
     let _ = rig.host.borrow_mut().take::<Hosted>();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     rig.host.borrow_mut().open(HostedWorkspace::new(remembered(), source));
     rig.fixture.idle(3);
     assert_eq!(rig.with(|work| work.settings().opacity), 10.0, "the next opening takes the stored settings");
@@ -320,7 +362,7 @@ fn fill_settings_open_at_their_defaults_each_time() {
     assert_ne!(stored.color_adaptation, ColorAdaptation::default(), "the entry holds a changed Fill Setting");
 
     let _ = rig.host.borrow_mut().take::<Hosted>();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     rig.host.borrow_mut().open(HostedWorkspace::new(remembered(), source));
     rig.fixture.idle(3);
     let opened = rig.with(|work| work.settings().clone());
@@ -343,13 +385,38 @@ fn fill_settings_open_at_their_defaults_each_time() {
 fn expand_and_contract_keys_edit_the_fill_area() {
     let rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
     let ctx = rig.fixture.ctx().clone();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     let set = |field: &str, value: serde_json::Value| rig.with(|workspace| workspace.set_json_field(&ctx, &*source, field, value));
     assert_eq!(set("expand", serde_json::json!(3)), Ok(()));
     assert_eq!(set("contract", serde_json::json!(2)), Ok(()));
     assert!(set("expand", serde_json::json!("wide")).is_err(), "text is not an amount");
     let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
     assert_eq!(edits, vec![FillAreaEdit::grow(true, 3.0), FillAreaEdit::grow(false, 2.0)]);
+}
+
+/// The automation keys `lassoFeather` and `lassoAntiAlias` read and set the bar's edge options, and the `lasso` action
+/// commits with them like the on-screen lasso.
+#[trial]
+fn automation_lasso_uses_the_bars_edge_options() {
+    let rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let ctx = rig.fixture.ctx().clone();
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
+    let set = |field: &str, value: serde_json::Value| rig.with(|workspace| workspace.set_json_field(&ctx, &*source, field, value));
+    let fields = rig.with(|workspace| workspace.json_fields(&*source)).expect("fields");
+    assert_eq!((fields["lassoFeather"].as_f64(), fields["lassoAntiAlias"].as_bool()), (Some(0.0), Some(true)));
+    assert_eq!(set("lassoFeather", serde_json::json!(4)), Ok(()));
+    assert_eq!(set("lassoAntiAlias", serde_json::json!(false)), Ok(()));
+    assert!(set("lassoFeather", serde_json::json!("soft")).is_err());
+    assert!(set("lassoAntiAlias", serde_json::json!(1)).is_err());
+    let fields = rig.with(|workspace| workspace.json_fields(&*source)).expect("fields");
+    assert_eq!((fields["lassoFeather"].as_f64(), fields["lassoAntiAlias"].as_bool()), (Some(4.0), Some(false)));
+    assert_eq!(set("lasso", serde_json::json!({"points": [[1.0, 1.0], [10.0, 1.0], [10.0, 10.0]], "op": "add"})), Ok(()));
+    assert_eq!(set("lassoAntiAlias", serde_json::json!(true)), Ok(()));
+    assert_eq!(set("lasso", serde_json::json!({"points": [[1.0, 1.0], [10.0, 1.0], [10.0, 10.0]], "op": "add"})), Ok(()));
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    let edges: Vec<_> = edits.iter().map(|edit| serde_json::to_value(edit).unwrap()).collect();
+    assert_eq!((edges[0]["feather"].as_f64(), edges[0].get("antiAlias")), (Some(4.0), None));
+    assert_eq!((edges[1]["feather"].as_f64(), edges[1]["antiAlias"].as_bool()), (Some(4.0), Some(true)));
 }
 
 /// The Sampling Brush's two mode buttons are named like the reference application's options bar buttons (Add to
@@ -363,6 +430,39 @@ fn sampling_brush_modes_name_the_sampling_area() {
     rig.fixture.click(&subtract);
     rig.line(2);
     assert_eq!(committed(&rig.events()).map(|stroke| stroke.mode), Some(EditMode::Subtract), "the stroke subtracts");
+}
+
+#[trial]
+fn fill_lasso_adds_by_default_and_carries_its_current_edge_options() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let ctx = rig.fixture.ctx().clone();
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
+    rig.with(|work| work.set_json_field(&ctx, &*source, "tool", serde_json::json!("lasso"))).unwrap();
+    rig.fixture.settle();
+    let draw = |rig: &mut Rig| {
+        let start = rig.canvas();
+        rig.stroke(start, &[start + vec2(32.0, 0.0), start + vec2(32.0, 30.0), start + vec2(0.0, 30.0)], NONE);
+        let edits = rig.with(|work| work.session().fill_edits.clone());
+        serde_json::to_value(edits.last().expect("a lasso committed")).unwrap()
+    };
+    let first = draw(&mut rig);
+    assert_eq!(first["op"], "add");
+    assert_eq!(first["antiAlias"], true);
+    assert!(first.get("feather").is_none(), "zero feather is omitted");
+
+    assert!(rig.fixture.by_label("Anti-alias").is_some(), "the lasso bar shows an anti-alias checkbox before editing");
+    let radius = rig.fixture.by_label("Feather").expect("the feather field");
+    rig.fixture.click(&radius).key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Tab, NONE).settle();
+    let anti_alias = rig.fixture.by_label("Anti-alias").expect("the anti-alias checkbox");
+    rig.fixture.click(&anti_alias).settle();
+    let second = draw(&mut rig);
+    assert_eq!(second["op"], "add");
+    assert_eq!(second["feather"], 3.0);
+    assert!(second.get("antiAlias").is_none(), "an unchecked box preserves the hard-edge flag");
+
+    let legacy = serde_json::json!({"op":"add","points":[[1.0,1.0],[10.0,1.0],[10.0,10.0]]});
+    let decoded: FillAreaEdit = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
 }
 
 /// Typed opacity clamping reports one alert through the hosted workspace, with the framework's range words.
@@ -473,4 +573,349 @@ fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {
             view.borrow()
         );
     }
+}
+
+/// A real rail flyout, not a separate fifth slot: both opening gestures share the order and remember the choice.
+#[trial]
+fn the_fill_lasso_flyout_remembers_its_polygonal_tool() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    let lasso = rig.fixture.by_label("Lasso Tool").expect("the Lasso slot shows");
+    let at = lasso.center();
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    rig.fixture.frame(vec![pointer::secondary(at, true)]);
+    rig.fixture.frame(vec![pointer::secondary(at, false)]);
+    rig.fixture.idle(3);
+    let rows = rig.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+    let names: Vec<_> = rows.iter().map(|row| rig.fixture.tree().name_of(row.node)).collect();
+    assert_eq!(names, [Some("Lasso Tool"), Some("Polygonal Lasso Tool")]);
+    rig.fixture.click(&rows[1]).idle(2);
+    assert_eq!(rig.tool(), "polygonalLasso");
+
+    let hand = rig.fixture.by_label("Hand Tool").expect("the Hand slot shows");
+    rig.fixture.click(&hand).idle(2);
+    assert_eq!(rig.tool(), "hand");
+    // Rail clicks select tools without taking keyboard focus. Establish the real keyboard target
+    // after the flyout before testing the workspace's letter shortcut.
+    rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &hand).idle(2);
+    assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), hand.node, "the Hand button owns keyboard focus");
+    rig.fixture.key(egui::Key::L, NONE).idle(2);
+    assert_eq!(rig.tool(), "polygonalLasso", "L recalls the selected member of the Lasso slot");
+
+    let polygon = rig.fixture.by_label("Polygonal Lasso Tool").expect("the slot shows its last choice");
+    rig.fixture.press(&polygon).advance(0.7).idle(3);
+    let rows = rig.fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+    let names: Vec<_> = rows.iter().map(|row| rig.fixture.tree().name_of(row.node)).collect();
+    assert_eq!(names, [Some("Lasso Tool"), Some("Polygonal Lasso Tool")], "holding opens the same ordered flyout");
+    rig.fixture.frame(vec![pointer::moved(rows[0].center())]);
+    rig.fixture.release_at(rows[0].center()).idle(2);
+    assert_eq!(rig.tool(), "lasso");
+    rig.set("tool", serde_json::json!("hand"));
+    rig.fixture.idle(2);
+    let lasso = rig.fixture.by_label("Lasso Tool").expect("the slot keeps the last freehand choice");
+    rig.fixture.click(&lasso).idle(2);
+    assert_eq!(rig.tool(), "lasso");
+
+    // A named command selects that member; only the plain letter recalls the slot's last choice.
+    for source in [FireSource::Automation, FireSource::Menu] {
+        for (command, expected) in [(FillCommands::PolygonalLasso, "polygonalLasso"), (FillCommands::Lasso, "lasso")] {
+            assert!(commands::fire(rig.fixture.ctx(), command, source), "the explicit member command is queued");
+            rig.fixture.frame(Vec::new()).idle(2);
+            assert_eq!(rig.tool(), expected, "an explicit {source:?} command selects its named member");
+            assert!(commands::fire(rig.fixture.ctx(), FillCommands::Hand, source));
+            rig.fixture.frame(Vec::new()).idle(2);
+            assert_eq!(rig.tool(), "hand");
+            let hand = rig.fixture.by_label("Hand Tool").expect("the Hand tool remains available");
+            rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &hand).idle(2);
+            rig.fixture.key(egui::Key::L, NONE).idle(2);
+            assert_eq!(rig.tool(), expected, "L recalls the last explicitly selected member");
+        }
+    }
+}
+
+/// Clicks survive their releases, close once, and reach the same operation/history path as a freehand lasso.
+#[trial]
+fn polygonal_fill_commits_each_bar_mode_as_one_edit() {
+    for (mode, label, closing) in [
+        (SelectionOperation::New, "New selection", 0),
+        (SelectionOperation::Add, "Add to selection", 1),
+        (SelectionOperation::Subtract, "Subtract from selection", 2),
+        (SelectionOperation::Intersect, "Intersect with selection", 3),
+    ] {
+        let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+        rig.set("tool", serde_json::json!("polygonalLasso"));
+        rig.fixture.idle(2);
+        assert_eq!(rig.tool(), "polygonalLasso", "the control route reports its selected tool");
+        let choice = rig.fixture.by_label(label).expect("the polygon uses the Lasso's mode buttons");
+        rig.fixture.click(&choice).idle(2);
+        let a = rig.canvas() + vec2(-40.0, -30.0);
+        let b = rig.canvas() + vec2(35.0, -30.0);
+        let c = rig.canvas() + vec2(0.0, 40.0);
+        for at in [a, b, c] {
+            rig.fixture.click_at(at);
+            assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a release does not close the polygon");
+        }
+        assert!(!rig.events().iter().any(|event| matches!(event, FillEvent::FillArea(_))));
+        match closing {
+            0 => {
+                rig.fixture.click_at(a);
+            }
+            1 => {
+                rig.fixture.click_at(c);
+            }
+            2 => {
+                rig.fixture.key(egui::Key::Enter, NONE);
+            }
+            _ => {
+                let d = rig.canvas() + vec2(60.0, 30.0);
+                rig.fixture.click_at(d);
+                rig.fixture.click_at(d);
+            }
+        }
+        rig.fixture.idle(2);
+        assert!(rig.host.borrow().is_open::<Hosted>(), "Enter closes the polygon, not the workspace");
+        let edits: Vec<_> = rig
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                FillEvent::FillArea(edit) => Some(edit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits.len(), 1, "one completed polygon is one fill-area event");
+        let correct_mode = matches!(
+            (&edits[0], mode),
+            (FillAreaEdit::New { .. }, SelectionOperation::New)
+                | (FillAreaEdit::Add { .. }, SelectionOperation::Add)
+                | (FillAreaEdit::Subtract { .. }, SelectionOperation::Subtract)
+                | (FillAreaEdit::Intersect { .. }, SelectionOperation::Intersect)
+        );
+        assert!(correct_mode, "the bar's operation survives every click: {edits:?}");
+        let points = match &edits[0] {
+            FillAreaEdit::New { points, .. }
+            | FillAreaEdit::Add { points, .. }
+            | FillAreaEdit::Subtract { points, .. }
+            | FillAreaEdit::Intersect { points, .. } => points,
+            _ => panic!("the pointer committed a polygon"),
+        };
+        assert_eq!(points.len(), if closing == 3 { 4 } else { 3 }, "only clicked vertices enter the edit");
+        assert!((points[0][1] - points[1][1]).abs() < 1e-6, "the horizontal edge stays horizontal");
+        assert!(points[0][0] < points[2][0] && points[2][0] < points[1][0] && points[2][1] > points[0][1], "the third corner stays below that edge");
+        assert_eq!(rig.with(|workspace| workspace.session().fill_edits.clone()), edits);
+        rig.with(ContentAwareFillWorkspace::undo);
+        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "one undo removes the whole polygon");
+        rig.with(ContentAwareFillWorkspace::redo);
+        assert_eq!(rig.with(|workspace| workspace.session().fill_edits.clone()), edits, "redo restores the same edit");
+    }
+
+    // A double-click on the last vertex closes on its first press. Its continuation must not
+    // leave a new one-point draft that steals the next independent polygon's starting point.
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    let new_selection = rig.fixture.by_label("New selection").expect("the polygon's operation is explicit");
+    rig.fixture.click(&new_selection).idle(2);
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
+    }
+    let click_delay = rig.fixture.ctx().options(|options| options.input_options.max_double_click_delay);
+    rig.fixture.advance(click_delay + 1.0);
+    for _ in 0..2 {
+        rig.fixture.frame(vec![pointer::moved(c)]);
+        rig.fixture.frame(vec![pointer::press(c)]);
+        rig.fixture.frame(vec![pointer::release(c)]);
+    }
+    rig.fixture.idle(2);
+    let first = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(first.len(), 1, "the proximity double-click commits only one polygon");
+    let FillAreaEdit::New { points: first_points, .. } = &first[0] else {
+        panic!("the first polygon uses New selection");
+    };
+    assert_eq!(first_points.len(), 3);
+
+    // Start a separate three-corner polygon, at a point one quarter along the old top edge.
+    rig.fixture.advance(click_delay + 1.0);
+    for at in [a + (b - a) * 0.25, a + (b - a) * 0.75, rig.canvas() + vec2(0.0, 10.0)] {
+        rig.fixture.click_at(at);
+    }
+    rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(edits.len(), 2, "the next independent polygon commits separately");
+    let FillAreaEdit::New { points, .. } = &edits[1] else {
+        panic!("the next polygon keeps New selection");
+    };
+    assert_eq!(points.len(), 3, "no continuation vertex leaks into the next polygon");
+    let expected_start = [first_points[0][0] * 0.75 + first_points[1][0] * 0.25, first_points[0][1]];
+    assert!(
+        (points[0][0] - expected_start[0]).abs() < 1e-3 && (points[0][1] - expected_start[1]).abs() < 1e-3,
+        "the next polygon starts at the new click, not at the old closing vertex"
+    );
+}
+
+#[trial]
+fn polygonal_fill_cmd_click_closes_at_the_point_with_the_first_vertex_operation() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    let subtract = rig.fixture.by_label("Subtract from selection").expect("the lasso bar exposes Subtract");
+    rig.fixture.click(&subtract).idle(2);
+
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
+    rig.fixture.click_at(a);
+    rig.fixture.click_at(b);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "ordinary releases leave the polygon open");
+
+    let add = rig.fixture.by_label("Add to selection").expect("the lasso bar exposes Add");
+    rig.fixture.click(&add).idle(2);
+    rig.fixture.hold(Modifiers::COMMAND);
+    rig.fixture.click_at(c).idle(2);
+    rig.fixture.hold(NONE);
+
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(edits.len(), 1, "Cmd-click commits one polygon");
+    let FillAreaEdit::Subtract { points, .. } = &edits[0] else {
+        panic!("the operation remains the one captured at the first vertex");
+    };
+    assert_eq!(points.len(), 3, "Cmd-click contributes its closing point");
+}
+
+#[trial]
+fn polygonal_fill_two_point_closure_releases_pending_preview() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.fixture.host(Arc::new(craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    assert!(rig.preview_jobs() > 0, "the fixture host starts the initial preview job");
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
+
+    rig.fixture.click_at(a).click_at(b);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "the open two-point line has not made a fill edit");
+    assert_ne!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::High,
+        "the preview change uses a distinct fill parameter"
+    );
+    let preview_jobs_before = rig.preview_jobs();
+    rig.set("colorAdaptation", serde_json::json!("high"));
+    rig.fixture.idle(2);
+    assert_eq!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::High,
+        "the fill parameter changed while the polygon stayed open"
+    );
+    assert_eq!(rig.preview_jobs(), preview_jobs_before, "an open polygon suppresses its changed preview request");
+
+    let canvas = rig.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+    rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &canvas).idle(2);
+    assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), canvas.node, "the canvas receives Enter");
+    rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
+    assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure starts the changed preview job");
+
+    // The pointer's double-click path also produces ClosedLine and must release the pending preview.
+    let click_delay = rig.fixture.ctx().options(|options| options.input_options.max_double_click_delay);
+    rig.fixture.advance(click_delay + 1.0);
+    rig.fixture.click_at(a).click_at(b);
+    let pointer_preview_jobs_before = rig.preview_jobs();
+    rig.set("colorAdaptation", serde_json::json!("none"));
+    rig.fixture.idle(2);
+    assert_eq!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::None,
+        "the second fill parameter changed while the polygon stayed open"
+    );
+    assert_eq!(rig.preview_jobs(), pointer_preview_jobs_before, "an open two-point line suppresses its changed preview request");
+    // Keep the first b click below separate from this pair so these releases produce the double-click.
+    rig.fixture.advance(click_delay + 1.0);
+    for _ in 0..2 {
+        rig.fixture.frame(vec![pointer::moved(b)]);
+        rig.fixture.frame(vec![pointer::press(b)]);
+        rig.fixture.frame(vec![pointer::release(b)]);
+    }
+    rig.fixture.idle(2);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point double-click does not make a fill edit");
+    assert!(rig.preview_jobs() > pointer_preview_jobs_before, "pointer closure starts the changed preview job");
+
+    rig.fixture.advance(click_delay + 1.0);
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
+    }
+    rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(edits.len(), 1, "the next polygon remains an independent fill edit");
+}
+
+#[trial]
+fn polygonal_fill_retracts_and_cancels_without_committing_a_partial_edit() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
+    for retract in 0..3 {
+        for at in [a, b, c] {
+            rig.fixture.click_at(at);
+        }
+        match retract {
+            0 => {
+                rig.fixture.key(egui::Key::Backspace, NONE);
+            }
+            1 => {
+                rig.fixture.key(egui::Key::Delete, NONE);
+            }
+            _ => {
+                rig.fixture.frame(vec![pointer::secondary(c, true)]);
+                rig.fixture.frame(vec![pointer::secondary(c, false)]);
+                assert!(rig.fixture.by_role(Role::MENU).is_empty(), "the secondary click retracts, rather than opening a menu");
+            }
+        }
+        rig.fixture.key(egui::Key::Enter, NONE);
+        assert!(rig.host.borrow().is_open::<Hosted>());
+        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "each retract leaves only two vertices, which cannot commit");
+    }
+
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
+    }
+    rig.fixture.key(egui::Key::Escape, NONE);
+    assert!(rig.host.borrow().is_open::<Hosted>(), "Escape drops the outline before it can close the workspace");
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()));
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
+    }
+    rig.fixture.key(egui::Key::H, NONE).idle(2);
+    assert_eq!(rig.tool(), "hand", "tool letters still work between polygon clicks");
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
+    }
+    rig.set("tool", serde_json::json!("lasso"));
+    rig.fixture.idle(2);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a tool switch drops the unfinished polygon");
+    let through = [b, c, a];
+    rig.stroke(a, &through, NONE);
+    assert_eq!(rig.with(|workspace| workspace.session().fill_edits.len()), 1, "freehand still closes on release");
+}
+
+#[trial]
+fn polygonal_fill_uses_the_existing_edit_limits() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 2));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    for delta in [vec2(-40.0, -30.0), vec2(35.0, -30.0), vec2(0.0, 40.0)] {
+        let at = rig.canvas() + delta;
+        rig.fixture.click_at(at);
+    }
+    rig.fixture.key(egui::Key::Enter, NONE);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()));
+    assert!(rig.events().iter().any(|event| matches!(event, FillEvent::Refused(FillLimit::Vertices(2)))), "the existing refusal reaches the host");
 }

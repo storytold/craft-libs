@@ -66,6 +66,7 @@ where noted below.
 | [#2974](https://github.com/storytold/pdfcraft/pull/2974) | mtlcl410 | [bae6981](https://github.com/mtlcl410/pdfcraft/commit/bae69819594a6385a027fec1f67e6b3c36c259b4) | hayro-interpret `device.rs`, `x_object.rs`; hayro `renderer.rs` | Knockout groups (`/K true`) knock out: while one is innermost, fills, strokes, glyph outlines and shadings are drawn with `Compose::Copy` (weighted by coverage); an unmasked image's rectangle (`Device::knockout_image`) and a nested group's shape (an erase pass between `Device::begin_knockout_erase` and `end_knockout_erase`) are cleared before their layer composites; a transparency group drawn in a knockout group always gets a layer of its own. Masked images and stencils composite as before |
 | [#4898](https://github.com/storytold/pdfcraft/pull/4898) | KenM76 | [6a76d28](https://github.com/KenM76/pdfcraft/commit/6a76d280168ebad42198de184d03ac11bf31f647) | hayro-interpret `device.rs`, `ocg.rs`, `x_object.rs`; hayro `renderer.rs` | A non-isolated knockout group entered at full opacity, without a soft mask and with Normal blending, composites each element with the backdrop in the element's own blend mode: the group is drawn once per blend mode its elements use (`Device::begin_knockout_pass`, `end_knockout_pass`), each pass a layer composited in its mode, in which elements of other modes clear their shape; a shading in a knockout group clears only where it paints (`Compose::DestOut`), so a mesh or a `/BBox` no longer clears its whole path |
 | [#7665](https://github.com/storytold/pdfcraft/pull/7665) | alehel | [6276f86](https://github.com/alehel/pdfcraft/commit/6276f8665c87f830c3f950aa47f5af41f25f9558) | hayro-interpret `font/cid.rs` | Patch 107, vertical forms (PdfCraft #7167): for a font of an Adobe CJK collection (Japan1, GB1, CNS1, Korea1) that the PDF doesn't embed, a CID that is its character's vertical form draws the substitute's vertical glyph. A CID counts when the collection's UTF-16 `-V` CMap gives it for its character and the `-H` CMap gives another, or, for the few vertical forms only they name (Adobe-Japan1 CIDs 8270, 8279 and 8281), the UCS-2 `-V` and `-H` CMaps do. The glyph comes from the substitute's GSUB `vert` lookups (`vrt2` when it has no `vert`): single substitutions, directly or through an extension lookup, from the collection's script (`kana`, `hani`, `hang`), else `DFLT`, including a language system's required feature. A face without vertical forms draws the ordinary glyph; embedded fonts and text extraction are unchanged |
+| [#7291](https://github.com/storytold/pdfcraft/pull/7291) | jayzed80 | [e3fe7a7](https://github.com/jayzed80/pdfcraft/commit/e3fe7a7dc96a1ba223474869c958d3d4f6732f01) | hayro-interpret `color.rs`, `x_object.rs` | Matte in the source space (PdfCraft #7251): a soft mask's `/Matte` preblending is removed from the image's own decoded components before they are converted (ISO 32000-1 §11.6.5.3), not from the converted RGB, for every space but DeviceGray, DeviceRGB and Indexed (`unpremultiply_components`, each component kept within its range); a matted Separation or DeviceN image converts each distinct colour once (`get_rgb_data_converted_once`, at most 4096 kept), as patch 28's table did. An ICC `/Lab` space reads its `/Range`: decoded components in the profile's unit encoding are scaled to the physical L\*a\*b\* `ICCProfile::convert_f32` takes, the matte with them, and a physical `/Range` takes the image off the byte path |
 
 Code comments label #2974's changes `Knockout patch (pdfcraft #2974)` instead of a number: the
 pull request numbers them hayro-interpret patch 39 and hayro patch 19, and PdfCraft may
@@ -85,6 +86,25 @@ fixture `Tiny-glyf.ttf` as the substitute instead of PdfCraft's bundled Inter. T
 are not in #7665: the UCS-2 CMaps alone decide when a resolver lacks the UTF-16 ones, and a script
 that lists no vertical feature leaves the lookups to `DFLT`, then to every script of the face.
 
+#7291 was open in PdfCraft when it was ported, at e3fe7a7. The pull request numbers it hayro-interpret
+patch 107, which #7665 already holds here, so code comments label it
+`Matte patch (pdfcraft #7291)`. Two changes are not in #7291, both from its review: whether an
+ICC `/Lab` image's decoded components are physical L\*a\*b\* is decided by the profile's
+`/Range` and by the image's `/Decode` giving a\* or b\* below zero (`ColorSpace::decodes_unit_lab`),
+not by every endpoint lying within [0, 1], so an extended unit `/Decode` such as
+`[0 2 0 2 0 2]` is still scaled from the unit encoding; and patch 28's lookup table
+(`rgb_via_lookup`) brings its entries and the decoded samples past them into the same units as
+the direct path, padding staying 0. On a plate, the space a plate wraps answers whether it is
+tinted and which units its components take, so a matted image there keeps both; and an ICC
+`/Lab` space takes bytes only when its `/Range` is the whole unit encoding, so a part of it
+such as L\* `[0 .5]` maps 8-bit samples through the decode path, while a single colour in such
+a space is scaled from the unit encoding before the float conversion (`ColorSpace::convert_sample`),
+so it draws as the same image sample does. A matted spot-colour image's converted-once cache
+keeps at most 4096 colours; past that, each new colour replaces one kept colour picked
+pseudo-randomly, so a colour repeated after them is converted about once and colours recurring
+in rows longer than the cache mostly stay kept. Tests: `x_object::tests::matte_source_space`. PdfCraft's
+renderer-level tests of #7291 (`raster::tests::matte_source_space`) stay in PdfCraft.
+
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
 takes a luminosity soft mask whose group is DeviceCMYK from the group's inks: ISO 32000-2
 §11.6.5.2 and §10.4.2.2 give `1 - min(1, 0.3c + 0.59m + 0.11y + k)`, where the colors as
@@ -94,6 +114,18 @@ the group's four process plates over the backdrop's film (`SoftMask::plate`,
 colorants paint through their alternate space (`Plate::spots_as_process`) and nothing
 overprints. Masks in other color spaces are unchanged. A test in
 `crates/pdf/tests/plates.rs` checks process, spot, RGB and backdrop colors.
+
+A craft-libs patch, labeled `Craft patch (hard edges)` in code comments, adds
+`RenderSettings::hard_edges` and `RenderSettings::output_pixel` to hayro. With `hard_edges`, the
+page's renderer, its tiling cells and its ink passes draw fills, strokes, glyph outlines and clips
+through vello_cpu's aliasing threshold (a coverage of 127 of 255 or more is covered, one below
+half so float error at an exact half can't leave both sides short), so two shapes that share an
+edge leave no anti-aliasing seam (three or more meeting inside one pixel can leave it
+uncovered); images and soft masks are drawn as before, and the image path restores the renderer's
+threshold instead of clearing it. `output_pixel` scales the thinnest-stroke floor for a caller
+that reduces the render, in soft masks as on the page. Both default to the unpatched
+behaviour. `craft_pdf::raster::render_supersampled_into` uses them; its tests are in
+`crates/pdf/tests/hard_edges.rs`.
 
 The self-draw check of hayro-interpret patch 89 runs a soft mask's group, a tiling pattern's
 cell and a Type 3 glyph's procedure inside the forms being drawn where the mask or pattern was
@@ -123,10 +155,14 @@ The shared snapshot adds immutable per-document ordinary decode limits, threaded
 initial xrefs, object streams, fallback and repair. Existing constructors retain their
 previous default. Known-size image budgets and streaming content budgets remain distinct.
 ContentReader now reports omitted or failed whole streams and incomplete Flate blocks as
-known incomplete content. The interpreter also reports failed or budget-reaching nested
-forms, patterns and Type 3 procedures. A stream exposes its immutable document limit so
-callers can use the same conservative completion check. This diagnostic does not cover
-structural repair or every omitted object and is not a rendering-completeness guarantee.
+known incomplete content. A content stream with no bytes (`/Length 0`) and only whitespace
+before a whole `endstream` token adds no content and is not reported, whatever its filters:
+an empty Flate stream has no final block, but no content is missing. A filtered stream whose
+decryption fails, or whose payload is recovered as empty under a larger or missing
+`/Length` or an unverified boundary, is still reported. The interpreter also reports failed
+or budget-reaching nested forms, patterns and Type 3 procedures. A stream exposes its
+immutable document limit so callers can use the same conservative completion check. This
+diagnostic does not cover structural repair or every omitted object and is not a rendering-completeness guarantee.
 The syntax manifest pins JBIG2 exactly to 0.3.0 so a newer registry release cannot bypass
 the transferred decoder patches.
 Synthetic unit tests cover these boundaries; two version tests and the introductory doctest
@@ -390,6 +426,20 @@ products match its vertices (moving the points alone skewed barycentric coordina
 `restore_state` doesn't when the saved-state bound skipped the save; and a resolved JP2
 palette decodes to 8 bits whatever `/BitsPerComponent` the dictionary gives.
 
+hayro-interpret, marked `Craft patch (ICC fallback)`: an `/ICCBased` space that does not use its
+embedded profile reports why through `extended_warning_sink`, as
+`ExtendedWarning::IccProfileFallback(IccFallback)`. The reasons are `ProfileUnreadable` (the
+stream does not decode or the profile does not parse), `UnsupportedComponents` (`/N` other than
+1, 3 or 4) and `TransformRefused` (the colour transform is refused, e.g. `/N` disagrees with the
+profile). It is reported once per profile per page, also when a later page takes the space, or the
+failed read of a space it left unreadable, from a shared cache; the record is capped at 64
+profiles. The record is per thread, reset in `Context::new`
+and `interpret_page`.
+`IccFallback` is `#[non_exhaustive]`, so a later reason does not break callers. `ExtendedWarning` is
+exhaustive and gains the `IccProfileFallback` variant: a caller that matches it without a wildcard arm
+must add one (pdfcraft's `crates/render/src/raster.rs` does, on its next craft-libs pin bump).
+Tests: `color::icc_fallback_tests`.
+
 `hayro-syntax` compiles `filter::ccitt_max_rows` and its unit tests only with the
 `images` feature, matching `filter::ccitt`.
 
@@ -443,6 +493,12 @@ comments label them `Craft patch (flatten)`.
 | hayro-interpret `color.rs` | `color::InkSpace`, `ColorSpace::ink_space` and `ColorSpace::ink_values`: how a space's colors are kept as inks (gray, CMYK, its colorants, `All`, `None`) and colors converted in batches, process color as `Color::ink_paint` converts it. `ColorSpace::components`; `ColorSpace::is_device_cmyk` and `ColorSpace::spot_alternate` public |
 | hayro-interpret `types.rs`, `x_object.rs` | `RasterImage::with_inks`: an image's samples in its own space's inks (`InkImage`), `/Decode` and `/Matte` applied, transfer functions left out, with its alpha at the alpha's own size |
 | hayro-interpret `interpret/mod.rs` | The `sh` operator drops the shading's `/Background`, which only a shading pattern paints (ISO 32000-2 §8.7.4.5.1) |
+
+Marked content language, marked `Craft patch (language)` in hayro-interpret `device.rs` and
+`interpret/mod.rs`: `Device::language` receives the `/Lang` text string of a `BDC` sequence's
+property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Properties`, right after
+`begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
+`marked_content_tests::a_sequences_language_reaches_the_device`.
 
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
@@ -568,3 +624,34 @@ SIMD-capable decoders. `craft-pdf/read` depends on it with `default-features = f
 features = ["std"]`, so the feature stays off; a review of the resolved graph should keep it
 that way. The CI check for that resolved feature set is a CI change under AGENTS.md rule 11 and
 is proposed separately rather than in a fix pull request.
+
+## Viewport cull (craft-libs #3434)
+
+A craft-libs patch, labeled `Craft patch (viewport cull)` in code comments, adapted from pdfcer
+(MIT, same author as the change) commits e36f96e0 (forms) and 8d787709 (images), rewritten to
+hayro's device and context types. `hayro-interpret` adds `Device::culls_outside_view` (default
+`false`) in `device.rs`; `Do` in `interpret/mod.rs` asks it, and `x_object.rs` decides whether the
+XObject's box lies wholly outside the context area, before `XObject::new` decodes it. `hayro`'s
+`Renderer` opts in for a page's own content, not during an ink pass, in a Type 3 glyph, a tiling
+cell or a soft mask. Nothing is skipped while an `ink_sink` is set. The same change restores
+`in_type3_glyph` after a glyph that shows another glyph, instead of clearing it, so the rest of the
+outer glyph keeps glyph rules. Tests: `crates/pdf/tests/interpretation.rs`, `plates.rs` and
+`upstream_raster.rs`.
+
+## Overdeep dictionary entries (PdfCraft #5320)
+
+Content-stream operands pass a nesting refusal back to the tokenizer so callers can detect incomplete content. The recovery described below applies to document dictionaries.
+
+Ported PdfCraft hayro-syntax patch 29 from approved head `656e07aeedd9a215740b9f08f930c8a2d456b8a4` of #5320 (MIT OR Apache-2.0). Only an object’s outermost dictionary can omit a wholly unparsed value after a nesting refusal; malformed or unclosed values still fail. The shared 64-level cap, reader cancellation checkpoints and decode limits stay in effect. The iterative skip records delimiter kinds in a bit vector bounded by the input length and continues to read through the cancellable reader. Unit regressions cover arrays, dictionaries and mixed containers at 10,000 levels, whole direct-resource omission versus independently parsed resource objects, rotation/appearance omission, matching parse/skip acceptance, malformed values, strings/comments and the existing cap. Synthetic data only. Recovery rejects unmatched closing delimiters. Duplicate keys follow last-entry semantics in eager and lazy indexes, including when the last value is omitted.
+
+Related open #2538 separately repairs content arrays and tracks nesting refusal for that purpose. Neither PR depends on the other; when combining, reconcile the refusal flag/accessors so both recovery paths see depth failures without accepting malformed content.
+
+## Paint-time tiling opacity (PdfCraft #5318)
+
+Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (MIT OR Apache-2.0). `hayro-interpret` patch 107 stores `ca`/`CA` at paint time; `hayro` patch 79 fades the rendered cell and keys its cache by opacity, including the single-cell path. Stencil and knockout shape paints clear the opacity. Two synthetic renderer regressions in `hayro/src/lib.rs` preserve the original fill/stroke, differing `ca`/`CA`, ordering and single-cell checks; no external fixture was added.
+
+## Packed grayscale images
+
+The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
+
+If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.

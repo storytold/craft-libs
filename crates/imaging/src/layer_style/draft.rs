@@ -1,23 +1,24 @@
 //! The Layer Style dialog's draft: the style being edited plus the dialog's own view state, and
 //! the rules every edit follows.
 
-use super::drag::{GradientOffsetDrag, ShadowDrag};
+use super::drag::{GradientOffsetDrag, PatternPhaseDrag, ShadowDrag};
 use super::model::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStylePage, StyleParams, StyleValue};
 use super::spec::EffectSpec;
 
 /// The parameter that keeps an effect's own angle while Use Global Light shows the shared one.
 const LOCAL_ANGLE: &str = "localAngle";
 
-/// What the Layer Style dialog edits: the [`LayerStyle`] and the dialog's view state (the page,
-/// the Blend If channel shown, the Preview check, a shadow drag in progress).
+/// What the Layer Style dialog edits: the [`LayerStyle`], the text of its Name field when the host
+/// shows one, and the dialog's view state (the page, the Blend If channel shown, the Preview check,
+/// and a shadow, Gradient Overlay offset or Pattern Overlay phase drag in progress).
 ///
 /// The app owns the draft for as long as the dialog is open. The dialog reports the style as the
 /// value of its edits (`EditEvent<LayerStyle>`) and the view state beside them (the page, the
 /// Blend If channel and Preview as `Option`s of what changed); the app keeps both, previews the
 /// style while [`preview`](Self::preview) is on, applies [`style`](Self::style) as one history
 /// step on OK and drops it on Cancel. Only the style is recorded by `Dialog::history`, so Undo
-/// never moves the view, the view state never reaches the document, and
-/// [`render_hash`](Self::render_hash) ignores it: a page change re-renders nothing.
+/// never moves the view or the name, the view state never reaches the document, and
+/// [`render_hash`](Self::render_hash) ignores both: a page change or a new name re-renders nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerStyleDraft {
     /// The effect and blending values being edited.
@@ -25,7 +26,9 @@ pub struct LayerStyleDraft {
     /// The page shown.
     pub page: LayerStylePage,
     /// The Blend If entry shown on the Blending Options page, an index into
-    /// `style.blending.blend_if`.
+    /// `style.blending.blend_if`. When the host lists the entries (`LayerStyleDialog::blend_if_entries`)
+    /// and leaves this one out, the page shows the first listed entry instead, and this field keeps
+    /// the unlisted index until the user picks an entry.
     pub blend_if_channel: usize,
     /// The Preview check box: whether the host shows the draft on the canvas. On by default.
     pub preview: bool,
@@ -33,6 +36,11 @@ pub struct LayerStyleDraft {
     pub shadow_drag: Option<ShadowDrag>,
     /// The Gradient Overlay offset drag in progress, from its press to its release.
     pub gradient_drag: Option<GradientOffsetDrag>,
+    /// The Pattern Overlay phase drag in progress, from its press to its release.
+    pub pattern_drag: Option<PatternPhaseDrag>,
+    /// The text of the Name field above the effect list: the host fills it with the layer's name and
+    /// renames the layer on OK. `None`, the default, shows no Name field.
+    pub name: Option<String>,
 }
 
 impl Default for LayerStyleDraft {
@@ -48,7 +56,7 @@ impl LayerStyleDraft {
     // first instance).
     pub fn new(style: LayerStyle) -> LayerStyleDraft {
         let page = style.effects.first().map_or(LayerStylePage::Blending, |e| LayerStylePage::Effect(e.id));
-        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None }
+        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None, pattern_drag: None, name: None }
     }
 
     /// Whether a drag on the image moves the selected effect's gradient offset now: a Gradient
@@ -65,6 +73,7 @@ impl LayerStyleDraft {
     /// counting the travel so far as its zero. A press that moved nothing writes nothing. Only
     /// the pass's own `total` is read, so a second pass in the same frame repeats the write.
     pub fn drag_gradient(&mut self, start: bool, total: [f64; 2], layer_size: [f64; 2]) -> bool {
+        self.end_left_pattern_drag();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -95,14 +104,77 @@ impl LayerStyleDraft {
         true
     }
 
-    /// The host's release: clears the shadow and gradient drags.
+    /// Whether a drag on the image moves the selected effect's pattern: a Pattern Overlay page is
+    /// selected.
+    pub fn drags_pattern(&self) -> bool {
+        self.selected_kind() == Some(EffectKind::PatternOverlay)
+    }
+
+    /// A drag on the image moves the selected Pattern Overlay's phase (`phaseX`, `phaseY`) by the
+    /// pointer's travel in document pixels, linked with the layer or not. `start` is the press;
+    /// `total` the movement since it. Whether the phase changed.
+    ///
+    /// The drag starts from the phase stored (0 for a part that is missing or not finite) on the
+    /// press, and again when another instance became the selected one mid-press, counting the
+    /// travel so far as its zero. A press that moved nothing writes nothing. Only the pass's own
+    /// `total` is read, so a second pass with the same travel changes nothing and returns false.
+    pub fn drag_pattern(&mut self, start: bool, total: [f64; 2]) -> bool {
+        self.end_left_pattern_drag();
+        let LayerStylePage::Effect(id) = self.page else {
+            return false;
+        };
+        if !self.drags_pattern() {
+            return false;
+        }
+        let Some(instance) = self.style.effect(id) else {
+            return false;
+        };
+        let stored = ["phaseX", "phaseY"].map(|key| instance.params.number(key));
+        let shown = stored.map(|v| v.filter(|v| v.is_finite()).unwrap_or(0.0));
+        let drag = match self.pattern_drag {
+            Some(drag) if !start && drag.instance() == id => drag,
+            // The travel at the press is zero, so a part of it that is not finite counts as 0.
+            _ if start => PatternPhaseDrag::begin(id, shown, total.map(|v| if v.is_finite() { v } else { 0.0 })),
+            // Mid-press there is no zero to count from until the travel is finite.
+            _ if !total.iter().all(|v| v.is_finite()) => return false,
+            _ => PatternPhaseDrag::begin(id, shown, total),
+        };
+        self.pattern_drag = Some(drag);
+        let moved = drag.moved(total);
+        // A press that moved nothing leaves the stored values (or their absence) alone.
+        if moved == drag.origin() && shown == drag.origin() {
+            return false;
+        }
+        if stored == moved.map(Some) {
+            return false;
+        }
+        self.set_param(id, "phaseX", StyleValue::Number(moved[0]));
+        self.set_param(id, "phaseY", StyleValue::Number(moved[1]));
+        true
+    }
+
+    /// Ends a pattern drag whose instance is gone or is no longer the selected page's, so a return to the page, or an
+    /// instance that reuses the id, starts a drag of its own. The drags run it first, and so do the draft's own page
+    /// changes ([`open_on`](Self::open_on), [`add_instance`](Self::add_instance), [`toggle`](Self::toggle) and the
+    /// copy), so a departure and return between two passes is not missed; a host that sets `page` itself calls a drag
+    /// or [`end_drag`](Self::end_drag) before setting it back.
+    pub(crate) fn end_left_pattern_drag(&mut self) {
+        if self.pattern_drag.is_some_and(|drag| self.page != LayerStylePage::Effect(drag.instance()) || self.style.effect(drag.instance()).is_none())
+        {
+            self.pattern_drag = None;
+        }
+    }
+
+    /// The host's release: clears the shadow, gradient and pattern drags.
     pub fn end_drag(&mut self) {
         self.shadow_drag = None;
         self.gradient_drag = None;
+        self.pattern_drag = None;
     }
 
     /// Opens on `kind`'s page (Layer › Layer Style › Drop Shadow…): its first instance, turned on,
-    /// or a new instance when the layer has none.
+    /// or a new instance when the layer has none. It never adds one beside an instance, so a kind
+    /// at its [`max_instances`](EffectSpec::max_instances) gets no more from here.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:549-567 (`select` names a kind).
     pub fn open_on(&mut self, kind: EffectKind) {
         let first = self.style.instances(kind).next();
@@ -111,6 +183,7 @@ impl LayerStyleDraft {
                 e.on = true;
             }
             self.page = LayerStylePage::Effect(id);
+            self.end_left_pattern_drag();
         } else {
             self.add_instance(kind, &EffectSpec::photoshop(kind).defaults);
         }
@@ -124,13 +197,29 @@ impl LayerStyleDraft {
         }
     }
 
+    /// Whether the dialog may add another instance of `spec`'s kind: the style holds fewer than
+    /// the spec's [`max_instances`](EffectSpec::max_instances), or the spec sets no limit. The list
+    /// greys the kind's `+` while this is false.
+    pub fn can_add(&self, spec: &EffectSpec) -> bool {
+        spec.max_instances.is_none_or(|max| self.style.instances(spec.kind).count() < max)
+    }
+
+    /// The dialog's add (`+`, the `+` key, a click on an absent effect's row): an
+    /// [`add_instance`](Self::add_instance) of `spec`'s kind with its defaults while
+    /// [`can_add`](Self::can_add) holds. At the limit it adds nothing, leaves the page alone and
+    /// returns `None`; a style that already holds more keeps them all.
+    pub fn try_add_instance(&mut self, spec: &EffectSpec) -> Option<EffectId> {
+        self.can_add(spec).then(|| self.add_instance(spec.kind, &spec.defaults))
+    }
+
     /// Adds an instance of `kind`, turned on, with `defaults` (the kind's spec defaults) and,
     /// when its `useGlobalLight` is on, `angle` set to the shared light angle; the instance then
     /// keeps its own angle as `localAngle` (the defaults' `localAngle`, else their `angle`), which
     /// [`set_param`](Self::set_param) shows when Use Global Light is turned off. The id is one past
     /// the highest `fxN` in the style (the lowest free number if that overflows). It goes right
     /// after the last instance of its kind (at the end when there is none), so the render order
-    /// keeps the layer's effect order, and its page is selected.
+    /// keeps the layer's effect order, and its page is selected. It sets no limit: the dialog adds
+    /// through [`try_add_instance`](Self::try_add_instance).
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:449-460 `next_id`, :463-473 `add_instance`,
     // :82-88 `fresh_params`.
     pub fn add_instance(&mut self, kind: EffectKind, defaults: &StyleParams) -> EffectId {
@@ -147,6 +236,7 @@ impl LayerStyleDraft {
         let at = self.style.effects.iter().rposition(|e| e.kind == kind).map_or(self.style.effects.len(), |i| i + 1);
         self.style.effects.insert(at, EffectInstance { id, kind, on: true, params });
         self.page = LayerStylePage::Effect(id);
+        self.end_left_pattern_drag();
         id
     }
 
@@ -158,6 +248,7 @@ impl LayerStyleDraft {
         copy.id = self.next_id();
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
+        self.end_left_pattern_drag();
     }
 
     /// Adds a copy of instance `source`, with all its values and a new id, where [`Self::add_instance`] puts a new
@@ -169,15 +260,21 @@ impl LayerStyleDraft {
         let at = self.style.effects.iter().rposition(|e| e.kind == copy.kind).map_or(self.style.effects.len(), |i| i + 1);
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
+        self.end_left_pattern_drag();
     }
 
-    /// Removes instance `id`. When its page was selected, the selection moves to the first
-    /// remaining instance of the same kind, else to the Styles page.
+    /// Removes instance `id`, ending a pattern drag on it. When its page was selected, the
+    /// selection moves to the first remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
     // `STYLES_PAGE`).
     pub fn remove_instance(&mut self, id: EffectId) {
         let kind = self.style.effect(id).map(|e| e.kind);
         self.style.effects.retain(|e| e.id != id);
+        // A pattern drag on the removed instance ends with it, so an instance that reuses its id
+        // starts its own drag from its own phase.
+        if self.pattern_drag.is_some_and(|drag| drag.instance() == id) {
+            self.pattern_drag = None;
+        }
         if self.page == LayerStylePage::Effect(id) {
             let sibling = kind.and_then(|kind| self.style.instances(kind).next());
             self.page = sibling.map_or(LayerStylePage::Styles, LayerStylePage::Effect);
@@ -192,6 +289,7 @@ impl LayerStyleDraft {
             e.on = !e.on;
         }
         self.page = LayerStylePage::Effect(id);
+        self.end_left_pattern_drag();
     }
 
     /// Moves instance `id` `by` places among the instances of its kind (negative: up the list), the
@@ -266,6 +364,8 @@ impl LayerStyleDraft {
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:752-775 `apply_style_preset`.
     pub fn apply_preset(&mut self, effects: Vec<(EffectKind, bool, StyleParams)>) {
         self.style.effects = (1..).map(EffectId).zip(effects).map(|(id, (kind, on, params))| EffectInstance { id, kind, on, params }).collect();
+        // The ids are reused, so a pattern drag would continue on the preset's instance.
+        self.pattern_drag = None;
         if matches!(self.page, LayerStylePage::Effect(id) if self.style.effect(id).is_none()) {
             self.page = LayerStylePage::Styles;
         }
@@ -289,6 +389,7 @@ impl LayerStyleDraft {
     /// [`shadow_drag`](Self::shadow_drag) on release.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:508-527 `drag_shadow`.
     pub fn drag_shadow(&mut self, defaults: &StyleParams, start: bool, total: [f64; 2]) -> bool {
+        self.end_left_pattern_drag();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -318,10 +419,11 @@ impl LayerStyleDraft {
         self.selected_kind() == Some(EffectKind::Satin)
     }
 
-    /// Whether a drag on the image edits the selected page: a shadow's, a Satin's or a Gradient
-    /// Overlay's. The host passes the canvas gesture through the dialog on these pages.
+    /// Whether a drag on the image edits the selected page: a shadow's, a Satin's, a Gradient
+    /// Overlay's or a Pattern Overlay's. The host passes the canvas gesture through the dialog on
+    /// these pages.
     pub fn drags_on_canvas(&self) -> bool {
-        self.drags_shadow() || self.drags_satin() || self.drags_gradient()
+        self.drags_shadow() || self.drags_satin() || self.drags_gradient() || self.drags_pattern()
     }
 
     /// A drag on the image with a Satin page selected, as [`drag_shadow`](Self::drag_shadow) is for
@@ -331,6 +433,7 @@ impl LayerStyleDraft {
     /// instance changes. The drag shares [`shadow_drag`](Self::shadow_drag), which the host clears
     /// on release. Returns whether the style changed; does nothing on other pages.
     pub fn drag_satin(&mut self, defaults: &StyleParams, start: bool, total: [f64; 2]) -> bool {
+        self.end_left_pattern_drag();
         let LayerStylePage::Effect(id) = self.page else {
             return false;
         };
@@ -370,7 +473,7 @@ impl LayerStyleDraft {
     }
 
     /// The style's [`render_hash`](LayerStyle::render_hash); the page, the Blend If channel,
-    /// the Preview check and the drag don't count.
+    /// the Preview check, the drag and the name don't count.
     pub fn render_hash(&self) -> u64 {
         self.style.render_hash()
     }

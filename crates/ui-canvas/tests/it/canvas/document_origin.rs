@@ -115,12 +115,13 @@ fn the_commands_and_keys_reach_the_same_part_of_the_document() {
         }
     };
     // The overscroll limits are Ctrl+Home and Ctrl+End off macOS and Cmd+Home and Cmd+End on it.
-    let platforms = [(PC, Modifiers::CTRL | Modifiers::COMMAND), (Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND)];
+    let platforms = [PC, Os::Mac];
     for on in [true, false] {
         for command in [ViewCommands::FitOnScreen, ViewCommands::FillScreen] {
             same(&format!("{command:?}"), overscroll(on), START, Some(command), still);
         }
-        for (os, lead) in platforms {
+        for os in platforms {
+            let lead = craft_keymap::Mods::CMD.to_egui(os);
             for key in [Key::Home, Key::End, Key::PageDown] {
                 same(&format!("{os:?} {key:?} overscroll {on}"), overscroll(on), START, None, pressed(os, key, Modifiers::NONE));
             }

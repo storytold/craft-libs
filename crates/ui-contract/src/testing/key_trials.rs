@@ -1,10 +1,12 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
-use crate::runtime::commands::{ChromeCommand, CommandInput, CommandSet as _, EditCommands};
+use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
+use crate::runtime::egui::fixture::layer_of;
 use crate::runtime::env::RootEnv;
-use crate::runtime::focus::{FocusTarget, KeyUse, request};
+use crate::runtime::focus::{FocusTarget, KeyUse, host_empty_canvas, request};
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
+use crate::runtime::replay;
 use crate::testing::focus::{Stop, egui_focused, key_release, named_id, press_shape, register_stop, widget};
 use crate::testing::input::{key_press, key_repeat};
 use crate::testing::pointer::click;
@@ -140,6 +142,29 @@ fn tab_moves_focus_from_a_pressed_text_field() {
     assert_ne!(egui_focused(&frames.ctx), Some(id("field")), "focus left the field");
 }
 
+/// A component that declares `KeyUse::tab_moves_on` keeps Tab for moving the focus after a press focused it, where
+/// another pressed control leaves it to the panels' toggle (storytold/photocraft#27802).
+#[trial]
+fn tab_moves_focus_from_a_pressed_component_that_declares_it() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("dropdown"));
+        register_stop(ui.ctx(), Stop::new(id("dropdown"), KeyUse::of(Input::Pointer).with_tab_moves_on()));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("dropdown"));
+        seen.set(rect);
+        stop(ui, "other", KeyUse::of(Input::Pointer));
+        stop(ui, "canvas", KeyUse::CANVAS);
+    };
+    let mut frames = shown(true, &mut show);
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(egui_focused(&frames.ctx), Some(id("dropdown")), "the press focused the dropdown");
+    assert!(focus_holds(&frames.ctx, Chord::plain(craft_keymap::Key::Tab)), "the dropdown's Tab moves focus");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("other")), "focus went to the next stop");
+}
+
 /// Read-only text a press focused to select from (a label's selection part, a stop only a press reaches) is no text
 /// field: Tab toggles the panels from it, as from any pressed control. Guards against a toggle that read every stop of
 /// the text class as a field that keeps Tab for the next field.
@@ -182,6 +207,92 @@ fn a_repeated_tab_toggles_nothing_and_moves_no_focus() {
     assert_eq!(egui_focused(&frames.ctx), None);
 }
 
+/// A window whose document area shows no document toggles its panels with Tab, though it has no canvas; Shift+Tab, a Tab
+/// from a control the keyboard focused and a window that no longer shows the empty area move the focus.
+#[trial]
+fn tab_in_a_window_with_an_empty_document_area_toggles_the_panels() {
+    let empty = Rc::new(Cell::new(true));
+    let shows = Rc::clone(&empty);
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if shows.get() {
+            host_empty_canvas(ui.ctx());
+        }
+    };
+    let mut frames = shown(true, &mut show);
+    for _ in 0..2 {
+        assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)], "nothing focused");
+        assert_eq!(egui_focused(&frames.ctx), None, "the press moved no focus");
+    }
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty(), "Shift+Tab toggles nothing");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Shift+Tab moves the focus to the last control");
+    focus_on(&mut frames, &mut show, "button");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a control the keyboard focused");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Tab moves the focus on");
+
+    let mut frames = shown(true, &mut show);
+    let tabs = [Modifiers::SHIFT, Modifiers::NONE].map(|mods| [key_press(Key::Tab, mods), key_release(Key::Tab, mods)]);
+    frames.frame(tabs.concat(), &mut show);
+    assert!(take_output(&frames.ctx).chrome_toggles.is_empty(), "a Tab in the frame of the Shift+Tab that moved the focus moves it on");
+
+    let mut frames = shown(true, &mut show);
+    empty.set(false);
+    frames.idle(1, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "the area no longer shows empty");
+    assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves the focus into the window");
+}
+
+/// With the menu bar outside the window (macOS), hiding the panels can leave a window with no stop: Tab still brings the
+/// panels back, and Shift+Tab, or Tab in an app that turned the toggle off, stays the app's own.
+#[trial]
+fn tab_in_an_empty_document_area_with_no_stop_toggles_the_panels() {
+    let reached = Rc::new(Cell::new(false));
+    let sink = Rc::clone(&reached);
+    let mut show = move |ui: &mut Ui| {
+        host_empty_canvas(ui.ctx());
+        sink.set(ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Tab, pressed: true, .. }))));
+    };
+    let mut frames = shown(true, &mut show);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
+    assert!(!reached.get(), "the toggling Tab does not reach the app");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty());
+    assert!(reached.get(), "Shift+Tab reaches the app");
+
+    let mut frames = shown(false, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the toggle off, Tab reaches the app");
+
+    let mut overrides = Overrides::default();
+    overrides.insert(ChromeCommand::TogglePanels.id(), vec!["F9".to_owned()]);
+    let mut frames = shown(true, &mut show);
+    frames.commands(CommandInput::new().overrides(Arc::new(overrides)));
+    frames.frame(Vec::new(), &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the command on another key, Tab reaches the app");
+}
+
+/// A settled view that declared the empty document area declares it again when it replays.
+#[trial]
+fn a_replayed_view_declares_its_empty_document_area_again() {
+    let mut frames = shown(true, &mut without_canvas);
+    let mut record = None;
+    frames.frame(Vec::new(), |ui| {
+        without_canvas(ui);
+        replay::open(ui.ctx());
+        host_empty_canvas(ui.ctx());
+        record = Some(replay::close(ui.ctx(), layer_of(ui)));
+    });
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if let Some(record) = &record {
+            replay::replay(ui.ctx(), record, &egui::RecordShift::none(Rect::EVERYTHING));
+        }
+    };
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
+}
+
 #[trial]
 fn a_rebound_command_fires_on_its_new_key_and_tab_then_moves_focus() {
     let mut overrides = Overrides::default();
@@ -199,6 +310,33 @@ fn a_rebound_command_fires_on_its_new_key_and_tab_then_moves_focus() {
     assert_eq!(press(&mut frames, &mut show, Key::F9, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
     assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves focus once its command is rebound");
+}
+
+/// The window's toggles from a press of F7, the key its Show or Hide Panels command is rebound to, under an app catalog
+/// whose typing rule lets nothing fire while typing (`TypingRule::AllWait`), with the stop `focused` holding the keys,
+/// or nothing focused.
+fn chrome_key_under_all_wait(focused: Option<&str>) -> Vec<(ViewportId, ChromeToggle)> {
+    let mut overrides = Overrides::default();
+    overrides.insert(ChromeCommand::TogglePanels.id(), vec!["F7".to_owned()]);
+    let Ok(catalog) = AppCatalog::new(Vec::new(), 1) else { return Vec::new() };
+    let mut show = with_canvas;
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog.typing_rule(TypingRule::AllWait)).overrides(Arc::new(overrides)));
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    if let Some(name) = focused {
+        focus_on(&mut frames, &mut show, name);
+    }
+    press(&mut frames, &mut show, Key::F7, Modifiers::NONE)
+}
+
+/// A chrome command's key waits for a text field that has the keys as every command's key does under the app's typing
+/// rule: with `AllWait` a bound function key does not toggle the panels while the field is focused (production
+/// TextureCraft runs no shortcut while typing), and toggles them with nothing focused.
+#[trial]
+fn a_chrome_key_waits_for_a_text_field_under_the_typing_rule() {
+    assert!(chrome_key_under_all_wait(Some("field")).is_empty(), "F7 in the focused field toggles nothing");
+    assert_eq!(chrome_key_under_all_wait(None), [(ViewportId::ROOT, ChromeToggle::Panels)], "with nothing focused F7 toggles the panels");
 }
 
 /// What a press of Ctrl+Shift+K gave the stop `name`: the chords it took, and the shortcut events left to the

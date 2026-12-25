@@ -21,8 +21,8 @@ use craft_ui::primitives::textures::{Revision, ThumbSource, Thumbnails};
 use craft_ui::primitives::{ContentPainterCx, HAlign, PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, TypeRole};
-use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole};
+use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
 use super::group::RowBottom;
@@ -363,7 +363,9 @@ struct GridResult {
 /// grid sizes its columns from the room it is given.
 fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Option<usize>, aspect: ThumbAspect, size: ThumbSize) -> GridResult {
     let selection = Selection::new(current.into_iter().collect(), current, current);
-    let grid = TileGrid::<usize>::new(label.clone()).select(SelectMode::Single).selection(Bind::given(selection));
+    let ratio = aspect.ratio();
+    let grid = TileGrid::<usize>::new(label.clone()).thumb_size(size).select(SelectMode::Single).selection(Bind::given(selection));
+    let grid = if ratio != 1.0 { grid.aspect(ratio).zoom(GridZoom::Fixed(f64::from(ratio))) } else { grid };
     let out = grid.show_items(ui, &Indexes(items.len()), &mut |key, _| match items.get(*key) {
         Some(item) => Tile::new(item.label.clone()).picture(aspect, item.face.picture(aspect, size)),
         None => Tile::new(Label::default()),
@@ -399,7 +401,7 @@ struct GalleryTileStyle {
     pad: f32,
     /// The current tile's fill: `accent.soft`, so the tile still reads as current under the focus ring.
     fill: StyleColor,
-    /// The current tile's edge: `accent.solid`, not the translucent `accent.border`.
+    /// The current tile's edge: `accent.indicator`, not the translucent `accent.border`.
     edge: StyleColor,
     /// The ink of the item's name under the picture, in a captioned gallery.
     caption: StyleColor,
@@ -475,7 +477,7 @@ impl Component for GalleryTile<'_> {
             focus: cx.focus_look(),
             pad,
             fill: cx.color(colors.accent.soft),
-            edge: cx.color(colors.accent.solid),
+            edge: cx.color(colors.accent.indicator),
             caption: cx.color(colors.text.normal),
             caption_current: cx.color(colors.accent.on_soft),
             gap: cx.tokens.space.gap.tight,
@@ -547,7 +549,7 @@ pub struct GalleryStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A framed gallery's fill, edge and corner radius.
-    frame: (StyleColor, StyleColor, f32),
+    frame: SurfaceStyle,
     /// The room inside a frame.
     inset: f32,
     /// The stepper buttons column's track fill and divider.
@@ -575,7 +577,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let colors = &cx.tokens.color;
         GalleryStyle {
             metrics: Metrics::new().gap(cx.tokens.space.gap.inline),
-            frame: (cx.color(colors.surface.sunken), cx.color(colors.line.control_edge), cx.tokens.shape.radius.control),
+            frame: cx.surface(SurfaceKind::Sunken),
             inset: cx.tokens.space.gap.inline,
             track: cx.color(colors.surface.panel),
             divider: cx.color(colors.line.divider),
@@ -754,11 +756,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let start = self.start_of(&cx.recall::<State>(), level);
         let current = self.current_at();
         if self.framed {
-            let (fill, edge, radius) = cx.style.frame;
-            let shape = PaintShape::Rect(self.strip, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
-            let draw = ui.draw();
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, edge);
+            ui.draw().surface_styled(self.strip, &cx.style.frame);
         }
         for at in 0..visible.min(len) {
             if let Some(item) = self.items.get(start + at) {
@@ -778,8 +776,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         }
         if self.framed && self.column.is_positive() {
             let draw = ui.draw();
-            let radius = cx.style.frame.2.round().clamp(0.0, 255.0) as u8;
-            let track_shape = PaintShape::Rect(self.column, CornerRadius::same(radius));
+            let track_shape = PaintShape::Rect(self.column, cx.style.frame.radius);
             draw.fill(&track_shape, cx.style.track);
             draw.stroke(&track_shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.divider);
             let height = self.column.height() / 3.0;

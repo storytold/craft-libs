@@ -138,6 +138,34 @@ fn an_in_range_size_sets_without_a_report() {
     }
 }
 
+/// photocraft#28398: a size typed with more decimals than the bar shows sets the two it shows, and it is rounded before
+/// its range is checked, so 0.006 is the 0.01 pt minimum with no report. In another unit the typed size stays whole.
+/// `d` stands for the env's decimal mark.
+#[trial]
+fn a_typed_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
+    let inches = DocUnit::new(UnitKind::Inches, 72.0);
+    let cases = [
+        (DocUnit::points(), "12d345", 12.35, 0),
+        (DocUnit::points(), "0d006", 0.01, 0),
+        (DocUnit::points(), "1296d004", 1296.0, 0),
+        (DocUnit::points(), "0d004", 0.01, 1),
+        (DocUnit::points(), "1296d006", 1296.0, 1),
+        (inches, "0d1234", 0.1234 * 72.0, 0),
+    ];
+    for (unit, typed, kept, reported) in cases {
+        let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let mark = Rc::new(Cell::new('.'));
+        let seen = mark.clone();
+        Fixture::new(move |ui| seen.set(Env::of(ui).units().reader(None).decimal_separator())).idle(1);
+        let mut fixture = bar(20.0, unit, &edits, &reports);
+        fixture.idle(10);
+        type_into(&mut fixture, "Set font size", &typed.replace('d', &mark.get().to_string()));
+        let sizes = bar_sizes(&edits);
+        assert!(!sizes.is_empty() && sizes.iter().all(|size| (f64::from(*size) - kept).abs() < 1e-5), "{typed}: the size becomes {kept}: {sizes:?}");
+        assert_eq!(reports.borrow().len(), reported, "{typed}: range reports");
+    }
+}
+
 #[trial]
 fn the_character_panel_size_field_keeps_its_own_minimum() {
     let edits = Rc::new(RefCell::new(vec![]));
@@ -233,4 +261,130 @@ fn a_whole_size_paints_without_trailing_zeros() {
     let painted: Vec<String> = fixture.texts().iter().map(|text| text.text.clone()).collect();
     assert!(painted.iter().any(|text| text.contains(&*whole)), "the field paints the size {whole}: {painted:?}");
     assert!(!painted.iter().any(|text| text.contains(&*padded)), "no trailing zeros ({padded}): {painted:?}");
+}
+
+/// The bar in pixels at 600 ppi, where its 0.01 pt minimum is 0.08333... px: the size field paints the sizes it shows
+/// at two decimals, as it does at 300 ppi, and not at the ten decimals that would write the minimum inside its range.
+/// Only the clamp report names its ends at a count that keeps both inside the range.
+#[trial]
+fn the_size_field_in_pixels_at_600_ppi_paints_two_decimals() {
+    let unit = DocUnit::new(UnitKind::Pixels, 600.0);
+    for (size, text) in [(10.0, "83.33"), (11.0, "91.67"), (14.0, "116.67")] {
+        let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let mut fixture = bar(size, unit, &edits, &reports);
+        fixture.idle(10);
+        let painted: Vec<String> = fixture.texts().iter().map(|text| text.text.clone()).collect();
+        assert!(painted.iter().any(|painted| painted == text), "{size} pt paints as {text} px, at two decimals: {painted:?}");
+    }
+}
+
+/// The same bar's clamp report, in pixels at 600 ppi: both ends are named at one count of decimals that writes each
+/// inside the range, which is more than the two the field paints.
+#[trial]
+fn a_clamped_size_in_pixels_at_600_ppi_is_reported_inside_its_range() {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(10.0, DocUnit::new(UnitKind::Pixels, 600.0), &edits, &reports);
+    fixture.idle(10);
+    type_into(&mut fixture, "Set font size", "0");
+    let reports = reports.borrow();
+    assert_eq!(reports.len(), 1, "one report");
+    let report = &reports[0];
+    let places = *report.decimals.end();
+    assert_eq!(report.decimals, places..=places, "both ends are named at one count of decimals");
+    let start = *report.range.start();
+    let scale = 10f64.powi(places as i32);
+    assert!((start * scale).round() / scale >= start * (1.0 - 1e-9), "the minimum {start} written at {places} decimals is not below the range");
+    assert!(!report.whole, "an end is a fraction");
+}
+
+/// storytold/photocraft#16814: a drag on the bar's size field selects its text and leaves the size; a drag on its
+/// tT glyph scrubs. The Character panel's size field still scrubs from its body.
+#[trial]
+fn only_the_glyph_scrubs_the_bar_s_size() {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(20.0, DocUnit::points(), &edits, &reports);
+    fixture.idle(10);
+    let field = fixture.by_label("Set font size").expect("the bar's size field");
+    fixture.drag_at(field.center(), vec2(30.0, 0.0)).idle(4);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(bar_sizes(&edits).is_empty(), "a drag on the field sets no size: {:?}", bar_sizes(&edits));
+    let glyph = fixture.texts().iter().find(|text| text.text == "tT").expect("the size glyph").rect;
+    fixture.drag_at(glyph.center(), vec2(30.0, 0.0)).idle(4);
+    assert!(bar_sizes(&edits).iter().any(|size| *size > 20.0), "a drag on the glyph scrubs: {:?}", bar_sizes(&edits));
+
+    let panel_edits = Rc::new(RefCell::new(vec![]));
+    let mut fixture = panel(20.0, &panel_edits);
+    fixture.idle(10);
+    let field = fixture.by_label("Font size").expect("the panel's size field");
+    fixture.drag_at(field.center(), vec2(30.0, 0.0)).idle(4);
+    assert!(panel_sizes(&panel_edits).iter().any(|size| *size > 20.0), "the panel's field scrubs: {:?}", panel_sizes(&panel_edits));
+}
+
+/// photocraft#19767: the bar's size reads the region's decimal mark only. A size typed with the other mark keeps the
+/// number in front of it and is reported as an invalid entry over the bar's range, never as a thousands mark; the
+/// region's own mark is a decimal with no report. `d` is the env's decimal mark and `o` the other of dot and comma.
+#[trial]
+fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_invalid_entry() {
+    for (typed, kept, invalid) in [("12d5", 12.5, false), ("12o5", 12.0, true), ("1o000", 1.0, true)] {
+        let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let invalids = Rc::new(RefCell::new(Vec::<RangeAlert>::new()));
+        let decimal = Rc::new(Cell::new('.'));
+        let character = CharacterValues { size: Some(50.0), ..Default::default() };
+        let paragraph = ParagraphValues::default();
+        let (families, styles) = (families(), families());
+        let (seen, ranges, wrong, mark) = (edits.clone(), reports.clone(), invalids.clone(), decimal.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            mark.set(Env::of(ui).units().reader(None).decimal_separator());
+            let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).show(ui);
+            ranges.borrow_mut().extend(out.size_out_of_range);
+            wrong.borrow_mut().extend(out.size_invalid_entry);
+            seen.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(1200.0, 200.0));
+        fixture.idle(10);
+        let other = if decimal.get() == '.' { ',' } else { '.' };
+        let typed = typed.replace('d', &decimal.get().to_string()).replace('o', &other.to_string());
+        type_into(&mut fixture, "Set font size", &typed);
+        let sizes = bar_sizes(&edits);
+        assert!(!sizes.is_empty() && sizes.iter().all(|s| *s == kept), "{typed}: the size becomes {kept}: {sizes:?}");
+        let invalids = invalids.borrow();
+        assert_eq!(invalids.len(), usize::from(invalid), "{typed}: an invalid entry is reported once, or never");
+        if let Some(report) = invalids.first() {
+            assert_eq!((*report.range.start(), *report.range.end()), (0.01, 1296.0), "{typed}: the report names the bar's range");
+            assert_eq!(report.decimals, 2..=2, "{typed}: at the bar's two decimals");
+        }
+        assert!(reports.borrow().is_empty(), "{typed}: no range report");
+    }
+}
+
+/// photocraft#28396: Enter over text that is no number puts the size back in the field and reports the entry once,
+/// without a size edit. Leaving the field with such text puts the size back with no report.
+#[trial]
+fn enter_over_letters_in_the_size_puts_it_back_and_reports_an_invalid_entry() {
+    for (typed, end, reported) in [("abc", Key::Enter, 1), ("a7b", Key::Enter, 1), ("abc", Key::Tab, 0)] {
+        let edits = Rc::new(RefCell::new(vec![]));
+        let invalids = Rc::new(RefCell::new(Vec::<RangeAlert>::new()));
+        let character = CharacterValues { size: Some(50.0), ..Default::default() };
+        let paragraph = ParagraphValues::default();
+        let (families, styles) = (families(), families());
+        let (seen, wrong) = (edits.clone(), invalids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).show(ui);
+            assert!(out.size_out_of_range.is_none(), "no range report");
+            wrong.borrow_mut().extend(out.size_invalid_entry);
+            seen.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(1200.0, 200.0));
+        fixture.idle(10);
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|painted| painted.text.contains(text));
+        let field = fixture.by_label("Set font size").expect("the bar's size field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(typed).idle(2);
+        assert!(shows(&fixture, typed), "{typed}: the field shows the typed text");
+        fixture.key(end, Modifiers::NONE).idle(4);
+        assert!(!shows(&fixture, typed) && shows(&fixture, "50"), "{typed}, {end:?}: the field shows the size again");
+        assert!(bar_sizes(&edits).is_empty(), "{typed}, {end:?}: no size edit: {:?}", bar_sizes(&edits));
+        assert_eq!(invalids.borrow().len(), reported, "{typed}, {end:?}: the reports");
+    }
 }

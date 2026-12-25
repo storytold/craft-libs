@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// - the pointer is over it or an overlay layer it shows, or was in its last run, a press started on either, or one of
 ///   its widgets is dragged, or was;
 /// - the focus moved into, out of or within it, or, while the focus is in it, a key, text, IME, clipboard or AccessKit
-///   event came;
+///   event came or the window lost the focus;
 /// - an intent of the pass is routed to a component in it (an AccessKit request on one of its nodes);
 /// - an animation in it is not at its end, a texture it shows is still loading, something in it asked for a repaint
 ///   (`frame::request_repaint`), or a wake time it asked for came;
@@ -59,6 +59,8 @@ use std::sync::Arc;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
+/// - the widths of the shared columns its content read (a `FieldGroup`'s label column, a number field's value column):
+///   a column the pass measured at another width runs it;
 /// - the clock, read through `frame::stepped_clock`: the view runs at the next step;
 /// - commands sent to a command scope instance inside it: it runs while one waits;
 /// - whether an inspected region is open around it (`runtime::inspect`), since only a run inside a region records
@@ -84,7 +86,9 @@ use std::sync::Arc;
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
 /// room, in the row's flow region. Its leaves fit the view's room, as they fit the room of a `Stack` the view is shown
-/// in.
+/// in. The shared columns of the body around it do reach in: its labelled rows read and widen them as rows shown
+/// without the view do, and a measuring run that replays the view widens them again by what its run reported, so a
+/// column is as wide as its widest row whichever rows run.
 ///
 /// In a `Stack` or `Row` body that shares its height or width among the children that fill it, a view whose content
 /// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) holds those
@@ -184,18 +188,18 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let (key, geometry, follows) = Self::key(&ctx, &env, id, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let wrap_line = crate::layout::view_line(ui, &env, id);
+        let cell = crate::layout::view_cell(ui, &env, id);
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key, geometry), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
             // Its direct children go on with the flow the view stands in (`layout::open_view_flow`), and take the width
-            // of the `Grid` cell it takes (`layout::view_cell_width`). While all stay on their first line they also take
-            // the height of the wrapping row's line it goes on (`layout::view_line`).
+            // of the `Grid` cell it takes (`layout::view_cell`). A filling child also takes the settled grid row.
+            // While the children stay on their first line they take the wrapping row's line height (`layout::view_line`).
             // Its key is its content's version, or the layout version it was given: a body inside measures under it
             // (`Scoped::view_version`).
             let flow = crate::layout::open_view_flow(&ctx, &env, id);
-            let cell = crate::layout::view_cell_width(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
@@ -248,9 +252,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         key.write(&scope.to_le_bytes());
         let reads = crate::runtime::lazy::app_value_reads(ctx, id);
         let mut geometry = MemoKey::of_view(ctx);
-        if env.values.has_read_keys() {
-            env.values.read_key(&mut geometry, Some(&reads));
-        }
+        env.geometry_key(&mut geometry, &reads);
         crate::runtime::replay::note_app_values(ctx, &reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]
@@ -308,4 +310,40 @@ impl<E> fmt::Debug for Outbox<'_, E> {
 /// An outbox feeds nothing: the view only writes it.
 impl<E> MemoProps for Outbox<'_, E> {
     fn key(&self, _: &mut MemoKey) {}
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use crate::contract::MemoView;
+    use crate::runtime::lock_keys::{caps_lock, queried};
+    use crate::runtime::windows::WindowHost;
+    use crate::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
+
+    #[trial]
+    fn memoized_key_readers_leave_caps_lock_unqueried() {
+        let mut frames = Frames::new();
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                MemoView::new("key reader", (), |_, ui| crate::runtime::keys::keyed(ui.ctx())).show(ui);
+            });
+        }
+        assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        assert!(!queried(&frames.ctx), "neither recording nor replaying needs the platform lock state");
+    }
+
+    #[trial]
+    fn nested_lock_readers_replay_until_the_lock_changes() {
+        let mut frames = Frames::new();
+        let host = WindowHost::of(&frames.ctx);
+        for on in [false, true, false] {
+            host.set_caps_lock(Some(on));
+            for _ in 0..3 {
+                frames.frame(vec![], |ui| {
+                    let lock = MemoView::new("outer", (), |_, ui| MemoView::new("inner", (), |_, ui| caps_lock(ui.ctx())).show(ui)).show(ui);
+                    assert_eq!(lock.flatten(), Some(on));
+                });
+            }
+            assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        }
+    }
 }
