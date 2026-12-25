@@ -291,6 +291,32 @@ fn a_drag_that_adds_or_is_cancelled_keeps_the_selected_photos_the_filter_hides()
     assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "dropped");
 }
 
+/// A plain drag cancelled gives back the selected photos the filter hides, also when it hides them all: the drag then
+/// found no selected tile. The raw a pick left out stays out.
+#[trial]
+fn a_plain_drag_cancelled_gives_back_a_selection_the_filter_hides_whole() {
+    for (picked, swept) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("picked: {picked}, swept: {swept}");
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": true}));
+        let third = tile_rect(&fixture, "c.CR3").center();
+        // A pick the app has not answered is selected alone; a Cmd/Ctrl-click adds to the shown raw.
+        fixture.hold(if picked { Modifiers::NONE } else { Modifiers::COMMAND }).click_at(third).hold(Modifiers::NONE).idle(4);
+        set(&host, &mut fixture, "browse", json!({"filter": {"fileType": "nef"}}));
+        assert_eq!(order(&host), json!([1]), "{case}");
+        let before = marks_of(&host, "selected");
+        assert_eq!(before, [json!(!picked), json!(false), json!(true)], "{case}");
+        let tile = tile_rect(&fixture, "a.NEF");
+        let from = tile.right_top() + egui::Vec2::new(2.0, -2.0);
+        let by = if swept { tile.center() - from } else { egui::Vec2::new(40.0, 0.0) };
+        fixture.drag_hold_at(from, by);
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(from + by).idle(4);
+        assert_eq!(marks_of(&host, "selected"), before, "{case}: cancelled");
+        set(&host, &mut fixture, "browse", json!({"grid": false}));
+        assert_eq!(marks_of(&host, "selected"), before, "{case}: out of Grid View");
+    }
+}
+
 #[trial]
 fn sort_by_offers_only_what_there_is_data_for_and_orders_the_strip() {
     let (host, mut fixture) = opened();
