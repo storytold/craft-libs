@@ -158,6 +158,37 @@ fn a_partial_answer_from_byte_zero_without_a_part_file_finishes() {
 }
 
 #[trial]
+fn a_pause_asked_before_an_unusable_partial_answer_keeps_the_part() {
+    // Stop::pause promises to keep the partial file: an unusable 206 must not throw it
+    // away after the pause was asked, then report PAUSED with the progress gone.
+    let (body, _) = body();
+    let (url, _) = serve(body.clone(), vec![Reply::WrongEnd]);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("file.bin.part");
+    std::fs::write(&part, &body[..300_000]).unwrap();
+    let http = Http::new(crate::TEST_AGENT).unwrap();
+    let stop = Stop::default();
+    stop.pause();
+    let result = http.attempt(&url, &part, 300_000, body.len() as u64, &stop, &mut |_| {});
+    assert!(matches!(result, Err(AttemptError::Stopped(ref e)) if e == PAUSED));
+    assert_eq!(std::fs::read(&part).unwrap(), body[..300_000]);
+}
+
+#[trial]
+fn redownloading_discarded_bytes_does_not_reset_the_retry_budget() {
+    // Drop after 300_000, discard on an unusable 206, redownload the same 300_000:
+    // no lasting progress, so the budget must still run out. Only passing the
+    // high-water mark resets it.
+    let (mut fruitless, mut best) = (0, 0);
+    for _ in 0..MAX_FRUITLESS_ATTEMPTS {
+        (fruitless, best) = fruitless_after(fruitless, best, 300_000);
+        (fruitless, best) = fruitless_after(fruitless, best, 0);
+    }
+    assert!(fruitless >= MAX_FRUITLESS_ATTEMPTS, "{fruitless}");
+    assert_eq!(fruitless_after(7, 300_000, 300_001), (1, 300_001));
+}
+
+#[trial]
 fn a_server_that_ignores_ranges_starts_over() {
     let (result, _) = run(vec![Reply::DropAfter(123_456), Reply::Full]);
     assert_eq!(result.unwrap(), body().0);

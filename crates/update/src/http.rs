@@ -333,6 +333,9 @@ impl Http {
     /// reports `PAUSED` so the user can resume later.
     fn fetch_resuming(&self, url: &str, part: &Path, size: u64, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), String> {
         let mut fruitless = 0u32;
+        // Most bytes the part file has held: redownloading bytes an unusable answer
+        // made us discard is not progress, so it must not reset the retry budget.
+        let mut best = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         loop {
             stop.check()?;
             let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
@@ -361,9 +364,10 @@ impl Http {
                 Ok(()) => return Ok(()),
                 Err(AttemptError::Stopped(e)) => return Err(e),
                 Err(AttemptError::Fatal(e)) => return Err(e),
-                Err(AttemptError::Retry { error, progressed }) => {
+                Err(AttemptError::Retry { error }) => {
                     log::info!("{url}: {error}; retrying");
-                    fruitless = if progressed { 1 } else { fruitless + 1 };
+                    let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+                    (fruitless, best) = fruitless_after(fruitless, best, have);
                 }
             }
         }
@@ -371,7 +375,7 @@ impl Http {
 
     /// One request: appends to `part` from byte `have`.
     fn attempt(&self, url: &str, part: &Path, have: u64, size: u64, stop: &Stop, progress: &mut dyn FnMut(Transfer)) -> Result<(), AttemptError> {
-        let retry = |error: String, progressed: bool| AttemptError::Retry { error, progressed };
+        let retry = |error: String| AttemptError::Retry { error };
         // Binaries are already compressed; ask for the bytes exactly as published.
         let agent = if is_loopback(url) { &self.direct_download } else { &self.download };
         let mut req = agent.get(url).header("Accept-Encoding", "identity");
@@ -384,7 +388,7 @@ impl Http {
             Err(ureq::Error::RequireHttpsOnly(to)) => {
                 return Err(AttemptError::Fatal(format!("the download led to plain HTTP at {}, so it wasn't fetched", host(&to))));
             }
-            Err(e) => return Err(retry(format!("couldn't connect: {e}"), false)),
+            Err(e) => return Err(retry(format!("couldn't connect: {e}"))),
         };
         let status = resp.status().as_u16();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -395,16 +399,19 @@ impl Http {
                 // Asking for the same range again gets the same answer: throw the part
                 // away so the next request asks for the whole file.
                 _ => {
+                    // A pause asked while this request was in flight keeps the part
+                    // file, as Stop::pause promises; only discard it when running on.
+                    stop.check().map_err(AttemptError::Stopped)?;
                     let _ = std::fs::remove_file(part);
-                    return Err(retry("the server sent an unusable partial response".into(), false));
+                    return Err(retry("the server sent an unusable partial response".into()));
                 }
             },
             // The range is past the end: the part file is already complete (or wrong; the
             // checksum decides).
             416 if have > 0 => return Ok(()),
             404 | 410 => return Err(AttemptError::Fatal("the file is no longer on the release page".into())),
-            401 | 403 => return Err(retry(format!("the server refused the download (HTTP {status})"), false)),
-            s => return Err(retry(format!("HTTP {s}"), false)),
+            401 | 403 => return Err(retry(format!("the server refused the download (HTTP {status})"))),
+            s => return Err(retry(format!("HTTP {s}"))),
         };
         if size > 0 && total != size {
             return Err(AttemptError::Fatal(format!("the server offered {total} bytes, but the release lists {size}")));
@@ -431,7 +438,6 @@ impl Http {
         let remaining = limit.saturating_sub(done);
         let mut reader = resp.body_mut().with_config().limit(remaining.saturating_add(1 << 20)).reader();
         let mut buf = vec![0u8; 256 * 1024];
-        let at_start = done;
         progress(Transfer::Bytes { done, total });
         loop {
             stop.check().map_err(AttemptError::Stopped)?;
@@ -439,7 +445,7 @@ impl Http {
                 Ok(n) => n,
                 Err(e) => {
                     let _ = file.sync_all();
-                    return Err(retry(format!("the connection dropped: {e}"), done > at_start));
+                    return Err(retry(format!("the connection dropped: {e}")));
                 }
             };
             if n == 0 {
@@ -456,10 +462,16 @@ impl Http {
         }
         file.sync_all().map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?;
         if total > 0 && done < total {
-            return Err(retry(format!("the connection closed early ({done} of {total} bytes)"), done > at_start));
+            return Err(retry(format!("the connection closed early ({done} of {total} bytes)")));
         }
         Ok(())
     }
+}
+
+/// The retry budget after an attempt left `have` bytes in the part file, whose most
+/// so far is `best`: only passing `best` is progress and resets the count.
+fn fruitless_after(fruitless: u32, best: u64, have: u64) -> (u32, u64) {
+    if have > best { (1, have) } else { (fruitless + 1, best) }
 }
 
 /// Attempts in a row without any new bytes before pausing (about two minutes of backoff).
@@ -602,7 +614,6 @@ enum AttemptError {
     Fatal(String),
     Retry {
         error: String,
-        progressed: bool,
     },
 }
 
