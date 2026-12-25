@@ -875,11 +875,15 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
 /// Requests the platform clipboard for `command` (for example an app paste variant such as keep-text-only or
 /// merge-formatting, or a fallback when the system clipboard cannot be opened); the next clipboard delivery in this
 /// viewport fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
-/// order: each clipboard delivery fires only the first queued command and asks the platform again for the next, so a
-/// later request waits for a subsequent delivery. A request with no answer in four seconds is dropped, and the next one
-/// asks for itself. A key or pointer press, or lost focus, after the platform was asked drops every request still
-/// waiting for the clipboard, so a later paste is not theirs. Returns `false` when the command cannot run in the current
-/// scope or is disabled.
+/// order: only the first in line has asked the platform, a clipboard delivery fires that one, and the next then asks for
+/// itself. A request with no answer in four seconds is dropped, and the next one asks for itself. Input that cancels a
+/// read (a key or pointer press, Copy, Cut, an IME commit or lost focus) after the platform was asked drops every
+/// request still waiting, except a first one whose paste arrived ahead of that input. Returns `false` when the command
+/// cannot run in the current scope or is disabled.
+///
+/// A paste event does not say which read it answers, so two limits remain: V pressed while Ctrl (Cmd) is already held,
+/// or a bare Paste key, reaches egui only as the paste itself, which goes to the waiting request; and a browser answers
+/// no `RequestPaste`, so there the user's next paste within four seconds does.
 pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
         return false;
@@ -887,8 +891,9 @@ pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: Fire
     board::request_paste(ctx, &command.into(), source)
 }
 
-/// Requests a paste at a screen point; the delivered command carries the point with its content. The next clipboard
-/// delivery in this viewport completes the request. A new request replaces any previous pending point there.
+/// Requests a paste at a screen point; the delivered command carries the point with its content. A clipboard
+/// delivery in this viewport completes the request, which waits in line and is dropped as [`request_paste`]'s are. A new
+/// point replaces one still waiting there; one that has asked the platform keeps its answer, and the new one asks next.
 pub fn request_paste_at(ctx: &Context, at: egui::Pos2) {
     if crate::runtime::measure::effect(ctx, "commands::request_paste_at") {
         board::request_paste_at(ctx, at);

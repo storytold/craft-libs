@@ -1095,8 +1095,8 @@ pub(crate) fn input_hook(
             }
             // Read from the event the pass applies, so a held-back one is not read twice.
             batch.focus_lost |= matches!(arrived.event, egui::Event::WindowFocused(false));
-            // The read of a requested paste is cancelled by newer input, so a paste after it is not the command's.
-            requested_paste &= !commands::board::supersede_pending_paste(ctx, viewport, &arrived.event, requested_content.is_some());
+            // A paste after input newer than the one that answered is not the command's.
+            requested_paste &= requested_content.is_none() || !commands::board::supersedes_paste(&arrived.event);
             if requested_paste && let KeyEvent::Clip { command: EditCommand::Paste, pasted: Some(content), .. } = &read {
                 let combined = requested_content.get_or_insert_default();
                 combined.text = content.text.clone().or(combined.text.take());
@@ -1191,7 +1191,7 @@ pub(crate) fn input_hook(
         (batch, (keyed, visible), later, split)
     });
     if let Some(content) = requested_content {
-        commands::board::deliver_requested_paste(ctx, viewport, content, arriving);
+        commands::board::deliver_requested_paste(ctx, viewport, content);
     }
     if let Some(keyed) = keyed {
         focus::set_modality(ctx, viewport, keyed, visible);

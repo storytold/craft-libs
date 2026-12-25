@@ -517,8 +517,8 @@ fn a_paste_in_the_frame_that_finds_a_failed_request_is_not_the_next_ones() {
 #[trial]
 fn input_newer_than_a_paste_request_cancels_it_and_those_behind_it() {
     let ctrl = key_press(Key::ControlLeft, Modifiers::COMMAND);
-    let click = Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
-    for input in [ctrl, click, Event::WindowFocused(false)] {
+    let commit = Event::Ime(egui::ImeEvent::Commit("a".into()));
+    for input in [ctrl, click(true), Event::Copy, Event::Cut, commit, Event::WindowFocused(false)] {
         // The paste comes in a later frame than the input (an asynchronous read), or in the same one.
         for same_frame in [false, true] {
             let mut frames = paste_variants();
@@ -554,4 +554,118 @@ fn a_paste_ahead_of_newer_input_still_answers_its_request() {
     let mut expected = [pasted("edit.pasteText", "answer"), pasted(EditCommands::Paste.id(), "pressed")];
     expected.sort();
     assert_eq!(got, expected);
+}
+
+fn click(pressed: bool) -> Event {
+    Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// Runs one frame with `events` and gives whether it asked the platform for the clipboard.
+fn asks_in_frame(frames: &mut Frames, events: Vec<Event>) -> bool {
+    let mut asked = false;
+    frames.frame(events, &mut |ui: &mut Ui| asked |= ui.ctx().viewport(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste)));
+    asked
+}
+
+/// The frame that finds a failed request may hold input newer than the waiting one's choice: its read is never sent, so
+/// no answer to it can arrive as a paste nobody asked for.
+#[trial]
+fn input_in_the_frame_that_finds_a_failed_request_cancels_the_waiting_one_unsent() {
+    let mut frames = paste_variants();
+    ask_for_paste(&frames, "edit.pasteText");
+    ask_for_paste(&frames, "edit.pasteMerge");
+    frames.idle(1, &mut |_: &mut Ui| {});
+    frames.advance(4.5);
+
+    assert!(!asks_in_frame(&mut frames, vec![key_press(Key::ControlLeft, Modifiers::COMMAND)]), "no read is sent");
+    assert_eq!(pasted_by(&mut frames, vec![Event::Paste("newer".into())]), [pasted(EditCommands::Paste.id(), "newer")]);
+}
+
+/// Input held for a later frame is older than a read not yet sent, which the backend therefore would not cancel: the
+/// read waits for it, so a press among it cancels the request before anything is asked.
+#[trial]
+fn a_paste_is_not_asked_for_ahead_of_input_held_for_a_later_frame() {
+    for (held, survives) in [(vec![click(true), click(false)], true), (vec![click(true), click(false), click(true)], false)] {
+        let mut frames = paste_variants();
+        frames.frame(held, &mut |_: &mut Ui| {});
+        ask_for_paste(&frames, "edit.pasteText");
+        assert!(!frames.ctx.viewport(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste)), "held input goes first");
+
+        assert_eq!(asks_in_frame(&mut frames, Vec::new()), survives);
+        let by = if survives { "edit.pasteText" } else { EditCommands::Paste.id() };
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("content".into())]), [pasted(by, "content")]);
+    }
+}
+
+/// Asks for `id`'s paste, or a paste at a point for `None`.
+fn ask(frames: &Frames, id: Option<&'static str>) {
+    match id {
+        Some(id) => ask_for_paste(frames, id),
+        None => craft_ui::runtime::commands::request_paste_at(&frames.ctx, egui::pos2(30.0, 40.0)),
+    }
+}
+
+/// The request whose read is out, point paste or command, is the one that fails, is answered and is kept: not whichever
+/// of the two kinds comes first.
+#[trial]
+fn the_point_paste_or_command_whose_read_is_out_owns_it() {
+    let merge = "edit.pasteMerge";
+    let point = EditCommands::Paste.id();
+    for [first, second] in [[None, Some(merge)], [Some(merge), None]] {
+        let [first_id, second_id] = [first, second].map(|id| id.unwrap_or(point));
+        let waiting = |seconds: f64| {
+            let mut frames = paste_variants();
+            ask(&frames, first);
+            ask(&frames, second);
+            frames.idle(1, &mut |_: &mut Ui| {});
+            frames.advance(seconds);
+            frames
+        };
+
+        let mut frames = waiting(4.5);
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("late".into())]), [pasted(point, "late")], "{first_id} fails");
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("own".into())]), [pasted(second_id, "own")]);
+
+        let mut frames = waiting(1.0);
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("one".into())]), [pasted(first_id, "one")]);
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("two".into())]), [pasted(second_id, "two")]);
+
+        let mut frames = waiting(1.0);
+        let events = vec![Event::Paste("answer".into()), Event::Copy];
+        assert_eq!(pasted_by(&mut frames, events), [pasted(first_id, "answer")]);
+        assert_eq!(pasted_by(&mut frames, vec![Event::Paste("own".into())]), [pasted(point, "own")], "{second_id} is cancelled");
+    }
+}
+
+/// A newer point replaces one still waiting, but not one whose read is out: that answer is the older point's.
+#[trial]
+fn a_newer_point_paste_replaces_only_a_waiting_one() {
+    let points = |frames: &mut Frames, text: &str| {
+        let mut show = |_: &mut Ui| {};
+        frames.frame(vec![Event::Paste(text.into())], &mut show);
+        let mut fired = take_output(&frames.ctx).fired;
+        frames.idle(1, &mut show);
+        fired.extend(take_output(&frames.ctx).fired);
+        fired.iter().map(|f| (f.command.id.to_string(), f.paste_at.map(|at| at.x))).collect::<Vec<_>>()
+    };
+    let at = |frames: &Frames, x: f32| craft_ui::runtime::commands::request_paste_at(&frames.ctx, egui::pos2(x, 0.0));
+    let point = |x: f32| (EditCommands::Paste.id().to_owned(), Some(x));
+    let merge = ("edit.pasteMerge".to_owned(), None);
+
+    // The older point's read is out: it keeps its answer, and the newer one asks next.
+    let mut frames = paste_variants();
+    at(&frames, 1.0);
+    frames.idle(1, &mut |_: &mut Ui| {});
+    at(&frames, 2.0);
+    assert_eq!(points(&mut frames, "one"), [point(1.0)]);
+    assert_eq!(points(&mut frames, "two"), [point(2.0)]);
+
+    // The older point waits behind a command: the newer one takes its place.
+    let mut frames = paste_variants();
+    ask_for_paste(&frames, "edit.pasteMerge");
+    at(&frames, 1.0);
+    at(&frames, 2.0);
+    frames.idle(1, &mut |_: &mut Ui| {});
+    assert_eq!(points(&mut frames, "one"), [merge]);
+    assert_eq!(points(&mut frames, "two"), [point(2.0)]);
 }

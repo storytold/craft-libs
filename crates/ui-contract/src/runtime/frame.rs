@@ -931,8 +931,7 @@ pub(crate) fn note_cancelled_press_in(ctx: &Context, viewport: ViewportId) {
     crate::runtime::egui::repaint::request_of(ctx, viewport);
 }
 
-/// Whether the one-press rule (H0) holds input of `viewport` for its next frame.
-#[cfg(feature = "testing")]
+/// Whether input of `viewport` waits for its next frame (`HeldInput`).
 pub(crate) fn holds_input(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds())
 }
@@ -1092,6 +1091,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     let waiting = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds());
     let quiet = !waiting && !events.iter().any(|arrived| raw_input::moves_keys(&arrived.event));
+    // A requested paste's read that this frame's input cancels, judged before the IME and key stages take their events.
+    commands::board::supersede_pending_pastes(ctx, viewport, events.iter().map(|arrived| &arrived.event));
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -1107,6 +1108,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     later.extend(lost);
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
+    }
+    // The next requested paste asks once nothing older than its read waits for a later frame.
+    if !holds_input(ctx, viewport) {
+        let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
+        commands::board::start_waiting_paste(ctx, viewport, arriving);
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
