@@ -1,8 +1,8 @@
 # craft-artcraft-ui
 
-The ArtCraft account screens the Craft apps share. The screens take plain data and report the button pressed. The crate
-makes no network request, opens no address and is never given the approval link or the session. It also builds for the
-web.
+The ArtCraft account screens and the Generate Image panel the Craft apps share. The screens take plain data and report
+the button pressed. The crate makes no network request, opens no address and is never given the approval link, the
+session or the address of a picture. It also builds for the web.
 
 | Type | Shows |
 | --- | --- |
@@ -11,10 +11,16 @@ web.
 | `AccountPage` | The account page of an app's Preferences, signed in or out |
 | `AccountRow` | The account, its credits and its notice, for a panel |
 | `SignOutDialog` | The question before signing out, and the choices when ArtCraft cannot be reached |
+| `GeneratePanel` | The panel that makes a picture from a description, with its price, its progress and the recent pictures |
+| `SendDialog` | The question before a description is sent for the first time, with how long the permission lasts |
+| `StopWaitingDialog` | The question before the app stops waiting for a picture |
+| `NewTryDialog` | The question before a new try, when the first one may have been charged |
+| `QuitDialog` | The question before quitting while a picture is being made or is not private yet |
+| `PermissionRow` | The permission to send descriptions, for the account page |
 
 ## The page and the row
 
-Keep one `AccountNotices` for the whole app and give it to every page and row. A notice is then announced once, however
+Keep one `AccountNotices` for the whole app and give it to every page, row and panel. A notice is then announced once, however
 many panels show it.
 
 ```rust
@@ -55,11 +61,51 @@ After each `DialogHost::run`, act on `SignOutDialog::take_request()`, then call 
 | `unreachable()` | ArtCraft could not be reached |
 | `not_removed()` | This computer did not remove the saved sign-in |
 
+Open the dialog with `not_private(true)` when a picture of the account is not private yet.
+
+## Generate Image
+
+Show a `GeneratePanel` in a dock tab named by `ArtCraftWords::generate_title`. The app keeps one `Draft`, which the panel
+edits, and fills in a `GenerateView`.
+
+```rust
+let mut view = GenerateView::new(today);
+view.models = Models::Ready(models);
+view.price = Price::Known(5);
+let action = GeneratePanel::new(APP_NAME, &account, &view, &mut draft, &mut notices).show(ui);
+match action {
+    Some(GenerateAction::Changed) => ask_for_the_price(&draft),
+    Some(GenerateAction::Generate { credits, .. }) => check_the_price_and_send(credits),
+    Some(GenerateAction::Place(picture)) => place(picture),
+    _ => {}
+}
+```
+
+1. On `GenerateAction::Changed` ask for the price of the new settings, and set `view.price` to `Price::Checking` until it
+   arrives. Fill in the shape and the size that the panel cleared because the new model does not have them.
+2. On `GenerateAction::Generate` set `view.work` to `Work::Sending` and check the price again. When it is another one, set
+   `Price::changed` and send nothing. When the person has not allowed sending, open a `SendDialog` first.
+3. Set `view.work` to `Work::making` with the picture's id in the list, then to `Work::finished`, `Work::not_saved` or `Work::failed`. When no answer
+   arrived, set `Work::Unsure`: the panel then asks the person whether ArtCraft started the picture, and Generate waits
+   for the answer.
+4. When ArtCraft still cannot be reached after `GenerateAction::RetryConnection`, call
+   `AccountNotices::still_out_of_reach()`. The notice is then announced again.
+5. On `GenerateAction::TryAgain`, put the description and the settings of that picture of the list into the `Draft`. Set
+   `view.can_trace` to `false` in an app that cannot trace.
+6. On `GenerateAction::CheckAgain`, set `looking` of the `Question` while you read the account, and `searched` only when
+   that worked.
+7. Set `view.credit` for the notices about credits. The panel reports `GenerateAction::LowShown` when it showed that the
+   credits are low.
+
+The `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` finish with the answer of the person. `NewTryDialog` stays open
+after Get Help: act on `take_request()` after each `DialogHost::run`.
+
 ## Automation
 
 A press that an automation client injected is not reported, and automation cannot confirm these dialogs. A press through a
 screen reader, voice control or an on-screen keyboard is reported. An injected press can cancel a dialog, choose Not Me,
-or dismiss a notice.
+dismiss a notice, refresh the credits, and fill in the form of the Generate Image panel. It cannot press Generate, answer
+a question about a picture, or place one.
 
 ## Features
 
