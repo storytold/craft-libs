@@ -17,6 +17,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::focus::{self, FocusTarget};
+use crate::runtime::keys;
 use crate::runtime::memory::Remember as _;
 use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::words::common::CommonWords;
@@ -25,6 +26,7 @@ use crate::text::TextField;
 use callout::Pointed;
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
+use craft_keymap::{Chord, Key};
 use egui::{Id, Rect, Response, Ui};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -46,6 +48,10 @@ pub const RESULTS: usize = 50;
 /// The box's widest share of the window; its height is capped at the same share of the window's height.
 const SHARE: ViewportShare = ViewportShare::new(0.6, 0.7);
 
+/// The keys the docked face's field hands to the panel.
+const ESCAPE: Chord = Chord::plain(Key::Escape);
+const DOWN: Chord = Chord::plain(Key::Down);
+
 /// The query and selection shared by a palette and its host through an optional binding.
 /// Without a binding, the palette keeps its own state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +63,9 @@ pub struct PaletteState {
     /// the fallback count. `None` starts at the first row, an oversized ordinal clamps to the last, and no rows
     /// normalizes to `None`.
     pub selected: Option<usize>,
+    /// Escape hid the docked face's results; the query stays. Editing the query or Down in the field shows them again.
+    /// The other faces ignore it.
+    pub results_hidden: bool,
 }
 
 /// Announcement and ranking metadata. Query and selection live only in `PaletteState`, bound by the host or kept
@@ -156,9 +165,11 @@ impl crate::contract::Outcome for PaletteOutput {
 /// - Fallback: with `fallback`, a last row follows the matches of a query, or stands alone when nothing matches. Picking
 ///   it closes the palette and reports the query in the output's `fallback`; no command runs.
 /// - Keys: the field keeps the focus; Up, Down, Page Up, Page Down move the active row (Up and Down wrap at the ends),
-///   Enter picks it, Escape clears the query and, on an empty query, closes the box; a press outside closes it (the docked
-///   face stays open for both: its host closes it). The
+///   Enter picks it, Escape clears the query and, on an empty query, closes the box; a press outside closes it. The
 ///   number of results is announced politely.
+/// - Keys (docked face): Escape in the field first hides the results and keeps the query, then clears the query, then
+///   does nothing; each step is announced and the field keeps the focus. Editing the query or Down shows hidden results
+///   again. Neither Escape nor a press outside closes it: its host does.
 /// - Callout (dialog face): the control that shows the active row's command gets a ring and a box beside it; when the
 ///   control is out of view or under the palette, the footer names the entry's home instead. The footer also says why
 ///   a disabled active row does not run, else how many results there are. The in-place list says when nothing matches.
@@ -478,6 +489,7 @@ impl<'a> CommandPalette<'a> {
         let ctx = ui.ctx().clone();
         let words = Env::of(ui).words::<PanelWords>();
         let list_id = ui.scope_id().with("palette-rows");
+        let field_id = ui.scope_id().with("palette-field");
         let never_used = |_: &CommandRef| 0;
         let uses: &dyn Fn(&CommandRef) -> u32 = uses.unwrap_or(&never_used);
         let hint: Label = placeholder.unwrap_or_else(|| words.palette_placeholder.clone());
@@ -493,16 +505,43 @@ impl<'a> CommandPalette<'a> {
                 None => cx.memory::<PaletteState>().clone(),
             };
             let before = shared.clone();
-            TextField::search(words.palette_search.clone(), Bind::bound(&mut shared.query))
+            let blank = |state: &PaletteState| state.query.trim().is_empty();
+            shared.results_hidden &= !blank(&shared);
+            // The field clears its text on Escape and hands Escape on an empty text to the host. The panel takes the
+            // Escape that hides the results before the first, and the one that would leave the field after the last.
+            while let Some(chord) = keys::take_first_claimed(&ctx, field_id, &[ESCAPE, DOWN]) {
+                if chord == DOWN {
+                    shared.results_hidden = false;
+                } else if !blank(&shared) && !shared.results_hidden {
+                    shared.results_hidden = true;
+                    announce(&ctx, words.palette_hidden.clone(), Politeness::Polite);
+                }
+            }
+            let hidden = shared.results_hidden;
+            let field = TextField::search(words.palette_search.clone(), Bind::bound(&mut shared.query))
                 .look(look)
                 .placeholder(hint.clone())
-                .drives(list_id)
-                .sizing(Sizing::FillWidth)
-                .show(ui);
+                .id(field_id)
+                .sizing(Sizing::FillWidth);
+            // While the results are hidden the field drives no list, so Enter runs no row the user does not see.
+            if hidden { field } else { field.drives(list_id) }.show(ui);
             if shared.query != before.query {
                 shared.selected = None;
+                shared.results_hidden = false;
+                if hidden && shared.query.is_empty() {
+                    announce(&ctx, words.palette_cleared.clone(), Politeness::Polite);
+                }
             }
-            if !shared.query.trim().is_empty() || suggested.is_some() {
+            if shared.results_hidden {
+                keys::claim(&ctx, field_id, DOWN);
+            } else if !blank(&shared) || shared.query.is_empty() {
+                keys::claim(&ctx, field_id, ESCAPE);
+            }
+            if blank(&shared) || shared.results_hidden {
+                // The next results are announced, also when there are as many as the last ones.
+                cx.memory::<Session>().announced = None;
+            }
+            if !shared.results_hidden && (!blank(&shared) || suggested.is_some()) {
                 let recent = recent_of(&mut recents, cx);
                 let input = RowsInput {
                     ctx: &ctx,

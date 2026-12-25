@@ -925,3 +925,42 @@ fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
     fixture.settle();
     assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
 }
+
+/// Escape in the docked face's field hides the results, then clears the query, then does nothing; the field keeps the
+/// focus and each step is announced. Hidden results cannot be run, and Down shows them again (storytold/photocraft#26539).
+#[trial]
+fn escape_in_the_docked_face_hides_the_results_then_clears_the_query() {
+    let BoundRig { mut fixture, open, state, picked, .. } = bound_rig(PaletteFace::Docked, false);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    let focused = egui_focused(fixture.ctx());
+    assert!(focused.is_some());
+    let start = rows(&fixture).len();
+    fixture.type_text("Bravo").settle();
+    let _ = take_output(fixture.ctx());
+    // Presses `key` and returns how many rows are listed after it, the query and what was announced.
+    let mut press = |key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(egui_focused(fixture.ctx()), focused, "{key:?} leaves the focus in the field");
+        (rows(&fixture).len(), state.borrow().query.clone(), take_output(fixture.ctx()).announcements)
+    };
+    let said = |announced: &[String], text: &str| announced.iter().any(|said| said.contains(text));
+
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (0, "Bravo"));
+    assert!(said(&announced, "Results hidden"), "{announced:?}");
+    press(Key::Enter);
+    assert!(picked.borrow().is_none(), "Enter runs no hidden row");
+    let (listed, query, announced) = press(Key::ArrowDown);
+    assert_eq!((listed, query.as_str()), (1, "Bravo"));
+    assert!(said(&announced, "1 result"), "{announced:?}");
+
+    press(Key::Escape);
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str()), (start, ""), "the start view is back");
+    assert!(said(&announced, "Search cleared"), "{announced:?}");
+    let (listed, query, announced) = press(Key::Escape);
+    assert_eq!((listed, query.as_str(), announced.len()), (start, "", 0), "a further Escape does nothing");
+    assert!(open.get(), "Escape never closes the panel");
+}
