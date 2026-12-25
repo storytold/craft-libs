@@ -1352,6 +1352,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
 
+### craft-cdr: arrowheads of versions 3 to 5 and of `.cmx` files are read
+
+- `Shape::arrowheads` holds the arrowheads of `.cdr` drawings of versions 3 to 5 and of `.cmx` files, as it did from
+  version 6. Lines of versions 4 and 5 lost them without a warning, and those of version 3 and of `.cmx` files with
+  `Warning::Arrowheads`.
+- `Warning::Arrowheads` now means that an open path names an arrowhead the file does not hold. A shape without an open
+  subpath no longer gives it.
+- `write` refuses a drawing with arrowheads, as before, so one of versions 3 to 5 or from a `.cmx` file that names them
+  on a line is refused until the caller clears `Shape::arrowheads`. `write_cmx` leaves them out and sets
+  `Written::left_out`.
+
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 
 - `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
