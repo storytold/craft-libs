@@ -277,8 +277,9 @@ impl Document {
 
     /// References followed to a member of an object stream by a generation other than its own,
     /// 0 (see [`Self::get`]): one line each, for objects without an unsaved edit, in the words of
-    /// [`Self::repair_log`], to which they belong. Only those followed so far, by this document,
-    /// its clones or a save of it, are listed; past 100, a last line says there were more.
+    /// [`Self::repair_log`]. They are listed here only: the repair log stays as it was fixed at
+    /// open. Only references followed so far, by this document, its clones or a save of it, that
+    /// reached the member are listed; past 100, a last line says there were more.
     pub fn generation_aliases(&self) -> Vec<String> {
         let Ok(aliases) = self.aliases.lock() else { return Vec::new() };
         aliases.lines(|num| self.overlay.contains_key(&num))
@@ -320,13 +321,16 @@ impl Document {
             note_read(r.num, None);
             return Ok(Arc::new(Object::Null));
         }
-        if r.generation != 0 && self.accepts_any_generation(r.num) {
+        let read = self.try_get(r.num);
+        // Listed once it reached the member: a stream that doesn't hold it reads null, and the
+        // reference reached nothing.
+        if read.is_ok() && r.generation != 0 && self.accepts_any_generation(r.num) {
             // A poisoned lock only means the reference goes unlisted; it is still followed.
             if let Ok(mut aliases) = self.aliases.lock() {
                 aliases.note(r.num, r.generation);
             }
         }
-        self.try_get(r.num)
+        read
     }
 
     /// A repair probe, not a whole-file search: only the indexed header (or the same offset
@@ -990,6 +994,13 @@ impl Document {
     /// Other accepted generation for a known-live reference to a damaged slot, or to a member of
     /// an object stream that a reference by another generation than 0 reaches.
     pub(super) fn alternate_generation(&self, r: ObjRef) -> Option<u16> {
+        self.alternate_generation_from(r, true)
+    }
+
+    /// [`Self::alternate_generation`] from the file and the edits alone, without the references
+    /// followed so far (`with_reads` false): two documents that resolve the same references then
+    /// agree, whatever each has read.
+    fn alternate_generation_from(&self, r: ObjRef, with_reads: bool) -> Option<u16> {
         match self.overlay.get(&r.num) {
             Some(Slot::RepairedSet(generation, alias, _)) => Some(if r.generation == *generation { *alias } else { *generation }),
             Some(_) => None,
@@ -1001,7 +1012,7 @@ impl Document {
                 // and its own, 0, through an edit; so does one edited through `n 0 R` that such a
                 // reference was followed to.
                 Some(XrefEntry::InStream { .. }) if r.generation != 0 => Some(0),
-                Some(XrefEntry::InStream { .. }) => self.aliases.lock().ok().and_then(|aliases| aliases.objects.get(&r.num).copied()),
+                Some(XrefEntry::InStream { .. }) if with_reads => self.aliases.lock().ok().and_then(|aliases| aliases.objects.get(&r.num).copied()),
                 _ => None,
             },
         }
@@ -1066,7 +1077,10 @@ impl Document {
                 let generation = current.generation(num);
                 let same = saved_nums.binary_search(&num).is_ok()
                     && self.generation(num) == generation
-                    && self.alternate_generation(ObjRef::new(num, generation)) == current.alternate_generation(ObjRef::new(num, generation))
+                    // Which references reach it, not which were read: a reference followed in one
+                    // document only is no edit (the alias still goes with a real edit, below).
+                    && self.alternate_generation_from(ObjRef::new(num, generation), false)
+                        == current.alternate_generation_from(ObjRef::new(num, generation), false)
                     && saved_reader.try_get(ObjRef::new(num, generation))? == current_reader.try_get(ObjRef::new(num, generation))?;
                 if !same {
                     changed.push(num);
@@ -1102,7 +1116,11 @@ impl Document {
                 self.overlay.insert(num, Slot::RepairedSet(generation, alias, Arc::new(object)));
                 self.next_num = self.next_num.max(num.saturating_add(1));
             } else {
-                self.set(ObjRef::new(num, generation), (*object).clone());
+                // Written as `current` has it: `set` would keep a generation this document
+                // followed and `current` doesn't accept.
+                let object = self.adopt((*object).clone());
+                self.overlay.insert(num, Slot::Set(generation, Arc::new(object)));
+                self.next_num = self.next_num.max(num.saturating_add(1));
             }
         }
         *self.trailer_mut() = current.trailer().clone();

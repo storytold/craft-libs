@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, XrefEntry, write_full, write_incremental};
+use craft_pdf::cos::{Dict, Document, ObjRef, Object, SaveOptions, XrefEntry, write_full, write_incremental};
 use hayro_syntax::object::{Dict as HayroDict, ObjectIdentifier};
 
 /// Object 3 was reused: only 3 1 R refers to the current value, never 3 0 R.
@@ -383,6 +383,49 @@ fn an_edited_compressed_object_keeps_the_generation_it_was_reached_by() {
         assert!(pages.iter().all(is_page), "through {through}: {pages:?}");
         assert_eq!(pages.iter().filter(|p| p.as_dict().and_then(|d| d.int(b"Rotate")) == Some(90)).count(), 1, "through {through}");
     }
+}
+
+/// From the review of this change: a reference to a member the object stream doesn't hold reads
+/// null and reached nothing, so it isn't listed.
+#[test]
+fn a_reference_to_a_member_the_stream_lacks_is_not_listed() {
+    let mut bytes = packed_page_file(1).as_ref().clone();
+    let member = b"stream\n5 0 << /Type /Page";
+    let at = bytes.windows(member.len()).position(|w| w == member).unwrap();
+    // The stream lists object 9 instead, in as many bytes.
+    bytes[at + 7] = b'9';
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(*doc.get(ObjRef::new(5, 1)), Object::Null);
+    assert!(doc.generation_aliases().is_empty(), "{:?}", doc.generation_aliases());
+}
+
+/// From the review of this change: restoring a document whose only difference is a reference
+/// followed in it leaves the member alone, so the save stays incremental; and a member restored
+/// from a document that doesn't accept a generation this one followed doesn't keep it.
+#[test]
+fn restoring_compares_which_references_reach_a_member_not_which_were_read() {
+    let mut saved = Document::open(packed_page_file(1)).unwrap();
+    let current = Document::open(packed_page_file(1)).unwrap();
+    assert!(kids(&current).iter().all(is_page), "current follows 5 1 R");
+    saved.overlay_changes_from(&current).unwrap();
+    assert!(!saved.full_save_required(), "a read is no edit");
+    write_incremental(&saved, &SaveOptions::default()).unwrap();
+
+    let mut saved = Document::open(packed_page_file(1)).unwrap();
+    assert!(kids(&saved).iter().all(is_page), "saved follows 5 1 R");
+    let page = |rotate: i64| {
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Rotate".to_vec(), Object::Int(rotate));
+        Object::Dict(page)
+    };
+    saved.set_existing(ObjRef::new(5, 0), page(90)).unwrap();
+    let mut current = Document::open(packed_page_file(1)).unwrap();
+    current.set(ObjRef::new(5, 0), page(180));
+    assert_eq!(*current.get(ObjRef::new(5, 1)), Object::Null);
+    saved.overlay_changes_from(&current).unwrap();
+    assert_eq!(saved.get(ObjRef::new(5, 0)).as_dict().and_then(|d| d.int(b"Rotate")), Some(180));
+    assert_eq!(*saved.get(ObjRef::new(5, 1)), Object::Null, "as current reads it");
 }
 
 /// Plain `set` through `5 1 R` or, after that reference was followed, through `5 0 R` keeps both
