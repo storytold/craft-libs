@@ -453,7 +453,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let point = local(up.pos);
                 layout.hit(point, offset).map(|at| (self.source.key(at), self.column_under(layout, at, offset, point)))
             });
-            request.click = self.drags.secondary_target.take().is_some_and(|press| up_target.as_ref() == Some(&press));
+            // The request names the row under the pointer's final position, and a host acts on `request.key` when
+            // `click` is set: the press and the release must be on that row and column too.
+            let asked = (request.key.clone(), request.column.clone());
+            request.click = self.drags.secondary_target.take().is_some_and(|press| press == asked && up_target.as_ref() == Some(&press));
             self.ask_menu(request);
         }
         self.slow_click_due(comp, cx);

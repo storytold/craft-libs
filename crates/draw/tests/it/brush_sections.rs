@@ -115,6 +115,15 @@ fn secondary_drift(f: &mut Fixture, from: Pos2, to: Pos2) {
     f.settle();
 }
 
+/// A secondary press and release at `at`, with the pointer moving on to `then` in the pass of the release.
+fn secondary_click_then_move(f: &mut Fixture, at: Pos2, then: Pos2) {
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    f.frame(vec![Event::PointerMoved(at)]);
+    f.frame(vec![button(true)]);
+    f.frame(vec![button(false), Event::PointerMoved(then)]);
+    f.settle();
+}
+
 #[trial]
 fn a_secondary_click_on_a_pane_label_opens_the_pane_and_turns_it_on() {
     let Host { greyed, events, fixture: mut f } = host();
@@ -153,7 +162,7 @@ fn a_secondary_click_on_a_box_a_lock_a_switch_or_a_greyed_row_reports_nothing() 
 }
 
 /// A secondary click is a press and release on one row and column: a drift across an edge, within click slop, turns no
-/// section on.
+/// section on. Nor does a click that the pointer leaves for the next one in the pass of its release.
 #[trial]
 fn a_secondary_press_and_release_on_different_rows_or_columns_turns_nothing_on() {
     let Host { greyed, events, fixture: mut f } = host();
@@ -178,6 +187,10 @@ fn a_secondary_press_and_release_on_different_rows_or_columns_turns_nothing_on()
         }
         secondary_drift(&mut f, edge, edge + step);
         assert!(!turned_on(), "a drift from {silent} onto {turns_on}");
+        // Pressed and released on the one that turns nothing on, with the pointer ending the pass of the release on the
+        // other: the request names the other, but the click was not on it.
+        secondary_click_then_move(&mut f, edge, edge + step);
+        assert!(!turned_on(), "a click on {silent} that the pointer leaves for {turns_on} in the pass of its release");
     }
 }
 

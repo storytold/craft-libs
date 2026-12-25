@@ -1671,5 +1671,15 @@ fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
             assert!((edge - from).length() < (to - from).length(), "no edge before {reached}");
         }
         assert!(drift(&mut fixture, edge, edge + step).is_empty(), "a drift onto {reached}");
+        // Pressed and released before the edge, with the pointer ending the pass of the release on `reached`: the
+        // request names `reached`, but the click was not on it.
+        let button = |pressed| Event::PointerButton { pos: edge, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        events.borrow_mut().clear();
+        fixture.frame(vec![Event::PointerMoved(edge)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false), Event::PointerMoved(edge + step)]);
+        fixture.idle(2);
+        let picked = events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. }));
+        assert!(!picked, "a click before {reached} that the pointer carries onto it in the pass of its release");
     }
 }

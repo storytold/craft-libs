@@ -154,9 +154,10 @@ pub struct ContextMenuRequest<K> {
     pub pointer: Option<Pos2>,
     /// A secondary click asked for the menu, pressed and released on the same item and column, so a host that acts on a
     /// secondary click as on a click may act on `key`. The release is where the button went up, not where the pointer
-    /// ended the pass. `false` when the press and the release, within click slop, lie on different items or columns,
-    /// when the release is farther than click slop from the press or was added by the host for a lost button, and for
-    /// a request that no secondary click made.
+    /// ended the pass; the press, the release and the request all name the same item and column. `false` when they
+    /// differ (within click slop, a press and a release on different items or columns, or a pointer that ends the
+    /// pass on another one), when the release is farther than click slop from the press or was added by the host for
+    /// a lost button, and for a request that no secondary click made.
     pub click: bool,
 }
 
