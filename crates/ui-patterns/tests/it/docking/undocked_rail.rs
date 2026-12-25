@@ -64,7 +64,7 @@ impl PanelSpecs<usize> for Specs {
 
     fn permissions(&self, panel: &usize) -> Permissions {
         match *panel {
-            // A drop on the canvas floats.
+            // A drop on the canvas takes no place there, so it floats.
             CANVAS => Permissions::PROTECTED,
             RAIL => Permissions::ALL.collapses(false),
             _ => Permissions::ALL,
@@ -193,6 +193,18 @@ impl Bed {
     /// The rect of the rail's window.
     fn window(&self) -> Rect {
         self.layout().floating.iter().find(|window| window.contains(&RAIL)).expect("the rail floats").rect
+    }
+
+    /// Asserts that the action that floated the toolbar `floated` opens its window one step wide. The column's steps set
+    /// the window's width in the frames after, whatever it opened at.
+    fn assert_opened_one_step_wide(&self, floated: usize) {
+        let actions = self.actions.borrow();
+        let opened = actions.iter().find_map(|action| match action {
+            Action::Float { panel, rect, .. } if *panel == floated => Some(*rect),
+            _ => None,
+        });
+        let opened = opened.expect("the dock reports the float");
+        assert!((opened.width() - grid().width(1)).abs() <= 1.0, "the window opens ({opened:?}) one step wide");
     }
 
     /// Asserts that the rail's window is `steps` steps wide and ends where its tools do.
@@ -399,6 +411,7 @@ fn the_float_command_fits_a_toolbar_that_leaves_the_bottom() {
     bed.fixture.frame(vec![pointer::moved(tab)]).frame(vec![pointer::secondary(tab, true)]).frame(vec![pointer::secondary(tab, false)]).idle(2);
     let float = bed.fixture.by_label("Float").expect("the tab menu's Float row");
     bed.fixture.click(&float).settle();
+    bed.assert_opened_one_step_wide(RAIL);
     bed.assert_fits(1);
 }
 
@@ -470,6 +483,7 @@ fn float_from_a_flyout(hidden: Option<usize>) {
     bed.fixture.click(&icon).settle();
     let float = bed.fixture.by_label("Float").expect("the flyout's Float button");
     bed.fixture.click(&float).settle();
+    bed.assert_opened_one_step_wide(OPTIONS);
     let layout = bed.layout();
     let window = layout.floating.iter().find(|window| window.contains(&OPTIONS)).expect("the toolbar floats");
     assert_eq!(window.column.steps, Some(1));
