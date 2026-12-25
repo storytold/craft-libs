@@ -1186,15 +1186,7 @@ pub(crate) fn input_hook(
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
             let cmd_hides_releases = cfg!(target_arch = "wasm32") && os == Os::Mac;
-            if cmd_hides_releases && matches!(&read, KeyEvent::Modifiers(held) if held.cmd) {
-                // The keys down now may come up unseen while Cmd is held, as one pressed with it does (`still_held`).
-                for (_, press) in &mut stage.down {
-                    press.mods.cmd = true;
-                }
-            }
-            if let KeyEvent::Press { input, repeat, .. } = &read
-                && (*repeat || still_held(&stage.down, input, cmd_hides_releases))
-            {
+            if repeats_held(&mut stage.down, &read, cmd_hides_releases) {
                 batch.repeats.push(batch.place);
             }
             note_pressed(&mut stage.pressed, &arrived.event, &read);
@@ -1208,13 +1200,7 @@ pub(crate) fn input_hook(
                 // The releases of the keys held now go to another window.
                 stage.fired_down.clear();
             }
-            if let egui::Event::WindowFocused(focused) = arrived.event {
-                // So does the release of an Alt held now, and an Alt held until the focus is back began elsewhere.
-                stage.alt.away = !focused;
-                if !focused {
-                    stage.alt.down = false;
-                }
-            }
+            note_focus(&mut stage.alt, &arrived.event);
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
@@ -1393,6 +1379,31 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 pub(super) fn still_held(down: &[(Key, KeyInput)], input: &KeyInput, cmd_hides_releases: bool) -> bool {
     let key = input.physical.or(input.typed);
     down.iter().any(|(held, pressed)| Some(*held) == key && !(cmd_hides_releases && (input.mods.cmd || pressed.mods.cmd)))
+}
+
+/// Whether `event` is a press of a key held since an earlier press ([`still_held`]), by the keys `down` before it. Where
+/// Cmd hides releases, the keys down as Cmd goes down may come up unseen, as one pressed with it does, so they are
+/// marked as pressed with it.
+fn repeats_held(down: &mut [(Key, KeyInput)], event: &KeyEvent, cmd_hides_releases: bool) -> bool {
+    match event {
+        KeyEvent::Modifiers(held) if cmd_hides_releases && held.cmd => {
+            for (_, press) in down {
+                press.mods.cmd = true;
+            }
+            false
+        }
+        KeyEvent::Press { input, repeat, .. } => *repeat || still_held(down, input, cmd_hides_releases),
+        _ => false,
+    }
+}
+
+/// Follows the window's focus: the release of an Alt held as the focus goes reaches another window, and an Alt held
+/// until the focus is back began elsewhere.
+fn note_focus(alt: &mut AltTrack, event: &egui::Event) {
+    if let egui::Event::WindowFocused(focused) = event {
+        alt.away = !focused;
+        alt.down &= *focused;
+    }
 }
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
