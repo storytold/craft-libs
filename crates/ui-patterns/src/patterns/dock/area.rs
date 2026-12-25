@@ -3681,7 +3681,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let named = in_window && named_by_window(scene.config, column);
             // A tool rail alone in a compact window fills the window's body, which is as tall as the rail's rows: it
             // keeps no group's least height there and never scrolls.
-            let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
+            let show = |ui: &mut Ui, rect: Rect, scrolling: bool, column: &Column<P>, pass: &mut Self| {
                 let fill = bare.then_some(rect);
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
                     .id(column_id)
@@ -3734,8 +3734,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             let height = holds.map_or(least, |divided| divided.height.max(least));
             let scrolls = column_scrolls(height, cell.height());
+            // The window grew past the height the drag holds: the groups that were never resized keep the heights the
+            // drag showed, and only the release saves them.
+            let held = holds.filter(|_| !scrolls).map(|divided| {
+                let mut held = column.clone();
+                for group in held.groups.iter_mut().filter(|group| group.height.is_none()) {
+                    group.height = divided.unsized_groups.iter().find(|(panel, _)| group.panels.contains(panel)).map(|(_, height)| *height);
+                }
+                (held, divided.unsized_groups.clone())
+            });
             let mut output = if !scrolls {
-                show(ui, cell, false, self)
+                show(ui, cell, false, held.as_ref().map_or(column, |(held, _)| held), self)
             } else {
                 // Groups whose least heights are taller than the column scroll, so each group keeps its minimum and
                 // every group stays reachable in a short window.
@@ -3745,7 +3754,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // The groups take drops and the pointer only where the view shows them.
                     let outer = self.scroll_clip.replace(ui.clip_rect());
                     DockTargets::<P>::register_clip(ui.ctx(), dock, self.scroll_clip);
-                    let output = show(ui, rect, true, self);
+                    let output = show(ui, rect, true, column, self);
                     DockTargets::<P>::register_clip(ui.ctx(), dock, outer);
                     self.scroll_clip = outer;
                     output
@@ -3754,7 +3763,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 output
             };
             if crate::runtime::measure::effect(&ctx, "dock::divided_height") {
-                let next = output.dividing.take().filter(|_| scrolls).map(|unsized_groups| Divided { frame, height, unsized_groups });
+                let dividing = output.dividing.take().filter(|_| scrolls || held.is_some());
+                let next = dividing.map(|shown| Divided { frame, height, unsized_groups: held.map_or(shown, |(_, unsized_groups)| unsized_groups) });
                 // The drag ended and the groups fit. Without a scroll they share the free room with the groups that were
                 // never resized: saved, the heights of those and the divider stay where the drag showed them.
                 // The host may have put another arrangement here since: only groups of this column without a height get one.
