@@ -328,6 +328,36 @@ fn ruler_with(setup: Setup) -> Ruler {
     Ruler { fixture, playhead, seen, rerun, in_out_body_movable }
 }
 
+/// The ruler's keys stay inside [`TimelineRuler::scrub_limits`]: Home and End go to its ends and an arrow stops there.
+/// From a playhead outside them (playback ran on) an arrow steps a frame toward them, or stays; it never jumps.
+#[trial]
+fn the_rulers_keys_stay_inside_the_scrub_limits() {
+    let (first, last) = (secs(4.0), secs(8.0));
+    let frame = FrameRate::FPS_30.tick_of(1);
+    let mut ruler = ruler_with(Setup { playhead: secs(6.0), scrub_limits: Some((first, last)), ..Setup::default() });
+    ruler.fixture.click_at(ruler.at(secs(6.0), ruler.rect().height() / 2.0));
+    let mut press = |from: Option<Tick>, key: Key| {
+        if let Some(from) = from {
+            *ruler.playhead.borrow_mut() = from;
+            ruler.fixture.settle();
+        }
+        ruler.fixture.key(key, Modifiers::NONE);
+        ruler.playhead()
+    };
+    assert_eq!(press(None, Key::Home), first);
+    assert_eq!(press(None, Key::ArrowLeft), first, "no further than the first time");
+    assert_eq!(press(None, Key::ArrowRight), first + frame, "a frame at a time inside");
+    assert_eq!(press(None, Key::End), last);
+    assert_eq!(press(None, Key::ArrowRight), last, "no further than the last time");
+
+    let (before, after) = (secs(2.0), secs(18.0));
+    assert_eq!(press(Some(after), Key::ArrowRight), after, "past the end: not further out");
+    assert_eq!(press(Some(after), Key::ArrowLeft), after - frame, "past the end: one frame back toward it");
+    assert_eq!(press(Some(before), Key::ArrowLeft), before, "before the start: not further out");
+    assert_eq!(press(Some(before), Key::ArrowRight), before + frame, "before the start: one frame on toward it");
+    assert_eq!(press(Some(after), Key::End), last, "End goes to the last time from outside too");
+}
+
 #[trial]
 fn a_keyed_ruler_exposes_the_work_area_parts() {
     let rig = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(secs(2.0), secs(6.0))), ..Setup::default() });
