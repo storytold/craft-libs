@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::component::{Entry, Inst, OverrideRow, prop_ref};
+use super::component::{Entry, Inst, OverrideRow, prop_ref, scale_factor};
 use super::connector::{ConnectorShape, connector_has_saved_label};
 use super::layout::{layout_grid, tracks};
 use super::paint::{effect, export_setting, has_bound_variables, paint, paint_bound, stroke};
@@ -202,11 +202,9 @@ impl<'a> Mapper<'a> {
         {
             view.fitted = Some((s, set_transform().or_else(|| main.transform()).unwrap_or_default()));
         }
-        // A nested instance that its row sizes but that has no derived size of its own: where the
-        // derived layout lays out a layer that stretches with it, that layer's size says what size
-        // the instance was laid out at, and a row that disagrees is stale.
-        let laid_out = if derived { None } else { inst.zip(path.as_deref()).and_then(|(i, p)| self.stale_row_fit(i, p, entries, base, &main)) };
-        view.fitted = laid_out.or(view.fitted.take());
+        if let (false, Some(i), Some(p)) = (derived, inst, path.as_deref()) {
+            self.refit_stale_row(i, p, entries, &mut view, &main);
+        }
         let rest_id = match (inst, &path) {
             (Some(i), Some(p)) => format!("I{};{}", i.root, p.join(";")),
             _ => id.to_string(),
@@ -1046,46 +1044,62 @@ fn differs(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 impl<'a> Mapper<'a> {
-    /// For nested instance `base` (at `path` in `inst`, with rows `entries`) whose own row gives it
+    /// A nested instance that its row sizes but that has no derived size of its own: where the
+    /// derived layout lays out a layer that stretches with it, that layer's size says what size
+    /// the instance was laid out at, and a row that disagrees is stale.
+    fn refit_stale_row(&self, inst: &Inst<'a>, path: &[String], entries: &[OverrideRow<'a>], view: &mut View<'a>, main: &View<'a>) {
+        let Some(size) = self.stale_row_fit(inst, path, entries, view) else { return };
+        // The place the rows or the constraints gave holds; only the size was stale.
+        let place = own_row_transform(entries).or(view.fitted.map(|f| f.1)).or_else(|| main.transform()).unwrap_or_default();
+        view.fitted = Some((size, place));
+    }
+
+    /// For the nested instance `view` (at `path` in `inst`, with rows `entries`) whose own row gives it
     /// a size: the size it was laid out at, when that differs from the row's. The derived size of
     /// a layer of its main that stretches with it tells each axis: that main's size, plus how much
-    /// the layer grew. None for an axis no such layer tells, or when the instance's main is swapped.
-    fn stale_row_fit(
-        &self,
-        inst: &Inst<'a>,
-        path: &[String],
-        entries: &[OverrideRow<'a>],
-        base: &'a Kv<'a>,
-        main: &View<'a>,
-    ) -> Option<((f64, f64), Affine)> {
+    /// the layer grew. A layer that is turned or has its own size in the instance tells nothing.
+    /// None when no axis differs, or when the instance's main is swapped.
+    fn stale_row_fit(&self, inst: &Inst<'a>, path: &[String], entries: &[OverrideRow<'a>], view: &View<'a>) -> Option<(f64, f64)> {
         let row = own_row_size(entries)?;
-        if entries.iter().any(|e| e.row.get("overriddenSymbolID").is_some()) {
+        let sd = view.get("symbolData");
+        let sym = sd.and_then(|s| s.get("symbolID")).and_then(guid)?;
+        // Another main's layers were laid out from another size.
+        if self.main_of(view, Some(inst))? != sym {
             return None;
         }
-        let sym = base.get("symbolData").and_then(|s| s.get("symbolID")).and_then(guid)?;
-        // The layers' constraints hold against the instance's own main.
-        let (mw, mh) = View::of_scaled(self.nodes.get(&sym).copied()?, inst.scale).size()?;
+        // The layers' constraints hold against the instance's own main, at the instance's scale.
+        let scale = inst.scale * scale_factor(sd);
+        let (mw, mh) = View::of_scaled(self.nodes.get(&sym).copied()?, scale).size()?;
         let (mut w, mut h) = (None, None);
         for child in self.children(&sym) {
             let Some(node) = self.nodes.get(&child).copied() else { continue };
-            let child_main = View::of_scaled(node, inst.scale);
+            let child_main = View::of_scaled(node, scale);
             let Some((cw, ch)) = child_main.size() else { continue };
             let child_path: Vec<String> = path.iter().cloned().chain([child]).collect();
-            let derived = inst.overrides.get(&child_path).and_then(|rows| {
-                rows.iter().rev().filter(|e| e.entry == Entry::Derived).find_map(|e| {
-                    let (x, y) = size(e.row.get("size")?)?;
-                    Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
-                })
+            let rows = inst.overrides.get(&child_path).map(Vec::as_slice).unwrap_or_default();
+            // Turned, the layer's axes are not the instance's; resized by a row, its size is no
+            // measure of the instance's.
+            let turned = child_main.transform().is_some_and(|t| {
+                let [_, b, c, ..] = t.as_coeffs();
+                b.abs() > 1e-6 || c.abs() > 1e-6
+            });
+            if turned || own_row_size(rows).is_some() {
+                continue;
+            }
+            let shown = View::of_scaled(node, scale).with(rows.iter().map(|e| (e.row, e.scale)));
+            let derived = rows.iter().rev().filter(|e| e.entry == Entry::Derived).find_map(|e| {
+                let (x, y) = size(e.row.get("size")?)?;
+                Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
             });
             let Some((dw, dh)) = derived else { continue };
-            if w.is_none() && child_main.str("horizontalConstraint") == Some("STRETCH") {
+            if w.is_none() && shown.str("horizontalConstraint") == Some("STRETCH") {
                 w = Some(mw + dw - cw);
             }
-            if h.is_none() && child_main.str("verticalConstraint") == Some("STRETCH") {
+            if h.is_none() && shown.str("verticalConstraint") == Some("STRETCH") {
                 h = Some(mh + dh - ch);
             }
         }
         let laid_out = (w.unwrap_or(row.0), h.unwrap_or(row.1));
-        differs(row, laid_out).then(|| (laid_out, own_row_transform(entries).or_else(|| main.transform()).unwrap_or_default()))
+        differs(row, laid_out).then_some(laid_out)
     }
 }
