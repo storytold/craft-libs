@@ -33,9 +33,16 @@
 //!   `clip_rect`, `viewport`, `view`, `visible`, `shown`, `canvas_clip`. A view with another name, one axis of it
 //!   (`view.y_range()`), a view and a rect that a helper function compares, and a view looked up by a label or a role
 //!   pass. So does a center outside an assertion or held in a local, one that the test also clicks or moves to by the same
-//!   expression, and one whose rect another condition compares with the view, as for a row that is taller than the view.
+//!   expression, and one whose rect another condition compares with the view, as for a row that is taller than the view;
+//! - `test/window-os`: the test kit's `Windows::new()` or `::default()`, or `::with(..)` over `ShellInfo::default()`, in a
+//!   test that opens a window of the runtime (`WindowSpec`, `DocumentWindow`, `ViewportWindow`, `DockArea`,
+//!   `Palette::full_window`, `Mount::viewport`) and reads its level, owner or visibility (`.window_level`, `.owner`,
+//!   `.visible`, or a pattern, comparison, `contains` or assertion of `ViewportCommand::WindowLevel` or `::Visible`),
+//!   itself or through functions of its file, while none of them names an operating system. Each takes the build host's
+//!   system, and a palette is topmost on Linux and macOS, while on Windows its owner's window carries it. A test that
+//!   opens viewports of egui only passes: egui does the same on every system.
 //!
-//! The last three rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
+//! The last four rules go by names, so a helper, a closure or a rect can hide a finding on another one of the same name.
 //!
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
@@ -44,6 +51,7 @@
 //! code, it covers the whole function. `test/marker` reports a marker that has no reason or covers nothing.
 
 mod ui_rules;
+mod window_os;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -87,13 +95,15 @@ pub const SAVE_KEY: &str = "test/save-key";
 pub const NAME_COUNT: &str = "test/name-count";
 /// Rule id of a rect whose center alone is asserted to be in view.
 pub const VISIBLE_CENTER: &str = "test/visible-center";
+/// Rule id of a test of windows' levels, owners or visibility that runs on the build host's system alone.
+pub const WINDOW_OS: &str = "test/window-os";
 /// Rule id of a `// test/..: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 9] = [
+const FORMS: [MarkerForm; 10] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -103,9 +113,11 @@ const FORMS: [MarkerForm; 9] = [
     MarkerForm { prefix: "test/save-key: allow", rule: TEST_MARKER, covers: "test/save-key finding" },
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
     MarkerForm { prefix: "test/visible-center: allow", rule: TEST_MARKER, covers: "test/visible-center finding" },
+    MarkerForm { prefix: "test/window-os: allow", rule: TEST_MARKER, covers: "test/window-os finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 9] = [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER];
+const RULES: [&str; 10] =
+    [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP, SAVE_KEY, NAME_COUNT, VISIBLE_CENTER, WINDOW_OS];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
@@ -288,7 +300,7 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 9],
+    markers: [Vec<Marker>; 10],
     functions: Vec<FunctionLines>,
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
@@ -313,9 +325,11 @@ impl FileScan {
             silent: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),
+            window_uses: src.contains("Windows::").then(Vec::new),
         };
         walk.visit_file(tree);
-        let Walk { findings, silent, functions, bodies, .. } = walk;
+        let Walk { mut findings, silent, functions, bodies, window_uses, .. } = walk;
+        findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
     }
@@ -916,6 +930,8 @@ struct Walk<'a> {
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
     bodies: Vec<(String, Body)>,
+    /// What each function does with windows; `None` when the file cannot break `test/window-os`.
+    window_uses: Option<Vec<window_os::WindowUse>>,
 }
 
 impl<'ast> Visit<'ast> for Walk<'_> {
@@ -1016,6 +1032,11 @@ impl Walk<'_> {
         body.visit_block(block);
         if let Some(owner) = &self.owner {
             body.resolve_self(owner);
+        }
+        if let Some(uses) = &mut self.window_uses {
+            let family = |a: &Attribute| a.path().is_ident("cfg") && window_os::cfg_family(a.meta.to_token_stream());
+            let system = self.system > 0 || attrs.iter().any(|a| cfg_names_a_system(a) || family(a));
+            uses.push(window_os::WindowUse::of(sig, self.owner.as_deref(), is_test, system, block, &body));
         }
         // A test that panics on purpose, or that `#[ignore]` keeps from running.
         let skipped = attrs.iter().any(|a| a.path().is_ident("should_panic") || a.path().is_ident("ignore"));

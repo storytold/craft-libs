@@ -2,6 +2,7 @@
 
 mod account;
 mod generate;
+mod library;
 mod notices;
 mod sign_in;
 mod sign_out;

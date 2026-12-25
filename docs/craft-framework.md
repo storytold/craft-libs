@@ -1158,6 +1158,7 @@ The ArtCraft account screens and the Generate Image panel the apps share. They t
 | `account` | The account, its balance, who shares the sign-in, and what the page and row report | exists |
 | `generate` | The Generate Image panel: the form, the price and Generate, the picture under way, the recent pictures; its dialogs; the permission row | exists |
 | `identity` | Is this you?, asked before a sign-in is saved | exists |
+| `library` | The person's own pictures and folders in a panel, one of which can be placed | exists |
 | `notices` | The account's notice and the ones about credits and the connection: which shows, once announced, dismissed | exists |
 | `page`, `row` | The account page of Preferences; the account row of a panel | exists |
 | `sign_in` | The Sign In to ArtCraft dialog | exists |

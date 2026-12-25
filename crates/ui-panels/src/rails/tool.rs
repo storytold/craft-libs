@@ -815,6 +815,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         .id_salt(("slot", slot.id))
         .selected(selected)
         .enabled((0..tools.len()).any(on))
+        // A right click makes the slot's tool current, as a hold does (photocraft#28433).
+        .context_selects()
         .resolved(&states)
         .opens(opens);
     if editing {

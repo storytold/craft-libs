@@ -8,14 +8,15 @@
 //! - [`AccountPage`]: the account page of an app's Preferences, signed in or out.
 //! - [`AccountRow`]: the account, its credits and its notice, for a panel that uses them.
 //! - [`SignOutDialog`]: the question before signing out, and what to do when ArtCraft cannot be reached.
+//! - [`LibraryPanel`]: the person's own pictures and folders, one of which can be placed in a document.
 //! - [`GeneratePanel`]: the panel that makes a picture from a description, with the price before it is spent.
 //! - [`SendDialog`], [`StopWaitingDialog`], [`NewTryDialog`], [`QuitDialog`]: the questions around a picture.
 //! - [`PermissionRow`]: the permission to send descriptions, for the account page.
 //!
-//! The screens take plain data ([`Account`], [`SignInStage`], [`GenerateView`]) and report the button pressed
-//! ([`AccountAction`], [`SignInRequest`], [`SignOutRequest`], [`GenerateAction`]). The crate makes no network request,
-//! opens no address and is never given the approval link, the session or the address of a picture: the app keeps those
-//! and does the work.
+//! The screens take plain data ([`Account`], [`SignInStage`], [`LibraryView`], [`GenerateView`]) and report what the
+//! person asked for ([`AccountAction`], [`SignInRequest`], [`SignOutRequest`], [`LibraryAction`], [`GenerateAction`]). The
+//! crate makes no network request, opens no address and is never given the approval link, the session or the address of a
+//! picture: the app keeps those and does the work.
 //!
 //! **Only the person acts.** A press that an automation client injected is never reported, so a script or an agent
 //! cannot sign anyone in or out, send a description or spend a credit through these screens. A press through a screen
@@ -34,6 +35,7 @@
 mod account;
 mod generate;
 mod identity;
+mod library;
 mod look;
 mod notices;
 mod page;
@@ -53,6 +55,10 @@ pub use generate::{
     Work,
 };
 pub use identity::IdentityDialog;
+pub use library::{
+    LibraryAction, LibraryFolder, LibraryFolderId, LibraryFolders, LibraryPanel, LibraryPicture, LibraryPictureId, LibraryPlacing, LibraryShown,
+    LibraryStage, LibraryState, LibraryTrouble, LibraryView, LibraryWords, PlaceProblem, SmallPicture,
+};
 pub use notices::AccountNotices;
 pub use page::AccountPage;
 pub use row::{AccountRow, AccountRowOutput};

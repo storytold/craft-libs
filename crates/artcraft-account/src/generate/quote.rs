@@ -162,7 +162,8 @@ pub enum NotSent {
     Unanswered(JobId),
     /// Another window sends a request now, or a picture is being made and the person waits for it.
     Busy,
-    /// The record or the lock could not be written.
+    /// The record or the lock could not be written, or the system did not give an earlier record, which
+    /// can hold an open question. The error then names its file.
     Record(Error),
     /// ArtCraft could not be reached.
     Unreachable(Error),

@@ -90,8 +90,8 @@ const SOON: u64 = 3;
 
 /// What the account screens remember between passes: the notice shown, whether it was announced or dismissed, and a
 /// Refresh under way. Keep one for the whole app and give it to every [`AccountPage`](crate::AccountPage),
-/// [`AccountRow`](crate::AccountRow) and [`GeneratePanel`](crate::GeneratePanel), so that a notice is announced once
-/// however many of them show it.
+/// [`AccountRow`](crate::AccountRow), [`LibraryPanel`](crate::LibraryPanel) and [`GeneratePanel`](crate::GeneratePanel),
+/// so that a notice is announced once however many of them show it.
 #[derive(Clone, Debug, Default)]
 pub struct AccountNotices {
     marks: [Mark; Kind::ALL.len()],
@@ -340,6 +340,19 @@ impl AccountNotices {
         step
     }
 
+    /// Forgets the notices that are over with `account` and `news`, so that the next time is news again. A panel that shows
+    /// no notice of a signed-in account calls it in place of [`settle`](Self::settle).
+    pub(crate) fn close_over(&mut self, account: &Account, news: Option<News>) {
+        for kind in Kind::ALL {
+            if kind.is_over(account, news) {
+                self.marks[kind as usize] = Mark::default();
+            }
+        }
+        if Kind::Used.is_over(account, news) {
+            self.low_told = false;
+        }
+    }
+
     fn advance(&mut self, pass: Pass, account: &Account, news: Option<News>) -> Step {
         let owner = pass.owner;
         let name = account.name();
@@ -353,14 +366,7 @@ impl AccountNotices {
             self.said_under = None;
             self.panel = PanelMemory::default();
         }
-        for kind in Kind::ALL {
-            if kind.is_over(account, news) {
-                self.marks[kind as usize] = Mark::default();
-            }
-        }
-        if Kind::Used.is_over(account, news) {
-            self.low_told = false;
-        }
+        self.close_over(account, news);
         if let Some(News { credit, .. }) = news {
             let before = self.credit.map(|(before, _)| before);
             if before != credit {

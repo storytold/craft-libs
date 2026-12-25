@@ -73,6 +73,8 @@ pub struct JobList {
 }
 
 /// The pictures one account asked for in one app, as they are on disk. Nothing here uses the network.
+/// Every call uses the disk and can wait for another call or another window, so none belongs on an
+/// interface thread.
 ///
 /// Clones and other handles to the same folder in this process share the changes that are not on
 /// disk yet.
@@ -162,6 +164,9 @@ impl Records {
     /// Closes the question whether this picture was started, so that another one can start. When that
     /// cannot be written, it holds in this app, and another one asks again, as does this one after a
     /// restart.
+    ///
+    /// ArtCraft may have made the picture all the same. This module does not look for it again and does
+    /// not mark it private, so other people may be able to see it. Tell the person that before the press.
     ///
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`], when there is no such question, and

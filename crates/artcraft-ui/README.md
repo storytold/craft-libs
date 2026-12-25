@@ -11,6 +11,7 @@ session or the address of a picture. It also builds for the web.
 | `AccountPage` | The account page of an app's Preferences, signed in or out |
 | `AccountRow` | The account, its credits and its notice, for a panel |
 | `SignOutDialog` | The question before signing out, and the choices when ArtCraft cannot be reached |
+| `LibraryPanel` | The person's own pictures and folders, for a dock tab |
 | `GeneratePanel` | The panel that makes a picture from a description, with its price, its progress and the recent pictures |
 | `SendDialog` | The question before a description is sent for the first time, with how long the permission lasts |
 | `StopWaitingDialog` | The question before the app stops waiting for a picture |
@@ -102,12 +103,41 @@ match action {
 The `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` finish with the answer of the person. `NewTryDialog` stays open
 after Get Help: act on `take_request()` after each `DialogHost::run`.
 
+## The library
+
+`LibraryPanel` shows a `LibraryView`: the folders, the pictures read so far, and where reading and placing stand. The app
+changes the view and does the work that each `LibraryAction` asks for. Keep one `LibraryState` for each panel.
+
+```rust
+if let Some(action) = LibraryPanel::new(APP_NAME, &account, &view, &mut state, &mut notices).show(ui) {
+    library.start(action, &mut view);
+}
+for id in state.take_wanted() {
+    library.load_small(id);
+}
+```
+
+- Give the pictures each once and in the order of the list, and the folders by name, each followed by the ones inside it.
+- Change the view before the next pass after an action: `stage` to `Loading` or `LoadingMore` for a reading, and `placing`
+  to `Downloading` for `Place`. The panel announces what the view holds in the next pass as the answer.
+- `take_wanted` lists the pictures in view that have no small version yet, each one once. Answer each with `give`, or with
+  `forget` when the app stops loading it. The panel keeps 200 small pictures, or as many as there are tiles in view when
+  that is more, and asks again for one that it no longer has. An answer that is not awaited is dropped.
+- When the person signs out or another account signs in, call `LibraryState::follow_account` and empty the `LibraryView`.
+  The panel also calls it while it is shown.
+- Set `unreadable` to how many pictures of the list the app could not read, so that the panel says it.
+- When a folder is gone, set `shown` to `AllPictures` and `folder_gone` to `true`. Set `folder_gone` to `false` after the
+  next `Show` or `Refresh`.
+
 ## Automation
 
 A press that an automation client injected is not reported, and automation cannot confirm these dialogs. A press through a
 screen reader, voice control or an on-screen keyboard is reported. An injected press can cancel a dialog, choose Not Me,
 dismiss a notice, refresh the credits, and fill in the form of the Generate Image panel. It cannot press Generate, answer
 a question about a picture, or place one.
+
+The names of the pictures and folders are in the accessibility tree of the window. An app that lets automation inspect its
+window has to leave the library panel out of what it reports.
 
 ## Features
 

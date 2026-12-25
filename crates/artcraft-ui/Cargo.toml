@@ -1,6 +1,6 @@
 [package]
 name = "craft-artcraft-ui"
-description = "The ArtCraft account screens the Craft apps share: signing in, whose account it is, the account page with its credits, the credit notices, signing out, and the panel that makes a picture from a description. They take plain data and report the button pressed."
+description = "The ArtCraft account screens the Craft apps share: signing in, whose account it is, the account page with its credits, the credit notices, signing out, a panel with the person's own pictures, and the panel that makes a picture from a description. They take plain data and report the button pressed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
