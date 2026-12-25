@@ -122,6 +122,19 @@ fn a_ratio_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_i
     }
 }
 
+/// photocraft#32966: a ratio typed as a length keeps its number unconverted, with no alert; text without a number
+/// leaves the field as it was.
+#[trial]
+fn a_ratio_with_a_length_unit_keeps_its_number() {
+    let (mut fixture, host) = strict_bar(CropSettings::default(), "en");
+    for (typed, kept) in [("400 px", 400.0), ("10 cm", 10.0), ("abc", 10.0)] {
+        type_into(&mut fixture, "Width", typed);
+        let held = host.borrow();
+        assert!((held.settings.ratio_fields[0] - kept).abs() < 1e-9, "after {typed}: {:?}", held.settings.ratio_fields);
+        assert!(held.invalid.is_empty() && held.out_of_range.is_empty(), "{typed} raises no alert");
+    }
+}
+
 /// photocraft#19767: W reads the region's decimal mark only, the number in front of the other mark kept in the field's
 /// unit; Resolution still reads the other mark as a group mark.
 #[trial]
