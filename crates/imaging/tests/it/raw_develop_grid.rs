@@ -298,6 +298,28 @@ fn scroll_leaves_preview_and_completion_controls_clear() {
     }
 }
 
+/// The bar under the vertical strip (Grid View, Sort By, Filter) stays in the window however many raws the strip
+/// holds: the strip scrolls in the room left above it.
+#[trial]
+fn the_bar_under_a_long_vertical_filmstrip_stays_in_the_window() {
+    use egui::{Rect, Vec2};
+    for count in [2, 64] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut f = fixture(&host, &Rc::new(Cell::new(false)));
+        let room = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 600.0));
+        f.room(room.size());
+        let items = (0..count).map(|n| RawFilmItem::new(format!("frame-{n}.NEF"))).collect();
+        let open =
+            RawDevelopOpen::new("frame-0.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default()).filmstrip(items, 0);
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
+        f.idle(12);
+        let bar = ["Grid View", "Filter"].map(|label| f.by_label(label).unwrap_or_else(|| panic!("{label} at {count} raws")).rect);
+        for rect in bar {
+            assert!(rect.is_positive() && room.expand(0.5).contains_rect(rect), "the bar leaves the window at {count} raws: {rect:?}");
+        }
+    }
+}
+
 #[trial]
 fn showing_a_filtered_out_photo_does_not_select_a_visible_substitute() {
     // a.NEF is rated and labelled, so with Show Ratings & Color Labels on (the default) its tile's accessible name is
