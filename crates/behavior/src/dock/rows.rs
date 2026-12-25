@@ -56,8 +56,8 @@ pub(super) struct RowHeights<P> {
     pub(super) gap: f32,
     /// The height of each panel's group. A dock's panels have none.
     pub(super) groups: Vec<(P, f32)>,
-    /// The least height the renderer draws each panel's group at.
-    pub(super) least: Vec<(P, f32)>,
+    /// The least and the most height the renderer draws each panel's group at.
+    pub(super) limits: Vec<(P, [f32; 2])>,
 }
 
 /// A row below the canvas that comes back with a hidden panel: its height, and the rows that grew into its room
@@ -93,6 +93,21 @@ fn row_of<'n, P: PartialEq>(root: &'n Node<P>, panel: &P, canvas: &dyn Fn(&P) ->
         node = own;
     }
     (below && holds(node, &|p| p == panel)).then_some(node)
+}
+
+/// The panels of the rows below the canvas in `node`.
+fn panels_below<'n, P>(node: &'n Node<P>, canvas: &dyn Fn(&P) -> bool, out: &mut Vec<&'n P>) {
+    let Node::Split { axis, first, second, .. } = node else { return };
+    let sides = (holds(first, canvas), holds(second, canvas));
+    if *axis == Axis::Y && sides == (true, false) {
+        out.extend(tree_panels(second));
+    }
+    if sides.0 && (*axis != Axis::Y || !sides.1) {
+        panels_below(first, canvas, out);
+    }
+    if sides.1 && (*axis != Axis::Y || !sides.0) {
+        panels_below(second, canvas, out);
+    }
 }
 
 /// Whether two trees give the same groups the same shares: they differ at most in the tabs shown.
@@ -162,8 +177,14 @@ impl<P: Clone + PartialEq> RowHeights<P> {
         self.groups.push((panel, height));
     }
 
-    /// The heights `root` is drawn at by its splits and the groups' least heights, for an edit no renderer has drawn
-    /// yet.
+    /// These heights with the panel `from` named `to`.
+    pub(super) fn renamed(mut self, from: &P, to: &P) -> Self {
+        let names = self.groups.iter_mut().map(|(panel, _)| panel).chain(self.limits.iter_mut().map(|(panel, _)| panel));
+        names.filter(|panel| *panel == from).for_each(|panel| *panel = to.clone());
+        self
+    }
+
+    /// The heights `root` is drawn at by its splits and the groups' limits, for an edit no renderer has drawn yet.
     pub(super) fn redrawn(&self, root: &Node<P>) -> Self {
         let mut next = Self { groups: Vec::new(), ..self.clone() };
         self.draw(root, self.area, &mut next.groups);
@@ -179,10 +200,15 @@ impl<P: Clone + PartialEq> RowHeights<P> {
                     SplitSize::FixedFirst(length) => length,
                     SplitSize::FixedSecond(length) => available - length,
                 };
-                let (top, bottom) = (self.least(first), self.least(second));
+                let ([top, top_most], [bottom, bottom_most]) = (self.bounds(first), self.bounds(second));
                 // Least heights that do not fit together shrink alike.
                 let scale = if top + bottom > available { available / (top + bottom).max(1.0) } else { 1.0 };
-                let upper = wanted.min(available - bottom * scale).max(top * scale).min(available);
+                let low = (top * scale).min(available);
+                let high = (available - bottom * scale).max(low).min(available);
+                // The most heights count while both sides can keep to them, as the renderer has it.
+                let (most_low, most_high) = (low.max(available - bottom_most), high.min(top_most));
+                let (low, high) = if most_low <= most_high { (most_low, most_high) } else { (low, high) };
+                let upper = wanted.min(high).max(low);
                 self.draw(first, upper, out);
                 self.draw(second, available - upper, out);
             }
@@ -195,38 +221,54 @@ impl<P: Clone + PartialEq> RowHeights<P> {
         }
     }
 
-    fn least(&self, node: &Node<P>) -> f32 {
+    /// The least and the most height of `node`.
+    fn bounds(&self, node: &Node<P>) -> [f32; 2] {
+        const OPEN: [f32; 2] = [0.0, f32::INFINITY];
         match node {
-            Node::Split { axis: Axis::Y, first, second, .. } => self.least(first) + self.gap + self.least(second),
-            Node::Split { first, second, .. } => self.least(first).max(self.least(second)),
+            Node::Split { axis, first, second, .. } => {
+                let ([a, a_most], [b, b_most]) = (self.bounds(first), self.bounds(second));
+                let (least, most) = match axis {
+                    Axis::Y => (a + self.gap + b, a_most + self.gap + b_most),
+                    _ => (a.max(b), a_most.min(b_most)),
+                };
+                [least, most.max(least)]
+            }
+            Node::Dock { .. } => OPEN,
             leaf => {
-                let least = |panel: &P| self.least.iter().find(|(p, _)| p == panel).map_or(0.0, |(_, height)| *height);
-                tree_panels(leaf).into_iter().map(least).fold(0.0, f32::max)
+                let limits = |panel: &P| self.limits.iter().find(|(p, _)| p == panel).map_or(OPEN, |(_, limits)| *limits);
+                let larger = |a: [f32; 2], b: [f32; 2]| [a[0].max(b[0]), a[1].max(b[1])];
+                tree_panels(leaf).into_iter().map(limits).reduce(larger).unwrap_or(OPEN)
             }
         }
     }
 
-    /// The height `node`, which holds the canvas, needs for its rows at `share` of their noted heights and the canvas
-    /// at its least height.
-    fn needed(&self, node: &Node<P>, share: f32, canvas: &dyn Fn(&P) -> bool) -> Option<f32> {
+    fn least(&self, node: &Node<P>) -> f32 {
+        self.bounds(node)[0]
+    }
+
+    /// The height `node`, which holds the canvas, needs for its rows at their noted heights and the canvas at its least
+    /// height.
+    fn needed(&self, node: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Option<f32> {
         let Node::Split { axis, first, second, .. } = node else { return Some(self.least(node)) };
         let (own, other) = match (holds(first, canvas), holds(second, canvas)) {
             (true, false) => (first, second),
             (false, true) => (second, first),
             (true, true) if *axis != Axis::Y => {
-                return Some(self.needed(first, share, canvas)?.max(self.needed(second, share, canvas)?));
+                return Some(self.needed(first, canvas)?.max(self.needed(second, canvas)?));
             }
             _ => return Some(self.least(node)),
         };
-        let own = self.needed(own, share, canvas)?;
-        if *axis == Axis::Y { Some(own + self.gap + self.scaled(share).extent(other)?) } else { Some(own) }
+        let own = self.needed(own, canvas)?;
+        if *axis == Axis::Y { Some(own + self.gap + self.extent(other)?) } else { Some(own) }
     }
 
-    /// These heights with every group at `share` of its own.
-    fn scaled(&self, share: f32) -> Self {
-        let mut scaled = self.clone();
-        scaled.groups.iter_mut().for_each(|(_, height)| *height *= share);
-        scaled
+    /// These heights with every group below the canvas of `root` at `share` of its own.
+    fn lowered(&self, root: &Node<P>, share: f32, canvas: &dyn Fn(&P) -> bool) -> Self {
+        let mut below = Vec::new();
+        panels_below(root, canvas, &mut below);
+        let mut lowered = self.clone();
+        lowered.groups.iter_mut().filter(|(panel, _)| below.contains(&panel)).for_each(|(_, height)| *height *= share);
+        lowered
     }
 
     fn extent(&self, node: &Node<P>) -> Option<f32> {
@@ -241,15 +283,16 @@ impl<P: Clone + PartialEq> RowHeights<P> {
     /// Splits with the canvas on both sides keep their size, and so do the splits of a side without a note. Each
     /// vertical split with the canvas on one side gives the other side its noted height and the canvas the rest; the
     /// vertical splits inside the side without the canvas share its room as the noted heights of their two sides do.
-    /// Rows that leave the canvas less than its least height are all lowered by the same share.
-    /// `None` when a row has no note, or the area has no room for rows beside the canvas.
+    /// Rows that leave the canvas less than its least height give way below it, all by the same share; the rows above
+    /// the canvas keep their heights.
+    /// `None` when a row has no note, or the area has no room for rows below the canvas.
     pub(super) fn settled(&self, root: &Node<P>, canvas: &dyn Fn(&P) -> bool) -> Option<Node<P>> {
-        let (full, bare) = (self.needed(root, 1.0, canvas)?, self.needed(root, 0.0, canvas)?);
+        let (full, bare) = (self.needed(root, canvas)?, self.lowered(root, 0.0, canvas).needed(root, canvas)?);
         let mut settled = root.clone();
         if full <= self.area {
             self.settle(&mut settled, self.area, canvas)?;
         } else if bare < self.area {
-            self.scaled((self.area - bare) / (full - bare)).settle(&mut settled, self.area, canvas)?;
+            self.lowered(root, (self.area - bare) / (full - bare), canvas).settle(&mut settled, self.area, canvas)?;
         } else {
             return None;
         }
