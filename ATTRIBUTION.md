@@ -324,6 +324,17 @@ Retained XFDF source contributors (move-aware blame): Brandon Thomas, Marco Arnu
 
 `crates/media-source/tests/it/y4m.rs` contains original repository-authored synthetic test data under MIT OR Apache-2.0: literal YUV samples and a sparse reader that reports only the length of an oversized frame. It does not use external media or decoder output.
 
+## Print recording target
+
+The recording target in `crates/print` (`src/record.rs`) adapts two parts of
+[pdfcer](https://github.com/KenM76/pdfcer) at commit `0362afa0bd935a56d5963e635152d8787140ce31`, by Ken Mantle
+(@KenM76), licensed MIT: the copy ordering of `JobSpec::sequence` in
+[`crates/pdfcer-print/src/lib.rs`](https://github.com/KenM76/pdfcer/blob/0362afa0bd935a56d5963e635152d8787140ce31/crates/pdfcer-print/src/lib.rs),
+applied here to sheets instead of pages, and the `Fake` test double in
+[`crates/pdfcer-print/src/ipp/send/tests.rs`](https://github.com/KenM76/pdfcer/blob/0362afa0bd935a56d5963e635152d8787140ce31/crates/pdfcer-print/src/ipp/send/tests.rs),
+which keeps what would have been sent. The two-sided sheet plan, the blank backs and the recording
+itself are new. The MIT notice is in `NOTICE`.
+
 ## Material graph runtime
 
 `crates/material-graph` moves the graph text format, parser, evaluator, pixel-program compiler, and tests from
