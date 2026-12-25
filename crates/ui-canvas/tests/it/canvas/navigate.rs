@@ -1633,11 +1633,19 @@ fn fingers(phase: TouchPhase, center: Pos2, half: Vec2) -> Vec<egui::Event> {
 /// A settled canvas under `options`, which keeps the view it reports in the cell: at first one turned `rotation` degrees
 /// and mirrored when `flip`.
 fn turned_rig(options: NavigationOptions, rotation: f64, flip: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
+    turned_rig_while(options, rotation, flip, Rc::new(Cell::new(true)))
+}
+
+/// The canvas of [`turned_rig`], shown only while `open`.
+fn turned_rig_while(options: NavigationOptions, rotation: f64, flip: bool, open: Rc<Cell<bool>>) -> (Fixture, Rc<Cell<CanvasView>>) {
     // A view with a rect is shown as given: no first fit.
     let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)), Point::new(2000.0, 2000.0), 1.0);
     let view = Rc::new(Cell::new(start.rotation(rotation).flip_x(flip)));
     let shown = Rc::clone(&view);
     let mut fixture = Fixture::new(move |ui| {
+        if !open.get() {
+            return;
+        }
         let mut given = shown.get();
         given.rect = ui.available_rect_before_wrap();
         let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
@@ -1782,19 +1790,22 @@ fn a_rotation_off_the_document_keeps_the_documents_nearest_point() {
 }
 
 #[trial]
-fn a_trackpad_rotation_ignores_resting_fingers_without_enable_gestures() {
-    let (mut fixture, view) = turned_rig(navigation(true, false, true), 0.0, false);
-    let middle = view.get().rect.center();
-    let at = middle + Vec2::new(90.0, 60.0);
-    fixture.frame(vec![pointer::moved(at)]);
-    fixture.frame(twisted(TouchPhase::Start, middle - Vec2::new(70.0, 50.0), 0.0));
-    let before = view.get();
-    fixture.frame(vec![rotated(20.0)]);
-    let after = view.get();
-    let shown = after.to_screen(before.to_doc(at));
-    assert!((after.rotation - 20.0).abs() < 1e-3 && (shown - at).length() < 0.05, "the view turns about the pointer: {after:?}");
-    fixture.advance(GESTURE_GAP * 2.0).frame(vec![rotated(1.0)]);
-    assert!((view.get().rotation - 20.0).abs() < 1e-3, "after a pause a new gesture starts: {:?}", view.get());
+fn a_trackpad_rotation_ignores_fingers_resting_on_a_touch_screen() {
+    for gestures in [false, true] {
+        let (mut fixture, view) = turned_rig(navigation(true, gestures, true), 0.0, false);
+        let middle = view.get().rect.center();
+        let at = middle + Vec2::new(90.0, 60.0);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(twisted(TouchPhase::Start, middle - Vec2::new(70.0, 50.0), 0.0));
+        let before = view.get();
+        fixture.frame(vec![rotated(20.0)]);
+        let after = view.get();
+        assert!((after.rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: the view turns: {after:?}");
+        let shown = after.to_screen(before.to_doc(at));
+        assert!((shown - at).length() < 0.05, "Enable Gestures {gestures}: the document point under the pointer stays: {shown:?}");
+        fixture.advance(GESTURE_GAP * 2.0).frame(vec![rotated(1.0)]);
+        assert!((view.get().rotation - 20.0).abs() < 1e-3, "Enable Gestures {gestures}: after a pause a new gesture starts: {:?}", view.get());
+    }
 }
 
 #[trial]
@@ -1845,6 +1856,27 @@ fn a_twist_of_touch_fingers_is_one_gesture_until_they_lift() {
     fixture.frame([twisted(TouchPhase::End, middle, 10.0), twisted(TouchPhase::Start, middle, 0.0)].concat());
     fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
     assert!((view.get().rotation - before).abs() < 0.05, "fingers that lift and land in one frame start again: {}", view.get().rotation);
+}
+
+#[trial]
+fn fingers_that_lift_and_land_while_the_canvas_is_hidden_start_a_new_twist() {
+    let open = Rc::new(Cell::new(true));
+    let (mut fixture, view) = turned_rig_while(navigation(true, true, true), 0.0, false, Rc::clone(&open));
+    let middle = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(middle)]);
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    fixture.frame(twisted(TouchPhase::Move, middle, 6.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "the first twist turns the view: {}", view.get().rotation);
+    open.set(false);
+    fixture.frame(twisted(TouchPhase::End, middle, 6.0));
+    fixture.frame(twisted(TouchPhase::Start, middle, 0.0));
+    open.set(true);
+    // The canvas gets the wheel's shares again from the pass after the one that shows it.
+    fixture.idle(1);
+    fixture.frame(twisted(TouchPhase::Move, middle, 3.0));
+    assert!((view.get().rotation - 6.0).abs() < 0.05, "a new twist of 3° does not turn the view: {}", view.get().rotation);
+    fixture.frame(twisted(TouchPhase::Move, middle, 8.0));
+    assert!((view.get().rotation - 14.0).abs() < 0.05, "at 8° it turns the view by all of them: {}", view.get().rotation);
 }
 
 /// Zoom with Trackpad Pinch off refuses the pinch but not the wheel under the zoom modifier, which the input layer

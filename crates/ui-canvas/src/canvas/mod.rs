@@ -678,13 +678,7 @@ impl<'a> Canvas<'a> {
         // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
         // reads it or pays any of it, as a pan of the canvas's own does.
         motion.wheel_zoom.stop_if(self.app_jumped());
-        // Fingers that lift and land again in one pass never leave the touch: their landing starts a new gesture.
-        let twisting = crate::runtime::pointer::with_pass_pointer(&ctx, |pointer| {
-            !pointer.gesture && pointer.frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some())
-        });
-        if !twisting {
-            motion.wheel.end_touch_turn();
-        }
+        follow_touch_turn(&ctx, &mut motion);
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
@@ -763,7 +757,7 @@ impl<'a> Canvas<'a> {
         }
         // As its body's scroll owner the canvas shows a control focus arrives at, and applies the page keys a focused
         // control leaves as its own.
-        if let Some(by) = cx.take_reveal(area) {
+        if let Some(by) = cx.take_reveal(cx.content_rect) {
             motion.pan_rest.pan(&mut view, -by, pixels_per_point);
             jumped = true;
         }
@@ -784,7 +778,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) =
-                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_steps(&view, pixels_per_point)))
+                (self.document_bounds(), PageKey::of(step, mods, cx.content_rect.size(), PageKey::small_steps(&view, pixels_per_point)))
             {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
@@ -982,7 +976,8 @@ impl<'a> Canvas<'a> {
         // A trackpad rotation turns the view about the pointer, a twist of touch fingers about their middle, which the
         // pan above has moved the document under. Off the document both turn about its nearest point, as a pinch zooms,
         // so the document does not swing out of the window.
-        let fingers = wheel.touch_center.filter(|_| self.navigation.touch_gestures);
+        // Fingers that rest on a touch screen while the trackpad turns are not the ones turning.
+        let fingers = wheel.touch_center.filter(|_| wheel.rotation == 0.0);
         if let Some(degrees) = motion.wheel.turn(&WheelInput::of(wheel, line, os), fingers.is_some(), &self.navigation, now) {
             let at = fingers.or(wheel.at).unwrap_or_else(|| view.rect.center());
             let anchor = motion.wheel.turn_anchor(view, at, document, &self.navigation);
@@ -1846,6 +1841,15 @@ fn pay_wheel_zoom(
         WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
     paid.unwrap_or_default()
+}
+
+/// Ends the rotation gesture of touch fingers that have lifted, as this pass or the frames the canvas missed show it.
+fn follow_touch_turn(ctx: &Context, motion: &mut ViewMotion) {
+    // Fingers that lift and land again in one pass never leave the touch: their landing starts a new gesture.
+    let down = crate::runtime::pointer::with_pass_pointer(ctx, |pointer| {
+        !pointer.gesture && pointer.frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some())
+    });
+    motion.wheel.follow_touch_turn(down, frame::running(ctx).map_or(0, |pass| pass.frame_nr));
 }
 
 /// Asks for the next pass while the eased wheel zoom still owes part of a notch.

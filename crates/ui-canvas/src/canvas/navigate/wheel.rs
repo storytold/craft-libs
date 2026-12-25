@@ -141,6 +141,8 @@ pub struct WheelNavigation {
     last_page_wheel: Option<f64>,
     /// The latest rotation gesture.
     turn: Option<TurnGesture>,
+    /// The frame of the last [`follow_touch_turn`](Self::follow_touch_turn).
+    followed_in: u64,
 }
 
 /// A rotation of the trackpad or a twist of touch fingers, as [`WheelNavigation::turn`] has read it so far.
@@ -257,7 +259,7 @@ impl WheelNavigation {
     /// seconds. A gesture turns nothing until it has turned 5° in all, so a pinch that twists a little only zooms. It
     /// then turns the view by all of it, and by each later rotation as it comes. A trackpad's gesture ends
     /// [`GESTURE_GAP`] after its last rotation. A gesture of `touch` fingers lasts until they lift
-    /// ([`end_touch_turn`](Self::end_touch_turn)).
+    /// ([`follow_touch_turn`](Self::follow_touch_turn)).
     pub(crate) fn turn(&mut self, input: &WheelInput, touch: bool, options: &NavigationOptions, now: f64) -> Option<f64> {
         let degrees = Self::rotation(input, options)?;
         let runs = |turn: &TurnGesture| turn.touch == touch && (touch || (0.0..=GESTURE_GAP).contains(&(now - turn.last)));
@@ -285,9 +287,14 @@ impl WheelNavigation {
         }
     }
 
-    /// Ends the rotation gesture of touch fingers, which have lifted.
-    pub(crate) fn end_touch_turn(&mut self) {
-        self.turn = self.turn.filter(|turn| !turn.touch);
+    /// Ends the rotation gesture of touch fingers unless they are still `down` in frame `frame_nr`. A canvas that missed
+    /// a frame (another tab showed) did not see whether they lifted, so that ends the gesture too. Called once a pass.
+    pub(crate) fn follow_touch_turn(&mut self, down: bool, frame_nr: u64) {
+        let missed = frame_nr > self.followed_in.saturating_add(1);
+        self.followed_in = frame_nr;
+        if missed || !down {
+            self.turn = self.turn.filter(|turn| !turn.touch);
+        }
     }
 
     /// The degrees `input` adds to a rotation gesture: the trackpad's with `trackpad_rotate`, the fingers' twist with
