@@ -361,9 +361,10 @@ fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
     assert!(!file.exists(), "an unchanged placement is not written again after a failed write");
 
     store.lock().unwrap().set("another", &Placement::new([640.0, 480.0], 1.0));
-    until("the changed placement to be written", || {
+    // The file shows before a pass has joined the writer: wait for the store to be marked saved.
+    until("the changed placement to be saved", || {
         idle_wake();
-        file.exists()
+        !store.lock().unwrap().is_dirty()
     });
     assert!(file.exists(), "a changed placement is tried again, and written");
     std::fs::remove_dir_all(&dir).ok();
