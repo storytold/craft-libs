@@ -93,6 +93,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: Shift draws a square artboard
+
+- `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
+  `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
+
 ### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
 
 - A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
