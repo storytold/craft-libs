@@ -1,11 +1,12 @@
 name: Menu
 
+# Every crate and vendored crate: a list of the ones this job builds went stale three times.
 on:
   push:
     branches: [main]
-    paths: ["crates/menu/**", "crates/keymap/**", "crates/quit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/menu.yml"]
+    paths: ["crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", ".github/workflows/menu.yml"]
   pull_request:
-    paths: ["crates/menu/**", "crates/keymap/**", "crates/quit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/menu.yml"]
+    paths: ["crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", ".github/workflows/menu.yml"]
   workflow_dispatch:
 
 permissions:
