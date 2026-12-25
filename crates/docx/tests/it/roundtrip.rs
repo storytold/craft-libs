@@ -66,8 +66,13 @@ fn tiny_png() -> Vec<u8> {
 #[test]
 fn every_char_prop_round_trips() {
     let all = CharProps {
+        // Read and written on line breaks only (break_clear.rs); this text has none.
+        break_clear: None,
         style: Some("Strong".into()),
         font: Some("Georgia".into()),
+        // Theme slots naming Georgia in the document's theme (set below).
+        font_ascii_theme: Some(craft_wordmodel::props::ThemeFont::MajorHAnsi),
+        font_hansi_theme: Some(craft_wordmodel::props::ThemeFont::MajorAscii),
         // The symbol's own font: the run is written as `w:sym` characters (#2036).
         sym_font: Some("Wingdings".into()),
         size: Some(10.5),
@@ -124,6 +129,8 @@ fn every_char_prop_round_trips() {
         cs: Some(true),
         font_cs: Some("B Nazanin".into()),
         font_ea: Some("宋体".into()),
+        font_ea_theme: Some(craft_wordmodel::props::ThemeFont::MinorEastAsia),
+        font_cs_theme: Some(craft_wordmodel::props::ThemeFont::MinorBidi),
         size_cs: Some(13.0),
         bold_cs: Some(false),
         italic_cs: Some(true),
@@ -137,13 +144,17 @@ fn every_char_prop_round_trips() {
             vert_compress: Some(true),
         }),
         link: None,
+        link_location: None,
+        link_tooltip: None,
+        link_history: None,
         ins: None,
         del: None,
         fmt_change: None,
     };
     let auto =
         CharProps { color: Some(TextColor::Auto), highlight: Some(Highlight::None), vert_align: Some(VertAlign::Subscript), ..Default::default() };
-    let d = doc_with(vec![para_runs(&[("plain ", CharProps::default()), ("everything", all.clone()), (" auto", auto.clone())])]);
+    let mut d = doc_with(vec![para_runs(&[("plain ", CharProps::default()), ("everything", all.clone()), (" auto", auto.clone())])]);
+    d.settings.major_font = "Georgia".into();
     let r = rt(&d);
     let p = paras(&r)[0];
     assert_eq!(p.text, "plain everything auto");
@@ -188,6 +199,7 @@ fn every_para_prop_round_trips() {
             TabStop { pos: 250.0, align: TabAlign::Bar, leader: TabLeader::MiddleDot },
         ]),
         shading: Some(Rgb(0xDD, 0xEE, 0xFF)),
+        shading_auto: false,
         borders: Some(Borders { top: Some(b), left: Some(Border::single(0.5)), bottom: Some(b), right: None, between: Some(b), inside_v: None }),
         suppress_hyphens: Some(true),
         suppress_line_numbers: Some(true),
@@ -222,6 +234,8 @@ fn every_para_prop_round_trips() {
         fmt_change: None,
         snap_to_grid: Some(false),
         text_alignment: Some(TextAlignment::Top),
+        // A list item's further paragraph: WordprocessingML has no such paragraph.
+        list_item: None,
     };
     let variants = [
         ParaProps { line_spacing: Some(LineSpacing::AtLeast(14.0)), indent_first: Some(24.0), align: Some(Align::Center), ..Default::default() },
@@ -565,6 +579,7 @@ fn table_style_formatting_round_trips() {
         borders: Some(Borders { top: Some(Border::single(1.0)), ..Default::default() }),
         fill: Some(Rgb(0xDD, 0xEB, 0xF7)),
         cell_margins: Some([1.0, 14.4, 0.0, 14.4]),
+        indent: Some(0.0),
         header_chr: CharProps { italic: Some(true), ..Default::default() },
         header_fill: Some(Rgb(0xFF, 0xFF, 0)),
         header_borders: Some(Borders::all(Border::single(1.5))),
@@ -772,6 +787,184 @@ fn custom_note_mark_stays_in_the_note() {
     }
 }
 
+/// A note's number is its `w:footnoteRef` / `w:endnoteRef` mark, a run in the note's text (ECMA-376
+/// Part 1 §17.11.13, §17.11.6). A save writes it once: in the paragraph that holds the note's
+/// reference to itself, also when that isn't the note's first paragraph (Enter pressed before the
+/// number, or a table inserted at the start of the note), and at the start of the first paragraph
+/// of a note without one.
+#[test]
+fn a_notes_number_stays_in_the_paragraph_that_holds_it() {
+    let mut d = Document::new();
+    let f = d.add_part(PartKind::Footnote, Vec::new());
+    let e = d.add_part(PartKind::Endnote, Vec::new());
+    let bare = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("No number.", CharProps::default()))]);
+    let numbered = |kind, id| {
+        let mut p = Paragraph::with_text(" The note.", CharProps::default());
+        p.insert_object(0, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+        para_block(p)
+    };
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("In a cell.", CharProps::default()))];
+    d.parts.get_mut(&f).unwrap().blocks = vec![para_block(Paragraph::new()), numbered(NoteKind::Footnote, f)];
+    d.parts.get_mut(&e).unwrap().blocks = vec![Arc::new(Block::Table(t)), numbered(NoteKind::Endnote, e)];
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, id) in [(NoteKind::Footnote, f), (NoteKind::Endnote, e), (NoteKind::Footnote, bare)] {
+        let end = p.len();
+        p.insert_object(end, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+
+    let r = rt(&d);
+    // Each paragraph of a note (in tables too): its text, and how many references to the note it holds.
+    let numbers = |id: u32| {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for b in &r.parts.get(&id).unwrap().blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                let own = p.objects.iter().filter(|o| matches!(o, InlineObject::NoteRef { id: n, .. } if *n == id)).count();
+                out.push((p.plain_text(), own));
+            });
+        }
+        out
+    };
+    let notes: Vec<u32> = paras(&r)[0]
+        .objects
+        .iter()
+        .map(|o| match o {
+            InlineObject::NoteRef { id, .. } => *id,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    assert_eq!(numbers(notes[0]), [(String::new(), 0), (" The note.".into(), 1)], "after an empty paragraph");
+    assert_eq!(numbers(notes[1]), [("In a cell.".into(), 0), (" The note.".into(), 1)], "after a table");
+    assert_eq!(numbers(notes[2]), [("No number.".into(), 1)], "a note without a number of its own");
+}
+
+/// Replacing the number with tracking on leaves one mark in the original text and one in the
+/// final text. Saving just the deleted run would leave no number after accepting the changes.
+#[test]
+fn a_deleted_note_number_does_not_hide_its_replacement() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    let id = d.add_part(PartKind::Endnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Endnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let numbered = |text, props: CharProps| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        p.push_object(mark.clone(), &props);
+        para_block(p)
+    };
+    d.parts.get_mut(&id).unwrap().blocks = vec![
+        para_block(Paragraph::new()),
+        numbered("Old: ", CharProps { del: Some(0), ..Default::default() }),
+        numbered("New number: ", CharProps { ins: Some(1), ..Default::default() }),
+    ];
+
+    let marks = |doc: &Document| {
+        let (id, note) = doc.parts.iter().find(|(_, part)| part.kind == PartKind::Endnote).unwrap();
+        let mut out = Vec::new();
+        for (i, b) in note.blocks.iter().enumerate() {
+            let p = b.as_para().unwrap();
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) {
+                    let props = p.props_of_char(at);
+                    out.push((i, at, props.del.is_some(), props.ins.is_some()));
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(marks(&rt(&d)), marks(&d));
+}
+
+/// Rejecting insertions removes both the short-lived mark and the box containing a deleted
+/// mark. Neither can stand in for the original number in the note's own table cell.
+#[test]
+fn a_notes_original_number_survives_transient_marks_and_text_boxes() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    let inserted = CharProps { ins: Some(0), ..Default::default() };
+    let deleted = CharProps { del: Some(1), ..Default::default() };
+    let id = d.add_part(PartKind::Footnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let mut old = Paragraph::with_text("Original: ", CharProps::default());
+    old.push_object(mark.clone(), &deleted);
+    let story = d.add_part(PartKind::TextBox, vec![para_block(old.clone())]);
+    let shape = InlineObject::Shape {
+        kind: ShapeKind::TextBox,
+        w: 72.0,
+        h: 36.0,
+        fill: None,
+        stroke: None,
+        stroke_width: 0.0,
+        float: Float::default(),
+        story: Some(story),
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    let mut p = Paragraph::with_text("Replacement: ", CharProps::default());
+    p.push_object(mark.clone(), &inserted);
+    p.push_object(mark, &CharProps { del: deleted.del, ..inserted.clone() });
+    p.push_object(shape, &inserted);
+    let mut table = Table::new(1, 1, 180.0);
+    table.rows[0].cells[0].blocks = vec![para_block(old)];
+    d.parts.get_mut(&id).unwrap().blocks = vec![para_block(Paragraph::new()), para_block(p), Arc::new(Block::Table(table))];
+
+    let saved = rt(&d);
+    let (id, note) = saved.parts.iter().find(|(_, part)| part.kind == PartKind::Footnote).unwrap();
+    let mut original = Vec::new();
+    for b in &note.blocks {
+        craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) && p.props_of_char(at).ins.is_none() {
+                    original.push(p.plain_text());
+                }
+            }
+        });
+    }
+    assert_eq!(original, ["Original: "]);
+}
+
+/// Read back, a custom mark is plain text at the start of its note. Saving that again put an
+/// automatic number in front of it. A note cited by its number still gets one.
+#[test]
+fn custom_note_mark_gets_no_number_on_a_second_save() {
+    let mut d = Document::new();
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, part) in [(NoteKind::Footnote, PartKind::Footnote), (NoteKind::Endnote, PartKind::Endnote)] {
+        for custom in ["*", ""] {
+            let id = d.add_part(part, vec![para_block(Paragraph::with_text(" The note.", CharProps::default()))]);
+            let mark = InlineObject::NoteRef { kind, id, custom: custom.into() };
+            if !custom.is_empty() {
+                let mut note = Paragraph::with_text(" The note.", CharProps::default());
+                note.insert_object(0, mark.clone(), &CharProps::default()).unwrap();
+                d.parts.get_mut(&id).unwrap().blocks = vec![para_block(note)];
+            }
+            let end = p.len();
+            p.insert_object(end, mark, &CharProps::default()).unwrap();
+        }
+    }
+    d.body = vec![para_block(p)];
+
+    let first = craft_docx::write(&d).expect("write");
+    let second = craft_docx::write(&craft_docx::read(&first).expect("read")).expect("write again");
+    for bytes in [first, second] {
+        for (file, mark) in [("word/footnotes.xml", "<w:footnoteRef/>"), ("word/endnotes.xml", "<w:endnoteRef/>")] {
+            let xml = part_xml(&bytes, file);
+            let (custom, numbered) = xml.split_once("The note.").expect("the custom-marked note comes first");
+            assert!(custom.contains('*') && !custom.contains(mark), "{file}: {xml}");
+            assert_eq!(numbered.matches(mark).count(), 1, "{file}: {xml}");
+        }
+    }
+}
+
 /// A note read from a Word file starts with its own number (a reference to itself, from the
 /// `w:footnoteRef` mark). Saving writes that mark back exactly once, with its character style, and
 /// never as a `w:footnoteReference`; reading the saved file gives the same note again.
@@ -968,8 +1161,20 @@ fn toc_field_skips_nested_stories() {
 #[test]
 fn tracked_changes_round_trip() {
     let mut d = Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: "2026-05-01T10:00:00Z".into(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Insert,
+        author: "Alice".into(),
+        date: "2026-05-01T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     d.settings.track_changes = true;
     let ins = CharProps { ins: Some(0), ..Default::default() };
     let del = CharProps { del: Some(1), bold: Some(true), ..Default::default() };
@@ -993,12 +1198,51 @@ fn tracked_changes_round_trip() {
     assert!(r.settings.track_changes);
 }
 
+/// Two changes by one author with one local `w:date` (the hour the clocks go back over) stay two
+/// changes across a save, told apart by their UTC time (`w16du:dateUtc`).
+#[test]
+fn tracked_changes_with_one_local_date_stay_apart_by_their_utc_time() {
+    let mut d = Document::new();
+    for utc in ["2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"] {
+        let mut r = Revision::new(RevisionKind::Insert, "Ada", "2026-11-01T01:30:00Z");
+        r.date_utc = Some(utc.into());
+        d.revisions.push(r);
+    }
+    d.settings.track_changes = true;
+    let p = para_runs(&[
+        ("Draft.", CharProps::default()),
+        (" One", CharProps { ins: Some(0), ..Default::default() }),
+        (" Two", CharProps { ins: Some(1), ..Default::default() }),
+    ]);
+    d.body = vec![para_block(p.clone())];
+    let r = rt(&d);
+    assert_eq!(r.revisions, d.revisions);
+    assert_eq!(paras(&r)[0].runs, p.runs);
+    // Without their UTC times, the file can't tell them apart.
+    for r in &mut d.revisions {
+        r.date_utc = None;
+    }
+    assert_eq!(rt(&d).revisions.len(), 1, "one author, kind and date is one change");
+}
+
 #[test]
 fn tracked_equations_round_trip() {
     // Issue #6011: equations saved with tracked revision marks (w:ins / w:del) around math.
     let mut d = Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: "2026-05-01T10:00:00Z".into(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Insert,
+        author: "Alice".into(),
+        date: "2026-05-01T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     d.settings.track_changes = true;
     let ins = CharProps { ins: Some(0), ..Default::default() };
     let del = CharProps { del: Some(1), ..Default::default() };
@@ -1053,8 +1297,20 @@ fn tracked_equations_round_trip() {
 fn nested_omath_para_revisions_read() {
     // Defensive reader check: w:ins and w:del nested inside m:oMathPara.
     let mut d = Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Ada".into(), date: "2026-05-01T10:00:00Z".into(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Charles".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Insert,
+        author: "Ada".into(),
+        date: "2026-05-01T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Charles".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     let doc_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><m:oMathPara><w:ins w:id="1" w:author="Ada" w:date="2026-05-01T10:00:00Z"><m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath></w:ins><w:del w:id="2" w:author="Charles" w:date="2026-05-02T10:00:00Z"><m:oMath><m:r><m:t>y-1</m:t></m:r></m:oMath></w:del></m:oMathPara></w:p></w:body></w:document>"#;
     let base = craft_docx::write(&d).unwrap();
     let bytes = replace_part(&base, "word/document.xml", doc_xml.as_bytes());
@@ -1072,8 +1328,20 @@ fn tracked_paragraph_marks_round_trip() {
     // Issue #229: an inserted / deleted paragraph mark is `w:ins` / `w:del` in the mark's
     // `w:rPr` (ECMA-376 §17.13.5.16, §17.13.5.15), alone or with mark formatting.
     let mut d = Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: "2026-05-01T10:00:00Z".into(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Insert,
+        author: "Alice".into(),
+        date: "2026-05-01T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     let mut split = Paragraph::with_text("Owned ALPHA ", CharProps::default());
     split.mark.ins = Some(0);
     let mut joined = Paragraph::with_text("Owned BETA", CharProps::default());
@@ -1164,8 +1432,12 @@ fn field_dirty_flag_round_trips() {
 #[test]
 fn range_toc_dirty_flag_round_trips() {
     let mut toc = Paragraph::new();
-    toc.insert_object(0, InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false }, &CharProps::default())
-        .unwrap();
+    toc.insert_object(
+        0,
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() },
+        &CharProps::default(),
+    )
+    .unwrap();
     let end = toc.len();
     toc.insert_text(end, "Placeholder: update fields (F9).", &CharProps::default()).unwrap();
     let end = toc.len();
@@ -1326,9 +1598,9 @@ fn groups_round_trip() {
         ch_w: 200.0,
         ch_h: 100.0,
         children: vec![
-            GroupChild { x: 0.0, y: 0.0, obj: pic },
-            GroupChild { x: 150.0, y: 10.0, obj: oval.clone() },
-            GroupChild { x: 50.0, y: 60.0, obj: tb },
+            GroupChild { link: None, x: 0.0, y: 0.0, obj: pic },
+            GroupChild { link: None, x: 150.0, y: 10.0, obj: oval.clone() },
+            GroupChild { link: None, x: 50.0, y: 60.0, obj: tb },
         ],
         canvas: None,
     };
@@ -1400,7 +1672,7 @@ fn drawing_canvas_round_trips() {
         float: Float::default(),
         ch_w: 432.0,
         ch_h: 216.0,
-        children: vec![GroupChild { x: 12.0, y: 18.0, obj: pic }, GroupChild { x: 300.0, y: 100.0, obj: star.clone() }],
+        children: vec![GroupChild { link: None, x: 12.0, y: 18.0, obj: pic }, GroupChild { link: None, x: 300.0, y: 100.0, obj: star.clone() }],
         canvas: Some(style.clone()),
     };
     let mut p = Paragraph::with_text("drawn ", CharProps::default());
@@ -1447,7 +1719,7 @@ fn rotated_drawing_canvas_round_trips() {
         float,
         ch_w: 200.0,
         ch_h: 100.0,
-        children: vec![GroupChild { x: 10.0, y: 20.0, obj: member.clone() }],
+        children: vec![GroupChild { link: None, x: 10.0, y: 20.0, obj: member.clone() }],
         canvas: Some(CanvasStyle { fill: Some(Fill::solid(Rgb(0xF0, 0xF4, 0xFF))), stroke: None, stroke_width: 0.0 }),
     };
     let square = Float { wrap: Wrap::Square, ..Default::default() };
@@ -1479,11 +1751,11 @@ fn table_contextual_spacing_compatibility_flag_round_trips() {
     for mode in [11, 12, 14, 15] {
         for allow in [false, true] {
             let mut d = Document::new();
-            d.settings.compat_mode = mode;
+            d.settings.compat_mode = Some(mode);
             d.settings.allow_space_of_same_style_in_table = allow;
             let r = rt(&d);
             assert_eq!(r.settings.allow_space_of_same_style_in_table, allow);
-            assert_eq!(r.settings.compat_mode, mode);
+            assert_eq!(r.settings.compat_mode, Some(mode));
             if allow {
                 let bytes = craft_docx::write(&d).unwrap();
                 let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -1500,12 +1772,163 @@ fn table_contextual_spacing_compatibility_flag_round_trips() {
 fn compatibility_mode_round_trips() {
     // New documents are Word 2013+ documents; an older file keeps its mode, so saving it doesn't
     // change how Word lays it out.
-    assert_eq!(rt(&Document::new()).settings.compat_mode, craft_wordmodel::COMPAT_MODE_CURRENT);
+    assert_eq!(rt(&Document::new()).settings.compat_mode, Some(craft_wordmodel::COMPAT_MODE_CURRENT));
     for mode in [11, 12, 14, 15] {
         let mut d = Document::new();
-        d.settings.compat_mode = mode;
-        assert_eq!(rt(&d).settings.compat_mode, mode);
+        d.settings.compat_mode = Some(mode);
+        assert_eq!(rt(&d).settings.compat_mode, Some(mode));
     }
+}
+
+/// #3308: A document without `<w:compat>` or without `<w:compatSetting w:name="compatibilityMode">`
+/// round-trips without synthesizing the tag on save.
+#[test]
+fn compatibility_mode_omitted_round_trips_without_synthesizing() {
+    let settings_xml_of = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        match zip.by_name("word/settings.xml") {
+            Ok(mut file) => {
+                std::io::Read::read_to_string(&mut file, &mut xml).unwrap();
+                Some(xml)
+            }
+            Err(zip::result::ZipError::FileNotFound) => None,
+            Err(e) => panic!("zip error: {e:?}"),
+        }
+    };
+
+    // Case 1: settings.xml without `<w:compat>` at all.
+    let base_docx = craft_docx::write(&Document::new()).unwrap();
+    let original_settings = settings_xml_of(&base_docx).unwrap();
+    let without_compat = original_settings.replace(
+        "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>",
+        "",
+    );
+    assert_ne!(original_settings, without_compat);
+    let docx_without_compat = replace_part(&base_docx, "word/settings.xml", without_compat.as_bytes());
+
+    let doc = craft_docx::read(&docx_without_compat).unwrap();
+    assert_eq!(doc.settings.compat_mode, None);
+    assert_eq!(doc.settings.effective_compat_mode(), craft_wordmodel::LEGACY_COMPAT_MODE);
+
+    let saved_bytes = craft_docx::write(&doc).unwrap();
+    let saved_settings = settings_xml_of(&saved_bytes).unwrap();
+    assert!(!saved_settings.contains("<w:compat"), "expected no <w:compat>, got: {saved_settings}");
+    assert!(!saved_settings.contains("compatibilityMode"), "expected no compatibilityMode, got: {saved_settings}");
+
+    let read_back = craft_docx::read(&saved_bytes).unwrap();
+    assert_eq!(read_back.settings.compat_mode, None);
+
+    // Case 2: settings.xml with `<w:compat>` but without `<w:compatSetting w:name="compatibilityMode">`
+    // (e.g. only legacy compatibility flags like `<w:doNotExpandShiftReturn/>`).
+    let with_other_compat = original_settings.replace(
+        "<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/>",
+        "<w:doNotExpandShiftReturn/>",
+    );
+    assert_ne!(original_settings, with_other_compat);
+    let docx_with_other = replace_part(&base_docx, "word/settings.xml", with_other_compat.as_bytes());
+
+    let doc2 = craft_docx::read(&docx_with_other).unwrap();
+    assert_eq!(doc2.settings.compat_mode, None);
+    assert!(doc2.settings.do_not_expand_shift_return);
+
+    let saved_bytes2 = craft_docx::write(&doc2).unwrap();
+    let saved_settings2 = settings_xml_of(&saved_bytes2).unwrap();
+    assert!(saved_settings2.contains("<w:compat>"), "expected <w:compat>, got: {saved_settings2}");
+    assert!(saved_settings2.contains("<w:doNotExpandShiftReturn/>"), "expected doNotExpandShiftReturn, got: {saved_settings2}");
+    assert!(!saved_settings2.contains("compatibilityMode"), "expected no compatibilityMode, got: {saved_settings2}");
+
+    let read_back2 = craft_docx::read(&saved_bytes2).unwrap();
+    assert_eq!(read_back2.settings.compat_mode, None);
+    assert!(read_back2.settings.do_not_expand_shift_return);
+}
+
+/// #3305: a hyperlink keeps the `w:history` a .docx file gave it (on, off or none), and a link
+/// with no value, as one made in the app has, is written with history on and reads back the same.
+#[test]
+fn hyperlink_history_attribute_preservation_round_trips() {
+    use craft_wordmodel::props::LinkHistory;
+    let doc_xml_of = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+        xml
+    };
+
+    // 1. Each model value is written as the matching attribute and read back as it.
+    for (history, written) in [(None, Some("1")), (Some(LinkHistory::Off), Some("0")), (Some(LinkHistory::Omitted), None)] {
+        let mut p = Paragraph::new();
+        p.insert_text(0, "link", &CharProps { link: Some("https://example.com/".into()), link_history: history, ..Default::default() }).unwrap();
+        let bytes = craft_docx::write(&doc_with(vec![p])).unwrap();
+        let xml = doc_xml_of(&bytes);
+        assert!(xml.contains("<w:hyperlink "), "{xml}");
+        match written {
+            Some(v) => assert!(xml.contains(&format!(r#"w:history="{v}""#)), "{history:?}: {xml}"),
+            None => assert!(!xml.contains("w:history"), "{history:?}: {xml}"),
+        }
+        let read = craft_docx::read(&bytes).unwrap();
+        assert_eq!(paras(&read)[0].props_of_char(0).link_history, history);
+    }
+    let mut p_one = Paragraph::new();
+    p_one
+        .insert_text(
+            0,
+            "link with history 1",
+            &CharProps { link: Some("https://example.com/hist-one".into()), link_history: None, ..Default::default() },
+        )
+        .unwrap();
+    let d_one = doc_with(vec![p_one]);
+
+    // 2. Original XML fixture round-trip:
+    // Verify that reading raw XML with omitted w:history and w:history="0" saves back identically.
+    let base = craft_docx::write(&d_one).unwrap();
+    // Replace the hyperlink in document.xml to have NO w:history attribute
+    let orig_doc_xml = doc_xml_of(&base);
+    let xml_omitted_hist = orig_doc_xml.replace(r#" w:history="1""#, "");
+    assert_ne!(orig_doc_xml, xml_omitted_hist);
+    let file_omitted = replace_part(&base, "word/document.xml", xml_omitted_hist.as_bytes());
+
+    let read_omitted = craft_docx::read(&file_omitted).unwrap();
+    assert_eq!(paras(&read_omitted)[0].props_of_char(0).link_history, Some(LinkHistory::Omitted));
+    let saved_omitted = craft_docx::write(&read_omitted).unwrap();
+    let resaved_xml = doc_xml_of(&saved_omitted);
+    assert!(!resaved_xml.contains("w:history"), "expected no w:history on save, got: {resaved_xml}");
+
+    // Replace the hyperlink in document.xml to have w:history="0"
+    let xml_zero_hist = orig_doc_xml.replace(r#"w:history="1""#, r#"w:history="0""#);
+    assert_ne!(orig_doc_xml, xml_zero_hist);
+    let file_zero = replace_part(&base, "word/document.xml", xml_zero_hist.as_bytes());
+
+    let read_zero = craft_docx::read(&file_zero).unwrap();
+    assert_eq!(paras(&read_zero)[0].props_of_char(0).link_history, Some(LinkHistory::Off));
+    let saved_zero = craft_docx::write(&read_zero).unwrap();
+    let resaved_zero_xml = doc_xml_of(&saved_zero);
+    assert!(resaved_zero_xml.contains(r#"w:history="0""#), "expected w:history=\"0\" on save, got: {resaved_zero_xml}");
+
+    // Replace the hyperlink in document.xml to have w:history=" 0 " (whitespace-padded false)
+    let xml_padded_zero = orig_doc_xml.replace(r#"w:history="1""#, r#"w:history=" 0 ""#);
+    assert_ne!(orig_doc_xml, xml_padded_zero);
+    let file_padded = replace_part(&base, "word/document.xml", xml_padded_zero.as_bytes());
+
+    let read_padded = craft_docx::read(&file_padded).unwrap();
+    assert_eq!(paras(&read_padded)[0].props_of_char(0).link_history, Some(LinkHistory::Off));
+    let saved_padded = craft_docx::write(&read_padded).unwrap();
+    let resaved_padded_xml = doc_xml_of(&saved_padded);
+    assert!(resaved_padded_xml.contains(r#"w:history="0""#), "expected w:history=\"0\" on save, got: {resaved_padded_xml}");
+}
+
+/// #3305: a link the app makes, by laying a `CharProps` patch with a target over text, saves with
+/// history on, as it did before `w:history` was kept from .docx files.
+#[test]
+fn a_link_made_with_a_char_props_patch_saves_with_history_on() {
+    let mut p = Paragraph::with_text("see the site", CharProps::default());
+    let patch = CharProps { link: Some("https://example.com/".into()), ..Default::default() };
+    p.format(4, 12, &|c| c.overlay(&patch)).unwrap();
+    let bytes = craft_docx::write(&doc_with(vec![p])).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    assert!(xml.contains("<w:hyperlink ") && xml.contains(r#"w:history="1""#), "{xml}");
 }
 
 /// Tools › Templates and Add-ins: the attached template (an external relationship of the settings
@@ -1813,7 +2236,7 @@ fn kitchen_sink() -> Document {
     let f = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("Note", CharProps::default()))]);
     let c = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Comment", CharProps::default()))]);
     d.comments.insert(3, Comment { author: "X".into(), part: c, ..Default::default() });
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None, date_utc: None });
     d.last_section.headers.default = Some(h);
     let mut blocks: Blocks = Vec::new();
     let mut p = para_runs(&[
@@ -2247,6 +2670,7 @@ fn rotation_and_flips_round_trip() {
         ch_w: 120.0,
         ch_h: 60.0,
         children: vec![craft_wordmodel::para::GroupChild {
+            link: None,
             x: 0.0,
             y: 0.0,
             obj: shape(ShapeKind::Ellipse, Float { rot: 10.0, ..Default::default() }),
@@ -2305,8 +2729,8 @@ fn rotated_group_and_shadow_rotation_round_trip() {
         ch_w: 120.0,
         ch_h: 40.0,
         children: vec![
-            craft_wordmodel::para::GroupChild { x: 0.0, y: 0.0, obj: member(true) },
-            craft_wordmodel::para::GroupChild { x: 60.0, y: 0.0, obj: member(false) },
+            craft_wordmodel::para::GroupChild { link: None, x: 0.0, y: 0.0, obj: member(true) },
+            craft_wordmodel::para::GroupChild { link: None, x: 60.0, y: 0.0, obj: member(false) },
         ],
         canvas: None,
     };
@@ -2434,6 +2858,66 @@ fn a_corporate_author_round_trips() {
     assert_eq!(got, [("World Health Organization", "", "Chadha, Shelly"), ("Harbor Guild, Inc.", "", "")]);
 }
 
+/// A translated book keeps its translators through save and open (`b:Translator`, a name list in
+/// `b:Author` like `b:Editor`), apart from its author and editor.
+#[test]
+fn a_source_translator_round_trips() {
+    let mut d = Document::new();
+    d.sources.push(Source {
+        tag: "Tra21".into(),
+        kind: "book".into(),
+        author: "Ortega, Lucia".into(),
+        editor: "Brandt, Nils".into(),
+        translator: "Park, Jamie; Moreau, Anne Claire".into(),
+        title: "Rivers in Winter".into(),
+        ..Default::default()
+    });
+    let bytes = craft_docx::write(&d).expect("write");
+    let back = craft_docx::read(&bytes).expect("read");
+    let got = &back.sources[0];
+    assert_eq!(got.translator, d.sources[0].translator);
+    assert_eq!((got.author.as_str(), got.editor.as_str()), (d.sources[0].author.as_str(), d.sources[0].editor.as_str()));
+
+    // `b:Author` containers and the roles in them may repeat (ECMA-376 `CT_SourceType`,
+    // `CT_AuthorType`): translators and editors from every one are read and saved.
+    let xml = br#"<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">
+  <b:Source><b:Tag>Tra22</b:Tag><b:SourceType>Book</b:SourceType>
+    <b:Author>
+      <b:Author><b:NameList><b:Person><b:Last>Ortega</b:Last><b:First>Lucia</b:First></b:Person></b:NameList></b:Author>
+      <b:Translator><b:NameList><b:Person><b:Last>Park</b:Last><b:First>Jamie</b:First></b:Person></b:NameList></b:Translator>
+      <b:Translator><b:NameList><b:Person><b:Last>Moreau</b:Last><b:First>Anne</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Author>
+      <b:Editor><b:NameList><b:Person><b:Last>Brandt</b:Last><b:First>Nils</b:First></b:Person></b:NameList></b:Editor>
+      <b:Translator><b:NameList><b:Person><b:Last>Sato</b:Last><b:First>Ren</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Title>Rivers in Winter</b:Title></b:Source>
+</b:Sources>"#;
+    let mut d = Document::new();
+    d.sources = craft_docx::read_sources(xml).expect("read sources").sources;
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got = &back.sources[0];
+    for name in ["Park, Jamie", "Moreau, Anne", "Sato, Ren"] {
+        assert!(got.translator.contains(name), "{name} kept as translator: {:?}", got.translator);
+    }
+    assert!(got.editor.contains("Brandt, Nils"), "an editor in a later container is kept: {:?}", got.editor);
+    assert!(!got.translator.contains("Ortega") && got.author.contains("Ortega, Lucia"), "{got:?}");
+}
+
+/// A source whose only content is its translator survives save and open, and untagged ones that
+/// differ only by translator stay apart; a source with no content at all is still dropped.
+#[test]
+fn a_translator_only_source_round_trips() {
+    let mut d = Document::new();
+    for translator in ["Park, Jamie", "Sato, Ren"] {
+        d.sources.push(Source { translator: translator.into(), ..Default::default() });
+    }
+    d.sources.push(Source::default());
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got: Vec<&str> = back.sources.iter().map(|s| s.translator.as_str()).collect();
+    assert_eq!(got, ["Park, Jamie", "Sato, Ren"]);
+}
+
 fn assert_bibliography_parts(bytes: &[u8]) {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     assert!(zip.by_name("customXml/item1.xml").is_ok());
@@ -2451,8 +2935,13 @@ fn assert_bibliography_parts(bytes: &[u8]) {
 
     let mut ct_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut ct_xml).unwrap();
-    assert!(ct_xml.contains("PartName=\"/customXml/item1.xml\""), "{ct_xml}");
-    assert!(ct_xml.contains("PartName=\"/customXml/itemProps1.xml\""), "{ct_xml}");
+    assert!(ct_xml.contains(r#"<Default Extension="xml" ContentType="application/xml"/>"#), "{ct_xml}");
+    assert!(!ct_xml.contains(r#"PartName="/customXml/item1.xml""#), "{ct_xml}");
+    assert!(
+        ct_xml
+            .contains(r#"PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml""#),
+        "{ct_xml}"
+    );
 
     let mut item_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("customXml/item1.xml").unwrap(), &mut item_xml).unwrap();
@@ -2723,6 +3212,50 @@ fn wrap_text_sides_round_trip() {
 }
 
 #[test]
+fn a_picture_supplies_alt_text_only_when_its_frame_has_no_accessibility_properties() {
+    // The writer normally mirrors the properties. Give the two nodes independent values
+    // in a synthetic package made with our generated PNG, and inspect the first import.
+    let mut doc = Document::new();
+    let media = doc.add_media(tiny_png(), "png");
+    let mut p = Paragraph::new();
+    let pic = InlineObject::Image {
+        media,
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Float::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    p.insert_object(0, pic, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let bytes = craft_docx::write(&doc).unwrap();
+    let check = |frame, picture, expected: (&str, &str, bool)| {
+        let mut xml = document_xml(&bytes);
+        for (tag, (attrs, children)) in [("wp:docPr", frame), ("pic:cNvPr", picture)] {
+            let start = xml.find(&format!("<{tag} ")).unwrap();
+            let end = start + xml[start..].find("/>").unwrap() + 2;
+            xml.replace_range(start..end, &format!(r#"<{tag} id="1" name="Picture"{attrs}>{children}</{tag}>"#));
+        }
+        let read = craft_docx::read(&replace_part(&bytes, "word/document.xml", xml.as_bytes())).unwrap();
+        let obj = &paras(&read)[0].objects[0];
+        assert_eq!((obj.alt_text(), obj.frame().unwrap().2.alt.title.as_str(), obj.is_decorative()), expected);
+    };
+    let mark = concat!(
+        r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">"#,
+        r#"<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#,
+    );
+    let off = mark.replace(r#"val="1""#, r#"val="0""#);
+    let described = (r#" descr="Sand &amp; sea" title="Coast""#, "");
+    check(("", ""), described, ("Sand & sea", "Coast", false));
+    check(("", ""), ("", mark), ("", "", true));
+    check((r#" descr="Map""#, ""), ("", mark), ("Map", "", false));
+    check((r#" descr="""#, ""), described, ("", "", false));
+    check(("", &off), ("", mark), ("", "", false));
+}
+
+#[test]
 fn alt_text_title_and_decorative_round_trip_for_every_object() {
     use craft_wordmodel::para::AltText;
     let mut d = Document::new();
@@ -2759,6 +3292,7 @@ fn alt_text_title_and_decorative_round_trip_for_every_object() {
         ch_w: 120.0,
         ch_h: 60.0,
         children: vec![craft_wordmodel::para::GroupChild {
+            link: None,
             x: 0.0,
             y: 0.0,
             obj: shape(AltText { text: "Left circle".into(), ..Default::default() }),

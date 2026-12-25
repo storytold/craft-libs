@@ -58,7 +58,16 @@ pub struct Imp<'a> {
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
+    /// Shape ids the slides read so far use. PowerPoint keeps a shape id unique within its slide
+    /// only; the model keeps it unique in the presentation, so a later slide's shape that repeats
+    /// one is given a fresh id (the slide's own references follow it through its [`shapes::IdCtx`]).
+    pub slide_shape_ids: HashSet<u32>,
+    /// Warnings for content cut to fit a limit during import.
+    pub warnings: Vec<String>,
 }
+
+/// Import warnings kept; a hostile file with many oversized tables adds no more than this.
+const MAX_IMPORT_WARNINGS: usize = 32;
 
 impl<'a> Imp<'a> {
     fn new(pkg: &'a Package, defaults: &'a dyn Defaults, next: u32, chart_points_cap: usize) -> Self {
@@ -82,6 +91,15 @@ impl<'a> Imp<'a> {
             tag_bytes: 0,
             tags_capped: false,
             has_rels: HashMap::new(),
+            slide_shape_ids: HashSet::new(),
+            warnings: vec![],
+        }
+    }
+    /// Record something the file lost, and log it.
+    pub fn warn(&mut self, msg: String) {
+        log::warn!("pptx: {msg}");
+        if self.warnings.len() < MAX_IMPORT_WARNINGS {
+            self.warnings.push(msg);
         }
     }
     pub fn alloc(&mut self) -> u32 {
@@ -152,7 +170,12 @@ pub(crate) struct Src<'s, 'a>(pub &'s mut Imp<'a>, pub &'s Part);
 
 impl Source for Src<'_, '_> {
     fn rel(&self, id: &str) -> Option<part::Rel> {
-        self.1.rels.by_id(id).map(|r| part::Rel { target: r.target.clone(), external: r.external })
+        self.1.rels.by_id(id).map(|r| {
+            // A bare fragment (`#_ftn1`) names a place, not a part: keep it as written, since
+            // resolving it gives only this part's folder.
+            let fragment = !r.external && r.target_raw.starts_with('#');
+            part::Rel { target: if fragment { r.target_raw.clone() } else { r.target.clone() }, external: r.external }
+        })
     }
     fn media(&mut self, target: &str, external: bool) -> Option<MediaId> {
         if external { Some(self.0.media_link(target)) } else { self.0.media_for(target) }
@@ -392,11 +415,26 @@ pub fn import(bytes: &[u8], defaults: &dyn Defaults) -> Result<Presentation, Err
 /// [`import`], plus the parts of the slide list the file names but that couldn't be read (a
 /// missing or truncated slide): those slides are left out, so a caller can say so.
 pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>), Error> {
-    import_with_chart_points(bytes, defaults, chart::MAX_PRESENTATION_CHART_POINTS)
+    import_report(bytes, defaults).map(|(p, lost, _)| (p, lost))
+}
+
+/// [`import_checked`], plus warnings for content the file had that was cut to fit a limit (a
+/// table past the cell cap keeps its leading rows).
+pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
+    import_report_with_chart_points(bytes, defaults, chart::MAX_PRESENTATION_CHART_POINTS)
 }
 
 /// [`import_checked`] with the presentation's chart point budget set (tests lower it).
 pub(crate) fn import_with_chart_points(bytes: &[u8], defaults: &dyn Defaults, chart_points_cap: usize) -> Result<(Presentation, Vec<String>), Error> {
+    import_report_with_chart_points(bytes, defaults, chart_points_cap).map(|(p, lost, _)| (p, lost))
+}
+
+/// [`import_report`] with the presentation's chart point budget set.
+fn import_report_with_chart_points(
+    bytes: &[u8],
+    defaults: &dyn Defaults,
+    chart_points_cap: usize,
+) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
     let mut lost_slides: Vec<String> = vec![];
     let pkg = Package::open(bytes)?;
     let root_rels = pkg.rels("");
@@ -438,7 +476,7 @@ pub(crate) fn import_with_chart_points(bytes: &[u8], defaults: &dyn Defaults, ch
     p.media = std::mem::take(&mut imp.media);
     p.next_id = imp.next;
     p.fix_next_id();
-    Ok((p, lost_slides))
+    Ok((p, lost_slides, imp.warnings))
 }
 
 /// Masters, layouts and slides to read, in file order and without duplicates: (master paths,
@@ -547,6 +585,7 @@ fn read_presentation_settings(imp: &mut Imp, p: &mut Presentation, pres_part: &P
         p.notes_size = Size::new(sane_len(w, 540.0), sane_len(h, 720.0));
     }
     p.first_slide_number = pres_el.attr_local("firstSlideNum").and_then(value::to_u32_lossy).unwrap_or(1).min(9999);
+    p.save_subset_fonts = pres_el.attr_local("saveSubsetFonts").and_then(value::to_bool).unwrap_or(false);
     if let Some(dts) = pres_el.child(Local("defaultTextStyle")) {
         p.default_text_style = dml::list_style(&mut Src(imp, pres_part), dts);
     }
@@ -602,6 +641,7 @@ fn read_slides(
         let mut slide = read_slide(imp, &part, doc, *id, layout);
         if let Some(notes) = slide_notes(imp, &part, &mut owned_parts) {
             slide.notes = notes;
+            slide.has_notes_slide = true;
         }
         read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts);
         file_slide_ids.insert(*file_id, *id);
@@ -1049,6 +1089,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
         id: MasterId(0),
         theme: imp.defaults.theme(),
         preserve: root.attr_local("preserve").and_then(value::to_bool).unwrap_or(false),
+        body_style_present: Some(false),
         ..Default::default()
     };
     if let Some(t) = part.rels.first("theme")
@@ -1078,6 +1119,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
         }
         if let Some(s) = ts.child(Local("bodyStyle")) {
             m.body_style = dml::list_style(&mut Src(imp, &part), s);
+            m.body_style_present = Some(true);
         }
         if let Some(s) = ts.child(Local("otherStyle")) {
             m.other_style = dml::list_style(&mut Src(imp, &part), s);
@@ -1160,7 +1202,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         color_map: color_map_override(root),
         ..Default::default()
     };
-    let mut ctx = shapes::IdCtx::default();
+    let mut ctx = shapes::IdCtx { used: std::mem::take(&mut imp.slide_shape_ids), ..Default::default() };
     if let Some(csld) = root.child(Local("cSld")) {
         s.name = csld.attr_local("name").unwrap_or("").to_string();
         s.tags = tags(imp, part, csld);
@@ -1183,25 +1225,31 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
+    imp.slide_shape_ids = ctx.used;
     s
 }
 
 fn read_notes(imp: &mut Imp, part: &Part, root: &El) -> TextBody {
     let Some(tree) = root.path(&[Local("cSld"), Local("spTree")]) else { return TextBody::default() };
+    // The first untyped placeholder with a text body is a fallback, even if it precedes the notes body.
+    let mut selected = None;
     for sp in tree.children(Local("sp")) {
-        let ph = sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]);
-        let is_body = ph.is_some_and(|ph| matches!(ph.attr_local("type"), Some("body") | None) && ph.attr_local("type") != Some("sldImg"));
-        if is_body && let Some(tx) = sp.child(Local("txBody")) {
-            let mut t = dml::text_body(&mut Src(imp, part), tx);
-            // Notes keep only content: drop body formatting from the notes master placeholder.
-            t.list_style = Default::default();
-            if t.is_empty() {
-                return TextBody::default();
+        let Some(ph) = sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]) else { continue };
+        let Some(tx) = sp.child(Local("txBody")) else { continue };
+        match ph.attr_local("type") {
+            Some("body") => {
+                selected = Some(tx);
+                break;
             }
-            return t;
+            None if selected.is_none() => selected = Some(tx),
+            _ => {}
         }
     }
-    TextBody::default()
+    let Some(tx) = selected else { return TextBody::default() };
+    let mut t = dml::text_body(&mut Src(imp, part), tx);
+    // Notes keep only content: drop body formatting from the notes master placeholder.
+    t.list_style = Default::default();
+    if t.is_empty() { TextBody::default() } else { t }
 }
 
 fn read_comments(pkg: &Package, pres: &Part, root: &El, modern: bool) -> Vec<Comment> {

@@ -37,6 +37,12 @@ use labels::{
     TC_709, TC_HLG, TC_PQ, element_key, essence_container, op1a, partition_key, set_key,
 };
 
+// Bytes the OP1a writer has shifted to the front of its sound buffers on this thread.
+#[cfg(test)]
+thread_local! {
+    static SOUND_BYTES_MOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A SMPTE ST 330 basic UMID (32 bytes): package identifiers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Umid(pub [u8; 32]);
@@ -60,6 +66,20 @@ impl Umid {
         u[16..].copy_from_slice(&hash128(seed));
         Umid(u)
     }
+    /// Alternate lookup key for legacy basic UMIDs whose material label appears
+    /// first in AAF and last in some OP-Atom files. Keep the original for storage.
+    /// Require exactly one labeled half so ambiguous numbers only match exactly.
+    pub fn legacy_alternate(self) -> Option<Self> {
+        const LEGACY: [u8; 13] = [6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19];
+        const LABEL: [u8; 6] = [6, 14, 43, 52, 127, 127];
+        let mut bytes = self.0;
+        if !bytes.starts_with(&LEGACY) || bytes[16..].starts_with(&LABEL) == bytes[24..].starts_with(&LABEL) {
+            return None;
+        }
+        bytes[16..].rotate_left(8);
+        Some(Self(bytes))
+    }
+
     /// The material number (bytes 16..32).
     pub fn material_number(&self) -> [u8; 16] {
         self.0[16..].try_into().unwrap_or([0; 16])
@@ -876,6 +896,8 @@ impl<W: Write + Seek> MxfWriter<W> {
                     buf.clear();
                     *rd = 0;
                 } else if *rd >= 4096 && *rd * 2 >= buf.len() {
+                    #[cfg(test)]
+                    SOUND_BYTES_MOVED.with(|m| m.set(m.get() + (buf.len() - *rd) as u64));
                     buf.drain(..*rd);
                     *rd = 0;
                 }

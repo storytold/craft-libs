@@ -1,7 +1,7 @@
-use super::drawing::{DrawingInfo, shape_name, spin_attrs, write_fill, xfrm_spin_only};
+use super::drawing::{DrawingInfo, MemberInfo, nv_props, shape_name, spin_attrs, write_fill, xfrm_spin_only};
 use super::field::{FieldData, field_run};
 use super::section::comment_reference_style;
-use super::{Anchor, CharProps, Fill, Float, InlineObject, NoteKind, PartRels, ShapeKind, TextColor, W, Wrap, Writer, emu, n, rpr};
+use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, PartRels, ShapeKind, TextColor, W, Wrap, Writer, emu, n, rpr, rt};
 
 impl Writer<'_> {
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
@@ -18,7 +18,7 @@ impl Writer<'_> {
                 w.empty("w:bookmarkEnd", &[("w:id", &id)]);
             }
             InlineObject::PermStart { id, group, editor } => {
-                let id = id.to_string();
+                let id = self.ids.perm(*id).to_string();
                 let mut a = vec![("w:id", id.as_str())];
                 if !group.is_empty() {
                     a.push(("w:edGrp", group.as_str()));
@@ -28,7 +28,7 @@ impl Writer<'_> {
                 }
                 w.empty("w:permStart", &a);
             }
-            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &id.to_string())]),
+            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &self.ids.perm(*id).to_string())]),
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
                     w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
@@ -62,9 +62,9 @@ impl Writer<'_> {
             InlineObject::Field { instr, result, locked, dirty, form, .. } => {
                 self.field(w, FieldData { instr, result, locked: *locked, dirty: *dirty, form }, props)
             }
-            InlineObject::FieldStart { instr, locked, dirty } => {
+            InlineObject::FieldStart { instr, locked, dirty, form } => {
                 self.rev_open(w, props);
-                self.field_start(w, instr, *locked, *dirty, "", props);
+                self.field_start(w, FieldData { instr, result: "", locked: *locked, dirty: *dirty, form }, props);
                 self.rev_close(w, props);
             }
             InlineObject::FieldEnd => {
@@ -75,9 +75,8 @@ impl Writer<'_> {
             InlineObject::NoteRef { kind, id, custom } => {
                 let foot = *kind == NoteKind::Footnote;
                 if self.current_note == Some((foot, *id)) {
-                    // The note's own number is the w:footnoteRef / w:endnoteRef mark, written once
-                    // per note: here for its first reference to itself, never as a reference.
-                    if let Some(mark) = self.pending_mark.take() {
+                    // Text boxes are separate stories, not part of the scan in `note_blocks`.
+                    if !self.boxes.inside() && std::mem::take(self.note_marks.slot(props)) {
                         let mut p = props.clone();
                         if p.style.is_none() && p.vert_align.is_none() {
                             p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
@@ -87,7 +86,7 @@ impl Writer<'_> {
                         self.rpr(w, &p);
                         // A custom mark is plain text; the placeholder would turn it into a number.
                         if custom.is_empty() {
-                            w.empty(mark, &[]);
+                            w.empty(Self::note_mark(foot), &[]);
                         } else {
                             w.leaf("w:t", &[("xml:space", "preserve")], custom);
                         }
@@ -106,6 +105,7 @@ impl Writer<'_> {
                 self.rpr(w, &p);
                 let tag = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
                 if custom.is_empty() {
+                    self.numbered_notes.insert((foot, *id));
                     w.empty(tag, &[("w:id", &nid)]);
                 } else {
                     w.empty(tag, &[("w:customMarkFollows", "1"), ("w:id", &nid)]);
@@ -173,7 +173,8 @@ impl Writer<'_> {
                     self.rev_open(w, props);
                     w.open("w:r", &[]);
                     self.rpr(w, props);
-                    w.leaf("w:t", &[("xml:space", "preserve")], text);
+                    let t = if self.is_del(props) { "w:delText" } else { "w:t" };
+                    w.leaf(t, &[("xml:space", "preserve")], text);
                     w.close("w:r");
                     self.rev_close(w, props);
                 }
@@ -284,10 +285,10 @@ impl Writer<'_> {
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);
         w.open("a:graphicData", &[("uri", "http://schemas.openxmlformats.org/drawingml/2006/picture")]);
-        self.pic(w, o, &file, (0.0, 0.0), rels);
+        self.pic(w, o, &file, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
@@ -404,10 +405,11 @@ impl Writer<'_> {
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);
         w.open("a:graphicData", &[("uri", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")]);
-        let content = self.wsp(w, o, None, (0.0, 0.0), rels, depth);
+        self.box_del = self.box_deletion(props);
+        let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         if fallback {
             w.close("mc:Choice");
@@ -524,9 +526,10 @@ impl Writer<'_> {
             if let Some(inset) = &inset {
                 tb.push(("inset", inset));
             }
-            // Text direction as the VML reader takes it (stacked letters have no VML form).
+            // Text direction as the VML reader takes it (stacked letters have no VML form, and
+            // left-to-right vertical text falls back to the plain vertical flow).
             let mut tb_style = match body.vert {
-                craft_wordmodel::props::TextVert::Vert => vec!["layout-flow:vertical"],
+                craft_wordmodel::props::TextVert::Vert | craft_wordmodel::props::TextVert::VertLeftToRight => vec!["layout-flow:vertical"],
                 craft_wordmodel::props::TextVert::Vert270 => vec!["layout-flow:vertical", "mso-layout-flow-alt:bottom-to-top"],
                 craft_wordmodel::props::TextVert::Horz | craft_wordmodel::props::TextVert::Stacked => Vec::new(),
             };
@@ -605,17 +608,64 @@ impl Writer<'_> {
                 "wpg:wgp"
             }
         };
-        for c in children.iter().take(craft_wordmodel::para::MAX_GROUP_CHILDREN) {
+        let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+        let del = self.box_deletion(props);
+        let outer_del = std::mem::replace(&mut self.group_del, del);
+        self.write_group_members(w, children, rels, depth, &mut remaining);
+        self.group_del = outer_del;
+        if canvas.is_some() && float.spin() != craft_wordmodel::geom::Spin::default() {
+            // The canvas schema has no transform of its own: keep its turn in our
+            // extension (Word draws it unturned, as it can't turn a canvas).
+            w.open("wpc:extLst", &[]);
+            w.open("a:ext", &[("uri", crate::CANVAS_SPIN_EXT)]);
+            xfrm_spin_only(w, float.spin());
+            w.close("a:ext");
+            w.close("wpc:extLst");
+        }
+        w.close(outer);
+        w.close("a:graphicData");
+        w.close("a:graphic");
+        super::drawing::close_frame(w, float);
+        w.close("w:drawing");
+        w.close("w:r");
+        self.rev_close(w, props);
+    }
+    /// Members share one finite budget across the whole recursive group, not one per level.
+    fn write_group_members(
+        &mut self,
+        w: &mut W,
+        children: &[craft_wordmodel::para::GroupChild],
+        rels: &mut PartRels,
+        depth: usize,
+        remaining: &mut usize,
+    ) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for c in children {
+            if *remaining == 0 {
+                break;
+            }
+            *remaining -= 1;
             let at = (c.x, c.y);
             match &c.obj {
                 InlineObject::Image { media, .. } => {
                     if let Some(file) = self.media_files.get(media).cloned() {
-                        self.pic(w, &c.obj, &file, at, rels);
+                        let id = self.next_docpr();
+                        let link = member_link(c.link.as_deref(), rels);
+                        self.pic(w, &c.obj, &file, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels);
                     }
                 }
                 InlineObject::Shape { extra, .. } => {
                     let id = self.shape_docpr(extra.id);
-                    self.wsp(w, &c.obj, Some(&id), at, rels, depth);
+                    let link = member_link(c.link.as_deref(), rels);
+                    self.box_del = self.group_del;
+                    self.wsp(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth);
+                }
+                InlineObject::Group { .. } if depth < MAX_DEPTH => {
+                    let id = self.next_docpr();
+                    let link = member_link(c.link.as_deref(), rels);
+                    self.write_inner_group(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth + 1, remaining);
                 }
                 // Native ink kept from the file, with its fallback, at the member's place.
                 InlineObject::Graphic { w: iw, h: ih, float, graphic, .. } if graphic.kind == craft_wordmodel::graphic::GraphicKind::Ink => {
@@ -629,23 +679,36 @@ impl Writer<'_> {
                 _ => {}
             }
         }
-        if canvas.is_some() && float.spin() != craft_wordmodel::geom::Spin::default() {
-            // The canvas schema has no transform of its own: keep its turn in our
-            // extension (Word draws it unturned, as it can't turn a canvas).
-            w.open("wpc:extLst", &[]);
-            w.open("a:ext", &[("uri", crate::CANVAS_SPIN_EXT)]);
-            xfrm_spin_only(w, float.spin());
-            w.close("a:ext");
-            w.close("wpc:extLst");
-        }
-        w.close(outer);
-        w.close("a:graphicData");
-        w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
-        w.close("w:drawing");
-        w.close("w:r");
-        self.rev_close(w, props);
     }
+
+    /// A nested group is an inner `wpg:grpSp`, never another run or drawing anchor.
+    fn write_inner_group(&mut self, w: &mut W, o: &InlineObject, member: MemberInfo<'_>, rels: &mut PartRels, depth: usize, remaining: &mut usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let InlineObject::Group { w: gw, h: gh, float, ch_w, ch_h, children, .. } = o else { return };
+        let id = member.id.unwrap_or("0");
+        let name = format!("Group {id}");
+        w.open("wpg:grpSp", &[]);
+        nv_props(w, "wpg:cNvPr", (id, &name), o.alt_text(), &float.alt, float.hidden, member.link);
+        w.empty("wpg:cNvGrpSpPr", &[]);
+        w.open("wpg:grpSpPr", &[]);
+        w.open("a:xfrm", &spin_attrs(float.spin()).iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>());
+        w.empty("a:off", &[("x", &emu(member.off.0)), ("y", &emu(member.off.1))]);
+        w.empty("a:ext", &[("cx", &emu(gw.max(0.0))), ("cy", &emu(gh.max(0.0)))]);
+        w.empty("a:chOff", &[("x", "0"), ("y", "0")]);
+        w.empty("a:chExt", &[("cx", &emu(ch_w.max(0.0))), ("cy", &emu(ch_h.max(0.0)))]);
+        w.close("a:xfrm");
+        w.close("wpg:grpSpPr");
+        self.write_group_members(w, children, rels, depth, remaining);
+        w.close("wpg:grpSp");
+    }
+}
+
+/// Group members have no enclosing run, so even a literal `#name` needs its own
+/// external hyperlink relationship. Top-level drawings retain `drawing_link`'s policy.
+fn member_link(target: Option<&str>, rels: &mut PartRels) -> Option<String> {
+    target.filter(|url| !url.is_empty()).map(|url| rels.add(rt::HYPERLINK, url, true))
 }
 
 /// The VML element that draws a shape kind, for the kinds VML has one for.

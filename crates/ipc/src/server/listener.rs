@@ -5,15 +5,20 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use interprocess::TryClone;
 #[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
+#[cfg(unix)]
 use interprocess::local_socket::prelude::*;
+#[cfg(unix)]
 use interprocess::local_socket::{Listener, ListenerNonblockingMode, ListenerOptions, Stream};
+#[cfg(windows)]
+use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListener, PipeListenerOptions, pipe_mode::Bytes};
+
 use serde_json::Value;
 
 use super::dispatch::{self, Outcome};
@@ -26,6 +31,14 @@ use crate::wire::{self, LineReader, MAX_LINE};
 
 const READ_POLL: Duration = Duration::from_millis(250);
 const REFUSE_WRITE: Duration = Duration::from_secs(2);
+/// The most bytes one write call hands to a connection's socket. The server checks its stop flag
+/// before each chunk.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+#[cfg(windows)]
+pub(super) type Listener = PipeListener<Bytes, Bytes>;
+#[cfg(windows)]
+type Stream = DuplexPipeStream<Bytes>;
 
 pub(super) fn bind(runtime: &RuntimeDir, app: &str, pid: u32) -> Result<Listener, LinkError> {
     #[cfg(unix)]
@@ -62,21 +75,25 @@ fn bind_unix(runtime: &RuntimeDir, app: &str, pid: u32) -> Result<Listener, Link
 /// Owner and SYSTEM only. A peer pid is not an allow; Windows `PeerCreds` has no user id.
 #[cfg(windows)]
 fn bind_pipe(app: &str, pid: u32) -> Result<Listener, LinkError> {
-    use interprocess::local_socket::GenericNamespaced;
-    use interprocess::os::windows::local_socket::ListenerOptionsExt;
     use interprocess::os::windows::security_descriptor::SecurityDescriptor;
     use widestring::U16CString;
 
     let wide = U16CString::from_str("D:P(A;;GA;;;OW)(A;;GA;;;SY)").map_err(LinkError::io)?;
     let descriptor = SecurityDescriptor::deserialize(wide.as_ucstr())?;
-    let name = pipe_name(app, pid).to_ns_name::<GenericNamespaced>()?;
-    let listener = ListenerOptions::new()
-        .name(name)
-        .nonblocking(ListenerNonblockingMode::Accept)
-        .reclaim_name(false)
-        .security_descriptor(descriptor)
-        .create_sync()?;
-    Ok(listener)
+    // The local socket builder fixes the outbound buffer at 512 bytes. A
+    // full-HD reply then needs over sixteen thousand handoffs to the reader.
+    // Keep local-only byte mode and the same ACL, but buffer a bounded burst.
+    let path = U16CString::from_str(format!(r"\\.\pipe\{}", pipe_name(app, pid))).map_err(LinkError::io)?;
+    let mut options = PipeListenerOptions::new();
+    options.path = std::borrow::Cow::Owned(path);
+    options.nonblocking = true;
+    options.accept_remote = false;
+    // Clients still send 512-byte chunks for older servers. Buffer a burst so
+    // a large control request can finish within the partial-line deadline.
+    options.input_buffer_size_hint = 64 * 1024;
+    options.output_buffer_size_hint = 256 * 1024;
+    options.security_descriptor = Some(descriptor);
+    Ok(options.create_duplex::<Bytes>()?)
 }
 
 #[cfg(windows)]
@@ -111,7 +128,7 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
     while !hub.stop.load(Ordering::SeqCst) {
         reap(&hub);
         let mut busy = false;
-        match listener.accept() {
+        match accept_stream(&listener) {
             Ok(stream) => {
                 busy = true;
                 accept_local(stream, &hub);
@@ -132,6 +149,19 @@ pub(super) fn accept_loop(listener: Listener, tcp: Option<BoundTcp>, hub: Arc<Hu
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// Accept one local connection. On Unix its reads and writes block up to the stream's timeouts.
+///
+/// macOS and the BSDs give an accepted socket the listener's `O_NONBLOCK`. Linux does not. Left
+/// nonblocking, a write stops with `WouldBlock` when the socket buffer is full and cuts the reply
+/// off, and an idle read returns at once instead of waiting for the read poll.
+/// Windows pipes stay nonblocking: `PipeTransport` polls them against its own timeouts.
+fn accept_stream(listener: &Listener) -> std::io::Result<Stream> {
+    let stream = listener.accept()?;
+    #[cfg(unix)]
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 fn idle_accept(err: &std::io::Error) -> bool {
@@ -214,20 +244,32 @@ impl Drop for Slot {
     }
 }
 
-fn accept_local(mut stream: Stream, hub: &Arc<Hub>) {
+fn accept_local(stream: Stream, hub: &Arc<Hub>) {
+    #[cfg(unix)]
+    let mut stream = stream;
+    #[cfg(unix)]
     let _ = stream.set_send_timeout(Some(REFUSE_WRITE));
     let slot = match Slot::admit(hub, true) {
         Ok(slot) => slot,
         Err(refusal) => {
+            // Raw pipe flush waits for the peer. Keep refusal writes bounded
+            // even when an unauthenticated peer never reads its reply.
+            #[cfg(windows)]
+            let Ok(mut stream) = crate::client::PipeTransport::new(stream) else { return };
+            #[cfg(windows)]
+            stream.set_timeouts(READ_POLL, REFUSE_WRITE);
             refuse(&mut stream, &refusal);
             return;
         }
     };
+    // Windows uses the owner/SYSTEM pipe ACL and the same token handshake.
+    #[cfg(unix)]
     if crate::ensure_peer_user(&stream).is_err() {
         let _ = wire::write_line(&mut stream, &wire::auth_failure());
         drop(slot);
         return;
     }
+    #[cfg(unix)]
     let _ = stream.set_recv_timeout(Some(READ_POLL));
     let Ok(writer_stream) = stream.try_clone() else {
         return;
@@ -242,7 +284,8 @@ fn accept_local(mut stream: Stream, hub: &Arc<Hub>) {
         (Box::new(reader), Box::new(writer))
     };
     #[cfg(not(windows))]
-    let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = (Box::new(stream), Box::new(writer_stream));
+    let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
+        (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) }));
     spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
@@ -265,7 +308,7 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>) {
         return;
     };
     let reader: Box<dyn Read + Send> = Box::new(stream);
-    let writer: Box<dyn Write + Send> = Box::new(writer_stream);
+    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) });
     spawn(slot, Arc::clone(hub), BufReader::new(reader), Arc::new(std::sync::Mutex::new(writer)), true);
 }
 
@@ -407,7 +450,7 @@ fn authenticate(
             return Err(());
         }
         let line = match next_line(hub, reader, lines) {
-            Incoming::Again if Instant::now() >= deadline => {
+            Incoming::Again if Instant::now() >= deadline || lines.partial_age().is_some_and(|age| age >= hub.limits.partial_line) => {
                 let _ = write_value(writer, &wire::auth_failure());
                 return Err(());
             }
@@ -487,7 +530,43 @@ fn write_value(writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>, value: &Va
     wire::write_reply_line(&mut *guard, value)
 }
 
-/// Retries reads that time out until `deadline`, so a record split across the read poll is whole.
+/// The server's stop flag, read through the hub a connection already holds.
+struct HubStop(Arc<Hub>);
+
+impl std::ops::Deref for HubStop {
+    type Target = AtomicBool;
+
+    fn deref(&self) -> &AtomicBool {
+        &self.0.stop
+    }
+}
+
+/// The write half of a socket or TCP connection. Each call hands the stream at most
+/// [`WRITE_CHUNK`] bytes and fails with `ConnectionAborted` once the server is stopping.
+///
+/// The send timeout bounds each wait for buffer space, not a whole reply. A peer that keeps reading
+/// a little of a large reply or frame would otherwise hold the connection thread, and with it
+/// [`super::Server::shutdown`], until the last byte. Windows pipes are not wrapped: `PipeTransport`
+/// bounds a whole write itself.
+struct Stoppable<W, S> {
+    inner: W,
+    stop: S,
+}
+
+impl<W: Write, S: std::ops::Deref<Target = AtomicBool>> Write for Stoppable<W, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "server is stopping"));
+        }
+        self.inner.write(&buf[..buf.len().min(WRITE_CHUNK)])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Retries reads that time out, retaining a split record while enforcing its completion deadline.
 struct Patient<'a, R> {
     inner: &'a mut R,
     deadline: Instant,
@@ -497,8 +576,12 @@ struct Patient<'a, R> {
 impl<R: Read> Read for Patient<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            match self.inner.read(out) {
-                Err(err) if idle_accept(&err) && Instant::now() < self.deadline && !self.stop.load(Ordering::SeqCst) => {}
+            let result = self.inner.read(out);
+            if Instant::now() >= self.deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            match result {
+                Err(err) if idle_accept(&err) && !self.stop.load(Ordering::SeqCst) => {}
                 other => return other,
             }
         }
@@ -616,6 +699,176 @@ mod tests {
         let mut whole = Vec::new();
         wire::write_cfrm(&mut whole, &header, &payload).unwrap();
         assert_eq!(*seen.lock().unwrap(), whole[..10].to_vec(), "only the bytes of the first record, and no error record after them");
+    }
+
+    struct DelayedRead {
+        until: Instant,
+    }
+
+    impl Read for DelayedRead {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.until.saturating_duration_since(Instant::now()));
+            b"a".as_slice().read(out)
+        }
+    }
+
+    #[test]
+    fn a_bulk_read_that_completes_after_its_deadline_times_out() {
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let mut inner = DelayedRead { until: deadline };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut patient = Patient { inner: &mut inner, deadline, stop: &stop };
+        let err = patient.read(&mut [0; 1]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_timely_bulk_read_preserves_data_and_eof() {
+        let mut inner = b"a".as_slice();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut patient = Patient { inner: &mut inner, deadline: Instant::now() + Duration::from_secs(3600), stop: &stop };
+        let mut out = [0; 1];
+        assert_eq!(patient.read(&mut out).unwrap(), 1);
+        assert_eq!(&out, b"a");
+        assert_eq!(patient.read(&mut out).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_bulk_read_preserves_io_errors_before_its_deadline() {
+        struct Fails;
+        impl Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut patient = Patient { inner: &mut Fails, deadline: Instant::now() + Duration::from_secs(3600), stop: &stop };
+        assert_eq!(patient.read(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+    }
+
+    /// Far more than a socket buffer holds, so one write has to wait for the peer to read.
+    const BIGGER_THAN_A_BUFFER: usize = 4 * MAX_LINE;
+
+    /// Write one large reply on the accepted end and have the peer read it to the end of the stream.
+    fn assert_a_large_write_waits_for_its_reader(mut accepted: impl Write + Send, mut peer: impl Read) {
+        let sent: Vec<u8> = (0..BIGGER_THAN_A_BUFFER / 4).flat_map(|n| (n as u32).to_le_bytes()).collect();
+        let mut seen = Vec::new();
+        let (done, finished) = std::sync::mpsc::channel();
+        let wrote = std::thread::scope(|scope| {
+            // The writer owns the accepted end, so a failed write ends the stream instead of hanging the reader.
+            let writer = scope.spawn(|| {
+                let wrote = accepted.write_all(&sent);
+                drop(accepted);
+                let _ = done.send(());
+                wrote
+            });
+            // Nothing is read yet, so the buffer fills: a nonblocking write fails here, and a
+            // blocking one is still waiting when the pause ends.
+            let _ = finished.recv_timeout(Duration::from_millis(100));
+            peer.read_to_end(&mut seen).unwrap();
+            writer.join().unwrap()
+        });
+        if let Err(err) = wrote {
+            panic!("the accepted stream kept the listener's nonblocking mode: the write stopped after {} bytes: {err}", seen.len());
+        }
+        assert!(seen == sent, "the reply arrived changed: {} of {} bytes", seen.len(), sent.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_write_to_an_accepted_local_stream_waits_for_the_reader() {
+        let dir = std::env::temp_dir().join(format!("cl-accept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = RuntimeDir::at(&dir).unwrap();
+        let listener = bind(&runtime, "ec", 1).unwrap();
+        let peer = std::os::unix::net::UnixStream::connect(runtime.socket_file("ec", 1)).unwrap();
+        assert_a_large_write_waits_for_its_reader(accept_stream(&listener).unwrap(), peer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_large_write_to_an_accepted_tcp_stream_waits_for_the_reader() {
+        use super::super::tcp;
+
+        let bound = tcp::bind_loopback(0).unwrap();
+        let peer = std::net::TcpStream::connect(("127.0.0.1", bound.port)).unwrap();
+        let accepted = loop {
+            if let Some(stream) = tcp::poll_accept(&bound.listener).unwrap() {
+                break stream;
+            }
+            std::thread::yield_now();
+        };
+        assert_a_large_write_waits_for_its_reader(accepted, peer);
+    }
+
+    /// Takes every byte it is handed and sets the stop flag on its `stop_after`th call: a peer that
+    /// keeps reading while the server stops.
+    struct Draining {
+        seen: usize,
+        calls: usize,
+        stop_after: usize,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Write for Draining {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            self.seen += buf.len();
+            if self.calls == self.stop_after {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_large_write_stops_at_the_next_chunk_once_the_server_stops() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let inner = Draining { seen: 0, calls: 0, stop_after: 2, stop: Arc::clone(&stop) };
+        let mut writer = Stoppable { inner, stop: Arc::clone(&stop) };
+        let err = writer.write_all(&vec![0u8; 16 * WRITE_CHUNK]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionAborted);
+        assert_eq!(writer.inner.calls, 2, "no chunk is handed to the stream after the stop");
+        assert_eq!(writer.inner.seen, 2 * WRITE_CHUNK);
+    }
+
+    #[test]
+    fn a_stopping_server_leaves_a_reply_that_a_peer_still_reads() {
+        use super::super::tcp;
+
+        let bound = tcp::bind_loopback(0).unwrap();
+        let mut peer = std::net::TcpStream::connect(("127.0.0.1", bound.port)).unwrap();
+        let accepted = loop {
+            if let Some(stream) = tcp::poll_accept(&bound.listener).unwrap() {
+                break stream;
+            }
+            std::thread::yield_now();
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut writer = Stoppable { inner: accepted, stop: Arc::clone(&stop) };
+        // Far more than the loopback buffers hold, so the write is still running when the peer starts reading.
+        let sent = vec![7u8; 32 * 1024 * 1024];
+        let mut seen = Vec::new();
+        let wrote = std::thread::scope(|scope| {
+            let writing = scope.spawn(|| {
+                let wrote = writer.write_all(&sent);
+                drop(writer);
+                wrote
+            });
+            // The peer reads the first bytes, the server stops, and the peer keeps reading to the end.
+            let mut first = [0u8; 1];
+            peer.read_exact(&mut first).unwrap();
+            stop.store(true, Ordering::SeqCst);
+            seen.extend_from_slice(&first);
+            peer.read_to_end(&mut seen).unwrap();
+            writing.join().unwrap()
+        });
+        assert_eq!(wrote.unwrap_err().kind(), std::io::ErrorKind::ConnectionAborted, "the write ran to the end after the stop");
+        assert!(seen.len() < sent.len(), "the peer read the whole reply: {} bytes", seen.len());
     }
 
     #[test]

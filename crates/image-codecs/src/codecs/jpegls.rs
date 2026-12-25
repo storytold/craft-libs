@@ -11,12 +11,11 @@
 
 use crate::error::CodecError;
 use crate::fidelity::Plan;
-use crate::format::Format;
+use crate::format::{Format, SOF55, looks_like_jpegls};
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
 const F: Format = Format::JpegLs;
-const SOF55: u8 = 0xF7;
 const LSE: u8 = 0xF8;
 const RESET_DEFAULT: i32 = 64;
 const MIN_C: i32 = -128;
@@ -30,28 +29,6 @@ const CONTEXTS: usize = RI_BASE + 2;
 
 fn bad(reason: impl std::fmt::Display) -> CodecError {
     CodecError::malformed(F, reason)
-}
-
-/// Whether `b` is a JPEG-LS file: an SOI followed by marker segments up to an SOF55 frame header.
-pub(crate) fn looks_like_jpegls(b: &[u8]) -> bool {
-    if !b.starts_with(&[0xFF, 0xD8]) {
-        return false;
-    }
-    let mut pos = 2;
-    for _ in 0..64 {
-        let (Some(&0xFF), Some(&marker)) = (b.get(pos), b.get(pos + 1)) else { return false };
-        match marker {
-            SOF55 => return true,
-            0xDA | 0xD9 => return false,
-            0xC0..=0xCF | 0xDB..=0xDF => return false,
-            0x01 | 0xD0..=0xD7 | 0xFF => pos += if marker == 0xFF { 1 } else { 2 },
-            _ => {
-                let Some(len) = b.get(pos + 2..pos + 4).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))) else { return false };
-                pos += 2 + len;
-            }
-        }
-    }
-    false
 }
 
 /// The coding parameters of one scan, derived as T.87 section C.2 specifies.
@@ -618,6 +595,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let mut preset = [0i32; 5];
     let mut planes: Vec<Vec<u16>> = Vec::new();
     let mut scans_done = 0;
+    let mut restart_interval = 0usize;
     loop {
         // Find the next marker.
         while b.get(pos) != Some(&0xFF) {
@@ -633,7 +611,13 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         if marker == 0xD9 {
             return finish(frame, planes, scans_done);
         }
-        if marker == 0x00 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+        let restart = (0xD0..=0xD7).contains(&marker);
+        // A restart marker comes only between two intervals inside a scan, and every scan the
+        // decoder reads fits in one interval, so none may follow it, before or after other segments.
+        if restart && restart_interval != 0 {
+            return Err(bad("a restart marker outside a scan's restart intervals"));
+        }
+        if marker == 0x00 || restart || marker == 0x01 {
             pos += 2;
             continue;
         }
@@ -668,8 +652,21 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                     return Err(CodecError::unsupported(F, "mapping tables and colour transforms (LSE)"));
                 }
             }
+            // DRI: a 2-, 3- or 4-byte interval in lines (T.87 C.2.5). An interval of 0 turns
+            // restart markers off. The interval in effect at each scan header applies to that scan.
+            0xDD => {
+                if !(2..=4).contains(&seg.len()) {
+                    return Err(bad("bad restart interval segment"));
+                }
+                restart_interval = seg.iter().fold(0, |ri, &v| (ri << 8) | usize::from(v));
+            }
             0xDA => {
                 let f = frame.as_ref().ok_or_else(|| bad("a scan before the frame header"))?;
+                // A scan of one component has restart markers only when the interval is shorter
+                // than the frame's height.
+                if restart_interval != 0 && restart_interval < f.height {
+                    return Err(CodecError::unsupported(F, "a restart interval"));
+                }
                 let ns = usize::from(*seg.first().ok_or_else(|| bad("empty scan header"))?);
                 if seg.len() < 1 + 2 * ns + 3 || ns != 1 {
                     return Err(CodecError::unsupported(F, "interleaved scans (ILV 1 and 2)"));
@@ -755,6 +752,7 @@ fn finish(frame: Option<Frame>, planes: Vec<Vec<u16>>, scans: usize) -> Result<I
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{JpegFrame, jpeg_frame, jpeg_frame_from};
 
     fn noise_u16(n: usize, seed: &mut u32, mask: u32) -> Vec<u16> {
         (0..n)
@@ -845,6 +843,36 @@ mod tests {
         // SOF55 after an application segment still is.
         assert!(looks_like_jpegls(&[0xFF, 0xD8, 0xFF, 0xE8, 0, 4, 0, 0, 0xFF, 0xF7, 0, 11]));
         assert!(!looks_like_jpegls(&[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn a_resumed_walk_starts_at_the_marker_it_stopped_at() {
+        // SOI, a comment with two bytes of text, then an SOF55 frame header.
+        let file = [0xFF, 0xD8, 0xFF, 0xFE, 0, 4, 1, 2, 0xFF, 0xF7, 0, 11];
+        let mut pos = 0;
+        assert_eq!(jpeg_frame_from(&file[..5], &mut pos), Some(JpegFrame::Short(6)));
+        assert_eq!(pos, 2);
+        assert_eq!(jpeg_frame_from(&file[..9], &mut pos), Some(JpegFrame::Short(10)));
+        assert_eq!(pos, 8);
+        // The resumed walk does not read the bytes before `pos` again: with them cleared, it still
+        // reaches the frame header, while a walk from the start finds no SOI.
+        let mut cleared = file;
+        cleared[..8].fill(0);
+        assert_eq!(jpeg_frame_from(&cleared, &mut pos), Some(JpegFrame::Ls));
+        assert_eq!(pos, 8);
+        assert_eq!(jpeg_frame(&cleared), None);
+        assert_eq!(jpeg_frame(&file), Some(JpegFrame::Ls));
+    }
+
+    #[test]
+    fn a_walk_that_found_another_frame_header_stays_at_it() {
+        // SOI, a comment with two bytes of text, then a baseline frame header.
+        let file = [0xFF, 0xD8, 0xFF, 0xFE, 0, 4, 1, 2, 0xFF, 0xC0, 0, 11];
+        let mut pos = 0;
+        assert_eq!(jpeg_frame_from(&file, &mut pos), Some(JpegFrame::Other));
+        assert_eq!(pos, 8);
+        assert_eq!(jpeg_frame_from(&file, &mut pos), Some(JpegFrame::Other));
+        assert_eq!(pos, 8);
     }
 
     #[test]
