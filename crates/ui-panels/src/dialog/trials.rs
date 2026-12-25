@@ -1269,6 +1269,31 @@ fn a_prompts_footer_buttons_answer_to_its_key() {
     assert!(fixture.tree().keys().into_iter().all(|node| fixture.tree().key_of(node).is_none()), "an unkeyed prompt gives its buttons no keys");
 }
 
+/// Every answer of the recovery question has a key, so an app can explain it: Discard deletes the only copy of the work.
+#[trial]
+fn the_recovery_questions_answers_have_keys() {
+    let document = || RecoveredDocument::new("poster", "poster.pdf", Duration::from_secs(300));
+    let keys = |dialog: RecoveryDialog| {
+        let (_, fixture) = hosted(dialog);
+        let tree = fixture.tree();
+        let mut keys: Vec<String> =
+            tree.keys().into_iter().filter_map(|node| tree.key_of(node)).filter(|key| key.starts_with("recovery.")).map(str::to_owned).collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(RecoveryDialog::new(document())), ["recovery.discard", "recovery.recover"]);
+    let sessions = RecoveryDialog::sessions([document(), document()]).expect("two documents");
+    assert_eq!(keys(sessions), ["recovery.discard", "recovery.later", "recovery.recover"]);
+    let (host, mut fixture) = hosted(RecoveryDialog::new(document()));
+    let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some("recovery.discard")).expect("keyed Discard");
+    let target = fixture.target(node).expect("Discard has bounds");
+    fixture.click(&target).idle(2);
+    assert!(
+        matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(choice)) if choice.answer == RecoveryAnswer::Discard),
+        "recovery.discard answers Discard"
+    );
+}
+
 #[trial]
 fn a_blocked_save_gives_no_save_answer_and_refuses_the_script_choice() {
     let (host, fixture) =

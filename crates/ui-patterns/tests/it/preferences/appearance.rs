@@ -237,3 +237,42 @@ fn text_size_off_leaves_the_ui_font_size_row_out() {
         }
     }
 }
+
+// An app explains and drives the group's rows by keys under the prefix it gives; without one the group has no keys.
+#[trial]
+fn the_groups_rows_answer_to_its_keys() {
+    let mut client = SuiteClient::memory();
+    own(SelectionChange::mode(ModeChoice::Light))(&mut client);
+    client.sync();
+    let view = client.app_view(&photocraft());
+    let shown = |keys: Option<&'static str>| {
+        let (view, mut draft) = (view.clone(), AppearanceDraft::default());
+        let mut fixture = Fixture::new(move |ui| {
+            let group = AppearanceGroup::new(&view, Bind::bound(&mut draft));
+            let group = match keys {
+                Some(keys) => group.keys(keys),
+                None => group,
+            };
+            group.show(ui);
+        });
+        fixture.settle();
+        fixture
+    };
+    let parts = ["applyTo", "sameAsAll", "mode", "theme", "import", "size", "textSize", "contrast", "motion"];
+    let keyed = shown(Some("look"));
+    let tree = keyed.tree();
+    // Each key names a control of its own, and they follow one another down the page as the rows do.
+    let tops: Vec<f32> = parts
+        .iter()
+        .map(|part| {
+            let key = format!("look.{part}");
+            let node = tree.keys().into_iter().find(|node| tree.key_of(*node) == Some(key.as_str()));
+            node.and_then(|node| keyed.target(node)).unwrap_or_else(|| panic!("{key} is shown")).rect.top()
+        })
+        .collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the keys are in row order: {tops:?}");
+    let plain = shown(None);
+    let tree = plain.tree();
+    let given: Vec<&str> = tree.keys().into_iter().filter_map(|node| tree.key_of(node)).filter(|key| key.starts_with("look.")).collect();
+    assert!(given.is_empty(), "no prefix, no keys: {given:?}");
+}
