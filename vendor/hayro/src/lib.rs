@@ -1472,4 +1472,35 @@ endstream");
             assert_rgb(fill("/DeviceRGB", 3, program), [0, 0, 0], program);
         }
     }
+
+    /// The RGB in the middle of a 100 × 100 pt page filled with DeviceRGB 0.6 0.6 0.6 under an
+    /// ExtGState whose `/TR` is a Type 4 function with one input, `range` as its `/Range` and
+    /// `program`.
+    fn fill_with_transfer(range: &str, program: &str) -> [u8; 3] {
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ExtGState << /GS0 << /TR 5 0 R >> >> >> >>".to_vec(),
+            stream("", b"/GS0 gs 0.6 0.6 0.6 rg 0 0 100 100 re f"),
+            stream(&format!("/FunctionType 4 /Domain [0 1] /Range [{range}]"), program.as_bytes()),
+        ];
+        let pdf = Pdf::new(pdf(&objects)).unwrap();
+        let settings = RenderSettings {
+            bg_color: WHITE,
+            ..RenderSettings::default()
+        };
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+        let p = pixmap.sample(50, 50);
+        [p.r, p.g, p.b]
+    }
+
+    /// A transfer function with an empty `/Range` has no outputs (patch 115 takes the top none
+    /// of its stack): the evaluation gives nothing to apply, so the component stays as it was,
+    /// as for one that fails, instead of panicking on the missing first output.
+    #[test]
+    fn a_transfer_function_without_outputs_leaves_the_colour() {
+        assert_rgb(fill_with_transfer("", "{0.2}"), [153, 153, 153], "empty /Range");
+        assert_rgb(fill_with_transfer("0 1", "{pop 0.2}"), [51, 51, 51], "one output");
+    }
 }
