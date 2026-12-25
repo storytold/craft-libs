@@ -37,6 +37,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-suite-account: a portable folder and the installed apps keep separate sign-ins
+
+- A portable folder (`ArtCraftSuite`), and a folder `ARTCRAFT_SUITE_DIR` names, has its own keychain entries, which the
+  apps of that folder share. Signing in to the same account in both places used to overwrite the other's token, and
+  signing out in one removed it for both. `Store::at` and `Store::open` follow the folder, so apps change nothing.
+- Nobody is signed out by the update. The first time such a folder uses an account an earlier build signed in, the token
+  is copied to the folder's own entry, on each computer the folder is used on. The earlier entry stays for the installed
+  apps, and nothing removes it when they do not use it. The copy is the same session on the server, so the first place
+  that ends it, by a sign-out or by a new sign-in that replaces it, ends it for both.
+- The folder's id is in the new file `keychain-entries.json` beside `accounts.json`. A portable folder that is moved
+  stays signed in. On one computer, a copy of the folder shares its entries.
+- Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
+  the tokens: a sign-in, a refresh or a sign-out in one leaves the token of the other as it was.
+- `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
+  the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
+- An account list or a session file that grows past its size limit while it is read is refused.
+
 ### craft-artcraft-ui: a panel with the person's own pictures
 
 - `LibraryPanel` lists the pictures and folders of the signed-in ArtCraft account as tiles, with Load More and a menu of
