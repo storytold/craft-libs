@@ -782,6 +782,24 @@ fn escape_ends_an_untouched_session_and_a_typed_one() {
     assert_eq!(editor.cancels.get(), 1, "the typed session's gesture is cancelled");
 }
 
+/// Each reset key asks the host for its own setting's default (storytold/photocraft#28588).
+#[trial]
+fn reset_keys_ask_the_host_for_their_setting() {
+    use craft_text::ui::editor::CharReset;
+    let mut editor = session_on(Host { text: "abcdefgh".to_owned(), formats: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let tracking = if cfg!(target_os = "macos") { shift | Modifiers::CTRL } else { shift };
+    for (key, modifiers) in [(Key::Q, tracking), (Key::X, shift), (Key::X, shift | Modifiers::ALT), (Key::A, shift | Modifiers::ALT)] {
+        editor.fixture.key(key, modifiers).settle();
+    }
+    assert_eq!(
+        editor.host.borrow().styles,
+        [CharReset::Tracking, CharReset::HorizontalScale, CharReset::VerticalScale, CharReset::Leading].map(StyleKey::Reset)
+    );
+    assert_eq!(editor.text(), "abcdefgh", "Cmd+Shift+X cuts nothing");
+}
+
 /// In vertical text Alt+Down follows the flow and loosens the tracking; a host that applies no formatting leaves
 /// Alt+Up to move the caret a line up.
 #[trial]
