@@ -526,6 +526,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
 
+### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
+
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+  its app gives one.
+- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
+  items, or before the detail on a heading row.
+
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
 - The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
@@ -608,6 +616,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
+
+- `CommandPalette` reports the command of the row under the pointer in `PaletteOutput::hovered`, a disabled one too.
+- `TargetNote` is a short text beside a part of the window that a `TargetMark` rings. It takes no presses and no focus.
+- A `ToolRail` slot tells `commands::shown` where its tools are: its button shows one tool and holds the ones behind it
+  (`Shown::holder`). The command palette's callout now rings the slot of a tool, too.
+- `commands::shown_all` lists every control that shows or holds a command, not only the first.
 
 ### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
 
