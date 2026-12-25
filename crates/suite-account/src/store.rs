@@ -16,6 +16,10 @@
 //! secret   a bearer token for that account, minted by whatever deployment the handle names
 //! ```
 //!
+//! A portable folder has the user `<the folder's id>.<the account handle>`, so that it and the
+//! installed applications never write or remove each other's token for the same account. See
+//! [`crate::paths::keeps_own_entries`].
+//!
 //! On Windows that is a generic credential whose target name is
 //! `<handle>.ai.storyteller.artcraft.suite-account`, with machine-local persistence. A bearer token
 //! minted for this machine therefore stays on it. On macOS it is a generic password in the user's
@@ -37,6 +41,10 @@ use crate::secret::Secret;
 pub const KEYCHAIN_SERVICE: &str = "ai.storyteller.artcraft.suite-account";
 
 /// Reading and writing one token per account handle.
+///
+/// For a folder that keeps its own entries ([`crate::paths::keeps_own_entries`]) the `handle` these
+/// calls get is the folder's id, a dot and the account handle. A call with the account handle alone
+/// then reads an entry from before the folder had its own, and never writes or removes it.
 pub trait TokenStore {
     /// Whether this machine has a keychain this process can use.
     ///

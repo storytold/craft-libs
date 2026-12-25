@@ -58,6 +58,37 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// A document tab with a list text is listed by it and keeps its own label; one without is listed by its label.
+#[trial]
+fn the_overflow_list_names_a_document_by_its_list_text() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let title = |i: usize| format!("Document {i} @ 100% (RGB/8)");
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = (0..12)
+            .map(|i| {
+                let tab = DocumentTab::new(i, title(i));
+                if i == 3 { tab } else { tab.list_label(format!("Document {i}")) }
+            })
+            .collect();
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    assert!(fixture.by_label(&title(0)).is_some(), "the tab keeps its label");
+    let more = fixture.by_label("More tabs").expect("overflow button");
+    fixture.click(&more).settle();
+    let tree = fixture.tree();
+    let listed: Vec<String> = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| tree.with_role(role))
+        .filter_map(|key| tree.name_of(key).map(str::to_owned))
+        .collect();
+    for i in 0..12 {
+        let name = if i == 3 { title(i) } else { format!("Document {i}") };
+        assert!(listed.contains(&name), "the list has {name}: {listed:?}");
+    }
+    assert_eq!(listed.len(), 12, "one entry per document: {listed:?}");
+}
+
 #[trial]
 fn a_document_status_icon_precedes_the_title_and_describes_the_tab_while_present() {
     use craft_ui::primitives::IconSpec;
@@ -803,6 +834,31 @@ fn a_document_tab_shows_its_own_tooltip() {
     }
 }
 
+/// A tab whose tooltip is its own title shows the title once, also when the strip cuts it, and publishes no description
+/// that repeats its name, also while it is modified.
+#[trial]
+fn a_document_tabs_tooltip_that_is_its_title_shows_once() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster.vc @ 50% (CMYK/Preview)";
+    for width in [640.0, 100.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let tabs = [DocumentTab::new(0_usize, TITLE).tooltip(TITLE).modified(true)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let whole = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == TITLE && !run.elided).count();
+        let resting = whole(&fixture);
+        assert_eq!(resting == 0, width < 200.0, "the strip cuts the title at {width} pt only");
+        let tab = fixture.by_role(Role::TAB).first().cloned().expect("the tab");
+        assert_eq!(fixture.tree().description_of(tab.node), None, "the title is not described again at {width} pt");
+        fixture.frame(vec![moved(tab.rect.center())]).advance(DELAY).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert_eq!(whole(&fixture), resting + 1, "the tooltip shows the title at {width} pt: {texts:?}");
+        assert!(!texts.iter().any(|text| text.matches(TITLE).count() > 1), "and shows it once: {texts:?}");
+    }
+}
+
 /// A modified document tab with a name part shows the `*` right after the name, inside its text, and takes the mark's
 /// room once, as the same tab whose `*` follows the whole label does.
 #[trial]
@@ -1403,6 +1459,27 @@ fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
     assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
 }
 
+/// Large Tabs makes a document tab taller and nothing else: in every look its title and the tab keep their widths.
+#[trial]
+fn large_document_tabs_only_grow_taller() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster draft one";
+    for look in [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Semibold, DocumentTabLook::Underline] {
+        let [standard, large] = [false, true].map(|large| {
+            let mut fixture = Fixture::new(move |ui| {
+                let tabs = [DocumentTab::new(0, TITLE), DocumentTab::new(1, "Second sheet")];
+                let _ = DocumentTabs::new("Documents", &tabs).selected(0).large(large).show(ui);
+            });
+            fixture.root_value(look).room(egui::vec2(800.0, 100.0)).settle();
+            let title = fixture.texts().iter().find(|run| run.text == TITLE).expect("the title is painted whole").rect.size();
+            (title, fixture.by_label(TITLE).expect("document tab").rect.size())
+        });
+        assert_eq!(large.0, standard.0, "{look:?}: a large tab's title keeps its size");
+        assert_eq!(large.1.x, standard.1.x, "{look:?}: a large tab keeps its width");
+        assert!(large.1.y > standard.1.y, "{look:?}: a large tab is taller: {standard:?} -> {large:?}");
+    }
+}
+
 #[trial]
 fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode() {
     use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
@@ -1480,11 +1557,11 @@ fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
     assert!(underline <= rect.bottom() + 0.5, "underline {underline} fits within tab {rect:?}");
 }
 
-/// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
-/// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
-/// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
-/// Switching the value on a mounted strip refits its tabs both ways. Large semibold tabs and tabs in another look keep
-/// their widths. The stand-in condensed face is Abel, as above.
+/// Under `TabTitleWidth::Regular` a semibold document tab's title, standard-size or large, draws in the label's semibold
+/// face even where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and
+/// their tabs as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed
+/// face. Switching the value on a mounted strip refits its tabs both ways. Tabs in another look keep their widths. The
+/// stand-in condensed face is Abel, as above.
 #[trial]
 fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     use craft_ui::fonts::{EmbeddedFace, I18nScripts, SystemFonts, UiFonts};
@@ -1521,25 +1598,28 @@ fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     // The width of the modified tab's `*`, painted as its own run; NaN where it is not painted.
     let mark = |fixture: &Fixture| fixture.texts().iter().find(|run| run.text.trim() == "*").map_or(f32::NAN, |run| run.rect.width());
     let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
-    let plain_fixture = mount(DocumentTabLook::Semibold, false, &[]);
-    let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
-    let mut fixture = mount(DocumentTabLook::Semibold, false, &[TAB]);
-    let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Regular).settle();
-    let (regular, regular_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Condensed).settle();
-    let back = read(&fixture);
-    assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
-    assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
-    for at in 0..2 {
-        let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
-        assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
-        assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
-        assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
-        assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
-        assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+    for large in [false, true] {
+        let plain_fixture = mount(DocumentTabLook::Semibold, large, &[]);
+        let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
+        let mut fixture = mount(DocumentTabLook::Semibold, large, &[TAB]);
+        let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Regular).settle();
+        let (regular, regular_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Condensed).settle();
+        let back = read(&fixture);
+        assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
+        assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
+        for at in 0..2 {
+            let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
+            assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
+            assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
+            assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
+            assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
+            assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+        }
     }
-    for (look, large) in [(DocumentTabLook::Whole, false), (DocumentTabLook::Semibold, true)] {
+    for large in [false, true] {
+        let look = DocumentTabLook::Whole;
         let mut fixture = mount(look, large, &[TAB]);
         let before = read(&fixture);
         fixture.root_value(TabTitleWidth::Regular).settle();
@@ -2720,6 +2800,78 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     let ((gap, width), (large_gap, large_width)) = (strip(false), strip(true));
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
+}
+
+/// A strip of text tabs as wide as its labels shows them all, whole: the room after the last label counts for nothing.
+/// A narrower strip sends a tab to the overflow menu.
+#[trial]
+fn text_tabs_whose_labels_fit_all_show() {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    let label = |fixture: &Fixture, title: &str| fixture.texts().iter().find(|run| run.text == title).map(|run| run.rect);
+    let first = label(&fixture, TITLES[0]).expect("the first label shows");
+    let last = label(&fixture, TITLES[2]).expect("the last label shows");
+    let (start, end) = (fixture.by_label(TITLES[0]).expect("the first tab").rect.left(), last.right());
+
+    fixture.room(egui::vec2((end - start).ceil() + 1.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[0]).map(|rect| rect.width()), Some(first.width()));
+    assert_eq!(label(&fixture, TITLES[2]).map(|rect| rect.width()), Some(last.width()), "the last label is whole");
+    let tab = fixture.by_label(TITLES[2]).expect("the last tab").rect;
+    assert!(tab.right() <= start + (end - start).ceil() + 1.5, "the last tab stays inside the strip: {tab:?}");
+
+    fixture.room(egui::vec2(end - start - last.width() / 2.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[2]), None, "a tab whose label does not fit goes to the menu");
+}
+
+/// A text tab that shows its icon alone keeps the room after it, so the icon stands before the middle of the tab. In a
+/// strip too narrow for that room the icon stays inside the tab.
+#[trial]
+fn an_icon_only_text_tab_keeps_the_room_after_its_icon() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::TabShows;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let _ = TabStrip::new("Views")
+            .kind(TabKind::Text)
+            .show_items(ui, &source, &mut |_, _| Tab::new("All the fonts").icon(IconSpec::disc()).shows(TabShows::Icon));
+    });
+    let shown = |fixture: &mut Fixture, room: f32| {
+        fixture.room(egui::vec2(room, 100.0)).settle();
+        let icon = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Circle(circle) => Some(circle.visual_bounding_rect()),
+            _ => None,
+        });
+        (fixture.by_label("All the fonts").expect("the tab").rect, icon.expect("the icon is painted"))
+    };
+    let (tab, icon) = shown(&mut fixture, 600.0);
+    assert!(icon.center().x < tab.center().x - 1.0, "{icon:?} in {tab:?}");
+    let (narrow, held) = shown(&mut fixture, icon.width() + 2.0);
+    assert!(narrow.width() < tab.width() && narrow.expand(0.5).contains_rect(held), "{held:?} in {narrow:?}");
+}
+
+/// A strip whose text tabs become shorter shrinks to them while a tab is in the overflow menu.
+#[trial]
+fn an_overflowed_text_tab_does_not_keep_the_taller_height() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    let height = |fixture: &Fixture| fixture.by_label(TITLES[0]).expect("the first tab").rect.height();
+    fixture.root_value(TextTabHeight::Row).room(egui::vec2(600.0, 100.0)).settle();
+    let row = height(&fixture);
+    fixture.root_value(TextTabHeight::Toolbar).settle();
+    assert!(height(&fixture) > row, "a toolbar's tabs are taller");
+    let first = fixture.by_label(TITLES[0]).expect("the first tab").rect.width();
+    fixture.room(egui::vec2(first * 2.0, 100.0)).settle();
+    assert!(fixture.by_label(TITLES[2]).is_none(), "the last tab is in the menu");
+    fixture.root_value(TextTabHeight::Row).settle();
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(height(&fixture), row);
 }
 
 /// The icon trials' tabs: each tab's name and its icon.

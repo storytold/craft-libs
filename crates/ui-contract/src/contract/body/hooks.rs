@@ -20,7 +20,7 @@ use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
-use crate::contract::overlay::{Anchor, Place};
+use crate::contract::overlay::{Anchor, Opener, Place, fits_by_panel};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
 use crate::layout::{self};
@@ -38,6 +38,7 @@ use crate::runtime::pass_state;
 use crate::runtime::{keys, layout_memory, pointer, wheel, windows};
 use crate::style::{StyleCx, SurfaceKind, band_color, surface_style};
 use craft_behavior::layout_memory::measure_tolerance;
+use craft_behavior::overlay::{MinWidth, Side};
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
 use egui::layers::ShapeIdx;
@@ -317,10 +318,12 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
-        let resolved = panel_anchored(props, at.env.panel.map(|panel| panel.rect));
-        let props = resolved.as_ref().unwrap_or(props);
-        let filling = panel_filling(props, at.env);
-        let props = filling.as_ref().unwrap_or(props);
+        // A closed layer is placed nowhere: the pass that opens it runs the view it is in.
+        if self.open {
+            note_panel_read(at.ui.ctx(), props);
+        }
+        let resolved = on_panel_of(props, at.ui.ctx(), at.env);
+        let props = resolved.as_deref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
         let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if let Some(why) = self.ended {
@@ -381,13 +384,13 @@ impl BodyHooks<'_> {
     }
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
-        let filling = panel_filling(props, env);
-        let props = filling.as_ref().unwrap_or(props);
+        let resolved = on_panel_of(props, ui.ctx(), env);
+        let props = resolved.as_deref().unwrap_or(props);
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
         self.scroll_room = self.passes_scroll_room(props, (ui, env), at);
-        self.least_width = self.least_width_of(props, env, scx.tokens);
+        self.least_width = self.least_width_of((ui.ctx(), id), props, env, scx.tokens);
         self.passes = self.passes_width(props, env, at);
         self.framed = self.framed(props, at);
         self.held = self.held(props, env);
@@ -449,7 +452,7 @@ impl BodyHooks<'_> {
             None if self.footed_ranks() => self.measure_footed(pass, at, &plan, true),
             None => self.measure_run(pass, at, plan.key, None),
         };
-        self.measured_took(took, pad, vertical)
+        self.measured_took((at.ui.ctx(), pass.core().id), took, pad, vertical)
     }
 
     /// A real pass places the container by what its measuring run in this pass found: the record a measuring run of
@@ -1060,6 +1063,10 @@ impl BodyHooks<'_> {
     /// Whether the stage only peeks (a peek or a measuring pass), which the rest of the step needs too.
     fn read_before_open(&mut self, stage: &mut MemoryStage, id: Id, env: &Env) -> bool {
         let ctx = stage.ctx().clone();
+        // The measuring run places the content where and as wide as the host shows the layer (`host_in`).
+        if let Some(resolved) = on_panel_of(&self.props, &ctx, env) {
+            self.props = resolved;
+        }
         // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
         // region reads the props without it.
         if let Mount::Viewport { spec, .. } = &self.props.mount
@@ -1067,10 +1074,6 @@ impl BodyHooks<'_> {
             && windows::os_title_bar(&ctx, id, spec.as_ref())
         {
             Arc::make_mut(&mut self.props).header = None;
-        }
-        // The measuring run places the content at the width the host shows the layer at (`host_in`).
-        if let Some(filling) = panel_filling(&self.props, env) {
-            self.props = Arc::new(filling);
         }
         let props = Arc::clone(&self.props);
         let props = &*props;
@@ -1756,17 +1759,41 @@ fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     body_ui
 }
 
-/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into `panel_rect`, the rect of
-/// the panel the container's caller runs in, in that caller's layer space, which is the opener's: the host places the
-/// layer from it as from any rect anchor. `None` when nothing names `Anchor::Panel` or no panel encloses the caller;
-/// the variant then hangs from the opener's rect (`resolve_anchor`). `Opener::new` sees only the opener's response,
-/// so this is the first step that holds both the layer's overlay and the caller's env.
-fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<ContainerProps> {
-    let panel = panel_rect?;
+/// Whether the place of `overlay` or one of its openers names `Anchor::Panel`.
+fn names_panel(overlay: &crate::contract::Overlay) -> bool {
+    matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
+        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)))
+}
+
+/// Notes that the running code reads the panel around the container's caller, for a layer of `props` that is placed from
+/// it (`panel_anchored`) or fills it (`panel_filling`), so a memoized view around the caller does not replay the layer
+/// at the place an earlier panel gave it. A caller outside a panel notes it too: a panel can come to enclose it.
+fn note_panel_read(ctx: &Context, props: &ContainerProps) {
+    if overlay_of(props).is_some_and(|overlay| overlay.fill_panel || names_panel(overlay)) {
+        crate::runtime::replay::note_app_values(ctx, &[AppValues::enclosing_panel()]);
+    }
+}
+
+/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into the rect of the panel the
+/// container's caller runs in (`env`, the caller's): in that caller's layer space for the place and in each opener's for
+/// the opener, from which the host places the layer as from any rect anchor. An opener with no anchor of its own takes
+/// the place's `Panel` (`opener_anchor`), which as a rect would leave the layer at the opener. An opener whose caller no
+/// panel encloses, or whose panel leaves the layer no room beside it (`fits_by_panel`), takes its own rect
+/// (`Anchor::Response`) instead. `None` when nothing changes. `Opener::new` sees only the opener's response, so this is
+/// the first step that holds both the layer's overlay and the caller's env.
+fn panel_anchored(props: &ContainerProps, ctx: &Context, env: &Env) -> Option<ContainerProps> {
     let overlay = overlay_of(props)?;
-    let named = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
-        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)));
-    if !named {
+    let placed = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. });
+    let on_panel = |opener: &Opener| match &opener.anchor {
+        Some(anchor) => *anchor == Anchor::Panel,
+        None => placed,
+    };
+    let opened = overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(on_panel));
+    if !placed && !opened {
+        return None;
+    }
+    let panel = env.panel.map(|panel| (panel.layer, panel.rect)).filter(|panel| fits_by_panel(ctx, env, overlay, *panel));
+    if panel.is_none() && !opened {
         return None;
     }
     let mut resolved = props.clone();
@@ -1774,21 +1801,42 @@ fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<Co
         Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay,
         _ => return None,
     };
-    if let Place::Anchored { anchor, .. } = &mut overlay.place
+    if let (Some((layer, panel)), Place::Anchored { anchor, side, .. }) = (panel, &mut overlay.place)
         && *anchor == Anchor::Panel
     {
         *anchor = Anchor::Rect(panel);
+        // The place's rect names no layer, so a layer with no opener takes the panel's width on screen here.
+        if overlay.opener.is_none() && overlay.min_width == MinWidth::Anchor && matches!(side, Side::Below | Side::Above) {
+            overlay.min_width = MinWidth::Points(areas::layer_to_screen(ctx, layer).scaling * panel.width());
+        }
     }
-    let to_rect = |anchor: &mut Option<Anchor>| {
-        if *anchor == Some(Anchor::Panel) {
-            *anchor = Some(Anchor::Rect(panel));
+    let to_rect = |opener: &mut Opener| {
+        if on_panel(opener) {
+            opener.anchor = Some(match panel {
+                Some((layer, panel)) if layer != opener.layer => Anchor::Rect(areas::between_layers(ctx, layer, opener.layer, panel)),
+                Some((_, panel)) => Anchor::Rect(panel),
+                None => Anchor::Response,
+            });
+            opener.on_panel = panel.is_some();
+            opener.panel_shown = env.panel.is_none_or(|panel| panel.shown);
         }
     };
     if let Some(opener) = &mut overlay.opener {
-        to_rect(&mut opener.anchor);
-        opener.others.iter_mut().for_each(|other| to_rect(&mut other.anchor));
+        to_rect(opener);
+        opener.others.iter_mut().for_each(to_rect);
     }
     Some(resolved)
+}
+
+/// `props` with its layer held to the panel it fills (`panel_filling`) and hung from the panel it names
+/// (`panel_anchored`), for a container whose caller's env is `env`: every step that reads, measures and places the
+/// container takes the least width and the room the host gives the layer. The filling comes first: the room beside a
+/// panel is what the layer's bounds leave. `None` when nothing changes.
+// Not inlined: the callers' frames stay on the stack while a body is measured, and the props would take room in them.
+#[inline(never)]
+fn on_panel_of(props: &ContainerProps, ctx: &Context, env: &Env) -> Option<Arc<ContainerProps>> {
+    let filling = panel_filling(props, env);
+    panel_anchored(filling.as_ref().unwrap_or(props), ctx, env).or(filling).map(Arc::new)
 }
 
 /// `props` with a layer that fills its panel (`Overlay::fill_panel`) held to the panel's width (`Overlay::filling`),
@@ -1875,11 +1923,13 @@ impl BodyHooks<'_> {
         if real {
             register_instances(&ctx, props, id, window);
         }
+        let shown = rect.intersect(ui.clip_rect()).is_positive();
         let region_env = env.derive(|scoped| {
             self.scope_regions(scoped, props, core, window, values, real);
             scoped.surface = SurfaceKind::under(surface, scoped.surface);
             if surface == Some(SurfaceKind::Panel) {
-                scoped.panel = Some(EnclosingPanel::placed(rect, areas::layer_to_screen(&ctx, ui.layer_id())));
+                let layer = ui.layer_id();
+                scoped.panel = Some(EnclosingPanel { shown, ..EnclosingPanel::placed((layer, rect), areas::layer_to_screen(&ctx, layer)) });
             }
         });
         // The size and glyph role the container gives its children reach every region: header, body, end region and
@@ -2238,7 +2288,8 @@ impl BodyHooks<'_> {
             // The body sees the panel around the container through the transform it is shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let body = areas::body_transform(plan.body_rect.min, transform.scale, transform.offset);
-                scoped.panel = Some(panel.seen_from(areas::layer_to_screen(ctx, ui.layer_id()), body));
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(ctx, parent), body));
             }
             scoped.inside_label = inside.map(|inside| inside as crate::runtime::env::Held);
             if props.label.is_some()
@@ -2267,6 +2318,10 @@ impl BodyHooks<'_> {
             let body_rect = plan.body_rect;
             Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + self.body_height() * self.presence.t))
         });
+        let least = props.least_height.map_or(0.0, |least| least.points(&env.tokens));
+        // A row that centres its line sets its children on the middle of its least height, as on a line it shares.
+        let centred = props.center_line && least > 0.0 && super::size::unwrapped_row(props);
+        let (shared, least) = if centred { (Some(plan.line.unwrap_or(0.0).max(least)), 0.0) } else { (plan.line, least) };
         let run = BodyRun {
             ctx: &plan.ctx,
             id: plan.id,
@@ -2279,7 +2334,7 @@ impl BodyHooks<'_> {
             room_x: plan.room.x,
             scroll: plan.scroll,
             layout: &props.layout,
-            line: layout::BodyLine { shared: plan.line, least: props.least_height.map_or(0.0, |least| least.points(&env.tokens)) },
+            line: layout::BodyLine { shared, least },
             columns: LabelColumns::of(props, !self.wide() && !self.held(props, env)),
             env: body_env,
             reveal_clip,
@@ -2782,6 +2837,7 @@ impl BodyHooks<'_> {
         }
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);
+        super::window::paint_corner_marks(ui, props, env, pass.core());
     }
 }
 
@@ -2904,7 +2960,7 @@ impl BodyHooks<'_> {
         }
         let no_room = crate::layout::counts_in_no_room(at.place, props.fit_rank.is_some());
         self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite() && !no_room);
-        self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
+        self.least_width = self.least_width_of((at.ui.ctx(), id), &props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.framed = self.framed(&props, at.at);
         self.held = self.held(&props, at.env);
@@ -3042,10 +3098,10 @@ impl BodyHooks<'_> {
     }
 
     /// The extent a measuring run reports from what its regions `took`.
-    fn measured_took(&mut self, took: Vec2, pad: Vec2, vertical: bool) -> Vec2 {
+    fn measured_took(&mut self, (ctx, id): (&Context, Id), took: Vec2, pad: Vec2, vertical: bool) -> Vec2 {
         // A layer hung from an opener or a rect is at least as wide as its overlay asks for, in the measuring run too,
         // so the rows of a content-sized list inside it are placed at that width.
-        let took = Vec2::new(overlay_of(&self.props).map_or(took.x, |overlay| took.x.max(crate::contract::overlay::anchor_floor(overlay))), took.y);
+        let took = Vec2::new(took.x.max(self.outer_floor((ctx, id), &self.props)), took.y);
         // The least width holds in the measure a parent places it by, as in its own extent (`wanted_width`): a row
         // measuring a side menu among its children gave it only its content's width, so the menu shrank to its widest
         // row's name.

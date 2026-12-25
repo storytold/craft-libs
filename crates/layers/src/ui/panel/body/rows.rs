@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::super::context::PanelContext;
 use super::super::events::LayerColumn;
-use super::super::row::{EYE, LOCK};
+use super::super::row::{EYE, LOCK, has_cells};
 use super::super::{EyeAlt, Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
@@ -190,11 +190,13 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 
     fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
-            LayerRowKey::Layer(id) if *column == LOCK => {
+            LayerRowKey::Layer(id) => {
                 let info = self.tree.info(id);
-                !info.inherited_lock || info.locks.any()
+                // A row without cells has nothing to flip: the columns' keys reach it when it leads.
+                has_cells(&info) && (*column != LOCK || !info.inherited_lock || info.locks.any())
             }
-            _ => true,
+            // Effects and Smart Filter rows have an eye and no lock.
+            _ => *column != LOCK,
         }
     }
 

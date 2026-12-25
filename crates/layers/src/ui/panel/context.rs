@@ -103,8 +103,12 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) words: &'a LayersPanelWords,
     pub(super) list_words: &'a ListWords,
     pub(super) lock_column: bool,
+    /// A hidden layer's eye cell draws an empty box; without it the cell is blank.
+    pub(super) hidden_eye_box: bool,
     /// The app's key that flips the selected layers' eyes.
     pub(super) visibility_key: Option<craft_keymap::Chord>,
+    /// The app's key that flips the selected layers' locks in the lock column.
+    pub(super) lock_key: Option<craft_keymap::Chord>,
     /// The host's component at the trailing end of each row.
     pub(super) trailing: Option<&'a (dyn TrailingCell<T::Id> + 'a)>,
     /// Whether the host's component drops before the name gets narrower than its least width.
@@ -117,6 +121,12 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) rename_on: RenameOn,
     /// The most UTF-16 units the name field takes.
     pub(super) rename_max_utf16_units: Option<usize>,
+    /// Tab in a layer's name field selects the layer it moves to.
+    pub(super) rename_tab_selects: bool,
+    /// The Down arrow does nothing in the name field.
+    pub(super) rename_ignores_down: bool,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field.
+    pub(super) rename_plain_enter: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.

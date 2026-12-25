@@ -11,6 +11,7 @@ pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups,
 pub(crate) mod container_open;
 mod dismissal;
 mod host;
+mod hover_open;
 mod opener;
 mod place;
 pub(crate) mod placement;
@@ -28,7 +29,7 @@ pub(crate) use opener::{LayerFloor, anchor_floor};
 pub use opener::{Opener, Trigger, offer_context_menu};
 pub use place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 pub use placement::layer_room;
-pub(crate) use placement::{measuring_room, region_for, resolve_anchor, screen_for};
+pub(crate) use placement::{fits_by_panel, measuring_room, region_for, resolve_anchor, screen_for};
 pub(crate) use popups::dwell;
 pub use popups::{HOLD, Overlays, PopupHandle, end_popups};
 pub(crate) use popups::{apply_closes, begin_owner, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open};
@@ -36,3 +37,5 @@ pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, Placem
 pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes};
 pub(crate) use ui::OverlayOwner;
 pub use ui::OverlayUi;
+
+pub use hover_open::{HoverOpen, HoverOpener, HoverStep};

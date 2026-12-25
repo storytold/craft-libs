@@ -96,8 +96,7 @@ fn extend_zeros(v: &mut Vec<u8>, len: usize) {
 /// touch of every page, which dominates on a fresh multi-hundred-megabyte buffer) is spread over
 /// all cores.
 pub(super) fn zeroed(len: usize) -> Result<Vec<u8>, CodecError> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for the image")))?;
+    let mut v = crate::options::alloc_empty(len)?;
     // The capacity is already there: this only writes the zeros.
     #[cfg(not(target_arch = "wasm32"))]
     extend_zeros(&mut v, len);

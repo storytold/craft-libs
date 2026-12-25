@@ -87,7 +87,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 pub(crate) struct RowAlerts {
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
-    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
+    /// (the field's `invalid_entry`).
     pub(crate) invalid_entry: Option<RangeAlert>,
 }
 
@@ -114,7 +115,8 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only.
+    /// locale's decimal mark only. Enter over text that is no number puts the value back
+    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`].
     Bar,
 }
 
@@ -148,7 +150,8 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. So is Enter over text that is no
+    /// number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -245,7 +248,7 @@ impl Lengths<'_> {
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
-                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
+                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal().cancel_rejected_submit(),
             };
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -266,15 +269,16 @@ impl Lengths<'_> {
         self.row_keyed(ui, spec, None)
     }
 
-    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell.
+    /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell. With
+    /// `whole` a typed number commits as the whole number the field shows.
     pub(super) fn kerning(
         &self,
         ui: &mut Ui,
-        label: Label,
-        side: SideLabel,
+        (label, side): (Label, SideLabel),
         value: Option<NamedOr<KerningName>>,
         presets: &[Entry<NumberPick>],
         key: Option<DocKey>,
+        whole: bool,
     ) -> EditEvents<NamedOr<KerningName>> {
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -284,6 +288,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
+            let field = if whole { field.commit_decimals(0) } else { field };
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -534,12 +539,14 @@ pub(crate) fn size_menu(units: &Units, unit: DocUnit) -> Vec<Entry<NumberPick>> 
     length_menu(units, unit, &SIZE_PRESETS)
 }
 
-/// The rows of a length field's presets menu: `presets` in points, shown in `unit`.
+/// The rows of a length field's presets menu: `presets` in points, shown in `unit`. In points of another size than the
+/// stored ones (`DocUnit::stored_points`) each row keeps its number and picks what typing it stores.
 pub(crate) fn length_menu(units: &Units, unit: DocUnit, presets: &[f32]) -> Vec<Entry<NumberPick>> {
+    let scale = if unit.kind == UnitKind::Points { shown(units, unit, 1.0) } else { 1.0 };
     presets
         .iter()
         .map(|&p| {
-            let points = f64::from(p);
+            let points = f64::from(p) / scale;
             Entry::new(NumberPick::Number(points), units.text(unit.kind, shown(units, unit, points), 0..=PRESET_DECIMALS))
         })
         .collect()
