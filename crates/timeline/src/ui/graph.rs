@@ -9,8 +9,8 @@ pub use scale::GraphScale;
 
 use craft_behavior::kurbo;
 use craft_behavior::{
-    Axis, CursorIcon, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, NavShape, PartKey, PressPhase, PressState, Roving,
-    Selection, SelectionChange, Sense,
+    Axis, CursorIcon, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, NavShape, PartKey, PartRef, PressPhase, PressState,
+    Roving, Selection, SelectionChange, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::PlotHeight;
@@ -457,11 +457,13 @@ enum Hold {
     Idle,
     /// A key drag: the key pressed and the move so far, which the plot draws until the app's curves take it.
     Keys {
+        part: PartRef,
         range: (f64, f64),
         key: KeyframeId,
         moved: GraphKeyMove,
     },
     Handle {
+        part: PartRef,
         time: Tick,
         value: f64,
         broken: bool,
@@ -663,7 +665,7 @@ impl<'a> GraphEditor<'a> {
                         self.picked = Some(if additive { SelectionChange::Toggle(id) } else { SelectionChange::Set(vec![id]) });
                     }
                     let moved = GraphKeyMove { curve, ..GraphKeyMove::default() };
-                    *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range, key: id, moved });
+                    *cx.press_slot::<Hold>() = Some(Hold::Keys { part: KEY.at(n as u64), range: shown_range, key: id, moved });
                     self.keys = Some(DragEvent::Begin(moved));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
@@ -785,7 +787,8 @@ impl<'a> GraphEditor<'a> {
             };
             match press.phase {
                 PressPhase::DragStart { .. } => {
-                    *cx.press_slot::<Hold>() = Some(Hold::Handle { time, value, broken: press.mods.alt, range: shown_range });
+                    *cx.press_slot::<Hold>() =
+                        Some(Hold::Handle { part: HANDLE.at(handle_index(n, side)), time, value, broken: press.mods.alt, range: shown_range });
                     self.handle = Some(DragEvent::Begin(at(Tick::ZERO, 0.0)));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
@@ -1049,18 +1052,16 @@ impl Component for GraphEditor<'_> {
             Some(Hold::Keys { key, moved, .. }) if !matches!(self.keys, Some(DragEvent::Cancel)) => Some((*key, *moved)),
             _ => None,
         };
-        // The drag ends on its commit or cancel: the pass that commits still shows the keys where the drag left them
-        // (the host's curves take the move from the next pass), and no later pass holds them.
-        if matches!(self.keys, Some(DragEvent::Commit(_) | DragEvent::Cancel)) && matches!(cx.press_slot::<Hold>().as_ref(), Some(Hold::Keys { .. }))
-        {
-            *cx.press_slot::<Hold>() = None;
-        }
-
         self.press_handles(cx, &hold, &axis, &frame, left, shown_range);
-        // A handle drag ends the same way: its hold would keep the range, and the arrow keys, after it.
-        if matches!(self.handle, Some(DragEvent::Commit(_) | DragEvent::Cancel))
-            && matches!(cx.press_slot::<Hold>().as_ref(), Some(Hold::Handle { .. }))
-        {
+        // A key or handle drag is over once the button is up, or once its part reports nothing: its hold would keep the
+        // range, and the arrow keys, after it. The pass that commits has still shown the keys where the drag left them
+        // (the host's curves take the move from the next pass). A key or handle the app took away during its drag
+        // can report no commit and no cancel, so the end is read from the press and not from the events.
+        let pressed = match cx.press_slot::<Hold>().as_ref() {
+            Some(Hold::Keys { part, .. } | Hold::Handle { part, .. }) => Some(*part),
+            _ => None,
+        };
+        if pressed.is_some_and(|part| cx.part_if_declared(part).is_none_or(|result| !result.press.phase.button_down())) {
             *cx.press_slot::<Hold>() = None;
         }
 

@@ -220,6 +220,30 @@ fn an_arrow_key_waits_for_the_end_of_a_drag() {
     }
 }
 
+/// An app may take the dragged key or handle away during its drag, which can then report no commit and no cancel. The drag
+/// is still over with the button, so the arrows work again once the key is back.
+#[trial]
+fn a_drag_whose_part_goes_away_ends_with_the_button() {
+    for (part, by) in [("", vec2(0.0, -20.0)), (" outgoing handle", vec2(20.0, 0.0))] {
+        let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+        let from = target(&fixture, part).center();
+        fixture.frame(vec![moved(from)]);
+        fixture.frame(vec![press(from)]);
+        fixture.frame(vec![moved(from + by)]);
+        fixture.frame(vec![moved(from + by)]);
+        assert!(!seen.borrow().keys.is_empty() || !seen.borrow().handles.is_empty(), "{part:?}: the drag runs");
+        let keys = std::mem::take(&mut model.borrow_mut().curves[0].keys);
+        fixture.frame(Vec::new());
+        fixture.frame(vec![release(from + by)]);
+        fixture.frame(Vec::new());
+        model.borrow_mut().curves[0].keys = keys;
+        fixture.frame(Vec::new());
+        let before = seen.borrow().keys.len();
+        fixture.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(seen.borrow().keys.len(), before + 1, "{part:?}: an arrow moves the keys again");
+    }
+}
+
 #[trial]
 fn after_a_handle_drag_the_plot_follows_the_curves_again() {
     let (mut fixture, model, _) = graph(GraphLayout::Inline);
