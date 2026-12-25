@@ -315,6 +315,84 @@ fn page_break_after_and_before() {
     assert!(paras2[1].page_break);
 }
 
+/// A note's mark as Word copies it, in the text (`from` "ftnref", `to` "ftn") or at the start of
+/// the note (the other way round): a link to the other one that holds the number shown.
+fn word_note_mark(kind: &str, class: &str, n: u32, from: &str, to: &str) -> String {
+    format!(
+        "<a style='mso-{kind}-id:{to}{n}' href=\"#_{to}{n}\"\r\nname=\"_{from}{n}\" title=\"\"><span class={class}><span style='mso-special-character:\r\nfootnote'>\
+         <![if !supportFootnotes]><span class={class}><span style='font-size:10.0pt'>[{n}]</span></span><![endif]></span></span></a>"
+    )
+}
+
+/// The notes of `p`: whether each is an endnote, its custom mark and its text.
+fn notes_of(p: &Para) -> Vec<(bool, String, String)> {
+    let text =
+        |blocks: &[FBlock]| blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect::<Vec<_>>().join("|");
+    p.inlines
+        .iter()
+        .filter_map(|i| if let Inline::Note { endnote, custom, blocks, .. } = i { Some((*endnote, custom.clone(), text(blocks))) } else { None })
+        .collect()
+}
+
+#[test]
+fn word_note_marks_and_note_lists_are_notes() {
+    // How Word copies footnotes and endnotes: the reference is a link in the text, and the notes
+    // come after the text, in a list per kind that starts with a separator line.
+    let list = |kind: &str, class: &str, ids: &str, notes: &[(u32, &str)]| {
+        let notes: String = notes
+            .iter()
+            .map(|(n, text)| {
+                format!(
+                    "<div style='mso-element:{kind}' id={ids}{n}>\r\n<p class=MsoText>{} {text}<o:p></o:p></p>\r\n</div>",
+                    word_note_mark(kind, class, *n, ids, &format!("{ids}ref"))
+                )
+            })
+            .collect();
+        format!(
+            "<div style='mso-element:{kind}-list'><![if !supportFootnotes]><br clear=all>\r\n<hr align=left size=1 width=\"33%\">\r\n<![endif]>\r\n{notes}</div>"
+        )
+    };
+    let foot = |n| word_note_mark("footnote", "MsoFootnoteReference", n, "ftnref", "ftn");
+    let html = format!(
+        "<p>Alpha{}<o:p></o:p></p><table><tr><td><p>Bravo {}two</p></td></tr></table><p>Charlie{}</p>{}{}",
+        foot(1),
+        foot(2),
+        word_note_mark("endnote", "MsoEndnoteReference", 1, "ednref", "edn"),
+        list("footnote", "MsoFootnoteReference", "ftn", &[(1, "First\r\nnote"), (2, "Second note")]),
+        list("endnote", "MsoEndnoteReference", "edn", &[(1, "End note")]),
+    );
+    let f = parse(&html);
+    // The text keeps neither the numbers Word showed nor the notes and their separator lines.
+    assert_eq!(texts(&f), ["NormalNone:Alpha", "table1x1", "NormalNone:Charlie"]);
+    assert_eq!(cell_paras(&f)[0][0][0].text(), "Bravo two");
+    assert_eq!(notes_of(paras(&f)[0]), [(false, String::new(), "First note".to_string())]);
+    assert_eq!(notes_of(&cell_paras(&f)[0][0][0]), [(false, String::new(), "Second note".to_string())]);
+    assert_eq!(notes_of(paras(&f)[1]), [(true, String::new(), "End note".to_string())]);
+    // The reference sits where its link was: between "Bravo " and "two".
+    assert!(
+        matches!(cell_paras(&f)[0][0][0].inlines.as_slice(), [Inline::Text(a, _), Inline::Note { .. }, Inline::Text(b, _)] if a == "Bravo " && b == "two")
+    );
+    // The document has a story per note, which the reference in the text leads to.
+    let doc = import(&html);
+    assert_eq!(doc.parts.len(), 3);
+}
+
+#[test]
+fn a_word_note_without_its_other_half_keeps_what_it_has() {
+    let foot = |n| word_note_mark("footnote", "MsoFootnoteReference", n, "ftnref", "ftn");
+    // A reference whose note did not come is an empty note; a note nothing refers to is text.
+    let f = parse(&format!(
+        "<p>Alpha{}</p><div style='mso-element:footnote-list'><div style='mso-element:footnote' id=ftn7><p>{} Stray note</p></div></div>",
+        foot(1),
+        word_note_mark("footnote", "MsoFootnoteReference", 7, "ftn", "ftnref")
+    ));
+    assert_eq!(texts(&f), ["NormalNone:Alpha", "NormalNone:Stray note"]);
+    assert_eq!(notes_of(paras(&f)[0]), [(false, String::new(), String::new())]);
+    // A mark that never ends is still the text and link it was.
+    let f = parse("<p>Alpha<a style='mso-footnote-id:ftn1' href=\"#_ftn1\">[1] and the rest</p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha[1] and the rest"]);
+}
+
 #[test]
 fn font_size_relative_and_absolute() {
     let f = parse("<font size=\"+1\">larger</font><font size=\"-1\">smaller</font><font size=\"5\">huge</font>");
