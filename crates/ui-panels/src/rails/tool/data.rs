@@ -106,6 +106,9 @@ pub trait ToolTips<T> {
 
     /// Seconds the pointer rests on a tool before its tip shows, in place of the delay every tooltip has. `None` keeps
     /// that delay. A tip that follows another one still shows at once.
+    ///
+    /// Only tips [independent of plain tooltips](Self::independent_of_plain_tooltips) have a delay of their own: the
+    /// others stand in for the tool's plain tooltip and wait as it does.
     fn delay(&self) -> Option<f64> {
         None
     }
@@ -120,18 +123,12 @@ pub trait ToolTips<T> {
 /// Shows a toolbar control with the host's rich tip for `tool`, or with its normal tooltip.
 pub(crate) fn show_tooltip<T, C: Show>(control: C, ui: &mut Ui, tips: Option<&dyn ToolTips<T>>, tool: &T) -> C::Output {
     let Some(tips) = tips.filter(|tips| tips.has(tool)) else { return control.show(ui) };
-    let (independent, delay) = (tips.independent_of_plain_tooltips(), tips.delay());
-    // The rich tip takes the place of the text, so the spec has none. One that only sets the delay leaves the control's
-    // own text to the hovered hint.
-    let control = if independent || delay.is_some() {
-        let mut spec = TooltipSpec::new(Label::Empty);
-        if independent {
-            spec = spec.independent_rich_content();
-        }
-        if let Some(delay) = delay {
-            spec = spec.delay(delay);
-        }
-        control.tooltip(spec)
+    let control = if tips.independent_of_plain_tooltips() {
+        let spec = TooltipSpec::new(Label::Empty).independent_rich_content();
+        control.tooltip(match tips.delay() {
+            Some(delay) => spec.delay(delay),
+            None => spec,
+        })
     } else {
         control
     };

@@ -124,42 +124,19 @@ fn only_opted_in_rich_rail_tips_show_while_plain_tooltips_are_off() {
     }
 }
 
-/// storytold/photocraft#28434: a host's tips may wait longer than the plain tooltips beside them.
+/// storytold/photocraft#28434: tips independent of the plain tooltips may wait longer than those; the others wait as
+/// the plain tooltip they stand in for.
 #[trial]
-fn a_rich_rail_tip_waits_for_the_hosts_delay() {
+fn an_independent_rich_rail_tip_waits_for_the_hosts_delay() {
     for independent in [false, true] {
         let mut fixture = rig_after(Rc::new(Cell::new(true)), independent, Some(DELAY * 2.0));
         let undo = fixture.by_label("Undo").expect("the Undo slot");
         fixture.frame(vec![moved(undo.center())]);
         fixture.advance(DELAY * 1.5).settle();
-        assert!(!fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "the common delay is over, the host's is not");
+        assert_eq!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), !independent, "the common delay is over, the host's is not");
         fixture.advance(DELAY).settle();
         assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "the tip shows after the host's delay");
     }
-}
-
-/// A tip that only waits longer leaves the hovered hint the text it has without a delay.
-#[trial]
-fn a_rail_tips_delay_keeps_the_hovered_hint() {
-    let hint_with = |delay: Option<f64>| {
-        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]);
-        let last = Tracked::new(LastUsed::default());
-        let hint = Rc::new(RefCell::new(None));
-        let read = Rc::clone(&hint);
-        let mut fixture = Fixture::new(move |ui| {
-            let tips = Tips { on: true, independent: false, delay };
-            ToolRail::new("Tools", &slots, &UNDO, &last).tips(&tips).show_rail(ui, |_, _| {});
-            *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
-        });
-        fixture.settle();
-        let undo = fixture.by_label("Undo").expect("the Undo slot");
-        fixture.frame(vec![moved(undo.center())]);
-        let text = hint.borrow().as_deref().map(str::to_owned);
-        text
-    };
-    let plain = hint_with(None).expect("the hovered tool has a hint");
-    assert!(plain.contains("Undo"), "the hint names the tool: {plain:?}");
-    assert_eq!(hint_with(Some(DELAY * 2.0)), Some(plain));
 }
 
 #[trial]

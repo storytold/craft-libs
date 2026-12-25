@@ -140,7 +140,7 @@ fn text_of(
         return Some(message.to_owned());
     }
     let hint = core.command.as_deref().and_then(|command| command.hint.as_deref()).filter(|hint| !hint.is_empty());
-    let base = match core.resolved.tooltip.map(|tooltip| tooltip.spec()).filter(|spec| !spec.only_delays()) {
+    let base = match core.resolved.tooltip.map(|tooltip| tooltip.spec()) {
         Some(spec) => Some(resolve_spec(&core.env, spec, core.resolved.enabled)),
         None if cut.is_some() => cut.map(str::to_owned),
         None if canvas_control => return None,
