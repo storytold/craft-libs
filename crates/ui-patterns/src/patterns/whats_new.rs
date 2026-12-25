@@ -100,8 +100,10 @@ pub fn dot_enabled(ctx: &Context) -> bool {
 }
 
 /// Sets [`dot_enabled`]. It is stored with the app's settings. Call it from inside a frame: before the first one the
-/// settings are not loaded, so the value holds for this run only and the stored one is not read. A change asks for a
-/// frame, for which the app publishes the command's state again.
+/// settings are not loaded, so a change holds for this run only and the stored value is not read. A call that repeats
+/// the value [`dot_enabled`] gives does nothing: turning the dot on before the first frame, when it is on by default,
+/// leaves the stored value to load with that frame. A change asks for a frame, for which the app publishes the
+/// command's state again.
 pub fn set_dot_enabled(ctx: &Context, on: bool) {
     if on == dot_enabled(ctx) {
         return;
