@@ -183,12 +183,19 @@ fn grid_rows(grids: &[Grid<'_>], height: usize) -> Vec<Vec<u64>> {
     groups
 }
 
+// A sample at or above white was clipped before any trim or gain. Hold
+// it at white: offsets and gains below one would otherwise leave a
+// clipped highlight just under white, where it reads as real light.
+pub(super) fn settle(raw: u16, white: u16, calibrated: f32) -> u16 {
+    if raw >= white { white } else { calibrated.round() as u16 }
+}
+
 // None means no valid correction was present and data is untouched.
 pub(super) fn apply(
     dir: &Directory,
     width: usize,
     data: &mut [u16],
-    black: u16,
+    (black, white): (u16, u16),
     origin: (usize, usize),
     trimmed: impl Fn(usize, usize, u16) -> i32 + Sync,
 ) -> Option<()> {
@@ -210,7 +217,7 @@ pub(super) fn apply(
             for (x, p) in row.iter_mut().enumerate() {
                 let signal = trimmed(x, y, *p) as f32 - black;
                 let gain = if x < mx { 1. } else { 1. + v[3 + y % 2] + v[5 + y % 2] * signal };
-                *p = (black + signal * gain).round() as u16;
+                *p = settle(*p, white, black + signal * gain);
             }
         });
         return Some(());
@@ -256,7 +263,7 @@ pub(super) fn apply(
                 }
             }
             for (v, &s) in row.iter_mut().zip(signal.iter()) {
-                *v = (black + s.value()).round() as u16;
+                *v = settle(*v, white, black + s.value());
             }
         },
     );
@@ -288,8 +295,32 @@ mod tests {
         let entries = [0x222u32, 4, 4, 1, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [60000u16; 4];
-        apply(&dir, 2, &mut data, 1024, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        apply(&dir, 2, &mut data, (1024, 65535), (0, 0), |_, _, v| i32::from(v)).unwrap();
         assert_eq!(data, [54102; 4]);
+    }
+
+    #[test]
+    fn samples_clipped_in_the_file_stay_clipped_after_quadrant_and_grid_gains() {
+        // A quadrant curve above one, then a spatial grid below one, as
+        // on the red and blue sites of four-readout backs.
+        let mut b = b"IIII".to_vec();
+        b.extend([1u32, 12, 2, 0, 0x431, 144, 44, 0x410, 24, 188].into_iter().flat_map(u32::to_le_bytes));
+        for level in 1..=7u32 {
+            b.extend((level * 1000).to_le_bytes());
+        }
+        b.extend(12000u32.to_le_bytes().repeat(28));
+        b.extend(1u32.to_le_bytes());
+        b.extend([0u16, 0, 2, 2, 1, 1, 0, 0, 24576, 24576, 24576, 24576].into_iter().flat_map(u16::to_le_bytes));
+        let entries = [0x222u32, 4, 4, 1, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let dir = Directory { base: &b, entries: &entries, stride: 16 };
+        let white = 65532;
+        let mut reference = [60000u16; 4];
+        apply(&dir, 2, &mut reference, (1024, white), (0, 0), |_, _, v| i32::from(v)).unwrap();
+        let mut data = [white, 60000, 60000, white];
+        apply(&dir, 2, &mut data, (1024, white), (0, 0), |_, _, v| i32::from(v)).unwrap();
+        assert!(data[0] >= white && data[3] >= white, "{data:?}");
+        assert!(reference[1] < white);
+        assert_eq!(data[1..3], reference[1..3]);
     }
 
     #[test]
@@ -314,7 +345,7 @@ mod tests {
         let entries = [0x222u32, 4, 4, 10, 0x224, 4, 4, 10, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [2022u16; 400];
-        apply(&dir, 20, &mut data, 0, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        apply(&dir, 20, &mut data, (0, 65535), (0, 0), |_, _, v| i32::from(v)).unwrap();
         let expected = (2022. * (65535f64 / 65536.).powi(128)).round() as u16;
         assert_eq!([data[0], data[1], data[20], data[21], data[2], data[40]], [expected, expected, expected, expected, 2022, 2022]);
     }
@@ -341,7 +372,7 @@ mod tests {
         let entries = [0x222u32, 4, 4, 10, 0x224, 4, 4, 10, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [3046u16; 400];
-        apply(&dir, 20, &mut data, 1024, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        apply(&dir, 20, &mut data, (1024, 65535), (0, 0), |_, _, v| i32::from(v)).unwrap();
         assert_eq!([data[0], data[1], data[20], data[21], data[2]], [1024, 1024, 1024, 1024, 3046]);
     }
 
@@ -375,7 +406,7 @@ mod tests {
         let entries = [0x222u32, 4, 4, 2, 0x224, 4, 4, 1, 0x110, 7, b.len() as u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         let dir = Directory { base: &b, entries: &entries, stride: 16 };
         let mut data = [1420, 100, 1300, 100, 1200, 100, 1100, 100];
-        apply(&dir, 4, &mut data, 100, (0, 0), |_, _, v| i32::from(v)).unwrap();
+        apply(&dir, 4, &mut data, (100, 65535), (0, 0), |_, _, v| i32::from(v)).unwrap();
         assert_eq!(data, [1420, 100, 1420, 100, 1420, 100, 1420, 100]);
         // Equal knots would divide by zero.
         b[36..40].copy_from_slice(&1000u32.to_le_bytes());

@@ -307,7 +307,7 @@ fn zeroed(count: usize) -> Result<Vec<u16>> {
 // Each row has left/right black offsets and each column has top/bottom
 // offsets. BlackLevel's separable deltas cannot express a split, so remove
 // only these signed offsets, leaving the common pedestal in the samples.
-fn correct(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u16], black: u16, origin: (usize, usize)) -> Result<()> {
+fn correct(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u16], levels: (u16, u16), origin: (usize, usize)) -> Result<()> {
     let table = |tag, len, split, limit| -> Result<(&[[u8; 4]], usize)> {
         if dir.entry(tag).is_none() {
             return Ok((&[], 0));
@@ -330,10 +330,10 @@ fn correct(dir: &Directory<'_>, width: usize, height: usize, data: &mut [u16], b
     };
     let trimmed = |x: usize, y: usize, v: u16| i32::from(v) - delta(rows.get(y), x >= mx) - delta(cols.get(x), y >= my);
     // A negative trim may put a highlight above u16 until the response gain.
-    if calibration::apply(dir, width, data, black, origin, trimmed).is_none() && !(rows.is_empty() && cols.is_empty()) {
+    if calibration::apply(dir, width, data, levels, origin, trimmed).is_none() && !(rows.is_empty() && cols.is_empty()) {
         data.par_chunks_exact_mut(width).enumerate().for_each(|(y, line)| {
             for (x, v) in line.iter_mut().enumerate() {
-                *v = trimmed(x, y, *v).clamp(0, 65535) as u16;
+                *v = calibration::settle(*v, levels.1, trimmed(x, y, *v) as f32);
             }
         });
     }
@@ -477,7 +477,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     }
     let orientation = Orientation::from_exif(exif_orientation(dir.scalar(0x100)?));
     let mut samples = pixels(&dir, width, height, format, mode)?;
-    correct(&dir, width, height, &mut samples, black as u16, (x, y))?;
+    correct(&dir, width, height, &mut samples, (black as u16, white as u16), (x, y))?;
     let wb_multipliers = dir.floats::<3>(0x107).filter(|v| v.iter().all(|x| (0.01..100.).contains(x))).map(|v| v.map(|x| x / v[1]));
     let (color, assumed_white) = color(&dir, wb_multipliers);
     // RGGB starts at the active origin, including on sensors with odd margins.
@@ -793,6 +793,38 @@ mod tests {
         b[8 + 328 + 2..8 + 328 + 4].copy_from_slice(&(-1003i16).to_le_bytes());
         let raw = crate::decode(&b).unwrap();
         assert_eq!(raw.data.get(2), 62751.);
+    }
+
+    #[test]
+    fn samples_clipped_in_the_file_stay_clipped_after_trims_and_a_two_tap_gain() {
+        // As above, with a clipped sample on each side of the split. The left
+        // one only loses its black trims, the right one also gets 0.95 times.
+        let payload = |clipped: bool| {
+            let top = if clipped { 65535 } else { 1978 };
+            [top, 1978, top, 2026, 1973, 1973, 2019, 2019].into_iter().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+        };
+        let decode = |clipped| {
+            let mut b = file(0, &payload(clipped));
+            b[8 + 400 + 20..8 + 400 + 32].copy_from_slice(&[0x419u32, 36, 32].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+            b[8 + 400 + 32..8 + 400 + 68].copy_from_slice(
+                &[f32::from_bits(84297), 0., 0., -0.05, -0.05, 0., 0., 0., 25.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>(),
+            );
+            b[8 + 20 + 17 * 16 + 8..8 + 20 + 17 * 16 + 12].copy_from_slice(&68u32.to_le_bytes());
+            crate::decode(&b).unwrap()
+        };
+        let (raw, reference) = (decode(true), decode(false));
+        let white = raw.white_at(0);
+        assert!(raw.data.get(0) >= white && raw.data.get(2) >= white, "{:?}", raw.data);
+        for i in [1, 3, 4, 5, 6, 7] {
+            assert!(reference.data.get(i) < white);
+            assert_eq!(raw.data.get(i), reference.data.get(i), "sample {i}");
+        }
+        // Without a response record, the trims alone are applied.
+        let (raw, reference) = (crate::decode(&file(0, &payload(true))).unwrap(), crate::decode(&file(0, &payload(false))).unwrap());
+        assert!(raw.data.get(0) >= white && raw.data.get(2) >= white, "{:?}", raw.data);
+        for i in [1, 3, 4, 5, 6, 7] {
+            assert_eq!(raw.data.get(i), reference.data.get(i), "sample {i}");
+        }
     }
 
     #[test]

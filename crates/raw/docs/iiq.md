@@ -70,6 +70,13 @@ absolute step fell from 2.03% to 0.34%. The largest residual was 1.97%
 on 6395, where nearby control lines also reach about 1.9%. Scene content
 limits this test. No scene-dependent equalization is applied.
 
+A sample at the white level in the file was clipped before any trim or
+gain, so it stays at white after the correction. Otherwise trims and
+gains below one left clipped highlights just under white: 65002 on 6398
+after its trims, and 65265 to 65531 on 606 blue samples of 8009, where
+the quadrant curve raised them to 67172 and the red and blue grid
+brought them back. Other samples keep their corrected values.
+
 The private calibration interpretations are empirical. Only the
 measured split response layouts and supported defect records are
 applied. Other factory records, alternate calibration sets, monochrome
