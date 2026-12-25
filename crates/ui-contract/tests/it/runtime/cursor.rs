@@ -636,6 +636,67 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     }
 }
 
+/// A page of text as an app's icon: white behind one black line.
+const PAGE: &str = concat!("zz_i24963_", "page_pointer");
+const PAGE_ICONS: craft_ui::primitives::AppIcons = craft_ui::primitives::AppIcons::new(
+    "i24963-page-pointer",
+    None,
+    &[(
+        PAGE,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<path d=\"M4 4H20V20H4Z\" fill=\"#fff\"/><path d=\"M6 10H18V14H6Z\" fill=\"#000\"/></svg>",
+    )],
+);
+
+/// The white part of a tool's icon is drawn in the color of the halo round the icon and the rest in the mark color, in
+/// both pointers that show an icon, in every look and at both sizes: a page of text is not a solid box.
+#[trial]
+fn the_white_part_of_a_tool_icon_takes_the_halos_color() {
+    use craft_ui::primitives::DrawingCursorLook::{Monochrome, Themed};
+    craft_ui::primitives::register_app_icons(&PAGE_ICONS);
+    let page = || IconId::new(PAGE);
+    // The middle of the page's bottom margin and the middle of its line, in the icon's box.
+    let (margin, line) = (Vec2::new(12.0, 17.0), Vec2::new(12.0, 12.0));
+    // The hotspot is the icon point, so the pixel there is the part named.
+    let at = |point: Vec2| PaintedCursor::tool(page(), point, None);
+    for size in [cursor::ToolCursorSize::Standard, cursor::ToolCursorSize::Compact] {
+        for scale in [1.0, 2.0] {
+            for (look, dark_mark) in [(Monochrome, true), (Themed, false)] {
+                let mut frames = frames(linux(), scale);
+                let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+                root.values.set(look);
+                root.values.set(size);
+                frames.root(root);
+                let mut under_hotspot = |cursor: PaintedCursor| {
+                    let image = painted(&mut frames, cursor).image.unwrap();
+                    let [x, y] = image.hotspot.map(i32::from);
+                    pixel(&image, x, y)
+                };
+                let (paper, mark) = (under_hotspot(at(margin)), under_hotspot(at(line)));
+                assert!(paper[3] > 200 && mark[3] > 200, "{look:?} {scale}: both parts are drawn: {paper:?}, {mark:?}");
+                assert_eq!(mark[0] < paper[0], dark_mark, "{look:?} {scale}: the line stands out from the page: {paper:?}, {mark:?}");
+                assert!(mark[0].abs_diff(paper[0]) > 100, "{look:?} {scale}: the line stands out from the page: {paper:?}, {mark:?}");
+            }
+        }
+    }
+
+    // Beside an arrow the monochrome icon is white on black: its page is black.
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(Monochrome);
+    frames.root(root);
+    let count = |image: &CustomCursorImage, white: bool| {
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && if white { p[0] > 225 } else { p[0] < 30 }).count()
+    };
+    let mut colors = |icon: IconId| {
+        let image = painted(&mut frames, PaintedCursor::pointer_tool(PointerGlyph::Arrow, icon)).image.unwrap();
+        [count(&image, true), count(&image, false)]
+    };
+    let ([arrow_white, arrow_black], [white, black]) = (colors(IconId::new("no_such_icon")), colors(page()));
+    assert!(white > arrow_white, "the line is white");
+    assert!(black - arrow_black > white - arrow_white, "the page round it is black, not white");
+}
+
 /// Under the monochrome look the I-beam, type and path-text pointers are black on a white halo, never the theme's
 /// cursor color, and each beam has its baseline tick across the stem below the pointer and none above it.
 #[trial]

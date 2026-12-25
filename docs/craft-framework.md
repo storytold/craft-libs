@@ -1151,13 +1151,15 @@ Shared data model for AI connections, roles, requests and jobs. No egui.
 
 #### craft-artcraft-ui
 
-The ArtCraft account screens the apps share. They take plain data and report the button pressed: no network, and never the approval link or the session. The facade exports them at `craft::artcraft_ui` with the feature `artcraft-ui`.
+The ArtCraft account screens and the Generate Image panel the apps share. They take plain data and report the button pressed: no network, and never the approval link, the session or the address of a picture. The facade exports them at `craft::artcraft_ui` with the feature `artcraft-ui`.
 
 | Module | Holds | State |
 | --- | --- | --- |
 | `account` | The account, its balance, who shares the sign-in, and what the page and row report | exists |
+| `generate` | The Generate Image panel: the form, the price and Generate, the picture under way, the recent pictures; its dialogs; the permission row | exists |
 | `identity` | Is this you?, asked before a sign-in is saved | exists |
-| `notices` | The account's notice: which shows, once announced, dismissed | exists |
+| `library` | The person's own pictures and folders in a panel, one of which can be placed | exists |
+| `notices` | The account's notice and the ones about credits and the connection: which shows, once announced, dismissed | exists |
 | `page`, `row` | The account page of Preferences; the account row of a panel | exists |
 | `sign_in` | The Sign In to ArtCraft dialog | exists |
 | `sign_out` | The Sign out of ArtCraft? dialog | exists |

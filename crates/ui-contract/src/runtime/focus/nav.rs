@@ -339,6 +339,64 @@ impl State {
         self.focus_stop_from(rec, FocusOrigin::Request)
     }
 
+    /// [`focus_stop`](Self::focus_stop) for a stop that gets back the focus something opened from it took: it is still
+    /// a pressed one when a press had focused it (`State::pressed`).
+    pub(super) fn give_back(&mut self, rec: StopRec) -> Vec<Act> {
+        self.focus_stop_from(rec, FocusOrigin::Returned)
+    }
+
+    /// Keeps `State::pressed` over a move of the focus onto `rec` that `origin` made.
+    fn note_reached(&mut self, rec: &StopRec, origin: FocusOrigin) {
+        match origin {
+            FocusOrigin::Press => self.note_pressed(rec),
+            FocusOrigin::Request | FocusOrigin::Open => self.pressed.retain(|pressed| *pressed != rec.stop.key()),
+            FocusOrigin::Returned | FocusOrigin::Removal => {}
+        }
+    }
+
+    /// Notes that a press reached the stop `rec`, and drops the noted stops that neither pass shows.
+    pub(super) fn note_pressed(&mut self, rec: &StopRec) {
+        let key = rec.stop.key();
+        let mut pressed = std::mem::take(&mut self.pressed);
+        pressed.retain(|known| *known != key && self.find_stop(*known).is_some());
+        pressed.push(key);
+        self.pressed = pressed;
+    }
+
+    /// Whether `rec`, a stop that a press reached, went with a floating window the shell hid. The user had left the
+    /// window's opener for it with the pointer, so only the document canvas gets the focus back: on another control the
+    /// next Tab would walk the controls and not show the panels again.
+    fn hidden_after_press(&self, rec: &StopRec) -> bool {
+        self.pressed.contains(&rec.stop.key()) && self.hidden_windows.iter().any(|(_, window)| self.within(rec.scope, *window))
+    }
+
+    /// Keeps `State::hidden_windows` at the end of a pass of `frame`: a floating tool window that went in the frame a
+    /// shell hid its floating windows is hidden with them. One that shows is taken out in a later frame, since each pass
+    /// of the frame it comes back in reads it.
+    fn note_hidden_windows(&mut self, frame: u64) {
+        let shows = |id: &Id| self.scopes.get(id).is_some_and(|scope| !scope.closing);
+        let changed = || self.floating_changed.iter().filter(|(at, ..)| *at == frame);
+        if changed().next().is_none() {
+            self.hidden_windows.retain(|(_, window)| !shows(window));
+            return;
+        }
+        for (_, shell, _) in changed().filter(|(.., shown)| !shown) {
+            for (window, scope) in &self.last_scopes {
+                let hidden = scope.policy.initial == Initial::KeyboardControl && !shows(window);
+                if hidden && !self.hidden_windows.contains(&(*shell, *window)) {
+                    self.hidden_windows.push((*shell, *window));
+                }
+            }
+        }
+    }
+
+    /// Whether `rec` is the document canvas or a control in its arena (`Stop::arena`). The root that holds the focus does
+    /// not tell: a text field on the canvas has its own, and controls beside the canvas can share the one it sits in.
+    fn on_canvas(&self, rec: &StopRec) -> bool {
+        let on = |canvas: &StopRec| canvas.stop.id == rec.stop.id || rec.stop.arena == Some(canvas.stop.id);
+        self.stops.iter().chain(&self.last_stops).any(|canvas| canvas.stop.keys.chrome_key && on(canvas))
+    }
+
     /// [`focus_stop`](Self::focus_stop) with what moved focus there. A row that takes the focus back from its removed
     /// child is not revealed: nothing chose to show it.
     fn focus_stop_from(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
@@ -371,15 +429,19 @@ impl State {
     fn enter_stop_from(&mut self, rec: StopRec, origin: FocusOrigin, source: Option<&StopRec>) -> Vec<Act> {
         match source {
             Some(from) => self.note_entry_from(&rec, from),
+            // The focus given back enters nothing: the scopes around the stop keep the openers they had, not the menu
+            // bar or the menu it comes from.
+            None if origin == FocusOrigin::Returned => {}
             None => self.note_entry(&rec),
         }
         self.note_row(&rec);
         let stop = &rec.stop;
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
+            self.note_reached(&rec, origin);
             self.arrived = Some((self.frame, stop.key(), origin));
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
-            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open | FocusOrigin::Returned);
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
@@ -712,7 +774,8 @@ impl State {
         None
     }
 
-    pub(super) fn apply_target(&mut self, target: FocusTarget) -> Vec<Act> {
+    /// Moves the focus to `target`; `origin` says whether a request asks for it or the target gets it back.
+    pub(super) fn apply_target(&mut self, target: FocusTarget, origin: FocusOrigin) -> Vec<Act> {
         let key = match target {
             FocusTarget::Id(id) => (id, None),
             FocusTarget::Part(id, part) => (id, Some(part)),
@@ -728,7 +791,7 @@ impl State {
             None => self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.id == key.0).cloned(),
         });
         match found {
-            Some(rec) => self.focus_stop(rec),
+            Some(rec) => self.focus_stop_from(rec, origin),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
             None => {
                 self.revealed = Some(key);
@@ -1023,13 +1086,15 @@ impl State {
         }
     }
 
-    /// The opener of a scope that went away, or plays its exit, while focus was inside it.
+    /// The opener of a scope that went away, or plays its exit, while focus was inside it; `None` also where the shell hid
+    /// the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
         let key = *self.focused.get(&root).unwrap_or(&(root, None));
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
         let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
-        self.stops.iter().find(|rec| rec.stop.key() == opener).cloned()
+        let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
+        (!self.hidden_after_press(inside) || self.on_canvas(opener)).then(|| opener.clone())
     }
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
@@ -1304,8 +1369,8 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
-    if let Some(target) = state.pending.take() {
-        acts.extend(state.apply_target(target));
+    if let Some((target, origin)) = state.pending.take() {
+        acts.extend(state.apply_target(target, origin));
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
@@ -1340,6 +1405,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
+    state.note_hidden_windows(frame);
     let mut acts = state.apply_press(focused, on_app_widget);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back.
@@ -1348,7 +1414,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     }
     if acts.is_empty() {
         acts = match state.restored_focus(focused) {
-            Some(rec) => state.focus_stop(rec),
+            Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
     }

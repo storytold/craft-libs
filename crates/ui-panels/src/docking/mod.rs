@@ -365,6 +365,8 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// Whether the root split shows only its first body when both bodies' least sizes do not fit
     /// ([`Self::first_alone_when_tight`]).
     first_alone: bool,
+    /// The area shows no divider ([`Self::without_dividers`]).
+    bare: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -387,6 +389,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             fold: None,
             asked: None,
             first_alone: false,
+            bare: false,
         }
         .label(label)
     }
@@ -448,6 +451,14 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         self
     }
 
+    /// Shows no divider, for a host that shows its groups after this area: a second area over the same layout, shown
+    /// after them with an empty body, has the dividers. `revision` moves with this, too.
+    #[must_use]
+    pub fn without_dividers(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
     /// the layout with only the root's first child; else `None`, the layout itself. A folded pair keeps its fold
     /// handle, so its fold button stays to unfold it.
@@ -476,7 +487,11 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// where [`Self::alone`] says so.
     fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
         let alone = self.alone(layout, rect, sizes);
-        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded())
+        let mut frames = SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded());
+        if self.bare {
+            frames.handles.clear();
+        }
+        frames
     }
 }
 

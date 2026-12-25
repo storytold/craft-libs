@@ -522,6 +522,46 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
     }
 }
 
+/// A layer that asks for corner marks shows one in the corner that resizes it, the bottom corner away from its anchor's
+/// start in either reading direction, and in no other corner; without the option nothing is painted (photocraft#31320).
+#[trial]
+fn a_corner_mark_shows_in_the_corner_that_resizes_the_layer() {
+    for (rtl, marks) in [(false, true), (true, true), (false, false)] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let pane = |ui: &mut Ui| {
+            let side = if rtl { ResizeEdges::LEFT } else { ResizeEdges::RIGHT };
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start))
+                .resize_edges(side.union(ResizeEdges::BOTTOM))
+                .resize_corners_only();
+            let overlay = if marks { overlay.resize_corner_marks() } else { overlay };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("mark").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut show = |ui: &mut Ui| {
+            with_env(ui, |o| o.direction = Some(if rtl { Direction::Rtl } else { Direction::Ltr }), pane);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let rect = shown.get();
+        let lines: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y => Some(Rect::from_two_pos(*a, *b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(!lines.is_empty(), marks, "rtl={rtl}: diagonal lines only with the option: {lines:?}");
+        let corner = if rtl { rect.left_bottom() } else { rect.right_bottom() };
+        let near = Rect::from_center_size(corner, Vec2::splat(32.0)).intersect(rect);
+        assert!(lines.iter().all(|line| near.contains_rect(*line)), "rtl={rtl}: the mark is in the resizing corner of {rect:?}: {lines:?}");
+    }
+}
+
 /// A resizable layer hung centred below its anchor holds both side edges, so a drag on its right edge leaves it as it
 /// is; with `resize_from_start` the drag widens it while its left edge stays under the pointer's start, and the next
 /// opening centres it on its anchor again at the new width.
