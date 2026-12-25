@@ -2081,6 +2081,37 @@ fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_be_bytes).collect()
 }
 
+/// A family with the same name in two languages (`明朝` in Japanese and in Traditional Chinese) lists it for each, so an
+/// app finds the name in either language, before the legacy name of a third one.
+#[test]
+fn a_family_name_two_languages_share_is_listed_for_each() {
+    const JA: u16 = 0x0411;
+    const ZH_CN: u16 = 0x0804;
+    const ZH_HK: u16 = 0x0C04;
+    const ZH_MO: u16 = 0x1404;
+    const DE: u16 = 0x0407;
+    const FR: u16 = 0x040C;
+    let record = |language, id, text| (3, 1, language, id, utf16(text));
+    let font = raw_name_font(&[
+        // The Macintosh English record names the family.
+        (1, 0, 0, 1, b"Test Mincho".to_vec()),
+        record(0x0409, 1, "Test Mincho Light"),
+        record(JA, 1, "明朝 Light"),
+        record(ZH_MO, 1, "明朝 Light"),
+        // The English name of the weight, repeated for two more languages.
+        record(DE, 1, "Test Mincho Light"),
+        record(FR, 1, "Test Mincho Light"),
+        record(0x0409, 16, "Test Mincho"),
+        record(JA, 16, "明朝"),
+        record(ZH_CN, 16, "明体"),
+        record(ZH_HK, 16, "明朝"),
+        record(ZH_HK, 16, "明朝"),
+    ]);
+    let faces = crate::scan::data_faces(&font, 1, None, Source::System);
+    let names: Vec<(Option<&str>, &str)> = faces[0].info.localized_families.iter().map(|l| (l.language.as_deref(), l.name.as_str())).collect();
+    assert_eq!(names, [(Some("ja-JP"), "明朝"), (Some("zh-Hans"), "明体"), (Some("zh-Hant"), "明朝"), (Some("zh-MO"), "明朝 Light")]);
+}
+
 /// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
 /// record's plain bytes) is one of the face's localized families and finds its family, like a Unicode record would.
 /// storytold/photocraft#13425: a Chinese font named its Chinese family only in a GBK record and could not be found by it.

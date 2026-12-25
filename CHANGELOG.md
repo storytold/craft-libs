@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: an inset with Bevel joins keeps the shape
+
+- `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
+  bevel join leaves at an inward corner. The same goes for a miter join past its limit, for holes when a shape grows,
+  and for the space past the butt end of an open path that runs into its own loop.
+
+### craft-barcode: Code 128 and QR Code symbols from text
+
+- New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
+  QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
+  Text a symbol cannot carry is an error that says why.
+
+### craft-artcraft-account: making a picture from a description
+
+- The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
+  `generate`: the models to choose from, the price of the chosen settings, one paid request for each press, and the
+  finished picture marked private and saved as a file. It is off by default.
+- `Records` keeps a record of each picture in the suite folder, and it is written before the paid request. After a
+  restart `Generator::unfinished` lists the pictures that are still being made or not saved.
+- No call repeats the paid request. When its answer is lost the job is `JobState::Unsure`, and
+  `Generator::candidates` looks for the picture.
+- `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
+  `made_picture_timeout`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
@@ -17,6 +41,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   still on screen.
 - The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come, go or
   change places.
+
+### craft-ui-shell: the screen mode follows the window out of full screen on Wayland
+
+- When the window system takes the window out of full screen on Wayland, `AppShell` sets its screen mode to Standard, and
+  a presentation page no longer holds full screen. The shell kept its full-screen layout there, and choosing full screen
+  again did not reach the window.
+- Full screen chosen again right after it was left stays on when the window reports the shell's own exit late, if the
+  window is back in full screen within a second. The report counted as an exit by the window system.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
@@ -32,6 +64,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-ui-contract: a window's focus is known on Wayland
+
+- A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
+  window position. Its delay never counted there, so the button stayed disabled.
+- The delay of `FooterButton::armed_after` no longer counts time in which the window drew no frames before the footer
+  was shown, before the window got the focus back, or while a pointer button, Enter or Space was held. An idle window
+  could open a question with the button already enabled.
+- `DocumentWindow` reports `focused` and `focus_gained` there, and `DocumentWindow::in_list` makes the focused window the
+  list's active one.
+- `WindowHost::focused` is new: whether a window has OS focus, without the position that `WindowHost::facts` needs.
 
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
@@ -64,6 +107,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   It also opens after the app moved it or an undo made it flat again.
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
+
+### craft-theme, craft-ui-contract, craft-ui-widgets, craft-color-ui, craft-layers: disabled controls stand apart at high contrast
+
+- At high contrast a disabled control has a broken outline in place of its solid edge, and no solid fill. That covers
+  buttons, icon buttons, fields, check boxes, radio buttons, switches, lamps, segments, tabs, menu and list rows,
+  ratings, calendar days, radial menu items, and controls that show data, such as a swatch or a gradient. The knob of a
+  slider or a switch is hollow, a link loses its underline, and a disclosure triangle is an outline. A toggle that is on
+  has a second, whole line inside the broken one. A disabled button used to look almost like an enabled one, since only
+  its color changed. Standard contrast is unchanged.
+- `text.disabled` is held to 4.5:1 at high contrast on the background, panel, chrome, raised, sunken, title and control
+  surfaces and on the disabled fill, so a disabled label can be read. Enabled text is held to 7:1. A disabled label on a
+  selection or on the canvas takes `StyleCx::disabled_ink_on`, which moves the ink where it does not read.
+- A disabled segmented row outlines each segment, and a disabled calendar has one outline around it. A tinted button
+  loses its tint while it is disabled. A disabled part of a selected list row is in an ink that reads on the selection.
+- The outline follows a round or many-sided control, such as a round swatch or a color wheel.
+- A split button with one disabled half shows that half's outline, label and chevron in an ink that reads on the
+  button's own fill.
+- `Draw::disabled_outline`, `Draw::disabled_outline_in` and `StyleCx::disabled_surface` give the same look to a part that
+  a component paints itself.
 
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
@@ -159,6 +221,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   because the accent can be the selection's own color.
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
+
+### craft-ui-canvas: a widest outline for the brush cursor
+
+- `BrushCursorOptions::max_outline` sets the widest tip, in screen points, that shows its outline; a wider one shows the
+  precise crosshair. Normal Brush Tip reads the tip's diameter, Full Size Brush Tip the width of the outline it draws.
+  Without it, the default, nothing changes.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
@@ -401,6 +469,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
   field over a tile without a caption.
 
+### craft-ui-panels: a panel can ask for the width its flyout opens with
+
+- `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
+  while the panel is the one shown and until the user sizes the flyout, and is held to the most width of the panel's
+  limits. Such a panel's flyout is also at least the least width of those limits, both when it opens and after the user
+  sizes it: when that least width is wider, it wins over the ask. The other panels of the column keep their widths, also
+  when that least width is over the column's.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
@@ -443,6 +519,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-panels: a press on a tool slot closes its open flyout
+
+- A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
+  slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
+  held on opens the flyout again, except on a one-tool button. Where a double-click opens the flyout, it still ends
+  with it open, unless it follows a right click at once; on other buttons, such as the rail's "…" slot, a double-click
+  closes it (photocraft#28432).
 
 ### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
 
@@ -792,6 +876,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-metafile: the writers can invert what is below a shape
+
+- `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`
+  mix mode. A reader that plays no mix modes paints the path white. `write::Wmf::oversized_inversions` says that a WMF
+  left out an inverted path that one record cannot hold.
+- `write::PictWriter::invert_poly` writes a QuickDraw `InvertPoly`.
+- An app that matches every `write::Op` variant gets a new one to handle.
+
 ### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
 
 - `parse_pict_blended` reads a PICT with the blend each item needs (`Blended`, `Blend`), so inverted shapes and the
@@ -813,6 +905,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilter::lists` with the Attribute type on Visible or Not Visible looks at the eyes of the groups around a
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
+
+### craft-layers: a footer flag that greys the layer style button
+
+- `LayersFooterState::style_enabled`, `true` in `LayersFooterState::new`, greys the footer's layer style (`fx`) button
+  when `false`: the button reports disabled and opens no menu. An app that does not set it is unchanged.
 
 ### craft-layers: the Name filter keeps the spaces around its text
 
@@ -883,6 +980,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
 - `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
 
+### craft-layers: one lock on a row with the lock column, and a blank cell for a hidden layer's eye
+
+- With `LayersPanel::lock_column(true)` a locked row shows its lock in the column alone. It showed a second one at its
+  end, which moved the host's trailing cells out of line with the unlocked rows. A spine has no lock cell and keeps the
+  lock at its end.
+- The column's lock is filled for Lock All and outlined for any other lock, as the lock at the row's end is, and its
+  name and tooltip give `LayerInfo::lock_hint` after "Lock {row}" (the new word `layersPanel.lockCellHint`).
+- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus. The lock at
+  the row's end was a focus stop and the column's cells are not, so an app with the column needs this key, or a command
+  of its own, to unlock a layer from the keyboard.
+- `visibility_key` reports nothing for a spine, which has no eye cell. A key of either column reports the layers it
+  flipped as one `LayersEvent::Toggle`. It reported one for each.
+- The key of a toggle column (`ToggleColumn::key`) flips the selected rows when the lead's own cell is closed. It did
+  nothing. Its `ToggleEdit::mods` are none, so a key with Alt or Cmd is not taken for a click with them held.
+- `LayersPanel::hidden_eye_box(false)` leaves a hidden layer's eye cell blank in place of the empty box. The cell keeps
+  its name and state, and still takes clicks and sweeps. The default draws the box.
+
 ### craft-layers: a panel without the effects badge and disclosure
 
 - `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
@@ -891,6 +1005,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-layers: an app greys the lock buttons that do not apply to a layer
+
+- `LayerProperties::locks_not_applicable`, empty in `LayerProperties::new`, names the locks the active layer's kind does
+  not take, such as the pixel locks of a type layer. `BlendRows` and the Layers panel grey those buttons, with the reason
+  in the tooltip and the accessible description. An app that does not set it is unchanged.
 
 ### craft-layers: the Locked attribute filter counts a layer in a locked group
 
@@ -901,6 +1021,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
   unit stays beside the field. Rows that do not opt in keep their wording.
+
+### craft-layers, craft-ui-contract: a rename can ignore Shift+Enter and Ctrl+Enter
+
+- With `LayersPanel::rename_plain_enter(true)`, Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field: it stays open
+  and Escape still brings the old name back. `rename_plain_enter` does so for the rename editor of any collection. Without
+  the call nothing changes.
 
 ### craft-ui-canvas: edge autoscroll moves at a deep zoom
 
@@ -1022,6 +1148,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
+
+- A panel, group or window released on the boundary between the canvas and the row of panels under it becomes a new row
+  between them, as wide as the canvas, and the boundary is marked while it is held there. The new row takes its room
+  from the canvas; the row below keeps its height and its tab strip still takes tabs. Before, the release floated the
+  panel, and only the bottom edge added a row, below the others.
+- It applies where the canvas's `Permissions::accepts_splits` is on and `DockConfig::drop_edges` has the bottom edge.
+- `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
+  constructor `DockPlacement::split_sized`.
+
+### craft-ui-canvas: the canvas rulers can report a double press on a strip
+
+- `Rulers::double_press_guide(false)` turns off the guide a double press on a ruler strip places.
+  `RulersOutput::double_pressed` then names the strip, so an app can open its ruler settings from it. The default is
+  unchanged: a double press places a guide and the field stays `None`.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
@@ -1030,6 +1172,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
 
 ### craft-audio: check a WAV file from its header alone
 
@@ -1047,6 +1195,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   When `fmt ` repeats, these follow the last one, while `integer_pcm` holds only if every one was integer PCM.
 - `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
   PCM, instead of walking on to `data`.
+
+### craft-color-ui: a swatch pair reports a press let go away from its well
+
+- `SwatchPairOutput::released_away` is the well whose press ended over the other well or outside both and was no click.
+  `clicked` is as before: a press let go within the click tolerance can be a click even just off its well. A host that
+  opens its picker for both reads both fields. Neither reports a press that moved past that tolerance and ended on its
+  own well, or one that dragged the well's payload.
 
 ### craft-scraft-format: a basic folder track kind
 
@@ -1106,6 +1261,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
   in another unit and the Shape panel's cells keep the decimals they had.
 
+### craft-draw, craft-behavior: a reference point placed by hand picks no grid cell
+
+- `TransformFields` and `TransformBar` pick no cell of the reference point grid while the point is on none of the box's
+  nine places; they used to show the centre. The relative-position toggle is disabled meanwhile and keeps its state
+  (storytold/photocraft#28333).
+- A `TransformBox` drag that rounds the box to the pixel grid keeps a reference point on its place of the box. It could
+  end up to half a unit beside it.
+- A `TransformBox` drag of the reference point keeps the press's offset from it, so a point that snaps to a place of the
+  box lands on it. It ended that offset beside the place.
+- `BoxState::anchor_of_pivot` gives the nearest place on a box so small that several are in reach, and on a distorted box
+  also takes the edges' midpoints and the mean of the corners, where a dragged reference point snaps.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
@@ -1128,6 +1295,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In `FontPicker`'s `Toolbar` layout, hiding the class column with its toolbar toggle widens the list's name column by
   the room the class column took, so the list fills the menu instead of leaving an empty area beside it. The menu keeps
   its edges, and showing the classes again puts the list back (storytold/photocraft#10086).
+
+### craft-font-manager: Enter in a style search applies the row the arrow keys reached
+
+- In a picker with `FontPicker::search_styles`, the first Down after typing selects the first result, and the next one
+  the second. The first result is highlighted while typing, so the first Down used to go to the second.
+- After an arrow key, Enter picks exactly the highlighted face, also when the typed text is a family's whole
+  name. It used to pick the family without the style. Enter with no arrow key still commits the typed name.
 
 ### craft-font-manager: the font list can show the interface language's fonts first
 
@@ -1269,6 +1443,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
+  (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
+  `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
+  sets them.
+- `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
+  on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
 ### craft-platform: an app that goes back to the system's mode shows the mode the system has now
 
@@ -1435,6 +1615,14 @@ even when the embedding binary disables defaults.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
 
+### craft-layers, craft-ui-contract: an Alt-drag of the only layer copies it
+
+- An Alt-drag of the only layer of a Layers panel, or of every layer it lists, now reports a copy: `Before` the layer on
+  the top half of its row, else `After` it, and always `Before` a Background. The panel names a place by a layer the drag
+  leaves in the list, and there was none, so it refused the drop (storytold/photocraft#27084).
+- In a tree whose reorder rule copies, a copy of every top-level row released over its own rows lands beside the row
+  under the pointer. A drop there used to be inside the dragged row and was refused. Moves are still refused there.
+
 ### craft-layers: the app rules on where a layer move lands
 
 - New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
@@ -1460,6 +1648,13 @@ even when the embedding binary disables defaults.
   Georgian Mkhedruli to Mtavruli, a display style that many Georgian fonts lack and draw as boxes. Section captions
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
+
+### craft-imaging: the Single Row and Single Column Marquees snap to guides and the grid only
+
+- A click or drag of `MarqueeTool` with `MarqueeKind::SingleRow` or `MarqueeKind::SingleColumn` selects the line under
+  the pointer beside a layer's edge or centre and the document's edge or centre, which used to pull it onto themselves.
+  Guides and the grid still pull it. The rectangle, the ellipse and a dragged selection snap as before
+  (storytold/photocraft#28579).
 
 ### craft-imaging: the Layer Style host names and picks the Blend If entries
 
@@ -1492,6 +1687,21 @@ even when the embedding binary disables defaults.
   `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
+### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
+
+- The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
+  decimal comma. Text they cannot read keeps the number it begins with, or the value from before the edit, and
+  `ShapeBarOutput::invalid_entry` reports it when it commits (storytold/photocraft#28395). `StrokeCells` does the same
+  with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
+- `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
+
+### craft-draw: an emptied Brush or Shape bar field is reported
+
+- The Brush's Flow and Smoothing and the Shape bar's stroke width, Rectangle Radius and Weight, emptied and committed,
+  keep their value as before and now report it in `out_of_range`, so an app that shows its range alert for that shows
+  it here too (storytold/photocraft#28397). An emptied Polygon Sides is in the new `ShapeBarOutput::emptied`, and
+  `StrokeCells` reports an emptied width in the new `StrokeCellsOutput::emptied`.
 
 ### craft-ui-contract: a layer that resizes by its corners only
 
@@ -1573,6 +1783,11 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-draw: the transform bar can count X and Y from a point of the document
+
+- `TransformBar::position_zero` sets the document point X and Y count from, such as the corner of an artboard. Without
+  it they count from the document's origin, as before; a relative position ignores it.
+
 ### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
 
 - The well at the back of a `SwatchPair` shows its mixed mark in the part that the front well leaves in view. The front
@@ -1617,6 +1832,12 @@ even when the embedding binary disables defaults.
 - A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
   flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
   extra height.
+
+### craft-text: letters in the type bar's size field are reported
+
+- Enter over text that is no number ("abc", "a7b") in `TypeBar`'s size field puts the size back in the field and is
+  reported once in `TypeBarOutput::size_invalid_entry`. Before, the text stayed in the field, marked invalid, with no
+  report (storytold/photocraft#28396).
 
 ### Minimized and covered floating windows are no longer painted
 
@@ -1732,6 +1953,11 @@ even when the embedding binary disables defaults.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
 
+### craft-ui-canvas: a plain round brush shows small up to 5 points
+
+- `BrushCursor::round_brush(true)` marks the tip as a plain round brush: under Normal Brush Tip it shows inside the small
+  tip's arms while its diameter is under 5 points on screen. Without it the limit stays at `PaintedCursor::SMALL_TIP`.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
@@ -1812,6 +2038,11 @@ even when the embedding binary disables defaults.
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
+### craft-layers: a rename in the Layers panel keeps the spaces typed around the name
+
+- `LayersEvent::Rename` carries the name as typed. Spaces at the start and end used to be removed, and a name of only
+  spaces was dropped. An empty field still reports no rename. An app that wants trimmed names trims the event's text.
 
 ### canvas: modifier-qualified tool regions
 
@@ -2131,6 +2362,18 @@ Breaking (migrate as shown):
 - Collection items, members included, ignore `inert`. A read-only numeric collection member keeps its read-only state
   on its accessibility sub-node.
 
+### craft-ui-contract: Tab hides the panels while no document is open
+
+- `runtime::focus::host_empty_canvas(ctx)`, called in each pass that shows the document area with no document in it, lets
+  Tab toggle the window's panels as over a document canvas (`RootEnv::tab_toggles_chrome`). Shift+Tab, and Tab from a
+  text field or a control the keyboard focused, still move the focus. In a window with no focus stop at all, the bare
+  Tab toggles the panels and Shift+Tab stays in egui's input.
+- Escape or F10 on a menu bar that took the keyboard with nothing focused lets go of it over an empty document area, so
+  the next Tab brings the panels back. A bar the focus reached by Tab or a click keeps it, as it does over a canvas.
+- The Tab gate now reads each press of a frame in turn: within one frame, a Tab after a Tab that moved the focus moves
+  the focus on instead of toggling the panels. This reaches any window whose Shift+Tab chrome command is disabled or
+  rebound, not only one that declares an empty area.
+
 ### craft-ui-widgets: audio level meter
 
 - New `craft_ui_widgets::meter` module (re-exported as `craft_ui::meter`). `LevelMeter` paints one bar from a level in
@@ -2303,6 +2546,17 @@ Breaking (migrate as shown):
   also keeps a `DeviceHealth` for the device calls `DeviceHealth::record_device_loss` with the loss detail from that
   callback, so `DeviceHealth::device_status` still reports the loss. Apps that patch egui set `rev` to that full
   revision.
+
+### craft-text: the style options editor as a page of a dialog
+
+- `TextStyleOptions::page` shows the editor as one named page of a dialog: no title row, since the dialog has the title
+  and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
+  so only the next one presses the dialog's OK. A row's check has a narrow column and the field takes the rest. The
+  dialog picks the rows of each page. An app whose `NumberEnter` is `Commits` keeps every Enter in the page's number
+  fields. Without `page` nothing changes.
+- `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+- Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
+  could close the dialog with the value from before the edit.
 
 ### Windows tool windows
 
