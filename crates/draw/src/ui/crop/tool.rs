@@ -215,8 +215,8 @@ pub struct CropTool {
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
     /// The frames before and after the bar's last swap ([`swap_frame`](Self::swap_frame)), so the next one gives
-    /// the first back.
-    swapped: Option<(CropBox, CropBox)>,
+    /// the first back, and the document they are on.
+    swapped: Option<(CropDocKey, CropBox, CropBox)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -499,7 +499,7 @@ impl CropTool {
             return self.refit(settings, document, units, false);
         }
         let next = match self.swapped {
-            Some((before, after)) if after == frame && fits(&before) => before,
+            Some((key, before, after)) if key == document.key && after == frame && fits(&before) => before,
             _ => match untouched_swap(&frame, ratio, document) {
                 Some(next) => next,
                 None => {
@@ -513,7 +513,7 @@ impl CropTool {
         self.session.ratio_base(false);
         let event = self.session.set(next, false, &self.step);
         self.synced = None;
-        self.swapped = Some((frame, next));
+        self.swapped = Some((document.key, frame, next));
         Some(CropEvent::Frame(event))
     }
 
