@@ -10,7 +10,7 @@ use crate::combine::MAX_REGION_RECTS;
 use crate::{Picture, budget};
 
 /// Whether `(x, y)` is in a path of straight lines, by its fill rule.
-fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
+pub(super) fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
     let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
     let (mut crossings, mut winding) = (0, 0);
     let mut edge = |a: (f32, f32), b: (f32, f32)| {
@@ -149,7 +149,7 @@ fn a_region_of_many_rectangles_clips_to_all_of_them() {
 }
 
 /// CREATEREGION with scans `(top, bottom, x values)`.
-fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
+pub(super) fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
     let mut b = cat(vec![h16(0), h16(6), h32(0), h16(0), h16(scans.len() as i32), h16(2), h16(0), h16(0), h16(0), h16(0)]);
     for (top, bottom, xs) in scans {
         b.extend(cat(vec![h16(xs.len() as i32), h16(*top), h16(*bottom)]));
@@ -301,10 +301,10 @@ fn pixels(item: &Item) -> (u32, u32, Vec<[u8; 4]>) {
     (*width, *height, rgba.as_chunks::<4>().0.to_vec())
 }
 
-const RED: [u8; 4] = [255, 0, 0, 255];
+pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
-const WHITE: [u8; 4] = [255, 255, 255, 255];
+pub(super) const BLUE: [u8; 4] = [0, 0, 255, 255];
+pub(super) const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 fn one(recs: &[Vec<u8>]) -> Picture {
     let p = parse(&emf(recs, [0; 4], [0; 4])).unwrap();
@@ -313,7 +313,7 @@ fn one(recs: &[Vec<u8>]) -> Picture {
 }
 
 /// A red brush in slot 1, selected.
-fn red_brush() -> [Vec<u8>; 2] {
+pub(super) fn red_brush() -> [Vec<u8>; 2] {
     [erec(39, &cat(vec![h32(1), h32(0), h32(0xFF), h32(0)])), erec(37, &h32(1))]
 }
 
@@ -654,7 +654,7 @@ fn tile() -> RawTile {
 }
 
 /// The color a picture shows at a point (picture units): that of the item's tile there.
-fn tile_at(t: &crate::Tile, (x, y): (f32, f32)) -> [u8; 4] {
+pub(super) fn tile_at(t: &crate::Tile, (x, y): (f32, f32)) -> [u8; 4] {
     let cell = |v: f32, origin: f32, size: f32, n: u32| ((v - origin) / size).floor().rem_euclid(n as f32) as u32;
     let (i, j) = (cell(x, t.origin[0], t.cell[0], t.width), cell(y, t.origin[1], t.cell[1], t.height));
     let at = (j * t.width + i) as usize * 4;
