@@ -471,7 +471,7 @@ fn lists_do_not_reach_past_their_container() {
     let mut streams = open(&avi(false, false, false)).unwrap().streams;
     clear(&mut streams);
     let movi = list(b"movi", &body);
-    scan(&movi, &mut streams, &|_| true, 12, movi.len() as u64, 0);
+    scan(&mut Walker::new(&movi), &mut streams, &|_| true, 12, movi.len() as u64, 0).unwrap();
     assert_eq!(streams[0].chunks.len(), 32);
 }
 
@@ -741,4 +741,194 @@ fn nal_framing_reads_the_stream_header_setup() {
     assert_eq!(framing(b"hvc1", &[1, 2, 3]), (Some(NalFraming::LengthPrefixed(4)), true));
     // setup that is neither: left as Annex B with the sets in band
     assert_eq!(framing(b"H264", &[9, 9, 9]), (Some(NalFraming::AnnexB { header_sets: false }), true));
+}
+
+/// `.0` followed by zeros up to `.1` bytes, then `.2`; counts the reads and the bytes read.
+struct Reserved(Vec<u8>, u64, Vec<u8>, std::cell::Cell<(u64, u64)>);
+
+impl Reserved {
+    fn new(head: Vec<u8>, zeros_to: u64, tail: Vec<u8>) -> Self {
+        Self(head, zeros_to, tail, Default::default())
+    }
+}
+
+impl ByteSource for Reserved {
+    fn len(&self) -> u64 {
+        self.1 + self.2.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let (reads, bytes) = self.3.get();
+        self.3.set((reads + 1, bytes + buf.len() as u64));
+        buf.fill(0);
+        let end = offset + buf.len() as u64;
+        for (at, run) in [(0, &self.0), (self.1, &self.2)] {
+            let (from, to) = (offset.max(at), end.min(at + run.len() as u64));
+            if from < to {
+                buf[(from - offset) as usize..(to - offset) as usize].copy_from_slice(&run[(from - at) as usize..(to - at) as usize]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Zeroes the size of the list whose type is `kind`, as a recording has it until the list is finished.
+fn unfinish(file: &mut [u8], kind: &[u8; 4]) {
+    let at = file.windows(4).position(|w| w == kind).unwrap();
+    file[at - 4..at].fill(0);
+}
+
+/// A recording that a crash cut off in the space reserved for it, and a finished file with zeros
+/// behind it: every frame is found, and the zeros cost a bounded number of reads however many there
+/// are (each 8 of them used to be a read and a table entry).
+#[test]
+fn a_long_zeroed_tail_costs_few_reads_and_no_frames() {
+    for unfinished in [false, true] {
+        for rec in [false, true] {
+            let mut head = avi(!unfinished, false, rec);
+            if unfinished {
+                unfinish(&mut head, b"AVI ");
+                unfinish(&mut head, b"movi");
+                if rec {
+                    unfinish(&mut head, b"rec ");
+                }
+            }
+            let plain = open(&head).unwrap();
+            let reads = |len: u64| {
+                let src = Reserved::new(head.clone(), len, Vec::new());
+                let file = open(&src).unwrap();
+                assert_eq!(file.streams, plain.streams, "unfinished {unfinished}, rec {rec}");
+                src.3.get()
+            };
+            assert_eq!(plain.streams[0].chunks.len(), 3, "unfinished {unfinished}, rec {rec}");
+            let ((few, _), (many, bytes)) = (reads(1 << 20), reads(1 << 40));
+            assert!(many < few + 2 * (MAX_ZEROS >> 20), "{few} reads for 1 MiB, {many} for 1 TiB");
+            assert!(bytes < 2 * MAX_ZEROS, "{bytes} bytes read");
+        }
+    }
+}
+
+/// Zeros between two `RIFF`s or two frames hide nothing behind them, however far they reach.
+#[test]
+fn chunks_behind_a_zeroed_gap_are_found() {
+    let first = avi(true, false, false);
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &chunk(b"00dc", &[7; 30])));
+    let gap = first.len() as u64 + (3 << 20) + 2;
+    let src = Reserved::new(first.clone(), gap, chunk(b"RIFF", &avix));
+    let file = open(&src).unwrap();
+    assert_eq!(file.streams[0].chunks.len(), 4);
+    assert_eq!(file.read_chunk(&src, 0, 3).unwrap(), [7; 30]);
+
+    let mut cut = avi(false, false, false);
+    unfinish(&mut cut, b"AVI ");
+    unfinish(&mut cut, b"movi");
+    let gap = cut.len() as u64 + (3 << 20) + 6;
+    let src = Reserved::new(cut, gap, chunk(b"00dc", &[7; 30]));
+    let file = open(&src).unwrap();
+    assert_eq!(file.streams[0].chunks.len(), 4);
+    assert_eq!(file.read_chunk(&src, 0, 3).unwrap(), [7; 30]);
+}
+
+/// An OpenDML recording cut off in its second RIFF: the index covers the first one, and the frames of
+/// the second are found as well.
+#[test]
+fn a_recording_cut_off_in_a_later_riff_keeps_its_frames() {
+    let (_, at) = avi_odml([0, 0]);
+    let mut file = avi_odml(at).0;
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &chunk(b"00dc", &[7; 30])));
+    let mut last = chunk(b"RIFF", &avix);
+    unfinish(&mut last, b"AVIX");
+    unfinish(&mut last, b"movi");
+    file.extend(last);
+    let src = Reserved::new(file, 1 << 30, Vec::new());
+    let f = open(&src).unwrap();
+    assert_eq!(f.index, IndexSource::OpenDml);
+    assert_eq!(f.streams[0].chunks.iter().map(|c| c.size).collect::<Vec<_>>(), [10, 6, 7, 30]);
+    assert!(!f.streams[0].keyframes_known && f.streams[1].keyframes_known);
+    assert_eq!(f.read_chunk(&src, 0, 3).unwrap(), [7; 30]);
+}
+
+/// Zeros behind a finished file do not use up what its header list needs: one with a gap between its
+/// chunks keeps its streams and their formats.
+#[test]
+fn a_long_zeroed_tail_leaves_a_gapped_header_list_readable() {
+    let gapped = |video: bool| {
+        let whole = strl(video);
+        let strh = 12 + 8 + 56; // LIST header and type, then the `strh` chunk
+        list(b"strl", &[&whole[12..strh], &[0; 16], &whole[strh..]].concat())
+    };
+    let mut riff = b"AVI ".to_vec();
+    riff.extend(list(b"hdrl", &[gapped(true), vec![0; 16], gapped(false)].concat()));
+    riff.extend(list(b"movi", &chunk(b"00dc", &[7; 30])));
+    let head = chunk(b"RIFF", &riff);
+    let file = open(&Reserved::new(head, 2 * MAX_ZEROS, Vec::new())).unwrap();
+    assert_eq!(file.streams.len(), 2);
+    assert!(file.streams[0].video.is_some() && file.streams[1].audio.is_some());
+    assert_eq!(file.streams[0].chunks.len(), 1);
+}
+
+/// Small chunks side by side (a writer's dropped frames, or a crafted file) are read a block at a
+/// time, also with a short run of zeros before each.
+#[test]
+fn adjacent_headers_share_reads() {
+    let count = 20_000;
+    for (zeros, data) in [(0, 0), (8, 0), (8, 24), (14, 2)] {
+        let one = [vec![0; zeros], chunk(b"00dc", &vec![7; data])].concat();
+        let mut riff = b"AVI ".to_vec();
+        riff.extend(list(b"hdrl", &strl(true)));
+        riff.extend(list(b"movi", &one.repeat(count)));
+        let file = chunk(b"RIFF", &riff);
+        let len = file.len() as u64;
+        let src = Reserved::new(file, len, Vec::new());
+        assert_eq!(open(&src).unwrap().streams[0].chunks.len(), count, "{zeros} zeros");
+        let (reads, bytes) = src.3.get();
+        assert!(reads < count as u64 / 100, "{zeros} zeros: {reads} reads");
+        assert!(bytes < 2 * len, "{zeros} zeros: {bytes} of {len} bytes read");
+    }
+}
+
+/// The bytes of `.0`, whose read number `.1` would block (they are still being fetched); counts the reads.
+struct Fetching<'a>(&'a Reserved, u64, std::cell::Cell<u64>);
+
+impl ByteSource for Fetching<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let n = self.2.replace(self.2.get() + 1);
+        if n == self.1 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// In a file without an index, whichever read finds its bytes still on their way, opening fails with
+/// that error instead of giving what came so far, and opening again gives the whole file.
+#[test]
+fn a_read_that_would_block_fails_the_open_and_the_next_one_is_whole() {
+    let frame = chunk(b"00dc", &[7; 30]);
+    let mut cut = avi(false, false, true);
+    for kind in [b"AVI ", b"movi", b"rec "] {
+        unfinish(&mut cut, kind);
+    }
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &frame));
+    let finished = avi(false, false, false);
+    for (what, head, tail) in [("cut off", cut, frame), ("a second RIFF", finished, chunk(b"RIFF", &avix))] {
+        let gap = head.len() as u64 + (1 << 20) + 6;
+        let file = Reserved::new(head, gap, tail);
+        let whole = open(&file).unwrap();
+        assert_eq!(whole.streams[0].chunks.len(), 4, "{what}");
+        let counted = Fetching(&file, u64::MAX, Default::default());
+        open(&counted).unwrap();
+        // the first read only tells whether this is an AVI
+        for n in 1..counted.2.get() {
+            let source = Fetching(&file, n, Default::default());
+            let error = open(&source).expect_err("a part of the file is not here yet");
+            assert!(matches!(&error, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock), "{what}, read {n}: {error}");
+            assert_eq!(open(&source).unwrap().streams, whole.streams, "{what}, read {n}");
+        }
+    }
 }

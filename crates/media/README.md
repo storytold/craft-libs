@@ -688,12 +688,13 @@ for (i, s) in file.streams.iter().enumerate() {
 | Index | OpenDML `indx` super index → `ix##` standard indexes (field indexes too), else `idx1` (offsets relative to `movi` or absolute), else a scan of the `movi` lists |
 | Large files | `RIFF AVIX` extensions: through the OpenDML index, or scanned after `idx1`, which only covers the first RIFF |
 | Key frames | from the index; a scan marks every chunk and says so (`keyframes_known`) |
-| Damage | sizes clamped to the file (a cut-off recording opens with what is there) |
+| Damage | sizes clamped to the file; a cut-off recording opens with what is there, its list sizes still 0 and zeros behind it included |
 
 Limits, each with a test: a header list of at most 16 MiB (larger is refused), at most 64 streams
 (more are ignored), `rec ` lists nested at most 3 deep, at most 64 MiB of OpenDML standard indexes
 (past that the file opens from `idx1` or a scan), and chunk tables bounded by what the file could
-hold.
+hold. At most 64 MiB of zeros where a chunk should be are looked through for more chunks, and at
+most 16 777 216 chunk headers are read (this last limit has no test).
 
 `Stream::codec_params()` maps `biCompression` and the `WAVEFORMATEX` format tag to a `CodecId`
 (Motion JPEG, H.264, HEVC, MPEG-4 Part 2, MPEG-2, VP8/VP9, AV1, ProRes, DNxHD; PCM, ADPCM, A-law,

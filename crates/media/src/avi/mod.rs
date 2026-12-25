@@ -6,10 +6,12 @@
 //! the file has: the OpenDML super index (`indx` → `ix##` standard indexes, which also cover the
 //! `RIFF AVIX` extensions of files past 1 GB), else the AVI 1.0 `idx1` (plus a scan of any `AVIX`
 //! extension it cannot see), else a scan of the `movi` lists. Frame data is read on demand with
-//! [`AviFile::read_chunk`]. Truncated files (a recording cut off) open with what is there.
+//! [`AviFile::read_chunk`]. Truncated files (a recording cut off, its list sizes still 0) open with
+//! what is there, also when zeros fill the rest of the space reserved for them.
 //!
 //! Every size and count comes from the file and is treated as hostile: reads are bounded by the
-//! file length, tables by the number of chunks the file could hold, and nesting by a fixed depth.
+//! file length, tables by the number of chunks the file could hold, nesting by a fixed depth, and the
+//! walk over chunk headers by a number of headers and of zero bytes per file.
 //!
 //! No dependencies beyond `std`, no `unsafe`, builds for `wasm32-unknown-unknown`.
 //!
@@ -396,6 +398,15 @@ fn read<S: ByteSource + ?Sized>(src: &S, at: u64, n: u64) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// What `read` gave, `None` if it failed. A read that would block is no such failure: its bytes are
+/// still on their way, and the caller has to open the file again once they are there.
+fn arrived<T>(read: Result<T>) -> Result<Option<T>> {
+    match read {
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Err(Error::Io(e)),
+        read => Ok(read.ok()),
+    }
+}
+
 fn fourcc(b: &[u8], at: usize) -> [u8; 4] {
     let mut f = [0; 4];
     if let Some(s) = b.get(at..at + 4) {
@@ -425,25 +436,117 @@ fn header_at<S: ByteSource + ?Sized>(src: &S, at: u64) -> Result<([u8; 4], u64, 
     Ok((fourcc(&h, 0), size, data))
 }
 
-/// Iterate the chunks of `[from, to)`: (id, size, data offset). Stops at the first unreadable
-/// header; every step moves forward, so it ends. A child's size is clamped to its parent's end,
-/// so lists never reach past their container: overlapping `movi` or `rec ` lists would otherwise
-/// each scan (and record) the same physical chunks again.
-fn children<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Vec<([u8; 4], u64, u64)> {
-    let mut out = Vec::new();
-    let mut at = from;
-    while at.checked_add(8).is_some_and(|e| e <= to) {
-        let Ok((id, size, data)) = header_at(src, at) else { break };
-        let size = size.min(to.saturating_sub(data));
-        out.push((id, size, data));
-        // chunks are padded to an even size
-        let Some(next) = data.checked_add(size).and_then(|e| e.checked_add(size & 1)) else { break };
-        if next <= at {
-            break;
-        }
-        at = next;
+/// Headers read while opening one file. A recording cut off after days of small chunks has fewer.
+const MAX_HEADERS: u64 = 1 << 24;
+/// Zero bytes looked through for the lists of one file, and again for its headers and frames: padding between chunks.
+/// A longer run (space reserved for a recording or a download that never came) ends the walk.
+const MAX_ZEROS: u64 = 64 << 20;
+/// Headers closer together than this are read a block at a time.
+const DENSE: u64 = 1 << 10;
+const BLOCK: u64 = 64 << 10;
+
+/// Walks the chunks of a file, list by list, with one budget for all of them.
+struct Walker<'a, S: ?Sized> {
+    src: &'a S,
+    /// The last block read, and where it starts.
+    block: Vec<u8>,
+    block_at: u64,
+    /// Where the last header was.
+    last: Option<u64>,
+    headers: u64,
+    zeros: u64,
+}
+
+impl<'a, S: ByteSource + ?Sized> Walker<'a, S> {
+    fn new(src: &'a S) -> Self {
+        Self { src, block: Vec::new(), block_at: 0, last: None, headers: MAX_HEADERS, zeros: MAX_ZEROS }
     }
-    out
+
+    /// The chunk at `*at` in the list data that ends at `to`: (id, size, data offset), moving `at` to
+    /// the chunk after it. `None` at the end, at the first unreadable header and once the budget is
+    /// spent; every step moves forward. A child's size is clamped to its parent's end, so lists never
+    /// reach past their container: overlapping `movi` or `rec ` lists would otherwise each scan (and
+    /// record) the same physical chunks again. Zeros where a header should be are no chunk; the walk
+    /// goes on behind them. An error only for a read that would block ([`arrived`]); `at` stays then.
+    fn next(&mut self, at: &mut u64, to: u64) -> Result<Option<([u8; 4], u64, u64)>> {
+        let mut start = *at;
+        let Some(mut header) = self.header(start, to)? else { return Ok(None) };
+        if header == [0; 8] {
+            let Some(found) = self.skip_zeros(start, to)? else { return Ok(None) };
+            start = found;
+            let Some(behind) = self.header(start, to)? else { return Ok(None) };
+            header = behind;
+        }
+        let (id, data) = (fourcc(&header, 0), start + 8);
+        let room = to.saturating_sub(data);
+        let size = match u64::from(le32(&header, 4)) {
+            0 if self.unfinished(&id, data)? => room,
+            size => size.min(room),
+        };
+        let Some(headers) = self.headers.checked_sub(1) else { return Ok(None) };
+        self.headers = headers;
+        // chunks are padded to an even size
+        *at = data.saturating_add(size).saturating_add(size & 1);
+        Ok(Some((id, size, data)))
+    }
+
+    /// Whether the list `id` of size 0 is one a recording was cut off in: its size is written when it
+    /// is finished, and a finished list holds at least its type.
+    fn unfinished(&self, id: &[u8; 4], data: u64) -> Result<bool> {
+        let types: [&[u8]; 2] = match id {
+            b"RIFF" => [b"AVI ", b"AVIX"],
+            b"LIST" => [b"movi", b"rec "],
+            _ => return Ok(false),
+        };
+        Ok(arrived(read(self.src, data, 4))?.is_some_and(|t| types.contains(&t.as_slice())))
+    }
+
+    fn header(&mut self, at: u64, to: u64) -> Result<Option<[u8; 8]>> {
+        if at.checked_add(8).is_none_or(|end| end > to) {
+            return Ok(None);
+        }
+        let dense = self.last.is_some_and(|last| at.saturating_sub(last) < DENSE);
+        if self.in_block(at).is_none() {
+            let size = if dense { BLOCK.min(to - at) } else { 8 };
+            // a block that cannot be read whole may still start with a header that can
+            let block = match arrived(read(self.src, at, size))? {
+                None => arrived(read(self.src, at, 8))?.unwrap_or_default(),
+                Some(block) => block,
+            };
+            (self.block, self.block_at) = (block, at);
+        }
+        self.last = Some(at);
+        Ok(self.in_block(at))
+    }
+
+    fn in_block(&self, at: u64) -> Option<[u8; 8]> {
+        let from = usize::try_from(at.checked_sub(self.block_at)?).ok()?;
+        self.block.get(from..)?.first_chunk().copied()
+    }
+
+    /// Where the chunk behind the zeros at `at` starts: ids have no zero bytes, and chunks start at even
+    /// distances from each other.
+    fn skip_zeros(&mut self, start: u64, to: u64) -> Result<Option<u64>> {
+        let (mut at, mut step) = (start, 4096);
+        while at < to && self.zeros > 0 {
+            // what the last block holds costs no read, however many short gaps it has
+            let held = at.checked_sub(self.block_at).and_then(|n| usize::try_from(n).ok()).filter(|n| *n < self.block.len());
+            if held.is_none() {
+                let Some(block) = arrived(read(self.src, at, step.min(to - at)))? else { return Ok(None) };
+                (self.block, self.block_at) = (block, at);
+                step = (step * 4).min(1 << 20);
+            }
+            let bytes = self.block.get(held.unwrap_or(0)..).unwrap_or_default();
+            if let Some(k) = bytes.iter().position(|b| *b != 0) {
+                let found = at + k as u64;
+                return Ok((found < to).then_some(found - ((found - start) & 1)));
+            }
+            let seen = bytes.len() as u64;
+            self.zeros = self.zeros.saturating_sub(seen);
+            at += seen;
+        }
+        Ok(None)
+    }
 }
 
 /// Open an AVI file.
@@ -461,7 +564,9 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
     let mut hdrl = None;
     let mut movis: Vec<(u64, u64, u64)> = Vec::new(); // (position of the `movi` id, data start, data end)
     let mut idx1 = None;
-    for (id, size, data) in children(src, 0, src.len()) {
+    let mut walker = Walker::new(src);
+    let mut at = 0;
+    while let Some((id, size, data)) = walker.next(&mut at, src.len())? {
         if id != *b"RIFF" || size < 4 {
             continue;
         }
@@ -470,7 +575,8 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
         if form != *b"AVI " && form != *b"AVIX" {
             continue;
         }
-        for (cid, csize, cdata) in children(src, data + 4, end) {
+        let mut child = data + 4;
+        while let Some((cid, csize, cdata)) = walker.next(&mut child, end)? {
             match &cid {
                 b"LIST" if csize >= 4 => {
                     let ltype = fourcc(&read(src, cdata, 4)?, 0);
@@ -489,29 +595,35 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
     if hto - hfrom > MAX_HEADER {
         return Err(Error::Invalid("header list too large".into()));
     }
-    let (header, mut streams) = parse_hdrl(src, hfrom, hto)?;
+    // the headers and frames have a budget of their own: a zeroed tail may have used it up
+    walker.zeros = MAX_ZEROS;
+    let (header, mut streams) = parse_hdrl(&mut walker, hfrom, hto)?;
     if streams.is_empty() {
         return Err(Error::Invalid("no streams".into()));
     }
     // chunk tables from the best index
     let odml = !opts.ignore_odml && streams.iter().any(|s| !s.super_index.is_empty());
     let index = if odml && read_odml(src, &mut streams) {
+        // a recording cut off after its first RIFFs: the last one has no index yet
+        if let Some(&(_, from, to)) = movis.last()
+            && !streams.iter().flat_map(|s| &s.chunks).any(|c| (from..to).contains(&c.offset))
+        {
+            scan_unindexed(&mut walker, &mut streams, &[(0, from, to)])?;
+        }
         IndexSource::OpenDml
     } else if let (false, Some((at, size)), Some(first)) = (opts.ignore_idx1, idx1, movis.first()) {
         clear(&mut streams);
         read_idx1(src, &mut streams, at, size, first.0);
         if streams.iter().all(|s| s.chunks.is_empty()) {
-            scan_all(src, &mut streams, &movis)
+            scan_all(&mut walker, &mut streams, &movis)?
         } else {
-            scan_missing(src, &mut streams, first);
+            scan_missing(&mut walker, &mut streams, first)?;
             // idx1 only covers the first RIFF: the AVIX extensions are scanned
-            for &(_, from, to) in movis.iter().skip(1) {
-                scan(src, &mut streams, &|_| true, from, to, 0);
-            }
+            scan_unindexed(&mut walker, &mut streams, movis.get(1..).unwrap_or_default())?;
             IndexSource::Idx1
         }
     } else {
-        scan_all(src, &mut streams, &movis)
+        scan_all(&mut walker, &mut streams, &movis)?
     };
     Ok(AviFile { header, streams, index })
 }
@@ -521,15 +633,29 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
 /// `movi` list (the one `idx1` covers), as a file without an index does, before the AVIX
 /// extensions add theirs; its key frames are then unknown. The indexed streams keep their
 /// tables, and a stream that declares no data is not looked for.
-fn scan_missing<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], &(_, from, to): &(u64, u64, u64)) {
+fn scan_missing<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], &(_, from, to): &(u64, u64, u64)) -> Result<()> {
     let missing: Vec<bool> = streams.iter().map(|s| s.chunks.is_empty() && s.length > 0).collect();
     if !missing.contains(&true) {
-        return;
+        return Ok(());
     }
-    scan(src, streams, &|n| missing.get(n) == Some(&true), from, to, 0);
+    scan(walker, streams, &|n| missing.get(n) == Some(&true), from, to, 0)?;
     for (s, _) in streams.iter_mut().zip(&missing).filter(|(_, m)| **m) {
         s.keyframes_known = false;
     }
+    Ok(())
+}
+
+/// Adds the frames of `movi` lists the index does not cover. The scan cannot tell which of them are key
+/// frames, so a stream that gains any no longer claims to know.
+fn scan_unindexed<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> Result<()> {
+    let indexed: Vec<usize> = streams.iter().map(|s| s.chunks.len()).collect();
+    for &(_, from, to) in movis {
+        scan(walker, streams, &|_| true, from, to, 0)?;
+    }
+    for (s, _) in streams.iter_mut().zip(indexed).filter(|(s, n)| s.chunks.len() > *n) {
+        s.keyframes_known = false;
+    }
+    Ok(())
 }
 
 fn clear(streams: &mut [Stream]) {
@@ -539,21 +665,22 @@ fn clear(streams: &mut [Stream]) {
     }
 }
 
-fn scan_all<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> IndexSource {
+fn scan_all<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, streams: &mut [Stream], movis: &[(u64, u64, u64)]) -> Result<IndexSource> {
     clear(streams);
     for &(_, from, to) in movis {
-        scan(src, streams, &|_| true, from, to, 0);
+        scan(walker, streams, &|_| true, from, to, 0)?;
     }
     for s in streams.iter_mut() {
         s.keyframes_known = false;
     }
-    IndexSource::Scan
+    Ok(IndexSource::Scan)
 }
 
-fn parse_hdrl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<(MainHeader, Vec<Stream>)> {
+fn parse_hdrl<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, mut at: u64, to: u64) -> Result<(MainHeader, Vec<Stream>)> {
+    let src = walker.src;
     let mut header = MainHeader::default();
     let mut streams = Vec::new();
-    for (id, size, data) in children(src, from, to) {
+    while let Some((id, size, data)) = walker.next(&mut at, to)? {
         match &id {
             b"avih" => {
                 let b = read(src, data, size.min(64))?;
@@ -567,7 +694,7 @@ fn parse_hdrl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<(Ma
                 };
             }
             b"LIST" if size >= 4 && streams.len() < MAX_STREAMS && fourcc(&read(src, data, 4)?, 0) == *b"strl" => {
-                streams.push(parse_strl(src, data + 4, data + size)?);
+                streams.push(parse_strl(walker, data + 4, data + size)?);
             }
             _ => {}
         }
@@ -593,7 +720,8 @@ fn vprp_par(header: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
     Some((u32::try_from(n / a).ok()?, u32::try_from(d / a).ok()?))
 }
 
-fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Stream> {
+fn parse_strl<S: ByteSource + ?Sized>(walker: &mut Walker<'_, S>, mut at: u64, to: u64) -> Result<Stream> {
+    let src = walker.src;
     let mut s = Stream {
         kind: StreamKind::Other([0; 4]),
         handler: [0; 4],
@@ -611,7 +739,7 @@ fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Str
         vprp: None,
     };
     let mut strf = None;
-    for (id, size, data) in children(src, from, to) {
+    while let Some((id, size, data)) = walker.next(&mut at, to)? {
         match &id {
             b"strh" => {
                 let b = read(src, data, size.min(64))?;
@@ -784,16 +912,23 @@ fn read_idx1<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], at: u64, s
     }
 }
 
-/// Append the data chunks of a `movi` list (`[from, to)`) to the tables of the streams `want`
+/// Append the data chunks of a `movi` list (`[at, to)`) to the tables of the streams `want`
 /// picks, in file order.
-fn scan<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], want: &dyn Fn(usize) -> bool, from: u64, to: u64, depth: u32) {
+fn scan<S: ByteSource + ?Sized>(
+    walker: &mut Walker<'_, S>,
+    streams: &mut [Stream],
+    want: &dyn Fn(usize) -> bool,
+    mut at: u64,
+    to: u64,
+    depth: u32,
+) -> Result<()> {
     if depth >= MAX_DEPTH {
-        return;
+        return Ok(());
     }
-    for (id, size, data) in children(src, from, to) {
+    while let Some((id, size, data)) = walker.next(&mut at, to)? {
         if id == *b"LIST" {
             if size >= 4 {
-                scan(src, streams, want, data + 4, data + size, depth + 1);
+                scan(walker, streams, want, data + 4, data + size, depth + 1)?;
             }
             continue;
         }
@@ -804,6 +939,7 @@ fn scan<S: ByteSource + ?Sized>(src: &S, streams: &mut [Stream], want: &dyn Fn(u
             s.chunks.push(Chunk { offset: data, size: u32::try_from(size).unwrap_or(u32::MAX), key: true });
         }
     }
+    Ok(())
 }
 
 impl AviFile {
