@@ -218,7 +218,7 @@ pub struct RowSpec<'a> {
     /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
     pub second_column: bool,
     /// A [`RowKind::Choice`] row drawn as a drop-down: the width of its box, whatever its options ask; without one the
-    /// box has the width of a field. Ignored by other kinds and by a segmented choice.
+    /// box is as wide as its widest option asks. Ignored by other kinds and by a segmented choice.
     pub choice_width: Option<crate::contract::LeastWidth>,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,

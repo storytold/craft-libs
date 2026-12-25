@@ -94,8 +94,8 @@ fn the_window_dims_the_app_unless_the_host_asks_for_no_backdrop() {
     assert!(!dims_the_app(Some(Backdrop::None)), "no backdrop paints no scrim");
 }
 
-/// The width of a choice row's drop-down follows its rule, not its options, and the other drop-downs keep the field's
-/// width (storytold/photocraft#26366).
+/// The width of a choice row's drop-down follows its rule, not its options; without one the same options make the
+/// box wider (storytold/photocraft#26366).
 #[trial]
 fn a_choice_takes_the_width_its_rule_names() {
     #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -123,5 +123,5 @@ fn a_choice_takes_the_width_its_rule_names() {
     let widths: Vec<f32> = fixture.by_role(Role::COMBO_BOX).iter().map(|select| select.rect.width()).collect();
     let [short, long, plain] = widths[..] else { panic!("three drop-downs: {widths:?}") };
     assert!((short - 250.0).abs() < 1.0 && (long - 250.0).abs() < 1.0, "both are as wide as their rule says: {widths:?}");
-    assert!(plain < 249.0, "a drop-down without a width keeps the field's: {widths:?}");
+    assert!(plain > long + 1.0, "without a width the same options widen the box: {widths:?}");
 }

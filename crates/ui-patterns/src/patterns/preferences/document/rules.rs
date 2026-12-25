@@ -274,7 +274,7 @@ impl SettingRule {
     }
 
     /// Makes the drop-down of a choice exactly `width` wide, so the drop-downs of a page line up at a width of their
-    /// own; without it the box has the width of a field.
+    /// own; without it the box is as wide as its widest option asks.
     #[must_use]
     pub fn choice_width(mut self, width: crate::contract::LeastWidth) -> Self {
         self.choice_width = Some(width);
