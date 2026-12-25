@@ -1852,7 +1852,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     toggle(&mut open_flags, &mut events, at, Some(open));
                 }
             }
-            GridEvent::GroupPicked { group, mods } if !select_groups || (props.toggle_picked_groups && mods == Mods::NONE) => {
+            GridEvent::GroupPicked { group, mods, .. } if !select_groups || (props.toggle_picked_groups && mods.is_none()) => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
                     toggle(&mut open_flags, &mut events, at, None);
                 }
