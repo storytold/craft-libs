@@ -8,6 +8,20 @@
 //!   from the store so stale cached `w:sdtContent` reflects the XML store.
 //! - On [`sync_on_write`], edited bound controls update the corresponding XML node in
 //!   [`crate::write::embed::EmbedWriter`] without altering surrounding XML or untouched stores.
+//!
+//! Scope:
+//! - Kinds: plain text, check box, combo box, drop-down list and date. A binding on a rich-text
+//!   control (including one with no type element), picture, building block or repeating section
+//!   is kept but neither read nor written; so is `w15:dataBinding`.
+//! - Stores: only the package's `customXml` items whose properties part gives a
+//!   `ds:itemID`. The property stores built into the format (core and extended document
+//!   properties, `docProps/*.xml`) are not resolved: such a control keeps its cached content, and
+//!   editing it does not change the property.
+//! - Controls around whole tables, table rows or cells are not synced.
+//! - A control holding tracked changes or any inline object (bookmark and comment markers
+//!   included), or whose new text would pass the insertion cap, is not refreshed on open; a check
+//!   box is not limited by the cap. A save writes such a control back only if its value was
+//!   changed after opening.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -1539,8 +1553,11 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str, text_
         Some(exp) => r.control.showing_placeholder || cached_text != *exp,
         None => r.control.showing_placeholder || cached_text.is_empty(),
     };
-    let blocked = need_text && range_has_non_text_objects(doc, r);
-    if need_text && !blocked {
+    // `w:fullDate` follows the text: neither changes if the text can't be replaced.
+    if need_text {
+        if range_has_non_text_objects(doc, r) {
+            return;
+        }
         let fallback_iso;
         let next_text = match resolved_display.as_deref() {
             Some(exp) => exp,
@@ -1549,13 +1566,15 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str, text_
                 &fallback_iso
             }
         };
-        if charge_inserted(text_budget, next_text.len()) {
-            let props = content_props_for_replace(doc, r);
-            let _ = replace_range_text(doc, r, next_text, &props);
+        if !charge_inserted(text_budget, next_text.len()) {
+            return;
+        }
+        let props = content_props_for_replace(doc, r);
+        if !replace_range_text(doc, r, next_text, &props) {
+            return;
         }
     }
-    if !blocked
-        && (normalized_full != *full_date || r.control.showing_placeholder)
+    if (normalized_full != *full_date || r.control.showing_placeholder)
         && let Some(ctl) = doc.control_mut(&r.start)
     {
         if let ControlKind::Date { full_date, .. } = &mut ctl.kind {
@@ -1670,9 +1689,15 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                     let matched = items.iter().find(|i| i.value() == val).or_else(|| items.iter().find(|i| i.display == val));
                     let shown = matched.map(|i| i.display.clone()).unwrap_or_else(|| val.clone());
                     let text_differs = r.control.showing_placeholder || doc.control_text(&r) != shown;
-                    if text_differs && !range_has_non_text_objects(doc, &r) && charge_inserted(&mut text_budget, shown.len()) {
+                    // The stored value follows the text: neither changes if the text can't be replaced.
+                    if text_differs {
+                        if range_has_non_text_objects(doc, &r) || !charge_inserted(&mut text_budget, shown.len()) {
+                            continue;
+                        }
                         let props = content_props_for_replace(doc, &r);
-                        let _ = replace_range_text(doc, &r, &shown, &props);
+                        if !replace_range_text(doc, &r, &shown, &props) {
+                            continue;
+                        }
                     }
                     if (text_differs || last_value != &val)
                         && let Some(ctl) = doc.control_mut(&r.start)
@@ -1696,8 +1721,8 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
     record_opened_values(doc, &all_stories, &stores);
 }
 
-/// Remember what each bound control shows now (after the refresh), so a save writes back only
-/// controls whose content changed since open and never overwrites a newer store value with a
+/// Remember the value each bound control holds now (after the refresh), so a save writes back
+/// only controls whose value changed since open and never overwrites a newer store value with a
 /// stale cached one.
 fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &HashMap<String, String>) {
     for &story in all_stories {
@@ -1714,24 +1739,28 @@ fn record_opened_values(doc: &mut Document, all_stories: &[StoryRef], stores: &H
     }
 }
 
-/// A digest of what a control shows (its content and whether that is the placeholder).
+/// A digest of what [`control_bound_value`] would write to the store for this kind of control.
 fn control_digest(doc: &Document, r: &ControlRange) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    r.control.showing_placeholder.hash(&mut h);
-    visible_control_text(doc, r).hash(&mut h);
+    let placeholder = r.control.showing_placeholder;
+    match &r.control.kind {
+        ControlKind::CheckBox { checked, .. } => checked.hash(&mut h),
+        // Entries may share a label, so the text alone doesn't say which one is chosen.
+        ControlKind::ComboBox { last_value, .. } | ControlKind::DropDown { last_value, .. } => {
+            (placeholder, last_value, visible_control_text(doc, r)).hash(&mut h);
+        }
+        ControlKind::Date { full_date, store_as, .. } if matches!(store_as.as_str(), "date" | "dateTime") && !full_date.is_empty() => {
+            (placeholder, full_date).hash(&mut h);
+        }
+        _ => (placeholder, visible_control_text(doc, r)).hash(&mut h),
+    }
     h.finish()
 }
 
-/// Whether the content has not changed since the file was opened, for control kinds whose edit
-/// shows in their text.
+/// Whether the control's value has not changed since the file was opened.
 fn unchanged_since_open(doc: &Document, r: &ControlRange) -> bool {
-    let text_edit_shows = match &r.control.kind {
-        ControlKind::Text { .. } | ControlKind::ComboBox { .. } | ControlKind::DropDown { .. } => true,
-        ControlKind::Date { store_as, .. } => store_as.is_empty() || store_as == "text",
-        _ => false,
-    };
-    text_edit_shows && r.control.opened.0 == Some(control_digest(doc, r))
+    r.control.opened.0 == Some(control_digest(doc, r))
 }
 
 /// Whether the content holds an object that is not text and is not a zero-text range marker

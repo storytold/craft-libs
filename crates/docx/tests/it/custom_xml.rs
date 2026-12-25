@@ -809,3 +809,112 @@ fn review_hardening_richtext_prefix_predicates_and_latin1() {
     let out_bytes = files.get("customXml/item1.xml").unwrap().clone();
     assert_eq!(out_bytes, b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r><name>caf\xe9</name></r>");
 }
+
+const STORE: &str = r#"w:storeItemID="{22222222-2222-2222-2222-222222222222}""#;
+
+/// A bound control; `content` is what goes inside `w:sdtContent`.
+fn bound_control(xpath: &str, kind: &str, content: &str) -> String {
+    format!(r#"<w:p><w:sdt><w:sdtPr><w:dataBinding w:xpath="{xpath}" {STORE}/>{kind}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt></w:p>"#)
+}
+
+fn run_text(text: &str) -> String {
+    format!("<w:r><w:t>{text}</w:t></w:r>")
+}
+
+/// Bookmark markers around the text: a control holding them is not refreshed on open.
+fn marked_text(text: &str) -> String {
+    format!(r#"<w:bookmarkStart w:id="7" w:name="mark"/>{}<w:bookmarkEnd w:id="7"/>"#, run_text(text))
+}
+
+const CHECKBOX: &str =
+    r#"<w14:checkbox><w14:checked w14:val="0"/><w14:checkedState w14:val="2612"/><w14:uncheckedState w14:val="2610"/></w14:checkbox>"#;
+
+fn typed_date(store_as: &str) -> String {
+    format!(r#"<w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:storeMappedDataAs w:val="{store_as}"/></w:date>"#)
+}
+
+const LIST: &str = r#"<w:dropDownList w:lastValue="a"><w:listItem w:displayText="Alpha entry" w:value="a"/><w:listItem w:displayText="Gamma entry" w:value="g"/></w:dropDownList>"#;
+
+fn saved_after_unrelated_edit(mut doc: craft_wordmodel::Document) -> String {
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().insert_text(0, "Unrelated edit. ", &Default::default()).unwrap();
+    text(&unzip(&craft_docx::write(&doc).unwrap()), "customXml/item1.xml")
+}
+
+#[test]
+fn switching_between_entries_with_the_same_label_updates_the_store() {
+    use craft_wordmodel::control::ControlKind;
+    let list = r#"<w:dropDownList w:lastValue="b"><w:listItem w:displayText="Same" w:value="a"/><w:listItem w:displayText="Same" w:value="b"/></w:dropDownList>"#;
+    let body = bound_control("/root/choice", list, &run_text("Same"));
+    let mut doc = craft_docx::read(&zip(&bound_pkg(&body, "<root><choice>b</choice></root>"))).unwrap();
+    for chosen in ["a", "b"] {
+        let start = doc.control_ranges(StoryRef::Body)[0].start.clone();
+        if let ControlKind::DropDown { last_value, .. } = &mut doc.control_mut(&start).unwrap().kind {
+            *last_value = chosen.into();
+        }
+        let saved = craft_docx::write(&doc).unwrap();
+        assert_eq!(text(&unzip(&saved), "customXml/item1.xml"), format!("<root><choice>{chosen}</choice></root>"));
+        doc = craft_docx::read(&saved).unwrap();
+        let r = &doc.control_ranges(StoryRef::Body)[0];
+        assert!(matches!(&r.control.kind, ControlKind::DropDown { last_value, .. } if last_value == chosen));
+        assert_eq!(doc.control_text(r), "Same");
+    }
+}
+
+#[test]
+fn stale_checkbox_left_unrefreshed_is_not_written_over_the_store() {
+    let body = bound_control("/root/agree", CHECKBOX, &marked_text("\u{2610}"));
+    let xml = "<root><agree>true</agree></root>";
+    let doc = craft_docx::read(&zip(&bound_pkg(&body, xml))).unwrap();
+    assert_eq!(doc.control_text(&doc.control_ranges(StoryRef::Body)[0]), "\u{2610}", "the refresh is skipped");
+    assert_eq!(saved_after_unrelated_edit(doc), xml);
+}
+
+#[test]
+fn stale_typed_date_left_unrefreshed_is_not_written_over_the_store() {
+    for (store_as, stored) in [("date", "2026-10-12"), ("dateTime", "2026-10-12T00:00:00Z")] {
+        let body = bound_control("/root/when", &typed_date(store_as), &marked_text("10/11/2026"));
+        let xml = format!("<root><when>{stored}</when></root>");
+        let doc = craft_docx::read(&zip(&bound_pkg(&body, &xml))).unwrap();
+        assert_eq!(doc.control_text(&doc.control_ranges(StoryRef::Body)[0]), "10/11/2026", "the refresh is skipped");
+        assert_eq!(saved_after_unrelated_edit(doc), xml);
+    }
+}
+
+/// The control's stored value and text are still the cached ones.
+fn assert_not_refreshed(doc: &craft_wordmodel::Document, shown: &str) {
+    use craft_wordmodel::control::ControlKind;
+    let r = &doc.control_ranges(StoryRef::Body)[0];
+    assert_eq!(doc.control_text(r), shown);
+    match &r.control.kind {
+        ControlKind::DropDown { last_value, .. } => assert_eq!(last_value, "a"),
+        ControlKind::Date { full_date, .. } => assert_eq!(full_date, "2026-10-11T00:00:00Z"),
+        other => panic!("unexpected control {other:?}"),
+    }
+}
+
+#[test]
+fn metadata_is_kept_when_the_text_replacement_cannot_run() {
+    for (kind, shown, stored) in [(LIST.to_string(), "Alpha entry", "g"), (typed_date("date"), "10/11/2026", "2026-10-12")] {
+        let body = bound_control("/root/v", &kind, &marked_text(shown));
+        let xml = format!("<root><v>{stored}</v></root>");
+        let doc = craft_docx::read(&zip(&bound_pkg(&body, &xml))).unwrap();
+        assert_not_refreshed(&doc, shown);
+        assert_eq!(saved_after_unrelated_edit(doc), xml);
+    }
+}
+
+#[test]
+fn metadata_is_kept_when_the_text_replacement_hits_the_insertion_cap() {
+    // Controls are refreshed last to first: eight large ones leave 8 bytes of the 8 MiB cap,
+    // too few for either replacement in the first control.
+    let big = "x".repeat(1024 * 1024 - 1);
+    let filler = bound_control("/root/big", "<w:text/>", &run_text("cached")).repeat(8);
+    for (kind, shown, stored) in [(LIST.to_string(), "Alpha entry", "g"), (typed_date("date"), "10/11/2026", "2026-10-12")] {
+        let body = bound_control("/root/v", &kind, &run_text(shown)) + &filler;
+        let xml = format!("<root><v>{stored}</v><big>{big}</big></root>");
+        let doc = craft_docx::read(&zip(&bound_pkg(&body, &xml))).unwrap();
+        assert_eq!(doc.control_text(&doc.control_ranges(StoryRef::Body)[1]), big, "the large controls are refreshed");
+        assert_not_refreshed(&doc, shown);
+        assert!(saved_after_unrelated_edit(doc) == xml, "the store is unchanged");
+    }
+}
