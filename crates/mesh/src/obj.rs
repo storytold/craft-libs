@@ -810,12 +810,13 @@ const STRETCHED_FROM: usize = 256 * 1024;
 /// The smallest stretch a larger file is cut into.
 const STRETCH_MIN: usize = 64 * 1024;
 
-/// The pool a read hands stretches to, or `None` when its threads could not be started (or on
+/// The pool OBJ and FBX reads hand work to, or `None` when its threads could not be started (or on
 /// wasm32, which has none). It is not rayon's global pool: asking that for its threads panics
 /// when the system refuses to start them (a process or pid limit, seccomp), and keeps panicking
-/// for the rest of the process. A read without a pool takes one pass on the calling thread.
+/// for the rest of the process. One pool serves both, so a system with room for one can run both.
+/// Without a pool a read does its work on the calling thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn pool() -> Option<&'static rayon::ThreadPool> {
+pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| pool_from(rayon::ThreadPoolBuilder::new().build())).as_ref()
 }

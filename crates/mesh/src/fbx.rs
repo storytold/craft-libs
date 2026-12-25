@@ -370,33 +370,40 @@ fn array(t: u8, raw: &[u8]) -> Prop {
 
 /// Inflate every array, on several threads when there are two or more, they are `parallel_from`
 /// compressed bytes or more, and the raw buffers of all of them fit in `left` (the budget that is
-/// left, because every thread holds its raw buffer while the others run); a single array is
-/// inflated on this thread. The values keep the arrays' order. Inflating stops at a failing array;
-/// the error is the first by order, with the array's index.
+/// left, because every thread holds its raw buffer while the others run); a single array, or a
+/// read without a thread pool, is inflated on this thread. The values keep the arrays' order.
+/// Inflating stops at a failing array; the error is the first by order, with the array's index.
 fn inflate_all(arrays: &[Packed<'_>], parallel_from: usize, left: usize) -> std::result::Result<Vec<Prop>, (usize, crate::Error)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let raw = arrays.iter().fold(0usize, |sum, a| sum.saturating_add(a.room()));
-        if arrays.len() > 1 && arrays.iter().map(|a| a.data.len()).sum::<usize>() >= parallel_from && raw <= left {
+        // The pool is asked for last: a file too small to share out does not start its threads.
+        if arrays.len() > 1
+            && arrays.iter().map(|a| a.data.len()).sum::<usize>() >= parallel_from
+            && raw <= left
+            && let Some(pool) = crate::obj::pool()
+        {
             // The lowest index that failed so far; a later array is not inflated. An array before
             // it still is, so the first failure by order is always found.
             let failed = AtomicUsize::new(usize::MAX);
-            let results: Vec<Option<Result<Prop>>> = arrays
-                .par_iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    if failed.load(Ordering::Relaxed) < i {
-                        return None;
-                    }
-                    let value = a.inflate();
-                    if value.is_err() {
-                        failed.fetch_min(i, Ordering::Relaxed);
-                    }
-                    Some(value)
-                })
-                .collect();
+            let results: Vec<Option<Result<Prop>>> = pool.install(|| {
+                arrays
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        if failed.load(Ordering::Relaxed) < i {
+                            return None;
+                        }
+                        let value = a.inflate();
+                        if value.is_err() {
+                            failed.fetch_min(i, Ordering::Relaxed);
+                        }
+                        Some(value)
+                    })
+                    .collect()
+            });
             let mut values = Vec::with_capacity(arrays.len());
             for (i, value) in results.into_iter().enumerate() {
                 match value {
