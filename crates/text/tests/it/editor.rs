@@ -12,7 +12,7 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
 use craft_text::ui::editor::{
-    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
+    CaretLine, CaretStop, CharToggle, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
 };
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
@@ -63,6 +63,8 @@ struct Host {
     keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
+    /// The host takes Small Caps, Superscript and Subscript.
+    new_toggles: bool,
 }
 
 /// The chars of one line.
@@ -223,6 +225,10 @@ impl TextEditorHost for Host {
     fn style_key(&mut self, key: StyleKey, _: TextSelection) -> bool {
         self.styles.push(key);
         self.formats
+    }
+
+    fn takes_toggle(&self, toggle: CharToggle) -> bool {
+        self.new_toggles || !matches!(toggle, CharToggle::SmallCaps | CharToggle::Superscript | CharToggle::Subscript)
     }
 
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
@@ -800,6 +806,44 @@ fn formatting_keys_follow_the_flow_and_fall_back_to_caret_moves() {
     plain.fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
     assert!(!plain.host.borrow().styles.is_empty(), "the host was asked for the leading step");
     assert_eq!(plain.selection.borrow().caret, before.saturating_sub(LINE), "the step the host did not take moved the caret a line up");
+}
+
+/// Ctrl+Shift+= is Superscript only in an editor whose host takes that toggle. Over a host that does not, the editor
+/// offers no such command and the press goes on to the canvas's Zoom In, as it did before the toggle existed.
+#[trial]
+fn a_toggle_the_host_does_not_take_leaves_its_chord_to_the_canvas_zoom() {
+    for (new_toggles, key) in [(false, Key::Equals), (false, Key::Plus), (true, Key::Equals), (true, Key::Plus)] {
+        let host = Rc::new(RefCell::new(Host { text: "abc".to_owned(), new_toggles, ..Host::default() }));
+        let selection = Rc::new(RefCell::new(TextSelection::caret_at(3)));
+        let zooms = Rc::new(Cell::new(0u32));
+        let (shown_host, shown_selection, shown_zooms) = (Rc::clone(&host), Rc::clone(&selection), Rc::clone(&zooms));
+        let mut fixture = Fixture::new(move |ui| {
+            let (mut host, mut selection) = (shown_host.borrow_mut(), shown_selection.borrow_mut());
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            let shown = Canvas::new("Document").document(craft_behavior::kurbo::Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+                let bounds = Rect::from_min_size(body.rect.min, vec2(200.0, 20.0));
+                drop(TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection)).show_at(ui, bounds));
+            });
+            if shown.output.zoomed {
+                shown_zooms.set(shown_zooms.get() + 1);
+            }
+        });
+        fixture.os(craft_host::target::Os::Linux);
+        fixture.settle();
+        fixture.click_at(pos2(20.0, 10.0));
+        fixture.settle();
+        fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        let asked = host.borrow().styles.clone();
+        if new_toggles {
+            assert_eq!(asked, [StyleKey::Toggle(CharToggle::Superscript)], "{key:?}: the host that takes the toggle is asked for it");
+            assert_eq!(zooms.get(), 0, "{key:?}: the toggle uses the press up");
+        } else {
+            assert!(asked.is_empty(), "{key:?}: the host that does not take it is not asked: {asked:?}");
+            assert!(zooms.get() > 0, "{key:?}: the press zooms the canvas in");
+        }
+        assert_eq!(host.borrow().text, "abc", "{key:?}: the press types nothing");
+    }
 }
 
 /// A focused editor in `mode` over "abc", `masked` or not, with the caret after the text.

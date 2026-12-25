@@ -97,6 +97,19 @@ pub enum TextEditorCommand {
 }
 
 impl TextEditorCommand {
+    /// The toggle commands with the toggle each applies; the editor offers one only where the host takes its toggle
+    /// ([`TextEditorHost::takes_toggle`](super::TextEditorHost::takes_toggle)).
+    pub(super) const TOGGLES: [(TextEditorCommand, CharToggle); 8] = [
+        (TextEditorCommand::AllCaps, CharToggle::AllCaps),
+        (TextEditorCommand::SmallCaps, CharToggle::SmallCaps),
+        (TextEditorCommand::Superscript, CharToggle::Superscript),
+        (TextEditorCommand::Subscript, CharToggle::Subscript),
+        (TextEditorCommand::Underline, CharToggle::Underline),
+        (TextEditorCommand::FauxBold, CharToggle::FauxBold),
+        (TextEditorCommand::FauxItalic, CharToggle::FauxItalic),
+        (TextEditorCommand::Strikethrough, CharToggle::Strikethrough),
+    ];
+
     /// The formatting key the command stands for; `None` for `Commit`, `Cancel` and `CharacterPanel`. Tracking at a
     /// caret is kerning.
     pub(super) fn style_key(self, selection_is_empty: bool) -> Option<StyleKey> {
