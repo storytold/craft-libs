@@ -431,6 +431,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Scrolls this preset into view once.
     #[prop]
     reveal: Option<K>,
+    /// Another value starts the lead over, as another search does: the list then marks no row for the keys until one is
+    /// selected or the keys reach one, and it stays scrolled where it is with the key focus it has. A host changes it
+    /// when it clears the selection.
+    #[prop]
+    lead_version: u64,
     /// The shape of a grid tile's picture.
     #[prop]
     cell_shape: CellShape,
@@ -628,6 +633,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             select_groups: false,
             toggle_picked_groups: false,
             reveal: None,
+            lead_version: 0,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
             list_style: PresetListStyle::Zoom,
@@ -906,10 +912,11 @@ fn full_position<K: Eq>(rows: &[PresetRow<K>], shown: &[usize], moved: &[K], to:
     }
 }
 
-/// The rows stamp of a query: another query starts the lead over.
-fn query_stamp(query: &str) -> u64 {
+/// The rows stamp of a query and the host's `lead_version`: another of either starts the lead over.
+fn lead_stamp(query: &str, version: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     query.hash(&mut hasher);
+    version.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1056,6 +1063,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             select_groups,
             toggle_picked_groups,
             reveal,
+            lead_version,
             cell_shape,
             tiles: tile_size,
             list_style,
@@ -1238,6 +1246,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 select_groups,
                 toggle_picked_groups,
                 reveal: reveal.clone(),
+                lead_version,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
@@ -1422,6 +1431,7 @@ struct ListProps<'p, 'a, K: 'static> {
     select_groups: bool,
     toggle_picked_groups: bool,
     reveal: Option<K>,
+    lead_version: u64,
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
@@ -1552,7 +1562,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         held.anchor.clone().map(BrowserKey::of),
     );
     let payload_drag = reorder.is_some() || drop_zone.is_some() || !drops.is_empty() || !payloads.is_empty() || drags;
-    let stamp = query_stamp(&query);
+    let stamp = lead_stamp(&query, props.lead_version);
 
     let can_drag = |key: &BrowserKey| {
         let key = key.preset::<K>();

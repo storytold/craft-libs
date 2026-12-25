@@ -24,6 +24,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-ui-patterns: a preset browser can forget the row its keys were on
+
+- `PresetBrowser::lead_version`: when a host gives another value, the browser starts its lead over, so no row stays
+  marked after the host clears the selection. The list stays scrolled where it is and keeps the key focus.
+
 ### craft-host: background jobs have a larger stack
 
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
