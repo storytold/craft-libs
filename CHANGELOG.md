@@ -51,6 +51,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An entity that ends inside a tag with attributes, which XML does not allow, is over the limit where it is referenced.
 - `guard::too_wide` and `guard::entity_holds_markup` are true of a file that declares an entity whose name is longer
   than 256 bytes. `preflight` and `tree` already refused these files.
+- `guard::entities_expand_past` and `guard::too_wide` refuse entities that refer to one another more than 16 deep in
+  whatever order the file declares them. In some orders they counted such entities as if they were not that deep.
 
 ### craft-xml: a DTD's names end at XML's own white space
 
@@ -58,6 +60,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   XML allows in it.
 - `dtd::parse` returns an error for a declaration whose parts are separated by white space that XML does not have, such
   as a no-break space. It read such a declaration as if it had an ordinary space.
+- `dtd::parse` reads no declaration, comment or parameter entity reference inside a processing instruction, and returns
+  an error for a processing instruction that does not end.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 

@@ -8,7 +8,7 @@
 //! never build a tree.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most text the references to entities may expand to in all (bytes), as a limit for
 /// [`entities_expand_past`]: far more than the namespace entities drawing apps declare.
@@ -246,15 +246,16 @@ fn declared(svg: &str) -> HashMap<&str, Vec<&str>> {
 fn references(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices('&').filter_map(|(at, _)| {
         let rest = text.get(at + 1..)?;
-        // Look no further than the longest name: a file of `&`s without `;` would be read quadratically.
+        // Look no further than the longest name, nor past a character that no name has: a file of `&`s
+        // without `;` would be read many times over.
         let mut read = 0usize;
         let end = rest.bytes().take(MAX_NAME + 1).position(|b| {
             read += 1;
-            b == b';'
+            matches!(b, b';' | b'&' | b'<' | b' ' | b'\t' | b'\r' | b'\n')
         });
         count_name_bytes(read);
-        let name = rest.get(..end?)?;
-        (!name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#') && !name.contains(is_xml_space)).then_some(name)
+        let (name, after) = rest.split_at_checked(end?)?;
+        (after.starts_with(';') && !name.is_empty() && name.len() <= MAX_NAME && !name.starts_with('#')).then_some(name)
     })
 }
 
@@ -298,35 +299,40 @@ fn count_doctype_bytes(count: usize) {
 }
 
 /// The sum of `own` over the values that a reference to entity `name` expands to, references in its
-/// value followed: with a value's length, the bytes it expands to.
+/// value followed: with a value's length, the bytes it expands to. With it, how many levels of
+/// entities that is, `name` the first (none when it isn't declared). None when the levels go on
+/// past [`MAX_NESTING`], `depth` of them being above `name`. Each value is read once: `memo` holds
+/// what the entities already followed come to.
 fn expanded<'a>(
     name: &'a str,
     entities: &HashMap<&'a str, Vec<&'a str>>,
     own: &impl Fn(&str) -> usize,
-    memo: &mut HashMap<&'a str, usize>,
+    memo: &mut HashMap<&'a str, (usize, u32)>,
     depth: u32,
-) -> usize {
-    if let Some(n) = memo.get(name) {
-        return *n;
+) -> Option<(usize, u32)> {
+    if let Some(&(sum, levels)) = memo.get(name) {
+        return (depth + levels <= MAX_NESTING).then_some((sum, levels));
     }
-    let Some(values) = entities.get(name) else { return 0 };
+    let Some(values) = entities.get(name) else { return Some((0, 0)) };
     if depth >= MAX_NESTING {
-        return usize::MAX;
+        return None;
     }
-    let mut most = 0usize;
+    let (mut most, mut below) = (0usize, 0u32);
     for value in values {
         let mut total = own(value);
         for inner in references(value) {
-            total = total.saturating_add(expanded(inner, entities, own, memo, depth + 1));
+            let (sum, levels) = expanded(inner, entities, own, memo, depth + 1)?;
+            total = total.saturating_add(sum);
+            below = below.max(levels);
         }
         most = most.max(total);
     }
-    memo.insert(name, most);
-    most
+    memo.insert(name, (most, below + 1));
+    Some((most, below + 1))
 }
 
 /// Whether `total` and what every reference in `svg` to one of `entities` adds to it ([`expanded`])
-/// come to more than `most`.
+/// come to more than `most`. Entities that nest too deep add `usize::MAX`.
 fn references_add_past<'a>(
     svg: &'a str,
     entities: &HashMap<&'a str, Vec<&'a str>>,
@@ -336,7 +342,8 @@ fn references_add_past<'a>(
 ) -> bool {
     let mut memo = HashMap::new();
     for name in references(svg) {
-        total = total.saturating_add(expanded(name, entities, own, &mut memo, 0));
+        let Some((sum, _)) = expanded(name, entities, own, &mut memo, 0) else { return most < usize::MAX };
+        total = total.saturating_add(sum);
         if total > most {
             return true;
         }
@@ -404,9 +411,45 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
         return false;
     }
     let entities = declared(svg);
+    if has_overlong_name(&entities) {
+        return true;
+    }
     // Namespace entities, the usual ones, add nothing where they are referenced.
-    has_overlong_name(&entities)
-        || entities.values().flatten().any(|value| attribute_work(value) > 0) && references_add_past(svg, &entities, &attribute_work, work, most_work)
+    let entities = leading_to_attributes(entities);
+    !entities.is_empty() && references_add_past(svg, &entities, &attribute_work, work, most_work)
+}
+
+/// The `entities` whose values have attributes, and those that refer to one of them, directly or
+/// through others. The rest add no attribute work, however deep they refer to one another.
+fn leading_to_attributes<'a>(mut entities: HashMap<&'a str, Vec<&'a str>>) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut leading: HashSet<&'a str> =
+        entities.iter().filter(|(_, values)| values.iter().any(|value| attribute_work(value) > 0)).map(|(name, _)| *name).collect();
+    if leading.is_empty() {
+        return HashMap::new();
+    }
+    let mut referrers: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for (name, values) in &entities {
+        for inner in values.iter().copied().flat_map(references) {
+            if !entities.contains_key(inner) {
+                continue;
+            }
+            // Once for each entity, however often its values repeat the reference.
+            let names = referrers.entry(inner).or_default();
+            if names.last() != Some(name) {
+                names.push(*name);
+            }
+        }
+    }
+    let mut found: Vec<&'a str> = leading.iter().copied().collect();
+    while let Some(name) = found.pop() {
+        for referrer in referrers.remove(name).unwrap_or_default() {
+            if leading.insert(referrer) {
+                found.push(referrer);
+            }
+        }
+    }
+    entities.retain(|name, _| leading.contains(name));
+    entities
 }
 
 /// What the elements in `value`, the value of an entity, add to the attribute work ([`too_wide`])
@@ -638,10 +681,10 @@ mod tests {
         assert!(!expansion_too_large("<svg a=\"&amp;&#10;\"/>"));
         // Many `&`s with no `;` after them are read in linear time.
         let ampersands = format!("<!DOCTYPE svg [<!ENTITY a \"x\">]><svg id=\"{}\"/>", "&".repeat(1 << 20));
-        // At most the longest name and its `;` after each `&`; a quadratic read is past this limit
-        // long before its end.
+        // Each search ends at the next `&`, so no byte is read twice; a quadratic read is past this
+        // limit long before its end.
         NAME_BYTES.with(|read| read.set(0));
-        NAME_BYTE_LIMIT.with(|limit| limit.set(ampersands.matches('&').count() * (MAX_NAME + 1)));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(ampersands.len()));
         assert!(!expansion_too_large(&ampersands));
         NAME_BYTE_LIMIT.with(|limit| limit.set(usize::MAX));
     }
@@ -710,6 +753,41 @@ mod tests {
         assert!(reads(&text) && !too_wide(&text, 4, 4 * 4 + 1));
         assert!(!wide(&declaring("<!ENTITY a '&a;'>", "&a;")), "nor does one that refers to itself");
         assert!(wide(&declaring("<!ENTITY a \"<g x='1'/>&a;\">", "&a;")), "unless it has attributes to repeat");
+        // Nor when another entity has attributes, unless the one that repeats leads to them.
+        let other = "<!ENTITY b \"<g x='1'/>\">";
+        assert!(!wide(&declaring(&format!("<!ENTITY a '&a;'>{other}"), "&a;&b;")));
+        assert!(wide(&declaring(&format!("<!ENTITY a '&a;&c;'><!ENTITY c '&b;'>{other}"), "&a;")));
+    }
+
+    #[test]
+    fn entities_that_nest_too_deep_are_refused_in_any_order() {
+        let most = MAX_NESTING as usize;
+        // `count` entities, each but the last, which has an attribute, a reference to the next.
+        let chain = |count: usize| -> Vec<String> {
+            let value = |i: usize| if i + 1 == count { "<g x='1'/>".to_string() } else { format!("&e{};", i + 1) };
+            (0..count).map(|i| format!("<!ENTITY e{i} \"{}\">", value(i))).collect()
+        };
+        for (count, refused) in [(most, false), (most + 1, true), (most + 2, true)] {
+            let mut entities = chain(count);
+            for order in ["first to last", "last to first"] {
+                let text = declaring(&entities.concat(), "&e0;");
+                assert_eq!(expansion_too_large(&text), refused, "{count}, {order}");
+                assert_eq!(wide(&text), refused, "{count}, {order}");
+                entities.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_referenced_at_many_depths_is_read_once() {
+        let deepest = MAX_NESTING as usize - 2;
+        let chain: String = (0..deepest).map(|i| format!("<!ENTITY e{i} \"&big;&e{};\">", i + 1)).collect();
+        let text = declaring(&format!("{chain}<!ENTITY big \"{}\">", "&".repeat(10_000)), "&e0;");
+        // Each value is read in the text and once more on its own.
+        NAME_BYTES.with(|read| read.set(0));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(2 * text.len()));
+        assert!(!expansion_too_large(&text));
+        NAME_BYTE_LIMIT.with(|limit| limit.set(usize::MAX));
     }
 
     #[test]

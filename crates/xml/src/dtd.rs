@@ -61,17 +61,31 @@ impl Dtd {
     }
 }
 
-/// Markup declarations (`<!…>`) with comments removed and quoted strings kept whole.
+/// The length of the comment or processing instruction that `text` starts with; None when it starts
+/// with neither.
+fn comment_or_instruction(text: &str) -> Result<Option<usize>, String> {
+    if text.starts_with("<!--") {
+        let end = text.find("-->").ok_or("unterminated DTD comment")?;
+        return Ok(Some(end + 3));
+    }
+    let Some(instruction) = text.strip_prefix("<?") else { return Ok(None) };
+    let end = instruction.find("?>").ok_or("unterminated DTD processing instruction")?;
+    Ok(Some(end + 4))
+}
+
+/// Markup declarations (`<!…>`) with comments and processing instructions removed and quoted
+/// strings kept whole.
 fn declarations(src: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut rest = src;
-    while let Some(i) = rest.find("<!") {
+    while let Some(i) = rest.find('<') {
         rest = &rest[i..];
-        if rest.starts_with("<!--") {
-            let Some(j) = rest.find("-->") else {
-                return Err("unterminated DTD comment".into());
-            };
-            rest = &rest[j + 3..];
+        if let Some(length) = comment_or_instruction(rest)? {
+            rest = &rest[length..];
+            continue;
+        }
+        if !rest.starts_with("<!") {
+            rest = &rest[1..];
             continue;
         }
         let mut quote = None;
@@ -104,19 +118,32 @@ fn is_xml_space(c: char) -> bool {
 
 /// An error when `declaration` has, outside its quoted strings, Unicode white space that XML
 /// allows neither between its parts nor in a name (a no-break space). It would otherwise become
-/// part of a name and look like a space in messages.
+/// part of a name and look like a space in messages. White space that a name may hold (U+1680) is
+/// an error where only a separator can be: at the start of `declaration`, which is the text after
+/// its keyword or its `%`, and next to a quoted string.
 fn refuse_other_spaces(declaration: &str) -> Result<(), String> {
+    let other_space = |c: char| c.is_whitespace() && !is_xml_space(c);
+    let refused = |c: char| Err(format!("the character U+{:04X} is not white space in XML", u32::from(c)));
     let mut quote = None;
+    // The character before `c`, None at the start and after a quoted string.
+    let mut before: Option<char> = None;
     for c in declaration.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if matches!(c, '"' | '\'') => quote = Some(c),
-            None if c.is_whitespace() && !is_xml_space(c) && !crate::is_name(c.encode_utf8(&mut [0; 4])) => {
-                return Err(format!("the character U+{:04X} is not white space in XML", u32::from(c)));
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+                before = None;
             }
-            None => {}
+            continue;
         }
+        if matches!(c, '"' | '\'') {
+            if let Some(space) = before.filter(|b| other_space(*b)) {
+                return refused(space);
+            }
+            quote = Some(c);
+        } else if other_space(c) && (before.is_none() || !crate::is_name(c.encode_utf8(&mut [0; 4]))) {
+            return refused(c);
+        }
+        before = Some(c);
     }
     Ok(())
 }
@@ -275,31 +302,45 @@ fn expand_parameter_entities(src: &str, ents: &[(String, String)]) -> Result<Str
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
         let mut changed = false;
+        // Whether `rest` starts inside a declaration, and the quote of the string it starts in: a
+        // `<?` there starts no processing instruction.
+        let (mut declaration, mut quote) = (false, None);
         loop {
+            // The next `%`, or the next comment or processing instruction and its length.
             let mut special = None;
             for (i, c) in rest.char_indices() {
-                if c == '%' {
-                    special = Some((i, false));
-                    break;
-                }
-                if c == '<' && rest[i..].starts_with("<!--") {
-                    special = Some((i, true));
-                    break;
+                match c {
+                    '%' => {
+                        special = Some((i, None));
+                        break;
+                    }
+                    '<' => {
+                        let tail = &rest[i..];
+                        if !(declaration && tail.starts_with("<?"))
+                            && let Some(length) = comment_or_instruction(tail)?
+                        {
+                            special = Some((i, Some(length)));
+                            break;
+                        }
+                        declaration |= tail.starts_with("<!");
+                    }
+                    '>' if quote.is_none() => declaration = false,
+                    '"' | '\'' if declaration => match quote {
+                        None => quote = Some(c),
+                        Some(q) if q == c => quote = None,
+                        Some(_) => {}
+                    },
+                    _ => {}
                 }
             }
-            let Some((i, is_comment)) = special else {
+            let Some((i, skipped)) = special else {
                 append(&mut out, rest)?;
                 rest = "";
                 break;
             };
-            if is_comment {
-                append(&mut out, &rest[..i])?;
-                let comment_tail = &rest[i..];
-                let Some(end) = comment_tail.find("-->") else {
-                    return Err("unterminated DTD comment".into());
-                };
-                append(&mut out, &comment_tail[..end + 3])?;
-                rest = &comment_tail[end + 3..];
+            if let Some(length) = skipped {
+                append(&mut out, &rest[..i + length])?;
+                rest = &rest[i + length..];
                 continue;
             }
             let (prefix, reference) = rest.split_at(i);
@@ -345,6 +386,7 @@ pub fn parse(src: &str) -> Result<Dtd, String> {
             refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
             let rest = rest.trim_start_matches(is_xml_space);
             if let Some(rest) = rest.strip_prefix('%') {
+                refuse_other_spaces(rest).map_err(|e| format!("<!ENTITY>: {e}"))?;
                 let rest = rest.trim_start_matches(is_xml_space);
                 let name: String = rest.chars().take_while(|c| !is_xml_space(*c)).collect();
                 let val = rest[name.len()..].trim_matches(is_xml_space);
@@ -1051,12 +1093,35 @@ mod tests {
             "<!ELEMENT r EMPTY><!ATTLIST r k\u{A0}CDATA #REQUIRED>",
             "<!ELEMENT r EMPTY><!ENTITY %\u{A0}p 'x'>",
             "<!ELEMENT r EMPTY><!ENTITY\u{A0}% p 'x'>",
+            // A character that a name may hold, where only a separator can be.
+            "<!ELEMENT r EMPTY><!ENTITY\u{1680}% p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY %\u{1680}p 'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY % p\u{1680}'x'>",
+            "<!ELEMENT r EMPTY><!ENTITY % p 'x'\u{1680}>",
+            "<!ELEMENT\u{1680}r EMPTY>",
+            "<!ELEMENT r EMPTY><!ATTLIST\u{1680}r k CDATA #REQUIRED>",
         ] {
             let error = parse(declaration).unwrap_err();
             assert!(error.contains("is not white space in XML"), "{declaration:?}: {error}");
         }
         // In a quoted string it is text.
         assert!(parse("<!ENTITY % p 'a\u{A0}b'><!ELEMENT r EMPTY><!ATTLIST r k CDATA 'a\u{A0}b'>").is_ok());
+        // A name may start with U+1680 after a separator.
+        let dtd = parse("<!ENTITY % \u{1680}p 'EMPTY'><!ELEMENT \u{1680}r %\u{1680}p;>").unwrap();
+        assert_eq!(dtd.model("\u{1680}r"), Some(&Model::Empty));
+    }
+
+    #[test]
+    fn a_processing_instruction_holds_no_declaration_comment_or_reference() {
+        for data in ["<!ENTITY\u{A0}x 'y'>", "<!ELEMENT r ANY>", "<!ATTLIST r k CDATA #REQUIRED>", "<!--", "%e;", "it's > \""] {
+            let dtd = parse(&format!("<!ENTITY % e \"?><!ELEMENT r ANY><?x\"><?note {data} ?><!ELEMENT r EMPTY>")).unwrap();
+            assert_eq!(dtd.model("r"), Some(&Model::Empty), "{data}");
+            assert!(validate(&dtd, "<r/>").is_empty(), "{data}");
+        }
+        // One starts only between declarations: in a quoted string `<?` is text.
+        let dtd = parse("<!ENTITY % open '<?'><!ENTITY % model \"EMPTY\"><!ELEMENT r %model;>").unwrap();
+        assert_eq!(dtd.model("r"), Some(&Model::Empty));
+        assert_eq!(parse("<!ELEMENT r EMPTY><?note").unwrap_err(), "unterminated DTD processing instruction");
     }
 
     #[test]
