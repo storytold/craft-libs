@@ -868,7 +868,18 @@ pub struct Tx16Look {
 
 impl Tx16Look {
     fn json(&self, paragraph: &str) -> String {
-        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let q = |s: &str| {
+            let mut out = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '"' | '\\' => out.extend(['\\', c]),
+                    '\0'..='\u{1f}' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+                    _ => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        };
         let mut latin = Vec::new();
         if let Some(f) = &self.font {
             latin.push(format!("\"font\":{}", q(f)));

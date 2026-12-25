@@ -12,16 +12,20 @@ const MAX_DEPTH: usize = 32;
 #[derive(Debug, PartialEq)]
 pub(crate) enum Value {
     Str(String),
+    /// The members in the order of their names, those of one name in the document's order.
     Obj(Vec<(String, Value)>),
     /// A number, literal or array.
     Other,
 }
 
 impl Value {
-    /// The member `key` of an object.
+    /// The member `key` of an object, the first of that name.
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         match self {
-            Value::Obj(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            Value::Obj(members) => {
+                let at = members.partition_point(|(k, _)| k.as_str() < key);
+                members.get(at).filter(|(k, _)| k == key).map(|(_, v)| v)
+            }
             _ => None,
         }
     }
@@ -195,7 +199,9 @@ pub(crate) fn parse(text: &str, max_nodes: usize) -> Option<Value> {
                             return None;
                         }
                     } else if r.eat(b'}') {
-                        if let Some(Open::Obj { members, .. }) = stack.pop() {
+                        if let Some(Open::Obj { mut members, .. }) = stack.pop() {
+                            // Stable, so the first member of a name stays the first.
+                            members.sort_by(|a, b| a.0.cmp(&b.0));
                             done = Some(Value::Obj(members));
                         }
                     } else {
@@ -234,6 +240,14 @@ mod tests {
         assert_eq!(v.get("e"), Some(&Value::Obj(Vec::new())));
         assert_eq!(v.get("missing"), None);
         assert_eq!(parse("\"a\"", 1), Some(s("a")));
+    }
+
+    /// Members are found whatever their order, and of two with one name the first counts.
+    #[test]
+    fn members_are_found_in_any_order() {
+        let v = parse("{\"z\":\"1\",\"b\":\"2\",\"m\":\"3\",\"b\":\"4\",\"a\":\"5\"}", 100).unwrap();
+        assert_eq!(["a", "b", "m", "z"].map(|k| v.get(k).and_then(Value::as_str)), [Some("5"), Some("2"), Some("3"), Some("1")]);
+        assert_eq!((v.get(""), v.get("c"), v.get("zz")), (None, None, None));
     }
 
     #[test]

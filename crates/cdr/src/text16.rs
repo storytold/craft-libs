@@ -114,6 +114,11 @@ fn nonzero(v: Option<&Value>) -> bool {
     num(v).is_some_and(|n| n != 0.0)
 }
 
+/// A length of the file in points. The factor is below 1, so a finite length stays finite.
+fn points(units: f64) -> f64 {
+    units * (72.0 / UNITS_PER_INCH)
+}
+
 /// A JSON text: a u32 length, in bytes, or in UTF-16 units when the text starts with `{` and a zero
 /// byte (version 16), then the text up to a NUL (R92).
 fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
@@ -304,7 +309,7 @@ fn look(base: &Value, entry: &Value) -> Look {
     let mut out = Look {
         font: text(&["latin", "font"]).map(|f| f.chars().take(MAX_NAME).collect()),
         charset: num(at(&["latin", "charset"])).filter(|c| (0.0..=65535.0).contains(c)).map_or(0, |c| c as u16),
-        size: num(at(&["latin", "size"])).map(|s| s * 72.0 / UNITS_PER_INCH).filter(|s| *s > 0.0),
+        size: num(at(&["latin", "size"])).map(points).filter(|s| *s > 0.0),
         weight: css_weight(num(at(&["latin", "weight"])).unwrap_or(64.0)),
         italic: nonzero(at(&["latin", "italic"])),
         fill: Paint::Inherit,
@@ -337,7 +342,7 @@ fn look(base: &Value, entry: &Value) -> Look {
         } else {
             let color = paint(text(&["outline", "color"]));
             Paint::Set(Outline {
-                width: width * 72.0 / UNITS_PER_INCH,
+                width: points(width),
                 color,
                 cap: match num(at(&["outline", "endCaps"])) {
                     Some(1.0) => Cap::Round,
@@ -386,6 +391,28 @@ mod tests {
         assert_eq!(color("CMYK,USER,0,0,0,100,50,x").map(|c| c.1), Some(false));
         for bad in ["", "RGB255", "LAB,USER,1,2,3,100", "RGB255,USER,1,2", "RGB255,USER,a,2,3,100"] {
             assert_eq!(color(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Sizes and outline widths near the most an f64 holds stay finite.
+    #[test]
+    fn huge_lengths_stay_finite() {
+        let style = r#"{"character":{"latin":{"size":"1e308"},"outline":{"width":"1e308","color":"RGB255,USER,0,0,0,100,x"}}}"#;
+        let style = json::parse(style, MAX_NODES).unwrap();
+        let look = look(&style, &Value::Obj(Vec::new()));
+        assert!(look.size.is_some_and(f64::is_finite), "{:?}", look.size);
+        assert!(matches!(&look.outline, Paint::Set(o) if o.width.is_finite()), "{:?}", look.outline);
+    }
+
+    /// A name with quotes, backslashes and control characters reads as it was written.
+    #[test]
+    fn escaped_names_round_trip() {
+        let name = "A \"b\" \\ c\td\u{1}";
+        for version in [1600, 2400] {
+            let mut t = crate::synth::Tx16Text::plain("a", true);
+            t.paras[0].base.font = Some(name.into());
+            let read = txsm(&crate::synth::txsm16(crate::synth::V(version), &t), usize::MAX).ok().unwrap();
+            assert_eq!(read.paras[0].looks[0].font.as_deref(), Some(name), "{version}");
         }
     }
 

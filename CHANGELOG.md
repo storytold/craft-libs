@@ -13,7 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a path) is reported with the existing warnings.
 - `Paragraph` gains `line_spacing: Option<f64>`, the file's line spacing as a fraction of the font's own line height;
   the crate has no font metrics, so the application applies it. Breaking only for code that builds a `Paragraph` with
-  a struct literal.
+  a struct literal, which adds `line_spacing: None`, or that takes one apart with a pattern naming every field, which
+  adds `line_spacing` or `..`.
 
 ### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
 

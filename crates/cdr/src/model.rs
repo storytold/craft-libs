@@ -352,9 +352,9 @@ pub enum Warning {
     /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
     /// not read either, and text set along a path leaves the text out. The case (all capitals,
     /// small capitals) and paragraph spacing before version 16 are not read, and give no warning.
-    /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
-    /// shifted characters and the text formatting not read belong to objects that are read, and
-    /// it does not count them.
+    /// [`Drawing::left_out`] counts the objects left out by kind, text set along a path from version
+    /// 16 on among them. Text set along a path before version 16, turned or shifted characters and
+    /// the text formatting not read belong to objects that are read, and it does not count them.
     UnsupportedObjects,
     /// Fountain, pattern, texture and PostScript fills.
     UnsupportedFills,
@@ -385,8 +385,9 @@ pub enum Warning {
 /// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7, and those
-    /// without a `txsm` chunk, with a damaged one, or past the text limits.
+    /// Text objects the reader leaves out: those before version 7, those without a `txsm` chunk,
+    /// with a damaged one or one in a layout not read (from version 16, text set along a path), and
+    /// those past the text limits.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.

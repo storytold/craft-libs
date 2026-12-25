@@ -2909,16 +2909,21 @@ proptest! {
         let mut t = synth::Tx16Text::plain("some text", artistic);
         t.paras[0].entries.push(look16("Face", 12.0, 256));
         t.paras[0].chars[2].0 = 1;
+        let (kind, frame) = if artistic { (4, (30, vec![0; 8])) } else { (6, synth::frame_arg(v, 200.0, 100.0)) };
+        let drawing = |body: Vec<u8>| {
+            let synth::Node::List(form, mut kids) = synth::object(v, kind, std::slice::from_ref(&frame), None) else { panic!("not a list") };
+            kids.push(chunk(b"txsm", body));
+            text_drawing(version, vec![synth::Node::List(form, kids)])
+        };
         let mut body = synth::txsm16(v, &t);
+        // The chunk reads before its edits, so that they reach the text reader.
+        prop_assert_eq!(texts(&read(&drawing(body.clone()), Limits::default()).unwrap()).len(), 1);
         let n = body.len();
         for (at, b) in edits {
             body[at % n] = b;
         }
         body.truncate(cut % (n + 1));
-        let kind = if artistic { 4 } else { 6 };
-        let synth::Node::List(form, mut kids) = synth::object(v, kind, &[(30, vec![0; 8])], None) else { panic!("not a list") };
-        kids.push(chunk(b"txsm", body));
-        let _ = read(&text_drawing(version, vec![synth::Node::List(form, kids)]), Limits::default());
+        let _ = read(&drawing(body), Limits::default());
     }
 }
 
