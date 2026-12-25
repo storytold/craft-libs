@@ -1437,7 +1437,7 @@ mod native {
     /// is not in the read's statistics, and it gives none for R12, so the index is read here.
     fn code_page_note(dwg: &[u8]) -> Option<String> {
         let at = match dwg.get(..6)? {
-            b"AC1006" | b"AC1009" => 0x3f9,
+            b"AC1006" | b"AC1009" | b"AD1009" => 0x3f9,
             version if version < b"AC1021".as_slice() => 0x13,
             _ => return None,
         };
@@ -6143,12 +6143,15 @@ mod tests {
     #[test]
     fn an_unknown_code_page_is_noted_and_the_file_still_opens() {
         const UNKNOWN: u16 = 77;
-        let read = |version, text: &str, index: Option<u16>| {
+        let read_signed = |version, text: &str, index: Option<u16>, signature: Option<&[u8; 6]>| {
             let mut doc = acadrust::CadDocument::new();
             doc.version = version;
             doc.header.code_page = "ANSI_1252".into();
             doc.add_entity(acadrust::EntityType::Text(acadrust::Text::with_value(text, acadrust::Vector3::ZERO))).unwrap();
             let mut dwg = acadrust::DwgWriter::write_to_vec(&doc).unwrap();
+            if let Some(signature) = signature {
+                dwg[..6].copy_from_slice(signature);
+            }
             if let Some(index) = index {
                 let r12 = version == acadrust::DxfVersion::AC1009;
                 let at = if r12 { 0x3f9 } else { 0x13 };
@@ -6164,6 +6167,7 @@ mod tests {
             assert!(dxf.windows(4).any(|w| w == b"Plan"), "{version:?}: the text was not read");
             notes.into_iter().filter(|n| n.contains("code page")).collect::<Vec<_>>()
         };
+        let read = |version, text: &str, index| read_signed(version, text, index, None);
         use acadrust::DxfVersion::{AC1009, AC1015, AC1018, AC1024};
         for version in [AC1009, AC1015, AC1018] {
             let notes = read(version, "Plan \u{e3}", Some(UNKNOWN));
@@ -6172,6 +6176,7 @@ mod tests {
             assert!(read(version, "Plan", Some(UNKNOWN)).is_empty(), "{version:?}: ASCII text");
         }
         assert!(read(AC1024, "Plan \u{e3}", Some(UNKNOWN)).is_empty(), "Unicode text");
+        assert_eq!(read_signed(AC1009, "Plan \u{e3}", Some(UNKNOWN), Some(b"AD1009")).len(), 1, "the other signature of R12");
     }
 
     /// The kept version replaces only the `$ACADVER` value; everything else stays byte for byte.
