@@ -216,6 +216,8 @@ fn pictures_shown_twice_cost_no_quality() {
         let ((packets, quality), (_, own_quality)) = (run(Some(buffer)), run(None));
         let max_kbps = if two_pass { 1200 } else { 2000 };
         let need = needed(&packets, max_kbps);
+        let (kbps, target) = (packets.iter().map(|p| p.data.len()).sum::<usize>() as f64 * 8.0 / 4000.0, if two_pass { 900.0 } else { 2000.0 });
+        assert!(kbps < 1.1 * target, "{rate:?}: {kbps:.0} kbit/s over the four seconds");
         assert!(need <= f64::from(buffer), "{rate:?}: needs {need:.0} bits of {buffer}");
         assert!(quality > own_quality - 0.5, "{rate:?}: {quality:.2} dB, {own_quality:.2} dB without");
         // a repeat finer than what it repeats would be coded as a picture of its own
