@@ -67,6 +67,9 @@ struct Session {
     stamp: u64,
     /// The unbound list's entry identity keeps a result at the cap when ranking moves it down.
     active: Option<Line>,
+    /// Counts the passes that listed no rows: the list keeps its lead per rows stamp, so a query typed again after the
+    /// list was gone must not meet the lead of its last showing.
+    hidden: u64,
 }
 
 /// The key of a row of the list: the suggested heading, a command by its position in the app's entries, the line that
@@ -505,7 +508,14 @@ impl<'a> CommandPalette<'a> {
             if shared.query != before.query {
                 shared.selected = None;
             }
-            if !shared.query.trim().is_empty() || suggested.is_some() {
+            // An empty query lists only suggestions that name an entry: none such lists nothing, not the usual fallback list.
+            let suggests =
+                suggested.as_ref().is_some_and(|(_, commands)| commands.iter().any(|command| entries.iter().any(|entry| entry.command() == command)));
+            if shared.query.trim().is_empty() && !suggests {
+                // No rows are shown, so the last query's active result and stamp must not outlive it.
+                let session = cx.memory::<Session>();
+                *session = Session { hidden: session.hidden.wrapping_add(1), ..Session::default() };
+            } else {
                 let recent = recent_of(&mut recents, cx);
                 let input = RowsInput {
                     ctx: &ctx,
@@ -631,7 +641,7 @@ fn show_rows(
         .id(input.list_id)
         .arrows_wrap(true)
         .selection(Bind::bound(&mut selection))
-        .rows_stamp(stamp)
+        .rows_stamp(stamp.wrapping_add(state.hidden))
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
     if bound {
         // PLAN: assumed List::keyboard_lead(Bind<'_, Option<Line>>) -> Self (panels-w12)
