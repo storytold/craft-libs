@@ -102,10 +102,15 @@ fn an_object_in_utf16_keeps_its_media_type() {
             .filter_map(|i| if let craft_flow::Inline::Image(img) = i { img.object.as_ref().map(|o| o.mime.clone()) } else { None })
             .collect::<Vec<_>>()
     };
-    // The first is listed in the manifest; the second is known by its content only, also when the
-    // element that tells is past 64 KiB of UTF-16.
-    for before in [String::new(), format!("<!--{}-->", "x".repeat(40_000))] {
-        let pad = |xml: &str| xml.replace("<office:spreadsheet", &format!("{before}<office:spreadsheet"));
+    // The first is listed in the manifest; the second is known by its content only. The name that
+    // tells ends at this byte: past 64 KiB of UTF-16, then at the last byte read (`utf16` makes the
+    // XML declaration a byte longer).
+    for end in [40_000, 64 * 1024 - 1] {
+        const NAME: &str = "<office:spreadsheet";
+        let pad = |xml: &str| match xml.find(NAME) {
+            Some(at) => format!("{}<!--{}-->{}", &xml[..at], "x".repeat(end - NAME.len() - "<!---->".len() - at), &xml[at..]),
+            None => xml.to_string(),
+        };
         assert_eq!(media_types(&package_with(|xml| pad(xml).into_bytes())), [SHEET, SHEET]);
         for little_endian in [true, false] {
             assert_eq!(media_types(&package_with(|xml| utf16(&pad(xml), little_endian))), [SHEET, SHEET]);
