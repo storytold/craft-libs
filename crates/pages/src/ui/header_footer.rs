@@ -283,7 +283,7 @@ impl Component for HeaderFooterZones<'_> {
             focus: cx.focus_look(),
             inset: cx.tokens.space.gap.tight,
             hint: cx.color(colors.line.control_edge),
-            editing: cx.color(colors.accent.solid),
+            editing: cx.color(colors.accent.indicator),
             neighbour: cx.color(colors.line.control_edge),
             faint: cx.color(colors.text.faint),
             dash: stroke.dash,

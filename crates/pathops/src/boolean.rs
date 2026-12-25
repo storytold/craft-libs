@@ -15,6 +15,7 @@ use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
+use crate::weld::Welds;
 
 #[cfg(test)]
 thread_local! {
@@ -253,6 +254,8 @@ pub(crate) struct Arrangement {
     pub(crate) rules: Vec<FillRule>,
     /// Output cleanup that keeps the inputs' anchors.
     pub(crate) tidy: Tidy,
+    /// The tolerance it was swept with.
+    eps: f64,
 }
 
 /// Output cleanup settings: refit `precision`, and anchor positions that must survive (the
@@ -275,6 +278,9 @@ pub(crate) struct Tidy {
     /// The wide lookups in `curves` and in `keep` so far.
     curve_lookups: WideLookups,
     point_lookups: WideLookups,
+    /// The spots where the arrangement the contours come from has points of one crossing apart.
+    /// `None` finds them in the contours themselves, which must then be all there are.
+    pub(crate) welds: Option<Welds>,
 }
 
 /// The lookups in one list of [`Tidy`] with more than [`WIDE_WINDOW`] candidates along x: the
@@ -401,8 +407,18 @@ impl Arrangement {
             Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
         }));
         let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
-        let tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
-        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy })
+        let mut tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
+        tidy.welds = Some(Welds::of_topology(&top, eps, tidy.precision, &tidy.keep));
+        Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy, eps })
+    }
+
+    /// Refit the results to `precision` instead of [`DEFAULT_PRECISION`].
+    pub(crate) fn refit_to(&mut self, precision: f64) {
+        self.tidy.precision = precision;
+        // The spots are the same at any precision from the default up.
+        if precision < DEFAULT_PRECISION {
+            self.tidy.welds = Some(Welds::of_topology(&self.top, self.eps, precision, &self.tidy.keep));
+        }
     }
 
     /// A flag per input telling whether it covers a face of winding `w`: the form the tests compare
@@ -499,13 +515,27 @@ impl Arrangement {
 
 /// Convert selected contours into a tidy compound path.
 pub(crate) fn contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy) -> PathData {
+    match &tidy.welds {
+        Some(welds) => welded_contours_to_path(c, idx, tidy, welds),
+        None => welded_contours_to_path(c, idx, tidy, &Welds::of_contours(c, tidy.precision, &tidy.keep, None)),
+    }
+}
+
+/// [`all_contours_to_path`] for the contours of another sweep than the arrangement `tidy` is of:
+/// its points of one crossing are apart in places of their own.
+pub(crate) fn swept_again_to_path(c: &Contours, tidy: &Tidy) -> PathData {
+    let welds = Welds::of_contours(c, tidy.precision, &tidy.keep, tidy.welds.as_ref());
+    welded_contours_to_path(c, (0..c.contours().count()).map(ContourIdx), tidy, &welds)
+}
+
+fn welded_contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy, welds: &Welds) -> PathData {
     let mut subpaths = Vec::new();
     for i in idx {
         let path = tidy.repair(&c[i].path);
         if is_sliver(&path, tidy.precision) {
             continue;
         }
-        if let Some(sp) = tidy_bezpath(&path, tidy) {
+        if let Some(sp) = tidy_bezpath(&path, tidy, welds) {
             subpaths.push(sp);
         }
     }
@@ -549,8 +579,8 @@ pub(crate) fn to_seg(s: PathSeg) -> Seg {
     }
 }
 
-fn tidy_bezpath(bp: &BezPath, tidy: &Tidy) -> Option<SubPath> {
-    let segs: Vec<Seg> = bp.segments().map(to_seg).collect();
+fn tidy_bezpath(bp: &BezPath, tidy: &Tidy, welds: &Welds) -> Option<SubPath> {
+    let segs = welds.weld(bp.segments().map(to_seg).collect());
     let segs = tidy_segments(segs, true, tidy);
     segs_to_subpath(&segs, true)
 }
@@ -561,8 +591,8 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
         return None;
     }
     // Like PathData::from_bezpath, keep both ends of a single cubic loop even though
-    // they coincide. A subpath with only one anchor has no segments.
-    let keep_ends = !closed || matches!(segs, [s] if !s.line && s.c.p0 == s.c.p3);
+    // they coincide, exactly or within rounding. A subpath with only one anchor has no segments.
+    let keep_ends = !closed || matches!(segs, [s] if !s.line);
     let n = segs.len();
     let mut anchors = Vec::with_capacity(n + 1);
     for i in 0..n {
@@ -671,7 +701,7 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
 /// Only the input curves whose bounds hold both ends of the run are tested
 /// ([`Tidy::curves_around`]).
 fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
-    use kurbo::{ParamCurve, ParamCurveNearest};
+    use kurbo::{ParamCurve, ParamCurveArclen, ParamCurveNearest};
     let a = run[0].c.p0;
     let b = run[run.len() - 1].c.p3;
     let scale = 1.0 + a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
@@ -684,19 +714,52 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
         if na.distance_sq.sqrt() > tol || nb.distance_sq.sqrt() > tol {
             continue;
         }
-        let on_curve = run.iter().all(|s| c.nearest(s.c.eval(0.5), 1e-12).distance_sq.sqrt() <= tol * 10.0);
-        if !on_curve || (na.t - nb.t).abs() < 1e-12 {
+        let middles: Vec<_> = run.iter().map(|s| c.nearest(s.c.eval(0.5), 1e-12)).collect();
+        if middles.iter().any(|m| m.distance_sq.sqrt() > tol * 10.0) {
             continue;
         }
-        let sub = if na.t < nb.t {
-            c.subsegment(na.t..nb.t)
+        let Some((ta, tb)) = run_ends(c, (a, na.t), (b, nb.t), &middles.iter().map(|m| m.t).collect::<Vec<_>>(), tol) else {
+            continue;
+        };
+        if (ta - tb).abs() < 1e-12 {
+            continue;
+        }
+        let sub = if ta < tb {
+            c.subsegment(ta..tb)
         } else {
-            let r = c.subsegment(nb.t..na.t);
+            let r = c.subsegment(tb..ta);
             CubicBez::new(r.p3, r.p2, r.p1, r.p0)
         };
+        // A run can turn at the crossing of a curve that crosses itself, from one pass to the
+        // other: the sub-curve between its ends then has the loop the run leaves out.
+        let slack = tidy.precision.max(1e-5);
+        let length = |c: &CubicBez| c.arclen(slack * 0.1);
+        if (length(&sub) - run.iter().map(|s| length(&s.c)).sum::<f64>()).abs() > slack * run.len() as f64 {
+            continue;
+        }
         return Some(CubicBez::new(a, sub.p1, sub.p2, b));
     }
     None
+}
+
+/// Where on `c` a run of its pieces starts and ends, given the run's end points with the nearest
+/// parameters found for them, and those of its pieces' middles in order. A curve that crosses
+/// itself passes the crossing twice, so the nearest parameter there can be the other pass, and both
+/// ends of the loop get the same one (vectorcraft#12847): an end that isn't outside the middles is
+/// looked for again on its own side of them. `None` when it isn't there within `tol`.
+fn run_ends(c: &CubicBez, a: (Point, f64), b: (Point, f64), middles: &[f64], tol: f64) -> Option<(f64, f64)> {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    let (&first, &last) = (middles.first()?, middles.last()?);
+    let up = first < last || (first == last && a.1 < b.1);
+    let end = |(p, t): (Point, f64), middle: f64, before: bool| {
+        if (t < middle) == before && t != middle {
+            return Some(t);
+        }
+        let (lo, hi) = if before { (0.0, middle) } else { (middle, 1.0) };
+        let n = c.subsegment(lo..hi).nearest(p, 1e-12);
+        (n.distance_sq.sqrt() <= tol).then_some(lo + n.t * (hi - lo))
+    };
+    Some((end(a, first, up)?, end(b, last, !up)?))
 }
 
 /// Past this many candidates along x, a lookup in [`Tidy`] adds them to the count of scanned ones.
@@ -830,13 +893,17 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
 }
 
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
+    normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;
     let mut bp = bp.clone();
     snap_horizontals(&mut [&mut bp], eps);
     // Counted on the snapped geometry, which is what the sweep sees: snapping can bring boxes into contact.
-    if !crate::budget::sweep_fits([&bp]) {
+    if !crate::budget::sweep_fits_within([&bp], cap) {
         return Err(PathOpsError::TooComplex);
     }
     // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
@@ -885,7 +952,7 @@ fn try_boolean_with_check(
     strict: bool,
 ) -> Result<PathData, PathOpsError> {
     let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));
-    let arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
+    let mut arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1)))?;
     if !arrangement_adds_up(&arr, [&pa, &pb], strict) {
         if let Some(r) = resolved_boolean([(&pa, a_rule), (&pb, b_rule)], op, precision, strict) {
@@ -895,8 +962,8 @@ fn try_boolean_with_check(
             return Err(PathOpsError::Degenerate);
         }
     }
-    let tidy = Tidy { precision, ..arr.tidy };
-    boolean_contours(&c, &tidy, strict)
+    arr.refit_to(precision);
+    boolean_contours(&c, &arr.tidy, strict)
 }
 
 fn boolean_contours(contours: &Contours, tidy: &Tidy, strict: bool) -> Result<PathData, PathOpsError> {
@@ -987,7 +1054,9 @@ fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f6
     }
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1))).ok()?;
     // The refit keeps the operands' own anchors, not only those of their resolved contours.
-    let tidy = Tidy::keeping(precision, [pa, pb]);
+    let mut tidy = Tidy::keeping(precision, [pa, pb]);
+    // Of the whole arrangement, so that the results of two operations still meet.
+    tidy.welds = Some(Welds::of_topology(&arr.top, arr.eps, precision, &tidy.keep));
     boolean_contours(&c, &tidy, strict).ok()
 }
 
@@ -1018,26 +1087,36 @@ pub fn try_unite_all(paths: &[(&PathData, FillRule)]) -> Result<PathData, PathOp
 
 /// [`try_unite_all`] refit to `precision`, dropping slivers thinner than it.
 pub fn try_unite_all_with(paths: &[(&PathData, FillRule)], precision: f64) -> Result<PathData, PathOpsError> {
+    try_unite_all_budgeted(paths, precision, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+/// Union whose individual normalizations and final sweep use the caller's segment-pair limit.
+pub(crate) fn try_unite_all_budgeted(paths: &[(&PathData, FillRule)], precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     match crate::sweep_axis::turned_fills(paths) {
         Some(turned) => {
             let refs: Vec<(&PathData, FillRule)> = turned.iter().map(|(p, r)| (p, *r)).collect();
-            try_unite_all_upright(&refs, precision).map(crate::sweep_axis::unturn)
+            try_unite_all_upright_budgeted(&refs, precision, cap).map(crate::sweep_axis::unturn)
         }
-        None => try_unite_all_upright(paths, precision),
+        None => try_unite_all_upright_budgeted(paths, precision, cap),
     }
 }
 
-/// [`try_unite_all_with`] with the sweeps run on `paths` as they are.
+/// [`try_unite_all_with`] with the sweeps run on `paths` as they are, for comparison in tests.
+#[cfg(test)]
 pub(crate) fn try_unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64) -> Result<PathData, PathOpsError> {
+    try_unite_all_upright_budgeted(paths, precision, crate::budget::MAX_SEGMENT_PAIRS)
+}
+
+fn try_unite_all_upright_budgeted(paths: &[(&PathData, FillRule)], precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     let bps: Vec<BezPath> = paths.iter().map(|(p, _)| fill_bezpath(p)).collect();
     let mut parts = Vec::new();
     for (bp, (_, r)) in bps.iter().zip(paths) {
         if bp.elements().is_empty() {
             continue;
         }
-        parts.push((normalize_bez(bp, *r)?, bp.segments().count()));
+        parts.push((normalize_bez_budgeted(bp, *r, cap)?, bp.segments().count()));
     }
-    unite_parts(parts, bps, precision)
+    unite_parts(parts, bps, precision, cap)
 }
 
 /// Union of many filled paths. Each input is first normalised on its own, then all are swept
@@ -1070,7 +1149,7 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
         let Ok(c) = normalize_bez(bp, *r) else { continue };
         parts.push((c, bp.segments().count()));
     }
-    unite_parts(parts, bps, precision).unwrap_or_default()
+    unite_parts(parts, bps, precision, crate::budget::MAX_SEGMENT_PAIRS).unwrap_or_default()
 }
 
 /// The union of `parts`, each the contours [`normalize_bez`] made of one input with that input's
@@ -1081,7 +1160,7 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
 /// are. Otherwise all the contours are swept again together under NonZero, which also merges the
 /// short pieces the first sweeps leave where a path crosses itself, and contours that lie within
 /// that distance of each other.
-fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f64) -> Result<PathData, PathOpsError> {
+fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f64, cap: usize) -> Result<PathData, PathOpsError> {
     if parts.is_empty() {
         return Ok(PathData::default());
     }
@@ -1102,7 +1181,7 @@ fn unite_parts(parts: Vec<(Contours, usize)>, inputs: Vec<BezPath>, precision: f
     if all.elements().is_empty() {
         return Ok(PathData::default());
     }
-    Ok(all_contours_to_path(&normalize_bez(&all, FillRule::NonZero)?, &tidy))
+    Ok(all_contours_to_path(&normalize_bez_budgeted(&all, FillRule::NonZero, cap)?, &tidy))
 }
 
 /// Are the contours `c` the input's own segments: as many as `input_segments`, each starting at an
@@ -1237,20 +1316,43 @@ fn hulls_apart(a: &CubicBez, b: &CubicBez, touch: f64) -> bool {
     sides(pa).into_iter().chain(sides(pb)).any(|d| apart(d) || apart(kurbo::Vec2::new(-d.y, d.x)))
 }
 
+/// Area of one axis-aligned rectangle with four distinct corners in boundary order.
+/// Both fill rules agree on its interior. Tiny sides and large-coordinate inputs that use
+/// a scaled sweep tolerance keep the normalization path, where nearby edges may collapse.
+fn rectangle_area(path: &BezPath) -> Option<f64> {
+    use kurbo::PathEl::{ClosePath, LineTo, MoveTo};
+    let [MoveTo(a), LineTo(b), LineTo(c), LineTo(d), LineTo(end), ClosePath] = path.elements() else { return None };
+    if a != end {
+        return None;
+    }
+    let horizontal_first = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    let vertical_first = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    if !horizontal_first && !vertical_first {
+        return None;
+    }
+    let eps = eps_for([path]).ok()?;
+    if eps > 1e-6 {
+        return None;
+    }
+    let (width, height) = ((c.x - a.x).abs(), (c.y - a.y).abs());
+    // Use only rectangles comfortably wider than the tolerance in both dimensions.
+    (width > 16.0 * eps && height > 16.0 * eps).then_some(width * height)
+}
+
 /// [`area`] that reports a refused input instead of an area of zero.
 pub fn try_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
-    let c = normalize_bez(&fill_bezpath(path), rule)?;
+    let bp = fill_bezpath(path);
+    if let Some(area) = rectangle_area(&bp) {
+        return Ok(area);
+    }
+    let c = normalize_bez(&bp, rule)?;
     Ok(c.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
 }
 
-/// Unsigned filled area of a path under a fill rule (normalises first, so it is exact for
-/// self-overlapping input).
+/// Unsigned filled area of a path under a fill rule. Normalization finds the exact filled area
+/// for self-overlapping input; a single simple rectangle needs only its dimensions.
 pub fn area(path: &PathData, rule: FillRule) -> f64 {
-    let bp = fill_bezpath(path);
-    match normalize_bez(&bp, rule) {
-        Ok(c) => c.contours().map(|ct| ct.path.area()).sum::<f64>().abs(),
-        Err(_) => 0.0,
-    }
+    try_area(path, rule).unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -1259,6 +1361,75 @@ mod tests {
 
     use super::*;
 
+    fn rectangle_for_area(points: [Point; 4], closed: bool) -> PathData {
+        PathData::single(SubPath::polyline(&points, closed))
+    }
+
+    fn swept_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
+        let contours = normalize_bez(&fill_bezpath(path), rule)?;
+        Ok(contours.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+    }
+
+    #[test]
+    fn ordinary_rectangles_measure_filled_area_without_a_sweep() {
+        for (x, y, w, h) in [(-3.0, 7.0, 9.0, 4.0), (0.125, -0.375, 0.25, 0.625)] {
+            let points = [Point::new(x, y), Point::new(x + w, y), Point::new(x + w, y + h), Point::new(x, y + h)];
+            for reverse in [false, true] {
+                let mut points = points;
+                if reverse {
+                    points.reverse();
+                }
+                for _ in 0..points.len() {
+                    for closed in [false, true] {
+                        let path = rectangle_for_area(points, closed);
+                        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                            let expected = swept_area(&path, rule).unwrap();
+                            assert!((expected - w * h).abs() < 1e-9, "{points:?}: {expected}");
+                            NORMALIZE_SWEEPS.with(|n| n.set(0));
+                            assert!((area(&path, rule) - expected).abs() < 1e-9);
+                            assert!((try_area(&path, rule).unwrap() - expected).abs() < 1e-9);
+                            assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 0, "{points:?}");
+                        }
+                    }
+                    points.rotate_left(1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn special_or_ambiguous_area_inputs_keep_the_existing_sweep_and_errors() {
+        let points = [Point::new(0.0, 0.0), Point::new(9.0, 0.0), Point::new(9.0, 4.0), Point::new(0.0, 4.0)];
+        let rectangle = rectangle_for_area(points, true);
+        let tiny = rectangle_for_area([points[0], Point::new(1e-7, 0.0), Point::new(1e-7, 4.0), points[3]], true);
+        let crossing = rectangle_for_area([points[0], points[2], points[1], points[3]], true);
+        let duplicate = rectangle_for_area([points[0], points[1], points[1], points[3]], true);
+        let sloped = rectangle_for_area([points[0], Point::new(9.0, 1e-7), points[2], points[3]], true);
+        let nonfinite = rectangle_for_area([points[0], Point::new(f64::NAN, 0.0), points[2], points[3]], true);
+        let distant = rectangle_for_area(points.map(|p| p + kurbo::Vec2::new(1e15, 0.0)), true);
+        let mut curved = rectangle.clone();
+        curved.subpaths[0].anchors[0].h_out = Point::new(2.0, -5.0);
+        let repeated = PathData::new(vec![rectangle.subpaths[0].clone(), rectangle.subpaths[0].clone()]);
+        for (label, path) in [
+            ("tiny", tiny),
+            ("crossing", crossing),
+            ("duplicate", duplicate),
+            ("sloped", sloped),
+            ("nonfinite", nonfinite),
+            ("distant", distant),
+            ("curved", curved),
+            ("repeated", repeated),
+            ("empty", PathData::default()),
+        ] {
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let expected = swept_area(&path, rule);
+                NORMALIZE_SWEEPS.with(|n| n.set(0));
+                assert_eq!(try_area(&path, rule), expected, "{label}: {rule:?}");
+                assert_eq!(area(&path, rule), expected.unwrap_or_default(), "{label}: {rule:?}");
+                assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 2, "{label}: {rule:?}");
+            }
+        }
+    }
     /// A quarter-circle-like arc, the input curve the pieces below are cut from.
     fn arc() -> CubicBez {
         CubicBez::new((0.0, 0.0), (0.0, 55.0), (45.0, 100.0), (100.0, 100.0))
@@ -1288,6 +1459,52 @@ mod tests {
         on.line_to(out.p0);
         on.close_path();
         assert_eq!(tidy.repair(&on), on);
+    }
+
+    /// The loop of a curve that crosses itself, split in two, rejoins as the whole loop, both ways
+    /// round, though both of its ends are nearest to the same pass of the crossing.
+    #[test]
+    fn the_split_loop_of_a_curve_that_crosses_itself_rejoins() {
+        let c = CubicBez::new((0.0, 0.0), (300.0, 200.0), (-200.0, 200.0), (100.0, 0.0));
+        // The curve is symmetric about x = 50 and crosses itself there before and after its middle.
+        let t = {
+            let (mut lo, mut hi) = (0.0, 0.2);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if c.eval(mid).x < 50.0 { lo = mid } else { hi = mid }
+            }
+            lo
+        };
+        let cross = c.eval(t);
+        assert!(cross.distance(c.eval(1.0 - t)) < 1e-9, "{cross:?}");
+        let tidy =
+            Tidy::keeping(DEFAULT_PRECISION, [&BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)])]);
+        let mut halves = [c.subsegment(t..0.4), c.subsegment(0.4..1.0 - t)];
+        (halves[0].p0, halves[1].p3) = (cross, cross);
+        let whole = c.subsegment(t..1.0 - t);
+        let turned = |c: CubicBez| CubicBez::new(c.p3, c.p2, c.p1, c.p0);
+        for (run, want) in [(halves, whole), ([turned(halves[1]), turned(halves[0])], turned(whole))] {
+            let got = exact_merge(&run.map(|c| Seg { c, line: false }), &tidy).expect("the pieces are on one curve");
+            for k in 0..=8 {
+                let k = f64::from(k) / 8.0;
+                assert!(got.eval(k).distance(want.eval(k)) < 1e-6, "{got:?}, not {want:?}");
+            }
+        }
+        // The curve's two ends meet at the crossing too, and don't take the loop back in.
+        let mut ends = [c.subsegment(0.02..t), c.subsegment(1.0 - t..0.98)];
+        (ends[0].p3, ends[1].p0) = (cross, cross);
+        assert_eq!(exact_merge(&ends.map(|c| Seg { c, line: false }), &tidy), None);
+        let tidy = Tidy { precision: 0.0, ..tidy };
+        assert!(exact_merge(&halves.map(|c| Seg { c, line: false }), &tidy).is_some());
+    }
+
+    /// A contour of one curve keeps its outline when its ends are a rounding error apart.
+    #[test]
+    fn a_one_curve_loop_with_ends_a_rounding_error_apart_stays() {
+        let c = CubicBez::new((0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (0.0, f64::EPSILON));
+        let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3), kurbo::PathEl::ClosePath]);
+        let sp = segs_to_subpath(&[Seg { c, line: false }], true).expect("a loop");
+        assert!((PathData::single(sp).to_bezpath().area() - outline.area()).abs() < 1e-9);
     }
 
     #[test]
@@ -1535,6 +1752,29 @@ mod tests {
         let (s, t) = (poly(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]), poly(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)]));
         let arr = Arrangement::new(vec![(s.clone(), FillRule::NonZero), (t.clone(), FillRule::EvenOdd)]).unwrap();
         assert!(arrangement_adds_up(&arr, [&s, &t], false));
+    }
+
+    /// The results of two operations on operands resolved first have the same corner at a crossing:
+    /// here upright edges cut turned ellipses near their tops, where two cuts lie farthest apart.
+    #[test]
+    fn operations_on_resolved_operands_meet_at_a_crossing() {
+        for k in 0..60 {
+            let (turn, w) = (0.1 + 0.02 * f64::from(k), 25.0 + 0.37 * f64::from(k));
+            let mut ellipse = craft_geom::shapes::ellipse(kurbo::Rect::from_center_size((0.0, 0.0), (2.0 * w, 90.0)));
+            ellipse.transform(kurbo::Affine::rotate(turn));
+            let (s, c) = turn.sin_cos();
+            let top = (45.0 * 45.0 - w * w) * s * c / (w * w * s * s + 45.0 * 45.0 * c * c).sqrt();
+            let x = top + 0.05 * f64::from(k) - 1.5;
+            let cut = craft_geom::shapes::rectangle(kurbo::Rect::new(x, -200.0, x + 300.0, 200.0));
+            let (a, b) = (fill_bezpath(&ellipse), fill_bezpath(&cut));
+            let run = |op| resolved_boolean([(&a, FillRule::NonZero), (&b, FillRule::NonZero)], op, DEFAULT_PRECISION, false).unwrap();
+            let results = [run(BoolOp::Difference), run(BoolOp::Intersect)];
+            let at: Vec<Point> = results.iter().flat_map(|r| &r.subpaths).flat_map(|sp| &sp.anchors).map(|a| a.p).collect();
+            for (i, p) in at.iter().enumerate() {
+                let apart = at.iter().skip(i + 1).map(|q| p.distance(*q)).find(|d| (1e-9..DEFAULT_PRECISION / 16.0).contains(d));
+                assert_eq!(apart, None, "two anchors beside each other at {p:?}, ellipse {k}");
+            }
+        }
     }
 
     /// The union with every input swept on its own and then all their contours swept together.

@@ -19,8 +19,8 @@
   "shape": null,
   "light": {
     "accent.border": "#268bd278",
+    "accent.indicator": "#268bd2",
     "accent.soft": "#268bd22e",
-    "accent.solid": "#268bd2",
     "caption.close_hover": "#dc322f",
     "caption.close_text": "#fdf6e3",
     "line.border": "#eee8d5",

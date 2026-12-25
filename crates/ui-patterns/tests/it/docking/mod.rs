@@ -9,6 +9,8 @@ pub(crate) mod render;
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
 pub(crate) mod flyout_content;
+pub(crate) mod flyout_float;
+pub(crate) mod flyout_focus;
 pub(crate) mod flyout_passes;
 pub(crate) mod focus;
 pub(crate) mod menu_requests;
@@ -49,6 +51,7 @@ pub(crate) mod native;
 pub(crate) mod native_drag;
 pub(crate) mod native_float;
 pub(crate) mod panes;
+pub(crate) mod tool_window_keys;
 
 /// The docking sizes of the default theme with the given divider gap, least pane and strip height.
 fn sizes(gap: f32, least_pane: f32, strip: f32) -> DockSizes {

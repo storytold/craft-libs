@@ -65,3 +65,53 @@ fn backspace_and_delete_in_a_text_field_edit_the_text() {
     assert_eq!(*text.borrow(), "b");
     assert_eq!(ran.remove.get(), 0);
 }
+
+use craft_ui::choice::{Radio, RadioGroup};
+use craft_ui::contract::Props as _;
+
+/// Enter on a focused radio does not select it (it belongs to the dialog's default button); Space selects.
+#[trial]
+fn enter_on_a_focused_radio_does_not_select_it_but_space_does() {
+    let value = Rc::new(Cell::new(0_u8));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = held.get();
+        RadioGroup::new("Units", Bind::bound(&mut current)).show(ui, |ui, _| {
+            Radio::new(1_u8).label("Pixels").show(ui);
+            Radio::new(2_u8).label("Points").show(ui);
+        });
+        held.set(current);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(value.get(), 0, "Enter leaves the radio unselected for the dialog default");
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(value.get(), 1, "Space selects the focused radio");
+}
+
+use craft_ui::choice::Checkbox;
+
+/// Enter on a focused check box does not toggle it (it belongs to the dialog's default button); Space toggles.
+#[trial]
+fn enter_on_a_focused_checkbox_does_not_toggle_it_but_space_does() {
+    let on = Rc::new(Cell::new(false));
+    let held = Rc::clone(&on);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = held.get();
+        Checkbox::new(Bind::bound(&mut current)).label("Convert to Process").show(ui);
+        held.set(current);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(!on.get(), "Enter leaves the check box for the dialog default");
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(on.get(), "Space toggles the focused check box");
+}

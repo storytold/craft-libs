@@ -24,6 +24,8 @@ pub struct NavigationOptions {
     pub overscroll: bool,
     /// The Zoom tool's Scrubby Zoom option: a Zoom tool drag zooms continuously instead of drawing a rectangle. On.
     pub scrubby_zoom: bool,
+    /// A zoom rectangle fills the view, as Shift held at its release does, instead of fitting in it. Off.
+    pub zoom_rectangle_fills: bool,
     /// The Hand tool's Scroll All Windows option: a Hand drag scrolls every open document's view by the same amount. Off.
     pub scroll_all_windows: bool,
     /// Rotate View, Rotate All Windows: a rotation drag turns every open document to the same absolute angle. Off.
@@ -51,13 +53,16 @@ pub struct NavigationOptions {
     pub key_line: f32,
     /// A wheel pan eases to its target through the wheel service instead of jumping. Off.
     pub eased_wheel: bool,
-    /// A wheel zoom (a zoom-modifier wheel notch, not a pinch or a trackpad's small steps) eases to its factor over the
-    /// passes after the notch, as egui eases a wheel, instead of zooming at once. Off.
+    /// A mouse wheel's zoom notch eases to its factor over the passes after the notch, as egui eases a wheel, instead of
+    /// zooming at once: a zoom-modifier notch, an Alt + wheel notch under the Scroll scheme and a plain notch under the
+    /// Zoom scheme. A pinch and a trackpad's small steps still zoom at once. Off.
     pub eased_wheel_zoom: bool,
     /// A touchpad's scroll glides on after the fingers lift. Off.
     pub touchpad_glide: bool,
     /// What the middle button does over the canvas background. `Pan`.
     pub middle_button: craft_behavior::MiddleButton,
+    /// Whose a middle press on the canvas background is: the canvas's own navigation, or the tool's. `Canvas`.
+    pub middle_press: MiddlePress,
     /// The middle-button scroll runs the other way. Off.
     pub invert_middle: bool,
     /// Wheel and pinch zoom run the other way, on a canvas without a view too. Off.
@@ -67,6 +72,20 @@ pub struct NavigationOptions {
     /// A wheel or pinch zoom with the pointer off the document (on the pasteboard) keeps the point under the pointer
     /// still instead of the document's nearest point. Off.
     pub zoom_at_pointer_off_document: bool,
+}
+
+/// Whose a middle press on a canvas with a view is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MiddlePress {
+    /// The canvas's: a middle drag pans the view or the press latches an autoscroll, as [`NavigationOptions::middle_button`]
+    /// says, and the tool never sees it.
+    #[default]
+    Canvas,
+    /// The tool's: the canvas neither pans nor autoscrolls on the middle button, and the tool host offers the press to
+    /// the tool (`CanvasTool::takes`) like any other, as on a canvas without a view (an app whose middle drag zooms
+    /// on one platform: TextureCraft's 2D view on macOS).
+    Tool,
 }
 
 /// How a middle-button autoscroll runs: its speed, what its release does and what ends it.
@@ -114,6 +133,7 @@ impl Default for NavigationOptions {
             flick_panning: true,
             overscroll: false,
             scrubby_zoom: true,
+            zoom_rectangle_fills: false,
             scroll_all_windows: false,
             rotate_all_windows: false,
             birds_eye_below_fit: false,
@@ -129,6 +149,7 @@ impl Default for NavigationOptions {
             eased_wheel_zoom: false,
             touchpad_glide: false,
             middle_button: craft_behavior::MiddleButton::default(),
+            middle_press: MiddlePress::Canvas,
             invert_middle: false,
             invert_wheel_zoom: false,
             middle_autoscroll: MiddleAutoscrollFeel::Edge,

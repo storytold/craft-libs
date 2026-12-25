@@ -31,7 +31,7 @@
 
 // The settings are the framework's: one model, with its validation and identity rules.
 mod types;
-mod util;
+pub(crate) mod util;
 
 pub use types::{GradeWheel as Wheel, MAX_CURVE_POINTS, RawDevelopSettings as CameraRaw, VignetteStyle as StoredVignetteStyle, validate_curve};
 
