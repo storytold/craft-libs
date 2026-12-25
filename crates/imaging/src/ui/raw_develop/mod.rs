@@ -48,7 +48,7 @@ use craft_ui::dialog::{
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
-use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase, FireSource};
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
@@ -369,8 +369,8 @@ enum Action {
     Show(usize),
     /// An undo or redo.
     Step(Step),
-    /// A rating, label, reject or delete mark on the photos.
-    Mark(Mark),
+    /// A rating, label, reject or delete mark on the photos, and whether a menu row set it.
+    Mark(Mark, bool),
     /// Stars clicked on tiles.
     Rate(Vec<usize>, u8),
     /// The panel's demosaic choice.
@@ -436,6 +436,8 @@ pub struct RawDevelopWorkspace {
     /// `apart` is a drag's in Grid View, which swept tiles without the shown raw's. It holds while Grid View is on:
     /// the preview shows the raw, so outside Grid View the raw is selected with the tiles swept.
     swept: bool,
+    /// The photo menu: whether it is open, and the tile it was opened on when that tile is outside the selection.
+    menu: filmstrip::PhotoMenu,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
@@ -557,6 +559,7 @@ impl RawDevelopWorkspace {
             browse_written: None,
             apart: false,
             swept: false,
+            menu: filmstrip::PhotoMenu::default(),
         }
     }
 
@@ -586,7 +589,13 @@ impl RawDevelopWorkspace {
     /// The photo whose marks the bar and the menus show: the shown one, or the first the marks act on while the
     /// selection leaves the shown one out.
     fn lead(&self) -> Option<usize> {
-        if self.left_out() { self.targets().first().copied() } else { Some(self.current) }
+        if self.menu.on_tile() {
+            self.acted().first().copied()
+        } else if self.left_out() {
+            self.targets().first().copied()
+        } else {
+            Some(self.current)
+        }
     }
 
     /// Whether the selection leaves the shown raw out: a pick the app has not answered, or tiles a drag swept in Grid
@@ -594,6 +603,22 @@ impl RawDevelopWorkspace {
     fn left_out(&self) -> bool {
         let grid = self.filmstrip.len() > 1 && self.browse.as_ref().is_some_and(|browse| browse.grid);
         self.apart && (grid || !self.swept)
+    }
+
+    /// The photos a row of the photo menu marks: the tile the menu was opened on when it is outside the selection,
+    /// which stays as it was; else the [`targets`](Self::targets).
+    fn acted(&self) -> Vec<usize> {
+        match self.menu.tile.filter(|tile| *tile < self.filmstrip.len() && self.target == RawTarget::OpenRaw) {
+            Some(tile) => vec![tile],
+            None => self.targets(),
+        }
+    }
+
+    /// Whether `command` is held back: a row of the menu of a tile outside the selection sent it (`from_menu`), and
+    /// it is a settings or save command, which acts on the selection and not on that tile.
+    fn held_back(&self, command: RawDevelopCommands, from_menu: bool) -> bool {
+        let on_selection = SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) || SAVE_COMMANDS.contains(&command);
+        from_menu && self.menu.tile.is_some() && on_selection
     }
 
     /// Sets `mark` on `targets`; only raws being opened have marks.
@@ -672,7 +697,7 @@ impl RawDevelopWorkspace {
     /// The state of the commands the menus show checked or greyed.
     fn command_states(&self) -> Vec<(RawDevelopCommands, CommandState)> {
         let browse = self.browse.clone().unwrap_or_default();
-        let marks = self.target == RawTarget::OpenRaw && !self.targets().is_empty();
+        let marks = self.target == RawTarget::OpenRaw && !(if self.menu.open { self.acted() } else { self.targets() }).is_empty();
         let shown = self.lead().and_then(|index| self.filmstrip.get(index));
         let strip = self.filmstrip.len() > 1;
         let checked = |on: bool| CommandState::new().checked(on);
@@ -1227,10 +1252,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
+        // The settings and save commands act on the selection. The menu of a tile outside it is that tile's, so they
+        // are greyed while it is open: no row of it reaches a photo the pointer was not on.
+        let on_tile = self.menu.on_tile();
+        let menu_was_open = self.menu.open;
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
             .iter()
-            .map(|(_, command)| (*command, self.settings_enabled(*command)))
-            .chain(SAVE_COMMANDS.map(|command| (command, self.save_enabled(command))))
+            .map(|(_, command)| (*command, !on_tile && self.settings_enabled(*command)))
+            .chain(SAVE_COMMANDS.map(|command| (command, !on_tile && self.save_enabled(command))))
             .collect();
         self.open_browse(&ctx);
 
@@ -1350,10 +1379,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 for (command, state) in w.command_states() {
                     cx.publish(command, state);
                 }
+                // The tile a photo menu was opened on is for that menu's rows alone: with the menu closed, a press or a
+                // command from anywhere else forgets it.
+                w.menu.forget_unless_open(ui.input(|input| input.pointer.any_pressed()));
                 while let Some((command, fired)) = cx.take_command::<RawDevelopCommands>() {
+                    let from_menu = fired.source == FireSource::Menu;
+                    w.menu.forget_unless_open(!from_menu);
+                    if w.held_back(command, from_menu) {
+                        continue;
+                    }
                     if fired.phase == FirePhase::Press {
                         if let Some(mark) = RawDevelopWorkspace::mark_of(command) {
-                            actions.borrow_mut().push(Action::Mark(mark));
+                            actions.borrow_mut().push(Action::Mark(mark, from_menu));
                         }
                         w.run_browse(command);
                     }
@@ -1455,6 +1492,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // strip puts it back among the tiles selected.
                 let apart = Cell::new(w.left_out());
                 let swept = Cell::new(w.swept && apart.get());
+                let photo_menu = Cell::new(filmstrip::PhotoMenu { tile: w.menu.tile, open: false });
                 // The photo the bar's stars show and set.
                 let lead = w.lead();
                 let rated = RefCell::new(None::<(Vec<usize>, u8)>);
@@ -1467,15 +1505,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let mut at = current;
                     let mut selection = selected.borrow_mut();
                     let mut left_out = apart.get();
+                    let mut menu = photo_menu.get();
                     let out = RawFilmstrip::new(&items, Bind::bound(&mut at))
                         .selected(&mut selection)
                         .apart(&mut left_out)
+                        .menu(&mut menu)
                         .order(&order)
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
                         .show(ui);
                     apart.set(left_out);
+                    photo_menu.set(menu);
                     if at != current {
                         picked.set(Some(at));
                     }
@@ -1571,12 +1612,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             };
                             if grid_on {
                                 let mut left_out = apart.get();
-                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out };
-                                let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut());
+                                let mut menu = photo_menu.get();
+                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out, menu: &mut menu };
+                                let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut(), offers_save);
                                 apart.set(left_out);
                                 if out.swept {
                                     swept.set(true);
                                 }
+                                photo_menu.set(menu);
                                 if out.picked.is_some() {
                                     picked.set(out.picked);
                                 }
@@ -1609,6 +1652,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.browse = Some(browse.into_inner());
                 w.selected = selected.into_inner();
                 w.apart = apart.get();
+                w.menu = photo_menu.get();
                 let picked = picked.get().filter(|index| *index != current && *index < w.filmstrip.len());
                 // A pick leaves the shown raw out until the app answers, in Grid View or not: it is no drag's.
                 w.swept = w.apart && swept.get() && picked.is_none();
@@ -1616,7 +1660,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     actions.borrow_mut().push(Action::Show(picked));
                 }
                 if let Some(mark) = star_mark.get() {
-                    actions.borrow_mut().push(Action::Mark(mark));
+                    actions.borrow_mut().push(Action::Mark(mark, false));
                 }
                 if let Some((keys, stars)) = rated.into_inner() {
                     actions.borrow_mut().push(Action::Rate(keys, stars));
@@ -1691,14 +1735,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Save(command) => self.run_save(&ctx, command),
                 Action::Saved(options) => self.start_save(&ctx, options, true),
                 Action::StopSaving => events.push(RawDevelopEvent::StopSaving),
-                Action::Mark(mark) => {
-                    let targets = self.targets();
+                Action::Mark(mark, from_menu) => {
+                    let targets = if from_menu { self.acted() } else { self.targets() };
                     self.mark(mark, &targets);
                 }
                 Action::Rate(keys, stars) => self.mark(Mark::Rating(stars), &keys),
                 Action::Step(_) => {}
             }
         }
+        // The tile a photo menu was opened on does not outlive the menu: see `PhotoMenu::forget_once_closed`.
+        self.menu.forget_once_closed(menu_was_open);
         events.append(&mut self.queued);
         self.save_scope(&ctx);
         self.save_browse(&ctx);

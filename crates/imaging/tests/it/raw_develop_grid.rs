@@ -6,11 +6,13 @@ use std::rc::Rc;
 use craft_behavior::PixelSize;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::ui::raw_develop::{
-    RatingCompare, RawBrowse, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmMeta, RawFilter, RawLabel, RawSortBy, RawTarget,
+    RatingCompare, RawBrowse, RawDevelopCommands, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmMeta, RawFilter, RawLabel, RawSortBy,
+    RawTarget,
 };
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::runtime::commands::{self, FireSource};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
@@ -322,4 +324,121 @@ fn order_and_filter_rules() {
     assert!(!filter.shows(&items[0]) && filter.shows(&items[1]));
     let dated = RawFilter { date: Some("2026-05-01".into()), ..RawFilter::default() };
     assert!(dated.shows(&items[2]) && !dated.shows(&items[0]), "the Date filter matches the day");
+}
+
+/// The middle of the grid's tile of the photo `name`.
+fn grid_tile(fixture: &Fixture, name: &str) -> egui::Pos2 {
+    // The strip shows the name too: the grid's tile is the one inside the grid's list.
+    let tree = fixture.tree();
+    let bounds = |role: Role, name: &str| -> Vec<egui::Rect> {
+        let named = |key: &_| tree.role_of(*key) == Some(role) && tree.name_of(*key).is_some_and(|text| text.starts_with(name));
+        tree.keys().into_iter().filter(named).filter_map(|key| tree.bounds_of(key)).collect()
+    };
+    let grid = bounds(Role::LIST_BOX, "Grid View").into_iter().next().expect("the grid");
+    bounds(Role::LIST_ITEM, name).into_iter().find(|tile| grid.contains_rect(*tile)).expect("a grid tile").center()
+}
+
+/// The middle of the grid's c.CR3 tile.
+fn third_tile(fixture: &Fixture) -> egui::Pos2 {
+    grid_tile(fixture, "c.CR3")
+}
+
+/// A right-click at `at`.
+fn right_click(fixture: &mut Fixture, at: egui::Pos2) {
+    fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(4);
+}
+
+/// Clicks the photo menu's row `name`: the bar under the grid can have a button of the same name, so the row is found
+/// by its role.
+fn click_menu_row(fixture: &mut Fixture, name: &str) {
+    let tree = fixture.tree();
+    let rows = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX].into_iter().flat_map(|role| fixture.by_role(role));
+    let row = rows.into_iter().find(|target| tree.name_of(target.node) == Some(name)).unwrap_or_else(|| panic!("no menu row {name}"));
+    fixture.click(&row).idle(4);
+}
+
+#[trial]
+fn a_right_click_on_a_grid_tile_opens_the_photo_menu_and_keeps_the_selection() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    // b.CR3 is shown; a.NEF is selected beside it, c.CR3 is not.
+    set(&host, &mut fixture, "select", json!([1]));
+    let at = grid_tile(&fixture, "a.NEF");
+    right_click(&mut fixture, at);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(false)], "the right-click leaves the selection as it was");
+    click_menu_row(&mut fixture, "Set as Reject");
+    assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(true), json!(false)], "the row marks both selected photos");
+}
+
+#[trial]
+fn the_grid_menu_of_an_unselected_tile_marks_that_photo_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    // b.CR3 is shown and alone selected.
+    let at = third_tile(&fixture);
+    right_click(&mut fixture, at);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(false)], "the right-click selects nothing");
+    assert_eq!(marks_of(&host, "shown"), [json!(true), json!(false), json!(false)], "and shows no other photo");
+    click_menu_row(&mut fixture, "Mark for Deletion");
+    assert_eq!(
+        marks_of(&host, "markedForDeletion"),
+        [json!(false), json!(false), json!(true)],
+        "the row marks the photo under the pointer, not the shown one"
+    );
+    // With the menu closed, a key's mark is the selection's again.
+    fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(false), json!(false)]);
+}
+
+/// Whether the open menu's row `name` is greyed.
+fn menu_row_greyed(fixture: &Fixture, name: &str) -> bool {
+    let tree = fixture.tree();
+    let rows = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX].into_iter().flat_map(|role| fixture.by_role(role));
+    let row = rows.into_iter().find(|target| tree.name_of(target.node) == Some(name)).unwrap_or_else(|| panic!("no menu row {name}"));
+    tree.is_disabled_key(row.node)
+}
+
+#[trial]
+fn the_grid_menu_of_an_unselected_tile_greys_the_rows_that_act_on_the_selection() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    // b.CR3 is shown and alone selected. The menu of c.CR3 is that photo's: the rows that copy the shown raw's settings
+    // would reach another photo than the one under the pointer, so they are greyed and do not run.
+    let at = third_tile(&fixture);
+    right_click(&mut fixture, at);
+    for row in ["Copy Edit Settings", "Copy Selected Edit Settings…", "Paste Edit Settings", "Sync Settings…"] {
+        assert!(menu_row_greyed(&fixture, row), "{row} is greyed on a tile outside the selection");
+    }
+    for row in ["Set as Reject", "Mark for Deletion"] {
+        assert!(!menu_row_greyed(&fixture, row), "{row} marks the tile");
+    }
+    assert!(!commands::fire(fixture.ctx(), RawDevelopCommands::CopySettings, FireSource::Menu), "a greyed row sends no command");
+    fixture.idle(2);
+    assert_eq!(fields(&host)["copiedGroups"], Value::Null, "nothing was copied");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+
+    // The menu of a tile inside the selection acts on the selection, so its copy rows are live.
+    let at = grid_tile(&fixture, "b.CR3");
+    right_click(&mut fixture, at);
+    for row in ["Copy Edit Settings", "Copy Selected Edit Settings…", "Set as Reject"] {
+        assert!(!menu_row_greyed(&fixture, row), "{row} is live on a selected tile");
+    }
+    click_menu_row(&mut fixture, "Copy Edit Settings");
+    assert_ne!(fields(&host)["copiedGroups"], Value::Null, "the shown raw's settings were copied");
+}
+
+#[trial]
+fn a_photo_menu_closed_without_a_choice_leaves_no_tile_for_a_later_menu_command() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    // The menu of c.CR3, a tile outside the selection, closed with Escape: no press and no command follows it.
+    let at = third_tile(&fixture);
+    right_click(&mut fixture, at);
+    assert!(!menu_row_greyed(&fixture, "Set as Reject"));
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(fixture.by_role(Role::MENU_ITEM).is_empty(), "the menu is closed");
+    // A mark another menu sends now, an app's menu bar say, is the selection's: the tile of the closed menu is forgotten.
+    assert!(commands::fire(fixture.ctx(), RawDevelopCommands::Reject, FireSource::Menu));
+    fixture.idle(4);
+    assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(false), json!(false)], "the shown raw, not the tile right-clicked before");
 }

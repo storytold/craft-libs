@@ -14,13 +14,15 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::memory::{Remember as _, SaveKey};
 use craft_ui::tile_grid::{BadgeKind, BadgeSlot, GridEvent, GridZoom, ThumbnailSlider, TileBadge, TileGrid, TileZoom};
 use egui::Ui;
 
-use super::filmstrip::{Order, RawFilmItem, keep_shown, tile_of};
+use super::filmstrip::{MenuOpen, Order, PhotoMenu, RawFilmItem, held_for_menu, keep_shown, strip_menu, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -553,7 +555,11 @@ pub(crate) struct GridPicks<'a> {
     pub(crate) selection: &'a mut craft_behavior::Selection<usize>,
     /// The selection leaves the raw shown out: see [`RawFilmstrip::apart`](super::filmstrip::RawFilmstrip::apart).
     pub(crate) apart: &'a mut bool,
+    /// The photo menu: see [`RawFilmstrip::menu`](super::filmstrip::RawFilmstrip::menu).
+    pub(crate) menu: &'a mut PhotoMenu,
 }
+/// The run slot of the grid's selection at a right-button press, kept until its release.
+const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.grid_right");
 
 /// What the grid view reports.
 #[derive(Default)]
@@ -571,16 +577,28 @@ pub(crate) struct GridOutput {
 /// shown raw, Cmd/Ctrl-click adds a raw or takes it out, and a drag from empty space selects the tiles it sweeps, so
 /// the grid shows the photos the marks act on. Tiles swept without the shown raw's leave it out of the selection, and
 /// its tile then carries an eye badge that says so: the ring round it is the same as a selected tile's.
-pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], picks: GridPicks<'_>, browse: &mut RawBrowse) -> GridOutput {
-    let GridPicks { current, selection, apart } = picks;
+/// A right-click on a tile opens the filmstrip's menu (with `save_rows` its Save Image rows) and leaves the selection
+/// as it was: on a tile inside it the menu acts on all of it, on a tile outside it the menu's marks are for that tile
+/// alone.
+pub(crate) fn grid_view(
+    ui: &mut Ui,
+    items: &[RawFilmItem],
+    order: &[usize],
+    picks: GridPicks<'_>,
+    browse: &mut RawBrowse,
+    save_rows: bool,
+) -> GridOutput {
+    let GridPicks { current, selection, apart, menu: photo_menu } = picks;
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
-    Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, _| {
+    Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, cx| {
         let mut size = browse.grid_size;
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
         keep_shown(selection, current, apart);
         let left_out = *apart;
+        let mut menu = cx.memory::<MenuOpen>().0;
+        let kept = held_for_menu(ui, &RIGHT_KEY, Some(&*selection));
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
@@ -613,8 +631,16 @@ pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], pic
                     *apart = true;
                     out.swept = true;
                 }
+                CollectionEvent::ContextMenu(request) => {
+                    let group = kept.as_ref().unwrap_or(&*selection);
+                    photo_menu.tile = (!group.contains(&request.key)).then_some(request.key);
+                    menu = true;
+                }
                 _ => {}
             }
+        }
+        if let Some(kept) = kept {
+            *selection = kept;
         }
         selection.items.retain(|index| *index < items.len());
         // A raw picked is selected alone from now on: the raw still shown is out of the selection until the app shows
@@ -637,6 +663,13 @@ pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], pic
         if order.is_empty() {
             Text::new(words.none_shown.clone()).show(ui);
         }
+        if menu {
+            let shown = Menu::context(words.filmstrip_menu.clone(), &grid.response.response).show(ui, |ui, _| strip_menu(ui, &words, save_rows));
+            // The menu reports its close once: `menu` is whether it is open, not whether it ever was.
+            menu = shown.inner.is_some() && shown.output.closed.is_none();
+        }
+        cx.memory::<MenuOpen>().0 = menu;
+        photo_menu.open |= menu;
     });
     out
 }
