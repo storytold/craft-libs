@@ -75,6 +75,8 @@ craft-gridcraft-format = { path = "crates/gridcraft-format" }
 craft-aaf = { path = "crates/aaf" }
 craft-avid-media-composer = { path = "crates/avid-media-composer" }
 craft-prproj = { path = "crates/prproj" }
+craft-artcraft-account = { path = "crates/artcraft-account" }
+craft-artcraft-ui = { path = "crates/artcraft-ui" }
 craft-behavior = { path = "crates/behavior" }
 craft-atomic = { path = "crates/atomic" }
 # The ArtCraft Launcher's app list for AI agents (storytold/craft-ai-integrations, crates/app/ai-agents).
@@ -186,6 +188,7 @@ craft-kra = { path = "crates/kra" }
 craft-asr = { path = "crates/asr" }
 craft-layers = { path = "crates/layers" }
 craft-audio = { path = "crates/audio" }
+craft-barcode = { path = "crates/barcode" }
 craft-latex = { path = "crates/latex" }
 craft-markdown = { path = "crates/markdown" }
 craft-macho = { path = "crates/macho" }
@@ -304,6 +307,7 @@ craft-video = { path = "crates/video" }
 craft-snappy = { path = "crates/snappy" }
 craft-web-api = { path = "crates/web-api" }
 craft-tablet = { path = "crates/tablet" }
+craft-haptics = { path = "crates/haptics" }
 craft-window = { path = "crates/window" }
 # egui's colour types alone, for crates that convert to and from them without egui.
 ecolor = { version = "0.37", default-features = false }

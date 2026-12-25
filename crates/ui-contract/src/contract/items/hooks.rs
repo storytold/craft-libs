@@ -525,7 +525,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let node = matches!(C::ROLE, Role::Node(_));
         // The rows sit on the surface the collection paints, else on the one the collection sits on.
         let own = surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)));
-        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| scoped.extend_values(values));
+        let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| {
+            scoped.extend_values(values);
+            // The rows see the panel around the collection through the transform they are shown through.
+            if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
+                let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
+            }
+        });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
         let declared = self.offset;
@@ -1537,9 +1545,10 @@ fn middle_scroll(core: &mut CxCore<'_>, props: &CollectionProps, offset: &mut f6
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    /// Goes on renaming after a Shift+Enter commit: the field holds the applied name `name`, selected whole when focus
-    /// is requested again, and the next commit is its own undo step.
-    fn continue_rename(&mut self, ctx: &Context, name: String) {
+    /// Goes on renaming after a Shift+Enter commit: the field `field` keeps the focus and holds the applied name `name`,
+    /// selected as when the rename opened, so typing replaces it, and the next commit is its own undo step.
+    fn continue_rename(&mut self, ctx: &Context, field: Id, name: String) {
+        crate::contract::text::arrive_again(ctx, field);
         self.renaming.original = Some(name.clone());
         self.renaming.draft = name;
         self.renaming.focused = false;
@@ -1629,7 +1638,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     let applied = after.name.clone();
                     self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
                     if shifted {
-                        self.continue_rename(ctx, applied);
+                        self.continue_rename(ctx, editor.response.id, applied);
                     } else {
                         self.ended_rename = true;
                     }
@@ -1647,7 +1656,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
                     }
                     if shifted {
-                        self.continue_rename(ctx, applied);
+                        self.continue_rename(ctx, editor.response.id, applied);
                     } else {
                         self.ended_rename = true;
                         self.refocus = true;

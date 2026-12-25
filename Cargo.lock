@@ -1813,6 +1813,8 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-artcraft-account",
+ "craft-artcraft-ui",
  "craft-asr",
  "craft-assuan",
  "craft-atomic",
@@ -1820,6 +1822,7 @@ dependencies = [
  "craft-audio-dsp",
  "craft-automation",
  "craft-avid-media-composer",
+ "craft-barcode",
  "craft-behavior",
  "craft-ber",
  "craft-browse",
@@ -1906,6 +1909,7 @@ dependencies = [
  "craft-gpu-yuv",
  "craft-gridcraft-format",
  "craft-gzip",
+ "craft-haptics",
  "craft-har",
  "craft-hdr",
  "craft-heif",
@@ -2150,6 +2154,7 @@ name = "craft-android-res"
 version = "0.1.0"
 dependencies = [
  "craft-testkit",
+ "craft-xml",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2174,6 +2179,35 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+]
+
+[[package]]
+name = "craft-artcraft-account"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-image-codecs",
+ "craft-suite-account",
+ "getrandom 0.3.4",
+ "jiff",
+ "log",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "ureq",
+]
+
+[[package]]
+name = "craft-artcraft-ui"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-theme",
+ "craft-ui",
+ "egui",
 ]
 
 [[package]]
@@ -2277,6 +2311,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-barcode"
+version = "0.1.0"
+dependencies = [
+ "qrcodegen",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-behavior"
 version = "0.1.0"
 dependencies = [
@@ -2364,10 +2406,14 @@ name = "craft-cloud-local"
 version = "0.1.0"
 dependencies = [
  "cap-std",
+ "craft-atomic",
  "craft-cloud",
  "craft-ui",
+ "craft-win32",
  "egui",
+ "rustix 1.1.6",
  "tempfile",
+ "winx",
 ]
 
 [[package]]
@@ -2610,6 +2656,7 @@ dependencies = [
  "craft-platform",
  "craft-testkit",
  "craft-ui",
+ "craft-win32",
  "egui",
  "futures-lite",
  "log",
@@ -2619,6 +2666,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "serde_json",
+ "winsafe",
  "zbus",
 ]
 
@@ -2962,6 +3010,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
  "craft-font-cmap",
  "craft-font-instructions",
  "craft-font-os-fontconfig",
@@ -3305,6 +3354,15 @@ name = "craft-gzip"
 version = "0.1.0"
 dependencies = [
  "flate2",
+]
+
+[[package]]
+name = "craft-haptics"
+version = "0.1.0"
+dependencies = [
+ "hidapi",
+ "log",
+ "winreg",
 ]
 
 [[package]]
@@ -3874,6 +3932,8 @@ dependencies = [
 name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
+ "craft-pathops",
  "encoding_rs",
  "image",
  "kurbo",
@@ -5230,6 +5290,7 @@ dependencies = [
 name = "craft-ui-gallery"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-behavior",
@@ -5553,7 +5614,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
+source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -6983,6 +7044,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feature-root"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-browse",
@@ -8076,6 +8138,19 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hidapi"
+version = "2.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "pkg-config",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "hkdf"
@@ -11552,6 +11627,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"
@@ -15567,7 +15648,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
+source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
 dependencies = [
  "fmt-derive",
  "scopeguard",

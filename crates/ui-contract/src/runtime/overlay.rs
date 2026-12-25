@@ -159,6 +159,9 @@ pub struct OpenEntry {
     pub role: LayerRole,
     /// The anchor in screen space.
     pub anchor: Option<Rect>,
+    /// The rect in screen space a press on which is not outside the layer: the anchor, or the opener alone for a layer
+    /// beside its opener's panel. `None` is the anchor.
+    pub(crate) pressable: Option<Rect>,
     /// The rects in screen space of the other parts of the owner that open popups: a press on one is not outside,
     /// so the press reaches it and it switches the open popup.
     pub peers: Vec<Rect>,
@@ -205,6 +208,8 @@ pub struct OpenEntry {
     pub(crate) among_windows: bool,
     /// The layer can also show in a window above the palettes (`windows::lift_layer`).
     pub(crate) liftable: bool,
+    /// The layer fills its window, or the region it is contained in, whatever its content covers.
+    pub(crate) full_window: bool,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -212,6 +217,7 @@ impl Shift for OpenEntry {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
         OpenEntry {
             anchor: self.anchor.shifted(by),
+            pressable: self.pressable.shifted(by),
             peers: self.peers.shifted(by),
             rect: self.rect.shifted(by),
             region: self.region.shifted(by),
@@ -222,6 +228,7 @@ impl Shift for OpenEntry {
     fn snapped(&self, to: &Self, within: f32) -> Self {
         OpenEntry {
             anchor: self.anchor.snapped(&to.anchor, within),
+            pressable: self.pressable.snapped(&to.pressable, within),
             peers: self.peers.snapped(&to.peers, within),
             rect: self.rect.snapped(&to.rect, within),
             region: self.region.snapped(&to.region, within),
@@ -241,6 +248,7 @@ impl OpenEntry {
             keys,
             role: LayerRole::default(),
             anchor: None,
+            pressable: None,
             peers: Vec::new(),
             rect,
             side: None,
@@ -262,7 +270,13 @@ impl OpenEntry {
             dialog: None,
             among_windows: false,
             liftable: false,
+            full_window: false,
         }
+    }
+
+    /// The rects a press on which is not outside the layer: its own, what opened it and its peers.
+    fn press_rects(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.rect).chain(self.pressable.or(self.anchor)).chain(self.peers.iter().copied())
     }
 
     /// Whether the layer is a modal over its whole window: a modal contained in a region blocks only inside it, and the
@@ -378,10 +392,57 @@ pub(crate) struct Persist {
     raise_again: Vec<Id>,
 }
 
-/// The closes queued and not yet taken, each with the root frame that queued it and whether it is carried: a carried
-/// close waits for its owner however long the owner does not run.
+/// How long a queued close waits for its owner, and when the layer stops running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// Until the frame after the request: the layer runs once more in the pass that takes the close, then fades out.
+    Frame,
+    /// However long the owner does not run; else as `Frame`.
+    Owner,
+    /// For `ENDED_FRAMES` frames, and the pass that takes the close does not run the layer's content (`end_popups`).
+    Ended,
+}
+
+/// The root frames a close of [`end_popups`] waits for its owner. An open popup's owner runs in the first of them that
+/// draws it; an owner that does not run closed the popup itself, and a later opening of it is its own.
+const ENDED_FRAMES: u64 = 8;
+
+impl Wait {
+    /// Whether a close queued in the root frame `queued` still waits in the frame `now`.
+    fn lasts(self, queued: u64, now: u64) -> bool {
+        match self {
+            Wait::Frame => queued + 1 >= now,
+            Wait::Owner => true,
+            Wait::Ended => queued + ENDED_FRAMES >= now,
+        }
+    }
+}
+
+/// The closes queued and not yet taken, each with the root frame that queued it and how it waits.
 #[derive(Default)]
-pub(crate) struct Closes(Vec<(Id, CloseReason, u64, bool)>);
+pub(crate) struct Closes(Vec<(Id, CloseReason, u64, Wait)>);
+
+/// The popup layers whose containers run now, measured or shown, in every window, innermost last. A panic that unwinds
+/// through one leaves it here until [`end_popups`] or a container of a later frame.
+#[derive(Default)]
+pub(crate) struct RunningPopups {
+    frame: u64,
+    /// Each one's id and the open state its owner holds, `None` until the run reads it.
+    popups: Vec<(Id, Option<bool>)>,
+    /// How many of `popups` ran when the running window's pass began: the popups its window was opened from.
+    outside: usize,
+}
+
+impl RunningPopups {
+    /// Forgets what a panic of an earlier frame left.
+    fn enter(&mut self, frame: u64) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.popups.clear();
+            self.outside = 0;
+        }
+    }
+}
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
@@ -436,7 +497,7 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
     if !crate::runtime::measure::effect(ctx, "overlay::request_close") {
         return;
     }
-    push_close(ctx, id, why, false);
+    push_close(ctx, id, why, Wait::Frame);
 }
 
 /// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
@@ -445,7 +506,7 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
     if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
         return;
     }
-    push_close(ctx, id, why, true);
+    push_close(ctx, id, why, Wait::Owner);
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -489,24 +550,104 @@ fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
             .collect()
     });
     for id in popups {
-        push_close(ctx, id, CloseReason::Requested, false);
+        push_close(ctx, id, CloseReason::Requested, Wait::Frame);
     }
 }
 
-fn push_close(ctx: &Context, id: Id, why: CloseReason, carried: bool) {
+/// Ends the layers of the popups `contract::overlay::end_popups` closes and queues the closes of the open ones. Returns
+/// each popup it ended with whether it was open.
+pub(crate) fn end_popups(ctx: &Context) -> IdMap<bool> {
+    // A popup the running window was opened from is not unfinished: it runs on around this window's pass.
+    let running = pass_state::with::<RunningPopups, _>(ctx, |running| running.popups.split_off(running.outside.min(running.popups.len())));
+    // Whether each popup is open, from the latest that tells: its unfinished run, its layer in this pass, its layer in
+    // the last one. An unfinished run that had not read the open state counts as open when no layer tells.
+    let mut popups: IdMap<bool> = IdMap::default();
+    for (id, open) in running.iter().rev() {
+        if let Some(open) = open {
+            popups.entry(*id).or_insert(*open);
+        }
+    }
+    with_pass(ctx, |pass| {
+        // An OS window stays, whatever rank its fallback layer has.
+        let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.rank == Rank::Popup && (entry.popup || !entry.window));
+        for entry in shown {
+            popups.entry(entry.id).or_insert(!entry.exiting);
+        }
+    });
+    for (id, _) in running {
+        popups.entry(id).or_insert(true);
+    }
+    for (&id, &open) in &popups {
+        crate::runtime::motion::close_layer(ctx, id);
+        // A popup that fades out is closed already: it takes no close that could meet its next opening.
+        if open {
+            push_close(ctx, id, CloseReason::Requested, Wait::Ended);
+        }
+    }
+    popups
+}
+
+/// Notes that the container of the popup layer `id` runs, until the [`end_popup_run`] that takes what this returns.
+pub(crate) fn begin_popup_run(ctx: &Context, id: Id) -> usize {
+    let frame = pass::root_frame_nr(ctx);
+    pass_state::with::<RunningPopups, _>(ctx, |running| {
+        running.enter(frame);
+        running.popups.push((id, None));
+        running.popups.len() - 1
+    })
+}
+
+/// Notes that the pass of a window opened in the running pass begins: the popups that run now go on around it. The
+/// [`end_window_run`] after the pass takes what this returns.
+pub(crate) fn begin_window_run(ctx: &Context) -> usize {
+    let frame = pass::root_frame_nr(ctx);
+    pass_state::with::<RunningPopups, _>(ctx, |running| {
+        running.enter(frame);
+        std::mem::replace(&mut running.outside, running.popups.len())
+    })
+}
+
+pub(crate) fn end_window_run(ctx: &Context, outside: usize) {
+    pass_state::with::<RunningPopups, _>(ctx, |running| running.outside = outside);
+}
+
+/// Notes the open state the owner of the layer `id` holds, when `id` is a popup layer whose container runs.
+pub(crate) fn note_popup_run_open(ctx: &Context, id: Id, open: bool) {
+    pass_state::with::<RunningPopups, _>(ctx, |running| {
+        if let Some(run) = running.popups.iter_mut().rev().find(|(popup, _)| *popup == id) {
+            run.1 = Some(open);
+        }
+    });
+}
+
+pub(crate) fn end_popup_run(ctx: &Context, outer: usize) {
+    pass_state::with::<RunningPopups, _>(ctx, |running| running.popups.truncate(outer));
+}
+
+fn push_close(ctx: &Context, id: Id, why: CloseReason, wait: Wait) {
     let frame = pass::root_frame_nr(ctx);
     pass_state::with::<Closes, _>(ctx, |closes| {
-        if carried {
-            closes.0.retain(|(closed, .., kept)| !(*closed == id && *kept));
+        if wait != Wait::Frame {
+            closes.0.retain(|(closed, .., kept)| !(*closed == id && *kept == wait));
         }
-        closes.0.push((id, why, frame, carried));
+        closes.0.push((id, why, frame, wait));
     });
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
 }
 
+/// Runs `f` on the closes that still wait in this root frame. `end_pass` drops a close only after the owners of the
+/// frame past its last one ran, so a close of [`end_popups`] is dropped here before one of them reads it.
+fn with_closes<R>(ctx: &Context, f: impl FnOnce(&mut Closes) -> R) -> R {
+    let now = pass::root_frame_nr(ctx);
+    pass_state::with::<Closes, _>(ctx, |closes| {
+        closes.0.retain(|(.., queued, wait)| *wait != Wait::Ended || wait.lasts(*queued, now));
+        f(closes)
+    })
+}
+
 /// The queued close of `id`, once.
 pub(crate) fn take_close(ctx: &Context, id: Id) -> Option<CloseReason> {
-    pass_state::with::<Closes, _>(ctx, |closes| {
+    with_closes(ctx, |closes| {
         let at = closes.0.iter().position(|(closed, ..)| *closed == id)?;
         let reason = closes.0[at].1;
         closes.0.retain(|(closed, ..)| *closed != id);
@@ -523,7 +664,12 @@ pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
 
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
-    pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
+    with_closes(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
+}
+
+/// Whether the queued close of `id` keeps its content from running in the pass that takes it (`end_popups`).
+pub(crate) fn close_ends(ctx: &Context, id: Id) -> bool {
+    with_closes(ctx, |closes| closes.0.iter().any(|(closed, .., wait)| *closed == id && *wait == Wait::Ended))
 }
 
 /// Whether any layer of the running viewport that `filter` counts was shown last frame.
@@ -580,6 +726,16 @@ pub(crate) fn modals_and_popups(ctx: &Context) -> ModalsAndPopups {
         let modals = live().filter(|entry| entry.rank.is_modal()).map(|entry| (entry.id, entry.liftable.then_some(entry.rect)));
         let popups = live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect));
         ModalsAndPopups { modals: modals.collect(), popups: popups.collect() }
+    })
+}
+
+/// The modals the running pass has shown, each with its id and the screen rect it covers, for the end of the pass. One
+/// that fills the window has no rect.
+pub(crate) fn modal_rects(ctx: &Context) -> Vec<(Id, Option<Rect>)> {
+    let covers = |entry: &OpenEntry| if entry.full_window { entry.region } else { Some(entry.rect) };
+    with_pass(ctx, |pass| {
+        let modals = pass.current.iter().filter(|entry| !entry.exiting && entry.rank.is_modal());
+        modals.map(|entry| (entry.id, covers(entry))).collect()
     })
 }
 
@@ -857,7 +1013,7 @@ pub(crate) fn close_descendants(ctx: &Context, id: Id) {
         at += 1;
     }
     for descendant in members.into_iter().filter(|member| *member != id) {
-        push_close(ctx, descendant, CloseReason::Requested, true);
+        push_close(ctx, descendant, CloseReason::Requested, Wait::Owner);
     }
 }
 
@@ -1107,7 +1263,7 @@ pub(crate) fn absorbs_presses(ctx: &Context) -> bool {
 /// Whether a close is queued for one of the layers `ids`: only a run of the layer's owner takes it, so a memoized view
 /// that showed one of them runs while it waits.
 pub(crate) fn close_queued(ctx: &Context, ids: &[Id]) -> bool {
-    !ids.is_empty() && pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().any(|(closed, ..)| ids.contains(closed)))
+    !ids.is_empty() && with_closes(ctx, |closes| closes.0.iter().any(|(closed, ..)| ids.contains(closed)))
 }
 
 /// Records the toggling parts that sit beside the anchor of the layer `id` shown in this pass. A replay of the run
@@ -1303,11 +1459,7 @@ fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
             included.push(member.id);
         }
     }
-    members
-        .iter()
-        .filter(|member| included.contains(&member.id))
-        .flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied()))
-        .collect()
+    members.iter().filter(|member| included.contains(&member.id)).flat_map(|member| member.press_rects()).collect()
 }
 
 /// The end hook: raises the families that appeared, also one that reopened during its own exit fade, those that were
@@ -1457,9 +1609,8 @@ pub(crate) fn end_pass(ctx: &Context) {
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
         persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
         // An asking layer's owner hears of a press beside its whole family and the family's anchors.
-        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
-            members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-        });
+        persist.ask_zone =
+            top_family.filter(|(top, _)| top.asks).map(|(_, members)| members.iter().flat_map(|member| member.press_rects()).collect());
         (order, lifted, floats, asked, modal_changed)
     });
     // Palettes drawn earlier in the frame read the previous modal state of this window.
@@ -1483,7 +1634,14 @@ pub(crate) fn end_pass(ctx: &Context) {
         with_persist(ctx, viewport, |persist| persist.raise_again = asked);
     }
     // An owner takes a close in the frame after the request at the latest; one nobody took is for a layer that is not shown.
-    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(.., queued, carried)| *carried || queued + 1 >= now));
+    // The frames a close of `end_popups` waits run at once: an app that then idles has none waiting for a later opening.
+    let ending = pass_state::with::<Closes, _>(ctx, |closes| {
+        closes.0.retain(|(.., queued, wait)| wait.lasts(*queued, now));
+        closes.0.iter().any(|(.., queued, wait)| *wait == Wait::Ended && wait.lasts(*queued, now + 1))
+    });
+    if ending {
+        crate::runtime::egui::repaint::request_of(ctx, ViewportId::ROOT);
+    }
     let top_modal = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
     if let Some(entry) = top_modal.filter(|entry| !entry.window) {
         areas::set_modal_layer(ctx, entry.layer);
