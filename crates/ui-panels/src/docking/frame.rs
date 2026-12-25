@@ -7,7 +7,7 @@ use super::targets::{DockSizes, DockSpot, DockTargets};
 use super::tree;
 use craft_behavior::DockSide;
 use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at};
-use egui::{Context, Id, Pos2, Rangef, Rect, Vec2};
+use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -265,7 +265,7 @@ impl EdgeBand {
         }
         let upright = matches!(self.side, DockSide::Start | DockSide::End);
         let (along, covered) = if upright { (self.band.y_range(), cover.y_range()) } else { (self.band.x_range(), cover.x_range()) };
-        let (before, after) = (Rangef::new(along.min, covered.min), Rangef::new(covered.max, along.max));
+        let (before, after) = (egui::Rangef::new(along.min, covered.min), egui::Rangef::new(covered.max, along.max));
         let bare = if before.span() >= after.span() { before } else { after };
         if bare.span() <= 0.0 {
             return None;
