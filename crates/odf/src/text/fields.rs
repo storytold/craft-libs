@@ -189,6 +189,8 @@ pub(super) fn instr_of(local: &str, a: &Attrs, picture: impl Fn(&str) -> Option<
                 Some("number") => format!("REF {name} \\r \\h"),
                 Some("number-all-superior") => format!("REF {name} \\w \\h"),
                 Some("number-no-superior") => format!("REF {name} \\n \\h"),
+                // Where the bookmark is from here (`direction`): "above" or "below", not its text.
+                Some("direction") => format!("REF {name} \\p \\h"),
                 _ => format!("REF {name} \\h"),
             })
         }
@@ -281,6 +283,8 @@ pub(super) fn element(instr: &str, result: &str, data_style: Option<&str>) -> Op
                 "number"
             } else if has("\\n") {
                 "number-no-superior"
+            } else if has("\\p") {
+                "direction"
             } else {
                 "text"
             };
