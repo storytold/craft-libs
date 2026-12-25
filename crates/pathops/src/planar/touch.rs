@@ -7,6 +7,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use super::index::SHEAR;
 use super::live_paint::{boxes_meet, coordinate_bits, segment_key};
 use super::*;
 
@@ -35,15 +36,20 @@ pub(super) fn touch_work(segments: usize) -> usize {
 /// Do outlines of `shapes` touch at a point, so that [`join_touches`] may part an area there? True
 /// as well when there are too many places to look at.
 pub(crate) fn outlines_touch(shapes: &[Shape]) -> bool {
+    let mut paths = BezPath::new();
+    for sp in shapes.iter().flat_map(|s| &s.path.subpaths).filter(|sp| sp.anchors.len() >= 2) {
+        sp.to_bezpath_into(&mut paths);
+    }
     let mut segs = Distinct::default();
-    let mut far = 0.0_f64;
-    for s in shapes.iter().flat_map(|s| s.path.to_bezpath().segments().collect::<Vec<_>>()) {
-        let b = s.bounding_box();
-        far = [b.x0, b.y0, b.x1, b.y1].iter().fold(far, |m, v| m.max(v.abs()));
+    for s in paths.segments() {
         segs.add(s);
     }
+    // The map takes its tolerance from every control point, in the sweep's frame. It has no map of
+    // paths that have none.
+    paths.apply_affine(SHEAR);
+    let Ok(eps) = eps_for([&paths]) else { return false };
     // Distances are up to 1/62 longer in the sweep's frame, or shorter.
-    let reach = Reach::of(1.02 * crate::boolean::eps_at(far));
+    let reach = Reach::of(1.02 * eps);
     contacts(&segs.segs, reach, &mut touch_work(segs.segs.len())).map_or(true, |c| !c.is_empty())
 }
 
@@ -527,6 +533,17 @@ impl Spots {
     }
 }
 
+/// A contact just beside an anchor of its segment `k`.
+struct Beside {
+    k: usize,
+    near: Place,
+    /// The place on the other segment nearest that anchor, and its point.
+    on: On,
+    point: Point,
+    /// The end of the other segment within twice the touch tolerance of that anchor.
+    end: Option<(f64, Point)>,
+}
+
 /// Where [`join_touches`] cuts segments and moves anchors.
 struct Joints {
     segs: Distinct,
@@ -542,9 +559,10 @@ fn point_key(p: Point) -> [u64; 2] {
 
 /// Gives the outlines `paths` one anchor wherever two of them, or two parts of one, touch without
 /// crossing, for a sweep tolerance of `eps`. Points move by at most four times the
-/// [`touch_tolerance`], and by no more than it where only two outlines touch. False,
-/// with `paths` as they were, when nothing touches. When the paths run beside each other in too
-/// many places for [`touch_work`], they stay as they were.
+/// [`touch_tolerance`]. Where only two outlines touch they move by no more than it, or by twice it
+/// where an anchor of one stands in a notch of the other. False, with `paths` as they were, when
+/// nothing touches. When the paths run beside each other in too many places for [`touch_work`],
+/// they stay as they were.
 pub(super) fn join_touches<'a>(paths: impl IntoIterator<Item = &'a mut BezPath>, eps: f64) -> bool {
     let mut paths: Vec<&mut BezPath> = paths.into_iter().collect();
     let Some(joints) = Joints::find(paths.iter().map(|p| &**p), eps) else { return false };
@@ -552,6 +570,23 @@ pub(super) fn join_touches<'a>(paths: impl IntoIterator<Item = &'a mut BezPath>,
         **p = joints.apply(p);
     }
     true
+}
+
+/// [`join_touches`] for the sweep's inputs, when the paths it makes hold at most `cap` pairs of
+/// segments whose bounds overlap. The inputs stay as they were past that: the cuts add segments,
+/// and the sweep's work grows with those pairs.
+pub(super) fn join_within(inputs: &mut [(BezPath, usize)], eps: f64, cap: usize) {
+    let mut joined: Vec<BezPath> = inputs.iter().map(|p| p.0.clone()).collect();
+    if !join_touches(&mut joined, eps) {
+        return;
+    }
+    // The new anchors can lie a rounding error off the height of others.
+    snap_horizontals(&mut joined.iter_mut().collect::<Vec<_>>(), eps);
+    if crate::budget::sweep_fits_within(&joined, cap) {
+        for (input, path) in inputs.iter_mut().zip(joined) {
+            input.0 = path;
+        }
+    }
 }
 
 impl Joints {
@@ -564,8 +599,16 @@ impl Joints {
         let found = contacts(&segs.segs, reach, &mut touch_work(segs.segs.len())).ok()?;
         let mut joints = Self { segs, cuts: HashMap::new(), moves: HashMap::new() };
         let mut spots = Spots::new(tol);
-        for c in &found {
-            let [a, b] = joints.onto_anchors(c, tol);
+        let beside: Vec<Option<Beside>> = found.iter().map(|c| joints.beside_anchor(c, tol)).collect();
+        // The segments beside each anchor, by the end that lies farther than `tol` from it.
+        let mut notches: HashMap<[[u64; 2]; 2], Vec<usize>> = HashMap::new();
+        for b in beside.iter().flatten() {
+            if let Some((_, p)) = b.end.filter(|e| e.1.distance(b.near.1) > tol) {
+                notches.entry([point_key(b.near.1), point_key(p)]).or_default().push(b.on.0);
+            }
+        }
+        for (c, beside) in found.iter().zip(&beside) {
+            let [a, b] = joints.onto_anchors(c, beside.as_ref(), tol, &notches);
             // Two anchors a rounding error apart are one point to the sweep already.
             spots.join(a, b, c.held || a.2 && b.2 && a.1.distance(b.1) <= reach.corner.0);
         }
@@ -592,31 +635,43 @@ impl Joints {
         (!joints.cuts.is_empty() || !joints.moves.is_empty()).then_some(joints)
     }
 
-    /// The two places of `c`, each with its point and whether that is an anchor. A contact just
-    /// beside an anchor that also lies within `tol` of the other segment goes to the anchor, which
-    /// leaves no cut off end there.
-    fn onto_anchors(&self, c: &Contact, tol: f64) -> [Place; 2] {
+    /// The anchor within `reach` of the point of `c` on its segment `k`.
+    fn anchor(&self, c: &Contact, k: usize, reach: f64) -> Option<Place> {
+        let (i, _) = c.at[k];
+        let s = self.segs.segs.get(i)?;
+        [(0.0, s.start()), (1.0, s.end())].into_iter().find(|(_, p)| p.distance(c.points[k]) <= reach).map(|(t, p)| ((i, t), p, true))
+    }
+
+    /// Where `c` goes when it lies just beside an anchor that is within `tol` of the other segment
+    /// too.
+    fn beside_anchor(&self, c: &Contact, tol: f64) -> Option<Beside> {
         use kurbo::ParamCurveNearest;
-        let seg = |i: usize| self.segs.segs.get(i).copied();
-        let anchor = |k: usize, reach: f64| {
-            let (i, _) = c.at[k];
-            let s = seg(i)?;
-            [(0.0, s.start()), (1.0, s.end())].into_iter().find(|(_, p)| p.distance(c.points[k]) <= reach).map(|(t, p)| ((i, t), p, true))
-        };
-        let place = |k: usize| anchor(k, 0.0).unwrap_or((c.at[k], c.points[k], false));
-        for (k, other) in [(0, 1), (1, 0)] {
-            let (Some(near), Some(s)) = (anchor(k, 16.0 * tol), seg(c.at[other].0)) else { continue };
+        [0, 1].into_iter().find_map(|k| {
+            let near = self.anchor(c, k, 16.0 * tol)?;
+            let (i, _) = c.at[1 - k];
+            let s = self.segs.segs.get(i)?;
             // The other place, moved along beside the anchor.
             let t = s.nearest(near.1, 1e-12).t;
             let q = s.eval(t);
-            if q.distance(near.1) > tol {
-                continue;
-            }
-            let beside = [(0.0, s.start()), (1.0, s.end())].into_iter().find(|(_, p)| p.distance(q) <= tol);
-            let beside = beside.map_or(((c.at[other].0, t), q, false), |(t, p)| ((c.at[other].0, t), p, true));
-            return if k == 0 { [near, beside] } else { [beside, near] };
-        }
-        [place(0), place(1)]
+            let ends = [(0.0, s.start()), (1.0, s.end())].into_iter().filter(|(_, p)| p.distance(near.1) <= 2.0 * tol);
+            let end = ends.min_by(|x, y| x.1.distance(near.1).total_cmp(&y.1.distance(near.1)));
+            (q.distance(near.1) <= tol).then_some(Beside { k, near, on: (i, t), point: q, end })
+        })
+    }
+
+    /// The two places of `c`, each with its point and whether that is an anchor. A contact
+    /// `beside` an anchor goes to it, which leaves no cut off end there. So does the end of the
+    /// other segment when it is within `tol` of the anchor, or when another segment that ends there
+    /// lies beside the anchor too (`notches`): cuts in both would leave a piece of outline that
+    /// runs to that end and back.
+    fn onto_anchors(&self, c: &Contact, beside: Option<&Beside>, tol: f64, notches: &HashMap<[[u64; 2]; 2], Vec<usize>>) -> [Place; 2] {
+        let Some(&Beside { k, near, on, point, end }) = beside else {
+            return [0, 1].map(|k| self.anchor(c, k, 0.0).unwrap_or((c.at[k], c.points[k], false)));
+        };
+        let notch = |p: Point| notches.get(&[point_key(near.1), point_key(p)]).is_some_and(|s| s.iter().any(|&i| i != on.0));
+        let end = end.filter(|e| e.1.distance(near.1) <= tol || notch(e.1));
+        let other = end.map_or((on, point, false), |(t, p)| ((on.0, t), p, true));
+        if k == 0 { [near, other] } else { [other, near] }
     }
 
     /// `path` with its anchors moved and its segments cut.

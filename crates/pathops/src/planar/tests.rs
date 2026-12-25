@@ -2368,6 +2368,81 @@ fn joining_touches_keeps_every_contact() {
 }
 
 #[test]
+fn joining_two_outlines_moves_no_anchor_past_the_tolerance() {
+    use super::touch::join_touches;
+    // The tip is 1.527e-5 from the slanted edge, and the edge's end as far along from there: the
+    // two anchors are 2.16e-5 apart.
+    let (tip, end) = (Point::ZERO, Point::new(2.16e-5, 0.0));
+    let outline = |points: &[Point]| {
+        let mut b = BezPath::new();
+        b.move_to(points[0]);
+        points[1..].iter().for_each(|&p| b.line_to(p));
+        b.close_path();
+        b
+    };
+    let wedge = outline(&[tip, Point::new(5.0, -30.0), Point::new(-5.0, -30.0)]);
+    let mut s = [wedge.clone(), outline(&[end, Point::new(-30.0, 30.0), Point::new(30.0, 30.0)])];
+    assert!(join_touches(s.iter_mut(), 1e-6));
+    let anchor = |b: &BezPath, p: Point| b.segments().any(|s| s.start() == p);
+    assert!(anchor(&s[1], end), "the end of the edge stays: {:?}", s[1]);
+    assert!(anchor(&s[0], tip) && anchor(&s[1], tip), "the edge has an anchor at the tip: {s:?}");
+    // The tip stands in a notch, beside both of its edges and more than the tolerance from its
+    // corner. Cutting both edges there would leave a piece of outline that runs to the corner and
+    // back. In the second notch the places beside the tip are 2.05e-5 along the edges from the
+    // corner, in the third 1.53e-5 along one and 1.85e-5 along the other.
+    for (down, right, left) in [(2.16e-5, 30.0, 30.0), (2.5e-5, 21.0, 21.0), (2.16e-5, 30.0, 18.0)] {
+        let (corner, up) = (Point::new(0.0, down), down - 30.0);
+        let notch = [corner, Point::new(right, up), Point::new(30.0, 30.0), Point::new(-30.0, 30.0), Point::new(-left, up)];
+        let mut s = [wedge.clone(), outline(&notch)];
+        assert!(join_touches(s.iter_mut(), 1e-6));
+        assert!(anchor(&s[0], tip) && anchor(&s[1], tip) && !anchor(&s[1], corner), "{s:?}");
+        assert_eq!(s[1].segments().count(), notch.len());
+    }
+}
+
+#[test]
+fn far_out_outlines_touch_where_the_map_joins_them() {
+    use super::index::SHEAR;
+    use super::touch::{join_touches, outlines_touch};
+    // The curve stays well below its handles, which set the map's tolerance. The corner of the
+    // square lies farther out in the sweep's frame than in the document.
+    let mut arch = BezPath::new();
+    arch.move_to((0.0, 0.0));
+    arch.curve_to((0.0, 1e10), (1e9, 1e10), (1e9, 0.0));
+    arch.close_path();
+    let arch = Shape::new(PathData::from_bezpath(&arch), FillRule::NonZero, 0);
+    for (art, apart) in [(arch, 2e-3), (rect(0.0, 0.0, 1e10, 1e10, 0), 2.33e-3)] {
+        for (apart, touch) in [(apart, true), (3e-3, false)] {
+            let wedge = poly(&[(3.0, -apart), (8.0, -30.0), (-2.0, -30.0)], true);
+            let s = [art.clone(), Shape::new(PathData::single(wedge), FillRule::NonZero, 1)];
+            let mut paths: Vec<BezPath> = s.iter().map(|s| SHEAR * s.path.to_bezpath()).collect();
+            let eps = eps_for(&paths).unwrap();
+            assert_eq!((join_touches(&mut paths, eps), outlines_touch(&s)), (touch, touch), "{apart} apart");
+        }
+    }
+}
+
+#[test]
+fn shared_anchors_leave_the_sweep_its_budget() {
+    use super::touch::join_within;
+    use crate::budget::sweep_fits_within;
+    // The tip dips into the bar, which gets an anchor there: one more segment.
+    let mut tip = BezPath::new();
+    tip.move_to((70.0, 1.2e-5));
+    tip.line_to((75.0, -30.0));
+    tip.line_to((65.0, -30.0));
+    tip.close_path();
+    let inputs = [(rect(-100.0, 0.0, 100.0, 50.0, 0).path.to_bezpath(), 0), (tip, 1)];
+    let pairs = (0..100).find(|&cap| sweep_fits_within(inputs.iter().map(|p| &p.0), cap)).unwrap();
+    let mut over = inputs.clone();
+    join_within(&mut over, 1e-6, pairs);
+    assert_eq!(over, inputs, "the joined paths hold more than {pairs} pairs");
+    let mut within = inputs.clone();
+    join_within(&mut within, 1e-6, 100);
+    assert_eq!(within[0].0.segments().count(), inputs[0].0.segments().count() + 1, "{:?}", within[0]);
+}
+
+#[test]
 fn curves_that_go_on_from_each_other_cost_the_touch_search_little() {
     use super::touch::{Reach, contacts};
     let circles = |n: u32| {
