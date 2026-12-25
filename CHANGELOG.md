@@ -2771,6 +2771,14 @@ Breaking (migrate as shown):
 - Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
   could close the dialog with the value from before the edit.
 
+### craft-text: the style options editor can set kerning, case, position and Roman alignment
+
+- `StyleAttribute` has `Kerning`, `Case`, `Position` and `UprightRoman`. They are not in `StyleAttribute::CHARACTER`: an
+  app that stores them lists them in its rows. A Kerning row right before Tracking shares its line, and a line stands
+  above Case. The kerning menu has only Metrics and Optical.
+- `CharacterValues::upright_roman` and `CharacterChange::UprightRoman` carry the Roman alignment: `true` stands the
+  letters upright in vertical type.
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that
