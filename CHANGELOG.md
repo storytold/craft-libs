@@ -4,16 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: a window's focus is known on Wayland
+### craft-barcode: Code 128 and QR Code symbols from text
 
-- A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
-  window position. Its delay never counted there, so the button stayed disabled.
-- The delay of `FooterButton::armed_after` no longer counts time in which the window drew no frames before the footer
-  was shown, before the window got the focus back, or while a pointer button, Enter or Space was held. An idle window
-  could open a question with the button already enabled.
-- `DocumentWindow` reports `focused` and `focus_gained` there, and `DocumentWindow::in_list` makes the focused window the
-  list's active one.
-- `WindowHost::focused` is new: whether a window has OS focus, without the position that `WindowHost::facts` needs.
+- New crate, `craft`'s `barcode` feature. `code128` gives the dark bars of an ASCII text and `qr` the dark modules of a
+  QR Code, both on a grid of modules with the quiet zone included, so an app draws them as its own shapes at any size.
+  Text a symbol cannot carry is an error that says why.
 
 ### craft-artcraft-account: making a picture from a description
 
@@ -55,6 +50,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
+
+### craft-ui-contract: a window's focus is known on Wayland
+
+- A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
+  window position. Its delay never counted there, so the button stayed disabled.
+- The delay of `FooterButton::armed_after` no longer counts time in which the window drew no frames before the footer
+  was shown, before the window got the focus back, or while a pointer button, Enter or Space was held. An idle window
+  could open a question with the button already enabled.
+- `DocumentWindow` reports `focused` and `focus_gained` there, and `DocumentWindow::in_list` makes the focused window the
+  list's active one.
+- `WindowHost::focused` is new: whether a window has OS focus, without the position that `WindowHost::facts` needs.
 
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
@@ -1317,6 +1323,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
+  on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
 ### craft-platform: an app that goes back to the system's mode shows the mode the system has now
 
@@ -1556,6 +1564,13 @@ even when the embedding binary disables defaults.
   with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
 - `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
 
+### craft-draw: an emptied Brush or Shape bar field is reported
+
+- The Brush's Flow and Smoothing and the Shape bar's stroke width, Rectangle Radius and Weight, emptied and committed,
+  keep their value as before and now report it in `out_of_range`, so an app that shows its range alert for that shows
+  it here too (storytold/photocraft#28397). An emptied Polygon Sides is in the new `ShapeBarOutput::emptied`, and
+  `StrokeCells` reports an emptied width in the new `StrokeCellsOutput::emptied`.
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
@@ -1635,6 +1650,11 @@ even when the embedding binary disables defaults.
 - `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-draw: the transform bar can count X and Y from a point of the document
+
+- `TransformBar::position_zero` sets the document point X and Y count from, such as the corner of an artboard. Without
+  it they count from the document's origin, as before; a relative position ignores it.
 
 ### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
 
@@ -1800,6 +1820,11 @@ even when the embedding binary disables defaults.
 - Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
+
+### craft-ui-canvas: a plain round brush shows small up to 5 points
+
+- `BrushCursor::round_brush(true)` marks the tip as a plain round brush: under Normal Brush Tip it shows inside the small
+  tip's arms while its diameter is under 5 points on screen. Without it the limit stays at `PaintedCursor::SMALL_TIP`.
 
 ### X11 tool windows stay off the taskbar
 
