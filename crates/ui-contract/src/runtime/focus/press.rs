@@ -2,7 +2,7 @@
 //! classified focus move applies at the end hook.
 
 use super::nav::declared_canvas;
-use super::{Act, State, StopKey};
+use super::{Act, FocusOrigin, State, StopKey, StopRec};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::{pointer, sampler};
 use craft_behavior::PartRef;
@@ -106,10 +106,23 @@ impl State {
         // would take focus for, read against the framework's record: egui focus sits on an arena's root while a member
         // of its body holds the stop, so a press on the root is not on the member. A press no stop's shape wins is on
         // the focused stop when egui gives it to the widget that holds egui focus (an app's own widget).
-        let on_focused = match winner.and_then(|winner| self.press_stop(winner.owner, winner.part)) {
+        let pressed = winner.and_then(|winner| self.press_stop(winner.owner, winner.part));
+        let on_focused = match &pressed {
             Some(pressed) => self.stop_of_focus().is_some_and(|focused| focused.stop.key() == pressed.stop.key()),
             None => at.target.is_some() && at.target == self.focus_now,
         };
+        // The focus does not move, but the user reaches the stop with the pointer now. A press that egui alone puts on the
+        // focused widget is on the stop only where the widget is the stop: an arena's root also takes the presses beside
+        // its members, and a component's widget the ones beside its parts.
+        let of_stop = |stop: &StopRec| pressed.is_some() || (stop.stop.part.is_none() && stop.stop.root == stop.stop.id);
+        if on_focused && let Some(stop) = self.stop_of_focus().filter(of_stop) {
+            self.note_pressed(&stop);
+            // The app gave egui's focus to its own widget, so no move onto the stop was recorded. The frame is a past one:
+            // the focus was there already, and the press is no arrival.
+            if self.arrived.is_none_or(|(_, arrived, _)| arrived != stop.stop.key()) {
+                self.arrived = Some((0, stop.stop.key(), FocusOrigin::Press));
+            }
+        }
         let text_rec = self.stop_of_focus().filter(|stop| stop.stop.text);
         let text_stop = text_rec.as_ref().map(|stop| stop.stop.id);
         let held = !on_focused && text_rec.as_ref().is_some_and(|stop| stop.stop.keys.holds_drafts) && (at.over_focus || self.press.holds(&at.under));

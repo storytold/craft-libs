@@ -50,6 +50,7 @@ pub use commands::TextEditorCommand;
 pub use edits::{click_count, click_selection, word_boundary};
 
 use crate::quotes::QuoteStyle;
+use crate::ui::character::TextAlign;
 use craft_keymap::{Chord, Key, Mods};
 use edits::{Edits, Session, char_slice, fingerprint};
 
@@ -214,6 +215,8 @@ pub enum StyleKey {
     Toggle(CharToggle),
     /// Hyphenate on the selected paragraphs.
     Hyphenate,
+    /// The alignment of every paragraph of the text, whatever the selection. Pressed again it stays.
+    Align(TextAlign),
     /// Leading by the given points (negative: less).
     Leading(f32),
     /// Baseline shift by the given points (positive: up).
@@ -223,6 +226,22 @@ pub enum StyleKey {
     /// Kerning of the pair around the caret, as [`StyleKey::Tracking`]. At a line or text edge there is no pair:
     /// the host does nothing and returns `true` (Photoshop), or returns `false` and the key moves by word.
     Kern(f32),
+    /// One character setting back to its default, the other settings unchanged.
+    Reset(CharReset),
+}
+
+/// A character setting that a formatting key puts back to its default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CharReset {
+    /// Tracking 0. The kerning of a pair stays.
+    Tracking,
+    /// Horizontal scale 100 %.
+    HorizontalScale,
+    /// Vertical scale 100 %.
+    VerticalScale,
+    /// Automatic leading.
+    Leading,
 }
 
 /// One bidi run of a [`HostLine`].
@@ -584,10 +603,9 @@ impl Outcome for TextEditorOutput {
 /// the text's screen bounds while the session is open and drops it when the session ends.
 ///
 /// What the user sees and does:
-/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks in Photoshop's rhythm for
-///   as long as the session runs, also while another control holds the keys, solid while dragging and restarting at
-///   each edit or move. Marked text is underlined, the converted segment
-///   thicker.
+/// - A caret drawn as two strokes (light under dark), so it shows on any image. It blinks at the system's rate even
+///   while another control holds the keys and restarts at each edit or move. It stays steady while dragging or when
+///   the system or reduced motion calls for a steady caret. Marked text is underlined, with a thicker converted segment.
 /// - Clicks: one places the caret, Shift-click extends; quick clicks in one spot select more: two a word, three the
 ///   laid-out line, four the paragraph, five all text with [`ClickRuns::Lines`]. [`ClickRuns::Paragraphs`] skips
 ///   the line: three selects the paragraph and four all text. Each run starts over at the caret. Dragging extends
@@ -811,6 +829,7 @@ fn apply_steps(
                 // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
                 ending = edits.session.preedit.clone();
             }
+            EditorInput::EndComposition => edits.end_composition(),
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
             EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
                 edits.command(TextEditorCommand::Commit, &mut character_panel);

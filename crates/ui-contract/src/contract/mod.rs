@@ -77,9 +77,9 @@ pub use container::InBar;
 #[doc(hidden)]
 pub use container::InMenu;
 pub use container::{
-    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
+    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
+    HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
+    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
     WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
@@ -594,6 +594,15 @@ pub trait Component: Meta + Sized {
 
     /// Content above the body or items.
     fn paint_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
+
+    /// The rect inside the component its own tooltip hangs from, or its field's when it shows that one, in the
+    /// component's layer; `None`, the default, hangs it from the whole rect. A component that draws its content at one
+    /// edge of a wider hit area returns the part the content stands in (an icon button at the end of a caption row).
+    /// The hit area stays the whole rect, and the tooltips of parts hang from the parts. An anchor the clip hides whole
+    /// is not used.
+    fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
+        None
+    }
 
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
     fn access(&self, _access: &mut Access, _cx: &Cx<'_, Self>) {}

@@ -106,6 +106,26 @@ pub(super) fn tile_columns(panes: usize) -> usize {
     (panes.max(1) as f32).sqrt().ceil() as usize
 }
 
+/// The first `n` cells of [`arrange_rects`] in the columns they stand in, left to right and each from the top: no
+/// more cells than the arrangement has (2, 3, 4 or 6), so groups past them stand in no column. `None` for an
+/// arrangement without cells.
+pub(super) fn arrange_columns(arrangement: Arrangement, n: usize) -> Option<Vec<Vec<usize>>> {
+    let n = arrangement.group_count(n).map_or(n, |cells| cells.min(n));
+    let grid = |columns: usize| (0..columns.min(n)).map(|column| (column..n).step_by(columns).collect()).collect();
+    Some(match arrangement {
+        Arrangement::TileAllVertically | Arrangement::TwoUpVertical | Arrangement::ThreeUpVertical => (0..n).map(|cell| vec![cell]).collect(),
+        Arrangement::TileAllHorizontally | Arrangement::TwoUpHorizontal | Arrangement::ThreeUpHorizontal => vec![(0..n).collect()],
+        Arrangement::ThreeUpStacked => [0..n.min(1), n.min(1)..n].into_iter().filter(|cells| !cells.is_empty()).map(Iterator::collect).collect(),
+        Arrangement::FourUp => grid(2),
+        Arrangement::SixUp => grid(3),
+        Arrangement::Tile => {
+            let cells: Vec<usize> = (0..n).collect();
+            cells.chunks(n.div_ceil(tile_columns(n)).max(1)).map(<[usize]>::to_vec).collect()
+        }
+        _ => return None,
+    })
+}
+
 /// The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except
 /// Tile's. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one
 /// left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2. Tile gives a

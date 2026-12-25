@@ -97,7 +97,9 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
     let (facts, kind, mut chrome, insets) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.facts, record.kind, record.chrome, record.insets));
     if viewport == ViewportId::ROOT {
-        chrome = shared(ctx, |shared| shared.root_frame.as_ref().map(chrome_of)).or(chrome);
+        // A root window over the desktop shows no frame buttons and no resize edges of its own.
+        chrome =
+            shared(ctx, |shared| if shared.over_desktop { Some(WindowChrome::Native) } else { shared.root_frame.as_ref().map(chrome_of) }).or(chrome);
     }
     let mut info = if viewport == ViewportId::ROOT { (*base.window).clone() } else { WindowInfo::new(WindowKind::Tool) };
     if let Some(kind) = kind {
@@ -107,13 +109,30 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
         info.chrome = chrome;
     }
     if let Some(insets) = insets {
+        // Measured in AppKit's points, which the interface zoom does not scale.
+        let zoom = ctx.zoom_factor().max(f32::EPSILON);
         info.insets = insets;
+        info.insets.left /= zoom;
+        info.insets.right /= zoom;
     }
     if let Some(facts) = facts {
         info.active = facts.focused;
         info.state = state_of(&facts);
     }
     info
+}
+
+/// Whether `viewport`'s window is maximized, as the platform tells it now; the state the window last reported where the
+/// platform does not tell. False in full screen. See `WindowHost::maximized_now`.
+pub(super) fn maximized_now(ctx: &Context, viewport: ViewportId) -> bool {
+    let viewport = crate::runtime::egui::root::target(ctx, viewport);
+    let reported = window_info(ctx, viewport, &base_shell(ctx)).state;
+    if reported == WindowState::Fullscreen {
+        return false;
+    }
+    let system = shared(ctx, |shared| shared.system.clone());
+    let told = system.zip(viewports::title_of(ctx, viewport)).and_then(|(system, title)| system.window_maximized(&title));
+    told.unwrap_or(reported == WindowState::Maximized)
 }
 
 /// The shell as `viewport` sees it: the OS-level fields from install, the window facts of that viewport.
