@@ -58,8 +58,8 @@ pub(super) struct Disk {
 
 #[derive(Default)]
 struct Memory {
-    /// Records that are newer than their file, since the write failed. `None` is a record that
-    /// could not be deleted.
+    /// Records that are newer than their file, since the write failed. `None` is a record that could not
+    /// be deleted, or that was deleted without the lock, so another window can write it back.
     newer: BTreeMap<JobId, Option<Newer>>,
     percent: HashMap<JobId, u8>,
     /// The last change of the permission failed. The file may still have an old one.
@@ -411,11 +411,13 @@ impl Disk {
 
         // `None` until the lock was given once, and stands for all jobs.
         let mut unread: Option<Vec<JobId>> = None;
-        let (mut tries, mut time) = (1, LockTime::new());
+        let mut time = if self.is_only_deleted() { LockTime(Duration::ZERO) } else { LockTime::new() };
+        let mut tries = 1;
         for all in 1..=ALL_TRIES {
             match self.write_newer_of(unread.as_deref(), tries >= READ_TRIES, &mut time) {
                 Some(left) if left.is_empty() => return,
                 Some(left) => (unread, tries) = (Some(left), tries + 1),
+                None if self.is_only_deleted() => return,
                 // The window that has the lock may be changing the same file, so the reads start again. This
                 // try read nothing.
                 None => tries = 1,
@@ -425,6 +427,12 @@ impl Disk {
             }
         }
         // What is left stays in memory for the next call: nothing is written without the lock.
+    }
+
+    /// Whether all that is in memory are deleted records whose files are gone. They are only looked at again
+    /// in case another window writes one back, and no call has to wait for the lock for that.
+    fn is_only_deleted(&self) -> bool {
+        self.memory().newer.iter().all(|(id, newer)| newer.is_none() && matches!(fs::exists(self.record_file(id)), Ok(false)))
     }
 
     /// Writes what is only in memory, of all jobs or of `only` these. Returns the jobs whose file the
@@ -447,7 +455,7 @@ impl Disk {
                 return true;
             }
             let Some(newer) = newer else {
-                // While the file stayed, another window may have found the picture of this request.
+                // Another window may have found the picture of this request meanwhile.
                 if on_disk.is_ok_and(|record| record.is_some_and(|record| record.job.is_some() && !record.removed)) {
                     return false;
                 }
@@ -482,9 +490,13 @@ impl Disk {
             memory.percent.remove(id);
             return;
         }
-        // Where there can be no lock at all, a later call would get none either. The record would then ask its
+        // The file goes also when no try could open the lock file. If that never works, the record would ask its
         // question at every start, and the answer could not be written.
         self.delete_now(id);
+        if lock.is_err() {
+            // Another window may still have the lock and write the file back. `write_newer` then deletes it again.
+            self.memory().newer.insert(id.clone(), None);
+        }
     }
 
     /// Like [`Self::delete`], for a caller that asked for the change lock.

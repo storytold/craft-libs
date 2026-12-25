@@ -346,6 +346,36 @@ fn a_record_is_deleted_when_there_can_be_no_lock() {
 }
 
 #[test]
+fn a_record_that_was_deleted_without_the_lock_and_is_written_back_is_deleted_again() {
+    // The other window wrote the record back as it was, or with the picture that it found.
+    for found in [false, true] {
+        let desk = Desk::new(|_| {});
+        let disk = &desk.records.disk;
+        let started = disk.known(&desk.started().id).unwrap().record;
+        let file = desk.files("json").remove(0);
+        *disk.change_failed.lock().unwrap() = u32::MAX;
+        disk.delete(&started.id);
+        assert!(!file.exists(), "no try could open the lock file");
+
+        *disk.change_failed.lock().unwrap() = 10;
+        disk.write_newer();
+        assert_eq!(*disk.change_failed.lock().unwrap(), 9, "the lock is asked for once while the file is gone");
+        *disk.change_failed.lock().unwrap() = 0;
+        *disk.change_held.lock().unwrap() = vec![FOR_LONG];
+        disk.write_newer();
+        assert!(disk.change_held.lock().unwrap().is_empty(), "the lock was asked for");
+        assert!(disk.change_waited.lock().unwrap().is_zero(), "nothing is waited for while the file is gone");
+
+        let theirs = if found { started.clone() } else { Record { stage: Stage::Sending, job: None, ..started.clone() } };
+        fs::write(&file, theirs.to_json()).unwrap();
+        assert!(disk.record(&started.id).unwrap().is_none(), "it counts as deleted here");
+        disk.write_newer();
+        assert_eq!(file.exists(), found);
+        assert!(disk.record(&started.id).unwrap().map(|kept| kept.record) == found.then_some(theirs), "found: {found}");
+    }
+}
+
+#[test]
 fn a_lock_file_that_cannot_be_opened_for_a_moment_is_opened_again() {
     let desk = Desk::new(|_| {});
     let disk = &desk.records.disk;
