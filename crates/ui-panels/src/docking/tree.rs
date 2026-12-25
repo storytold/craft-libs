@@ -732,8 +732,8 @@ impl<P> Sizer<'_, '_, P> {
         path.push(true);
         let below = self.resize_rows(second, &mut grows, &mut path, &mut out);
         path.pop();
-        // Whether anything in the part the divider is in moved: a split whose parts both stay keeps its stored size,
-        // which its limits may hold back for now.
+        // Whether anything in the part the divider is in moved. A split whose parts both stay keeps its stored size, which
+        // its limits may hold back for now.
         let mut moved = above != 0.0 || below != 0.0;
         if moved {
             let first_size = first.1.height() + above;
@@ -759,8 +759,10 @@ impl<P> Sizer<'_, '_, P> {
                 (grown, self.resize_rows(*b, &mut grows, &mut path, &mut out))
             };
             path.pop();
-            moved |= a_grow != 0.0 || b_grow != 0.0;
-            if moved && let Some((Node::Split { size, .. }, _)) = chain.get(*depth) {
+            // The parts can move and still add up to no growth here, so each split looks at its own two parts.
+            let resized = a_grow != 0.0 || b_grow != 0.0;
+            moved |= resized;
+            if resized && let Some((Node::Split { size, .. }, _)) = chain.get(*depth) {
                 let first_size = a.1.height() + a_grow;
                 push_size(&path, *size, first_size, first_size + b.1.height() + b_grow, &mut out);
             }
