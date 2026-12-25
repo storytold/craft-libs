@@ -9,7 +9,7 @@
 //! - [`outline`] returns the canvas, the pages (artboards or compositions) and the layers.
 //! - [`pcraft_document`] reads a caller-defined PhotoCraft document head without its payloads.
 //! - `pcraft_layer_rgba`, with the feature `pcraft-pixels`, decodes a PhotoCraft layer's pixels
-//!   and its layer mask.
+//!   and its layer mask. `PcraftLayers` reads several layers of one opened document.
 //! - `pcraft_icc_profile`, with the same feature, returns a document's raw declared ICC payload.
 //!
 //! Bytes go in and plain data comes out: no file system access, no rendering and no app crate.
@@ -49,7 +49,8 @@ use serde::de::DeserializeOwned;
 
 #[cfg(feature = "pcraft-pixels")]
 pub use pcraft_pixels::{
-    LayerMask, LayerPixels, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba, pcraft_layer_rgba_with_cancel,
+    LayerMask, LayerPixels, Masks, PcraftLayers, Samples, pcraft_icc_profile, pcraft_icc_profile_with_cancel, pcraft_layer_rgba,
+    pcraft_layer_rgba_with_cancel,
 };
 
 /// The app that wrote a document.
@@ -139,7 +140,8 @@ pub enum Error {
 }
 
 /// Bounds on the work and memory one call may use. Each is checked before the bytes it covers
-/// are allocated.
+/// are allocated. With the feature `pcraft-pixels`, a `PcraftLayers` reader's opening and all its
+/// reads count as one call.
 ///
 /// ```
 /// let mut limits = craft_doc::Limits::default();
