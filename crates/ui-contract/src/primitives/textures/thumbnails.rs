@@ -1181,208 +1181,203 @@ fn make_fake_picture(frame: PixelSize, hue: f32, bars: u32, opaque: bool) -> Col
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The prune sweep must rotate through the whole backlog: with the first candidates kept resident, stale
+/// records deeper in the maps are still reached and retired, settled pending records that never landed are
+/// dropped even while an older resident texture remains, and matching resident/pending revisions survive.
+#[test]
+fn prune_sweep_rotates_and_retires_obsolete_geometry() {
+    let ctx = Context::default();
+    let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-sweep-test", ThumbnailOptions::new());
+    let geom = ThumbGeometry { side: 16, region: None };
+    let rev = Revision::new(1);
+    let never_landed = Revision::new(555);
+    let image = ColorImage::filled([4, 4], Color32::GRAY);
 
-    /// The prune sweep must rotate through the whole backlog: with the first candidates kept resident, stale
-    /// records deeper in the maps are still reached and retired, settled pending records that never landed are
-    /// dropped even while an older resident texture remains, and matching resident/pending revisions survive.
-    #[test]
-    fn prune_sweep_rotates_and_retires_obsolete_geometry() {
-        let ctx = Context::default();
-        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-sweep-test", ThumbnailOptions::new());
-        let geom = ThumbGeometry { side: 16, region: None };
-        let rev = Revision::new(1);
-        let never_landed = Revision::new(555);
-        let image = ColorImage::filled([4, 4], Color32::GRAY);
-
-        // Sixteen keepers stay resident at `rev` for the whole test.
+    // Sixteen keepers stay resident at `rev` for the whole test.
+    for key in 0..16u32 {
+        thumbs.cache().put(&ctx, key, rev, image.clone());
+    }
+    {
+        let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
         for key in 0..16u32 {
-            thumbs.cache().put(&ctx, key, rev, image.clone());
+            keys.geometry.insert(key, (rev, geom));
+            keys.queue_geometry(key, rev);
         }
-        {
-            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            for key in 0..16u32 {
-                keys.geometry.insert(key, (rev, geom));
-                keys.queue_geometry(key, rev);
-            }
-            // Stale geometry: textures long gone.
-            for key in 100..300u32 {
-                keys.geometry.insert(key, (rev, geom));
-                keys.queue_geometry(key, rev);
-            }
-            // Settled pending that never landed (no texture, no job): obsolete.
-            for key in 600..850u32 {
-                keys.pending_geometry.insert(key, (never_landed, geom));
-                keys.queue_pending(key, never_landed);
-                keys.force_full.insert(key);
-                keys.queue_full(key);
-            }
-            // A pending record at the resident revision promotes; one at another revision never landed, even
-            // though key 8's older texture is still resident.
-            keys.pending_geometry.insert(7, (rev, geom));
-            keys.queue_pending(7, rev);
-            keys.pending_geometry.insert(8, (never_landed, geom));
-            keys.queue_pending(8, never_landed);
-            // A force-full intent backed by a resident texture is kept.
-            keys.force_full.insert(0);
-            keys.queue_full(0);
-        }
-
-        // Churn: keep the maps over the sweep threshold so sweeps keep running while new stale keys arrive in
-        // every map. Retirement is asserted on the original keys below; the bounded tail the threshold retains
-        // (at most the threshold plus one window) is checked separately.
-        for round in 0..300u32 {
-            thumbs.prune_stale_geometry(&ctx);
-            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            for key in 1000 + round * 15..1000 + round * 15 + 15 {
-                keys.geometry.insert(key, (rev, geom));
-                keys.queue_geometry(key, rev);
-            }
-            for key in 2000 + round * 15..2000 + round * 15 + 15 {
-                keys.pending_geometry.insert(key, (never_landed, geom));
-                keys.queue_pending(key, never_landed);
-                keys.force_full.insert(key);
-                keys.queue_full(key);
-            }
-        }
-        for _ in 0..300 {
-            thumbs.prune_stale_geometry(&ctx);
-        }
-
-        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        for key in 0..16u32 {
-            assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} keeps its matching geometry");
-        }
+        // Stale geometry: textures long gone.
         for key in 100..300u32 {
-            assert!(!keys.geometry.contains_key(&key), "stale geometry {key} was retired");
+            keys.geometry.insert(key, (rev, geom));
+            keys.queue_geometry(key, rev);
         }
-        assert!(!keys.pending_geometry.contains_key(&7), "promoted pending left the pending map");
-        assert!(!keys.pending_geometry.contains_key(&8), "never-landed pending was retired despite the resident texture");
-        assert_eq!(keys.geometry.get(&8), Some(&(rev, geom)), "key 8's resident geometry is untouched");
+        // Settled pending that never landed (no texture, no job): obsolete.
         for key in 600..850u32 {
-            assert!(!keys.pending_geometry.contains_key(&key), "obsolete pending {key} was retired");
-            assert!(!keys.force_full.contains(&key), "settled force-full {key} was retired");
+            keys.pending_geometry.insert(key, (never_landed, geom));
+            keys.queue_pending(key, never_landed);
+            keys.force_full.insert(key);
+            keys.queue_full(key);
         }
-        assert!(keys.force_full.contains(&0), "resident-backed force-full is kept");
-        assert!(keys.pending_geometry.len() <= 80, "pending bookkeeping stays bounded near the threshold");
-        assert!(keys.force_full.len() <= 80, "force-full bookkeeping stays bounded near the threshold");
+        // A pending record at the resident revision promotes; one at another revision never landed, even
+        // though key 8's older texture is still resident.
+        keys.pending_geometry.insert(7, (rev, geom));
+        keys.queue_pending(7, rev);
+        keys.pending_geometry.insert(8, (never_landed, geom));
+        keys.queue_pending(8, never_landed);
+        // A force-full intent backed by a resident texture is kept.
+        keys.force_full.insert(0);
+        keys.queue_full(0);
     }
 
-    /// Visited-per-call is bounded by the popped window, and rotation wraps: a stale record queued behind 70
-    /// matching keepers survives exactly four sweeps (4 × 16 visited entries, all keepers requeued behind it)
-    /// and is retired by the fifth, when the window reaches it. Deterministic in visits, never wall-clock.
-    #[test]
-    fn prune_sweep_visits_are_bounded_and_wrap() {
-        let ctx = Context::default();
-        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-bound-test", ThumbnailOptions::new());
-        let geom = ThumbGeometry { side: 16, region: None };
-        let rev = Revision::new(1);
-        let image = ColorImage::filled([4, 4], Color32::GRAY);
-        for key in 0..70u32 {
-            thumbs.cache().put(&ctx, key, rev, image.clone());
-            thumbs.record_resident_geometry(&key, rev, geom);
-        }
-        // The stale-tailed record: queued last, with no resident texture.
-        {
-            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            keys.geometry.insert(999, (rev, geom));
-            keys.queue_geometry(999, rev);
-        }
-
-        for _ in 0..4 {
-            thumbs.prune_stale_geometry(&ctx);
-        }
-        {
-            let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            assert!(keys.geometry.contains_key(&999), "64 visited entries cannot have reached the queued tail");
-        }
+    // Churn: keep the maps over the sweep threshold so sweeps keep running while new stale keys arrive in
+    // every map. Retirement is asserted on the original keys below; the bounded tail the threshold retains
+    // (at most the threshold plus one window) is checked separately.
+    for round in 0..300u32 {
         thumbs.prune_stale_geometry(&ctx);
-        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(!keys.geometry.contains_key(&999), "the fifth window reaches and retires the tail");
-        for key in 0..70u32 {
-            assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} survives every rotation");
+        let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        for key in 1000 + round * 15..1000 + round * 15 + 15 {
+            keys.geometry.insert(key, (rev, geom));
+            keys.queue_geometry(key, rev);
+        }
+        for key in 2000 + round * 15..2000 + round * 15 + 15 {
+            keys.pending_geometry.insert(key, (never_landed, geom));
+            keys.queue_pending(key, never_landed);
+            keys.force_full.insert(key);
+            keys.queue_full(key);
         }
     }
-
-    /// Worklist entries for records removed by other paths are drained even while the map itself is under the
-    /// sweep threshold, so the queues cannot grow without bound in a long session.
-    #[test]
-    fn prune_drains_stale_worklist_backlog_under_threshold() {
-        let ctx = Context::default();
-        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-backlog-test", ThumbnailOptions::new());
-        let rev = Revision::new(1);
-        {
-            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            for key in 0..200u32 {
-                keys.queue_geometry(key, rev);
-            }
-        }
-        for _ in 0..20 {
-            thumbs.prune_stale_geometry(&ctx);
-        }
-        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(keys.geometry_queue.len() <= 64, "stale queue entries drained to the bounded slack");
+    for _ in 0..300 {
+        thumbs.prune_stale_geometry(&ctx);
     }
 
-    /// Repeated marks/updates of an active key must not accumulate duplicate live worklist entries: sweeps
-    /// requeue survivors whole, so duplicates would be requeued forever and the queue could never return to
-    /// its slack bound. Membership is deduplicated on insert, including remove/reinsert at the same revision.
-    #[test]
-    fn prune_worklists_dedupe_repeated_marks_of_an_active_key() {
-        let ctx = Context::default();
-        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-dedupe-test", ThumbnailOptions::new());
-        let geom = ThumbGeometry { side: 16, region: None };
-        let rev = Revision::new(1);
-        let image = ColorImage::filled([4, 4], Color32::GRAY);
-        for key in [42u32, 43, 44] {
-            thumbs.cache().put(&ctx, key, rev, image.clone());
-        }
+    let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    for key in 0..16u32 {
+        assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} keeps its matching geometry");
+    }
+    for key in 100..300u32 {
+        assert!(!keys.geometry.contains_key(&key), "stale geometry {key} was retired");
+    }
+    assert!(!keys.pending_geometry.contains_key(&7), "promoted pending left the pending map");
+    assert!(!keys.pending_geometry.contains_key(&8), "never-landed pending was retired despite the resident texture");
+    assert_eq!(keys.geometry.get(&8), Some(&(rev, geom)), "key 8's resident geometry is untouched");
+    for key in 600..850u32 {
+        assert!(!keys.pending_geometry.contains_key(&key), "obsolete pending {key} was retired");
+        assert!(!keys.force_full.contains(&key), "settled force-full {key} was retired");
+    }
+    assert!(keys.force_full.contains(&0), "resident-backed force-full is kept");
+    assert!(keys.pending_geometry.len() <= 80, "pending bookkeeping stays bounded near the threshold");
+    assert!(keys.force_full.len() <= 80, "force-full bookkeeping stays bounded near the threshold");
+}
 
-        for _ in 0..500 {
-            thumbs.record_resident_geometry(&42, rev, geom);
-            thumbs.mark_force_full(&43);
-            thumbs.record_pending_geometry(&44, rev, geom);
-        }
-        {
-            let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            assert_eq!(keys.geometry_queue.len(), 1, "repeated geometry records queue once");
-            assert_eq!(keys.full_queue.len(), 1, "repeated force-full marks queue once");
-            assert_eq!(keys.pending_queue.len(), 1, "repeated pending records queue once");
-        }
+/// Visited-per-call is bounded by the popped window, and rotation wraps: a stale record queued behind 70
+/// matching keepers survives exactly four sweeps (4 × 16 visited entries, all keepers requeued behind it)
+/// and is retired by the fifth, when the window reaches it. Deterministic in visits, never wall-clock.
+#[test]
+fn prune_sweep_visits_are_bounded_and_wrap() {
+    let ctx = Context::default();
+    let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-bound-test", ThumbnailOptions::new());
+    let geom = ThumbGeometry { side: 16, region: None };
+    let rev = Revision::new(1);
+    let image = ColorImage::filled([4, 4], Color32::GRAY);
+    for key in 0..70u32 {
+        thumbs.cache().put(&ctx, key, rev, image.clone());
+        thumbs.record_resident_geometry(&key, rev, geom);
+    }
+    // The stale-tailed record: queued last, with no resident texture.
+    {
+        let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.geometry.insert(999, (rev, geom));
+        keys.queue_geometry(999, rev);
+    }
 
-        // Remove/reinsert at the same revision still queues once.
-        thumbs.clear_resident_geometry(&42);
+    for _ in 0..4 {
+        thumbs.prune_stale_geometry(&ctx);
+    }
+    {
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(keys.geometry.contains_key(&999), "64 visited entries cannot have reached the queued tail");
+    }
+    thumbs.prune_stale_geometry(&ctx);
+    let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(!keys.geometry.contains_key(&999), "the fifth window reaches and retires the tail");
+    for key in 0..70u32 {
+        assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} survives every rotation");
+    }
+}
+
+/// Worklist entries for records removed by other paths are drained even while the map itself is under the
+/// sweep threshold, so the queues cannot grow without bound in a long session.
+#[test]
+fn prune_drains_stale_worklist_backlog_under_threshold() {
+    let ctx = Context::default();
+    let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-backlog-test", ThumbnailOptions::new());
+    let rev = Revision::new(1);
+    {
+        let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        for key in 0..200u32 {
+            keys.queue_geometry(key, rev);
+        }
+    }
+    for _ in 0..20 {
+        thumbs.prune_stale_geometry(&ctx);
+    }
+    let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(keys.geometry_queue.len() <= 64, "stale queue entries drained to the bounded slack");
+}
+
+/// Repeated marks/updates of an active key must not accumulate duplicate live worklist entries: sweeps
+/// requeue survivors whole, so duplicates would be requeued forever and the queue could never return to
+/// its slack bound. Membership is deduplicated on insert, including remove/reinsert at the same revision.
+#[test]
+fn prune_worklists_dedupe_repeated_marks_of_an_active_key() {
+    let ctx = Context::default();
+    let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-dedupe-test", ThumbnailOptions::new());
+    let geom = ThumbGeometry { side: 16, region: None };
+    let rev = Revision::new(1);
+    let image = ColorImage::filled([4, 4], Color32::GRAY);
+    for key in [42u32, 43, 44] {
+        thumbs.cache().put(&ctx, key, rev, image.clone());
+    }
+
+    for _ in 0..500 {
         thumbs.record_resident_geometry(&42, rev, geom);
-        thumbs.record_resident_geometry(&42, rev, geom);
-        {
-            let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            assert_eq!(keys.geometry_queue.len(), 1, "remove/reinsert at one revision queues once");
-        }
-
-        // Filler records put every map over the sweep threshold so the sweeps below actually run: resident
-        // keepers plus texture-less stale geometry (records beyond the entry count), and settled pending.
-        for key in 100..170u32 {
-            thumbs.cache().put(&ctx, key, rev, image.clone());
-            thumbs.record_resident_geometry(&key, rev, geom);
-        }
-        for key in 900..940u32 {
-            thumbs.record_resident_geometry(&key, rev, geom);
-        }
-        for key in 500..650u32 {
-            thumbs.record_pending_geometry(&key, Revision::new(999), geom);
-        }
-        for _ in 0..20 {
-            thumbs.prune_stale_geometry(&ctx);
-        }
-        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(keys.geometry_queue.len(), keys.geometry.len(), "no duplicate geometry entries survive repeated sweeps of active keys");
-        assert_eq!(keys.pending_queue.len(), keys.pending_geometry.len(), "no duplicate pending entries survive");
-        assert!(keys.full_queue.len() <= 1, "force-full queue stays bounded under repeated sweeps");
-        assert_eq!(keys.geometry.get(&42), Some(&(rev, geom)), "active geometry survives the sweeps");
-        assert!(keys.force_full.contains(&43), "resident-backed force-full survives the sweeps");
-        assert_eq!(keys.geometry.get(&44), Some(&(rev, geom)), "settled pending promoted to geometry");
-        assert!(!keys.pending_geometry.contains_key(&44), "promoted pending record is gone");
+        thumbs.mark_force_full(&43);
+        thumbs.record_pending_geometry(&44, rev, geom);
     }
+    {
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(keys.geometry_queue.len(), 1, "repeated geometry records queue once");
+        assert_eq!(keys.full_queue.len(), 1, "repeated force-full marks queue once");
+        assert_eq!(keys.pending_queue.len(), 1, "repeated pending records queue once");
+    }
+
+    // Remove/reinsert at the same revision still queues once.
+    thumbs.clear_resident_geometry(&42);
+    thumbs.record_resident_geometry(&42, rev, geom);
+    thumbs.record_resident_geometry(&42, rev, geom);
+    {
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(keys.geometry_queue.len(), 1, "remove/reinsert at one revision queues once");
+    }
+
+    // Filler records put every map over the sweep threshold so the sweeps below actually run: resident
+    // keepers plus texture-less stale geometry (records beyond the entry count), and settled pending.
+    for key in 100..170u32 {
+        thumbs.cache().put(&ctx, key, rev, image.clone());
+        thumbs.record_resident_geometry(&key, rev, geom);
+    }
+    for key in 900..940u32 {
+        thumbs.record_resident_geometry(&key, rev, geom);
+    }
+    for key in 500..650u32 {
+        thumbs.record_pending_geometry(&key, Revision::new(999), geom);
+    }
+    for _ in 0..20 {
+        thumbs.prune_stale_geometry(&ctx);
+    }
+    let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(keys.geometry_queue.len(), keys.geometry.len(), "no duplicate geometry entries survive repeated sweeps of active keys");
+    assert_eq!(keys.pending_queue.len(), keys.pending_geometry.len(), "no duplicate pending entries survive");
+    assert!(keys.full_queue.len() <= 1, "force-full queue stays bounded under repeated sweeps");
+    assert_eq!(keys.geometry.get(&42), Some(&(rev, geom)), "active geometry survives the sweeps");
+    assert!(keys.force_full.contains(&43), "resident-backed force-full survives the sweeps");
+    assert_eq!(keys.geometry.get(&44), Some(&(rev, geom)), "settled pending promoted to geometry");
+    assert!(!keys.pending_geometry.contains_key(&44), "promoted pending record is gone");
 }
