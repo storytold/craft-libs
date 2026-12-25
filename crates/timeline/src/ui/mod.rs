@@ -26,6 +26,7 @@
 //! - [`script`] has [`LinedScript`], rows of script text beside the setups and the takes shot for them.
 //!
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
+//! An app may give markers colours of their own, [`MarkerPalette`]; a component reads them with [`marker_palette`].
 
 pub mod angles;
 pub mod cell_cursor;

@@ -1478,13 +1478,14 @@ fn a_marker_end_dragged_to_no_length_still_commits() {
     assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
 }
 
-/// The app's own marker colours: slot 13 (Green) bright green named "Green", slot 6 (Rose) named "Red"; only those
-/// two offered.
+/// The app's own marker colours: slot 13 (Green) bright green, slot 6 (Rose) named "Red", the other slots named as
+/// their labels; only slots 6 and 13 offered.
 fn marker_palette() -> craft_timeline::ui::MarkerPalette {
     let mut colors = craft_timeline::ui::LabelPalette::default().0;
     colors[13] = egui::Color32::from_rgb(0x3d, 0xdc, 0x5a);
     colors[6] = egui::Color32::from_rgb(0xfe, 0x6c, 0x66);
-    let names: Vec<String> = (0..16).map(|n| if n == 6 { "Red".into() } else { "Green".into() }).collect();
+    let words = craft_timeline::ui::TimelineWords::default();
+    let names: Vec<String> = (0..16).map(|n| if n == 6 { "Red".into() } else { words.label_name(craft_timeline::MarkerColor(n)).into() }).collect();
     craft_timeline::ui::MarkerPalette::new(colors, names, vec![6, 13])
 }
 
@@ -1552,4 +1553,31 @@ fn the_marker_dialog_offers_the_apps_marker_colours_by_their_names() {
     assert!(fixture.by_label("Red").is_some(), "Red is offered");
     assert!(fixture.by_label("Green").is_some(), "Green is offered");
     assert!(fixture.by_label("Violet").is_none(), "a colour the app does not offer is not");
+}
+
+/// A translucent marker colour fills its dialog swatch as it fills the marker, not darkened by a second
+/// premultiplication.
+#[trial]
+fn the_marker_dialog_shows_a_translucent_marker_colour_as_markers_show_it() {
+    let sheer = egui::Color32::from_rgba_unmultiplied(0xfe, 0x6c, 0x66, 0x80);
+    let mut colors = craft_timeline::ui::LabelPalette::default().0;
+    colors[6] = sheer;
+    let palette = craft_timeline::ui::MarkerPalette::new(colors, Vec::new(), vec![6]);
+    let point = Marker { id: MarkerId(1), start: secs(1.0), color: craft_timeline::MarkerColor(6), ..Marker::default() };
+    let held = Rc::new(RefCell::new(MarkerDialog::new(&point, TimeFormat::timecode(FrameRate::FPS_30))));
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(palette.clone());
+            },
+            |ui| {
+                let _ = held.borrow_mut().show(ui, &DialogStack::default());
+            },
+        );
+    });
+    fixture.room(vec2(900.0, 900.0));
+    fixture.settle();
+    let drawn = fills(&fixture.frame_shapes());
+    assert!(drawn.contains(&sheer), "the swatch fills with the marker's colour {sheer:?}: {drawn:?}");
 }

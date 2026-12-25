@@ -78,7 +78,7 @@ pub struct MarkerDraft {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MarkerFields {
-    /// Name, time, duration, comments and the label colours.
+    /// Name, time, duration, comments and the marker colours.
     #[default]
     Basic,
     /// Basic plus Author, Range, Type, URL with Open Link, custom swatches, the owner line and the start time in the
@@ -532,7 +532,7 @@ impl StackDialog for MarkerDialog {
     }
 }
 
-/// The colour swatches of one pass: the label colours, then with the Review fields the custom ones.
+/// The colour swatches of one pass: the marker palette's colours, then with the Review fields the custom ones.
 struct Swatches<'s> {
     colors: &'s [Color32; 16],
     palette: &'s MarkerPalette,
@@ -545,7 +545,7 @@ struct Swatches<'s> {
 impl Swatches<'_> {
     /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they are a
     /// palette's square wells, not the app's lone colour button, wrap to the room, and the custom swatches follow the
-    /// labels; the Basic fields keep the swatches' own look on one row.
+    /// palette's; the Basic fields keep the swatches' own look on one row.
     fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
         let before = chosen_member(draft, self.custom_colors);
         let mut chosen = before;
