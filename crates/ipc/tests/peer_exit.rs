@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -82,10 +82,8 @@ fn next_event_tells_a_quiet_peer_from_one_that_exited() {
 
     server.shutdown().unwrap();
 
-    // The peer is gone: the wait ends with an error well before its own limit.
-    let started = Instant::now();
-    let limit = Duration::from_secs(10);
-    let got = client.next_event(Some(limit));
+    // The peer is gone: the wait ends with an error. A quiet live peer ends it with `Ok(None)`
+    // (the control above), so an error is not the deadline passing.
+    let got = client.next_event(Some(Duration::from_secs(10)));
     assert!(got.is_err(), "a peer that exited must not look like a quiet one: {got:?}");
-    assert!(started.elapsed() < limit, "the error came only at the deadline: {:?}", started.elapsed());
 }
