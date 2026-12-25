@@ -266,6 +266,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the inset of `WindowHost::frame` by the zoom itself no longer does.
 - `MacInset::at_zoom` converts an inset.
 
+### craft-ui-widgets, craft-review: faint translucent and tinted buttons have an edge at high contrast
+
+- At high contrast a button with a translucent fill is judged by the color that fill makes on the panel. A look without
+  an edge of its own whose color there is too faint gets the edge an opaque fill already had.
+- `Button::tint` with a color that is too faint on the panel stays inside the button's edge, and so does the pointer's
+  overlay over it. The tint used to cover that edge. A tint that stands out fills the whole button as before.
+- The flat Reply of a note pop-up (`NoteReplyLook::Flat`) keeps the note's hue in its edge, moved in lightness until the
+  edge shows on the note's tint.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

@@ -406,13 +406,8 @@ impl<T: Value + 'static> SplitButton<'_, T> {
     /// Fills the button's part `rect` with `corners` in `color`, inside the button's edge where the style asks for that
     /// (`fill_inside`).
     fn fill_part(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect, corners: CornerRadius, color: StyleColor) {
-        let shape = if cx.style.fill_inside {
-            let inside = cx.style.surface.content_rect(&ui.env.tokens, &cx.root_state(), cx.rect, cx.response.ctx.pixels_per_point());
-            // Rounded down: a corner tighter than the edge's inner curve would lie over the edge.
-            PaintShape::Rect(rect.intersect(inside), corners - ((cx.rect.width() - inside.width()) / 2.0 + 0.01).floor() as u8)
-        } else {
-            PaintShape::Rect(rect, corners)
-        };
+        let shape =
+            if cx.style.fill_inside { face::inside_edge(ui, cx, &cx.style.surface, (rect, corners)) } else { PaintShape::Rect(rect, corners) };
         ui.draw().fill(&shape, color);
     }
 
