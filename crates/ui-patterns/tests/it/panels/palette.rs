@@ -6,7 +6,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState};
+use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState, PaletteView, SeeAll};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
@@ -1004,4 +1004,68 @@ fn compact_rows_name_the_innermost_menu_and_only_the_active_one_its_action() {
     fixture.type_text(" tool").settle();
     assert_eq!(names(&fixture), ["Levels Tool"], "an empty home shows no place");
     assert_eq!(painted(&fixture, "Select"), 1);
+}
+
+/// The docked face over five entries, with the "see all results" row at `place`.
+fn see_all_rig(place: SeeAll) -> (Fixture, Rc<RefCell<PaletteState>>, Rc<RefCell<Option<CommandRef>>>) {
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let (shown_state, shown_picked) = (state.clone(), picked.clone());
+    let entries: Vec<HelpEntry> = (1..=5).map(|n| entry(&format!("level{n}"), &format!("Level {n}")).with_path(["Image", "Adjustments"])).collect();
+    let fixture = Fixture::new(move |ui| {
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let palette = CommandPalette::new("Commands", &entries, &index, Bind::given(true)).face(PaletteFace::Docked).compact_rows(4);
+        let out = palette.see_all(place).state(Bind::bound(&mut state)).show(ui);
+        *shown_state.borrow_mut() = state;
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+    });
+    (fixture, state, picked)
+}
+
+/// Enter runs the first row: the results view with the row first, the best match with it last. The view shows three
+/// matches, then all of them, and Back goes one step at a time to the kept query without a list.
+#[trial]
+fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::First);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    let focused = egui_focused(fixture.ctx());
+    let listed = names(&fixture);
+    assert_eq!((listed.len(), listed[0].as_str()), (5, "level - see all results"), "{listed:?}");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(picked.borrow().is_none(), "the row runs nothing");
+    assert_eq!(state.borrow().view, PaletteView::Results);
+    let cards = |fixture: &Fixture| fixture.by_role(Role::LIST_ITEM).len();
+    assert_eq!(cards(&fixture), 3);
+
+    let press = |fixture: &mut Fixture, role: Role, name: &str| {
+        let tree = fixture.tree();
+        let at = fixture.by_role(role).iter().find(|node| tree.name_of(node.node) == Some(name)).unwrap_or_else(|| panic!("no {name}")).rect.center();
+        fixture.click_at(at).settle();
+    };
+    press(&mut fixture, Role::LINK, "View all (5)");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::AllResults, 5));
+    assert!(egui_focused(fixture.ctx()).is_some(), "the focus did not go with the link");
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().view, cards(&fixture)), (PaletteView::Results, 3));
+    press(&mut fixture, Role::BUTTON, "Back");
+    assert_eq!((state.borrow().query.as_str(), rows(&fixture).len(), cards(&fixture)), ("level", 0, 0));
+    assert_eq!(egui_focused(fixture.ctx()), focused, "the field has the focus again");
+
+    let (mut fixture, state, picked) = see_all_rig(SeeAll::Last);
+    fixture.settle();
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("level").settle();
+    assert_eq!(names(&fixture).last().map(String::as_str), Some("level - see all results"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(state.borrow().view, PaletteView::Suggestions);
+    assert!(picked.borrow().is_some(), "the best match ran");
 }

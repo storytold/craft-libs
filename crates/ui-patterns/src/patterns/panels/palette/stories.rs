@@ -1,6 +1,6 @@
 //! Stories of `CommandPalette`: PhotoCraft's menu commands and tools, with no command run yet and with three run.
 
-use super::{CommandPalette, PaletteFace, PaletteState};
+use super::{CommandPalette, PaletteFace, PaletteState, PaletteView, SeeAll};
 use crate::buttons::Button;
 use crate::contract::{Bind, Show as _};
 use crate::list::CommandHighlight;
@@ -147,6 +147,17 @@ fn command_palette_in_place(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Docked", commands = commands)]
 fn command_palette_docked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     configured(ui, data, ENTRIES.as_slice(), Vec::new(), true, docked_face)
+}
+
+/// The docked face on the results view of a query, which the "see all results" row opens.
+#[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Results view", commands = commands)]
+fn command_palette_results_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let env = crate::runtime::env::Env::of(ui);
+    let view = env.view();
+    let index = SearchIndex::new(&view, &ENTRIES, &Synonyms::of(&view.words::<SearchWords>()));
+    let initial = PaletteState { query: "e".into(), view: PaletteView::Results, ..PaletteState::default() };
+    let palette = CommandPalette::new("Command palette", &ENTRIES, &index, Bind::given(true));
+    StoryOutput::from(docked_face(palette).see_all(SeeAll::First).state(data.bind("search", initial)).show(ui))
 }
 
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Suggested and fallback", commands = commands)]
