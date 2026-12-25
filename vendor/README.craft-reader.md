@@ -95,7 +95,10 @@ scaled size floored exactly as `render_size` floors it, so it never lies past th
 of the active clip's box (`clip_boxes`) count the same way, so a line on a clip's edge is not snapped
 out of the clip, and a line that snapping would still leave with less ink inside the clip is not
 moved. An ink pass of a CMYK group starts from the clip around the group, and a pattern cell passes
-its own box to the soft masks set inside it (PdfCraft 18d36203). A dash pattern that fits
+its own box to the soft masks set inside it (PdfCraft 18d36203). A soft mask's hairlines keep to the
+clip the mask is set in (`SoftMask::bbox` in hayro-interpret, already in its cache key), but not to a
+clip added after that: drawings are shared between those. Strokes in a CMYK group or soft mask of a
+Type 3 glyph are neither widened nor snapped, like the glyph's own. A dash pattern that fits
 the given path but not the snapped one strokes the given path, a hairline is rejected before
 snapping when even the snapped path could not reach the canvas, and a Type 3 glyph saves and
 restores the glyph flag instead of clearing it. In this tree `snap_bounds` also reaches the

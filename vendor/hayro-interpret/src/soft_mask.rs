@@ -292,6 +292,12 @@ impl<'a> SoftMask<'a> {
         self.0.obj_id
     }
 
+    /// PdfCraft patch (#7097): the device box that the clips in force where the mask was set leave
+    /// of the canvas. It is part of the mask's cache key.
+    pub fn bbox(&self) -> kurbo::Rect {
+        self.0.bbox
+    }
+
     /// Return the underlying mask type.
     pub fn mask_type(&self) -> MaskType {
         self.0.mask_type

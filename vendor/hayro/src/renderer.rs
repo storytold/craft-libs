@@ -1170,6 +1170,35 @@ impl Renderer {
         self.clip_boxes.last().copied().unwrap_or(unbounded)
     }
 
+    /// The drawing of `mask`, from `soft_mask_cache` when it was drawn before.
+    fn soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
+        let (width, height) = (self.ctx.width(), self.ctx.height());
+        // PdfCraft patch (#7097): the mask's hairlines keep to the clip the mask was set in. That
+        // box is part of the cache key, so the drawing can depend on it; a clip added after the
+        // mask was set is not, and does not count. A side on the canvas's edge may be a tile seam.
+        let set_in = mask.bbox();
+        let clip = Rect::new(
+            if set_in.x0 > 0.0 { set_in.x0 } else { f64::NEG_INFINITY },
+            if set_in.y0 > 0.0 { set_in.y0 } else { f64::NEG_INFINITY },
+            if set_in.x1 < f64::from(width) { set_in.x1 } else { f64::INFINITY },
+            if set_in.y1 < f64::from(height) { set_in.y1 } else { f64::INFINITY },
+        );
+        let new_renderer = || {
+            let mut renderer =
+                soft_mask_renderer(self.ctx.render_settings(), width, height, self.preview, self.snap_bounds);
+            renderer.clip_boxes.push(clip);
+            // As in a pattern cell, the strokes of a mask a Type 3 glyph sets keep their width and
+            // place. `in_type3_glyph` would also apply the glyph's image rules to the mask's images.
+            // A mask set before the text is drawn before the glyph, so it is in the cache by now.
+            renderer.inside_pattern = self.in_type3_glyph;
+            renderer
+        };
+        self.soft_mask_cache
+            .entry(mask.cache_key())
+            .or_insert_with(|| draw_soft_mask(mask, width, height, new_renderer))
+            .clone()
+    }
+
     /// PdfCraft patch: returns the stroke's reach for [`may_paint_canvas`], and whether the
     /// stroke was widened to the one-pixel hairline (for [`snap_hairline`]).
     fn set_stroke_properties(
@@ -1898,7 +1927,7 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
-            in_type3_glyph: false,
+            in_type3_glyph: self.in_type3_glyph,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -2743,7 +2772,7 @@ impl<'a> Device<'a> for Renderer {
         } else {
             (opacity, mask, convert_blend_mode(blend_mode))
         };
-        let settings = *self.ctx.render_settings();
+        let mask = mask.map(|m| self.soft_mask(&m));
         let force_images_may_have_transparency = mask.is_some()
             || blend_mode != BlendMode::Normal
             || self
@@ -2755,18 +2784,7 @@ impl<'a> Device<'a> for Renderer {
             None,
             Some(layer_blend),
             Some(opacity),
-            // TODO: Deduplicate
-            mask.map(|m| {
-                let width = self.ctx.width();
-                let height = self.ctx.height();
-
-                self.soft_mask_cache
-                    .entry(m.cache_key())
-                    .or_insert_with(|| {
-                        draw_soft_mask(&m, settings, width, height, self.preview, self.snap_bounds)
-                    })
-                    .clone()
-            }),
+            mask,
             None,
         );
         self.image_transparency_stack
@@ -2887,18 +2905,7 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'_>>) {
-        let settings = *self.ctx.render_settings();
-        self.cur_mask = mask.map(|m| {
-            let width = self.ctx.width();
-            let height = self.ctx.height();
-
-            self.soft_mask_cache
-                .entry(m.cache_key())
-                .or_insert_with(|| {
-                    draw_soft_mask(&m, settings, width, height, self.preview, self.snap_bounds)
-                })
-                .clone()
-        });
+        self.cur_mask = mask.map(|m| self.soft_mask(&m));
         if let Some(mask) = self.cur_mask.clone() {
             self.ctx.set_mask(mask);
         } else {
@@ -3113,18 +3120,11 @@ fn soft_mask_renderer(
     }
 }
 
-fn draw_soft_mask(
-    mask: &SoftMask<'_>,
-    settings: RenderSettings,
-    width: u16,
-    height: u16,
-    preview: bool,
-    snap_bounds: Rect,
-) -> Mask {
+fn draw_soft_mask(mask: &SoftMask<'_>, width: u16, height: u16, new_renderer: impl Fn() -> Renderer) -> Mask {
     let mut rendered_mask = if mask.mask_type() == MaskType::Luminosity && mask.is_device_cmyk() {
-        cmyk_luminosity(mask, &settings, width, height, preview, snap_bounds)
+        cmyk_luminosity(mask, width, height, new_renderer)
     } else {
-        let mut renderer = soft_mask_renderer(&settings, width, height, preview, snap_bounds);
+        let mut renderer = new_renderer();
 
         let bg_color = mask.background_color().to_rgba();
         let apply_bg = bg_color.to_rgba8() != BLACK.to_rgba8().to_u8_array();
@@ -3179,21 +3179,14 @@ fn draw_soft_mask(
 /// + 0.59m + 0.11y + k)`. Taken from the colors as drawn, through the CMYK profile, K 100%
 /// would leave about a tenth of the masked object visible. So each process ink's plate of the
 /// group is drawn over the backdrop's film, and the formula is applied to the four tints.
-fn cmyk_luminosity(
-    mask: &SoftMask<'_>,
-    settings: &RenderSettings,
-    width: u16,
-    height: u16,
-    preview: bool,
-    snap_bounds: Rect,
-) -> Mask {
+fn cmyk_luminosity(mask: &SoftMask<'_>, width: u16, height: u16, new_renderer: impl Fn() -> Renderer) -> Mask {
     let backdrop = mask.background_color();
     let pixels = usize::from(width) * usize::from(height);
     let mut ink = vec![0.0_f32; pixels];
     for (plate_ink, weight) in hayro_interpret::color::Ink::PROCESS.into_iter().zip([0.3, 0.59, 0.11, 1.0]) {
         let plate = mask.plate(plate_ink);
         let film = 1.0 - plate.tint(&backdrop);
-        let mut renderer = soft_mask_renderer(settings, width, height, preview, snap_bounds);
+        let mut renderer = new_renderer();
         renderer.ctx.set_paint(AlphaColor::<Srgb>::new([film, film, film, 1.0]));
         renderer
             .ctx

@@ -422,7 +422,7 @@
       "path": "src/soft_mask.rs",
       "source_sha256": "6cd9c59c0cff580879c1f06ff40f3537c04b719bdb3ea59008fa1ab7559db5dd",
       "source_git_blob": "4d97d565b53c820fa927fbba8c3dda6acead7f34",
-      "sha256": "7a10045f53382708b64f2e9dc46ee8bab0feaf964e2cbdfed3b39735baf2a701"
+      "sha256": "f46d4d48c62b6180946615e82a48fe479ef33ccd690755ad30e41ce912529936"
     },
     {
       "path": "src/types.rs",

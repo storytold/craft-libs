@@ -1192,4 +1192,79 @@ mod hairline_viewport_tests {
         ));
         assert!(row.iter().any(|v| *v < 128), "the mask's edge hairline is drawn: {row:?}");
     }
+
+    /// A soft mask's group: a form that covers the page and blends in gray.
+    const MASK_GROUP: &str =
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceGray >>";
+
+    /// A hairline in a soft mask keeps to the clip the mask is set in: masks of either kind, in gray
+    /// and in `DeviceCMYK`, with the line on the clip's right or left edge.
+    #[test]
+    fn a_soft_mask_hairline_on_the_edge_of_the_clip_around_it_stays_visible() {
+        let cmyk_group = MASK_GROUP.replace("DeviceGray", "DeviceCMYK");
+        for (kind, group, white) in
+            [("Luminosity", MASK_GROUP, "1 G"), ("Alpha", MASK_GROUP, "1 G"), ("Luminosity", &cmyk_group, "0 0 0 0 K")]
+        {
+            let resources = format!("/ExtGState << /G0 << /SMask << /S /{kind} /G 5 0 R >> >> >>");
+            let mask = format!("{white} 0.1 w 10 0 m 10 40 l S");
+            for (clip, column) in [("0 0 10 40", 9), ("10 0 20 40", 10)] {
+                let body = format!("{clip} re W n /G0 gs 0 0 40 40 re f");
+                let row = middle_row(page_pdf("40", &body, &resources, &[(group, &mask)]));
+                assert!(row[column] < 128, "{kind} {white}, clip {clip}: {row:?}");
+            }
+        }
+    }
+
+    /// The middle row of a page that shows one Type 3 glyph, which draws `content` with `resources`.
+    fn type3_glyph_row(content: &str, resources: &str, form: (&str, &str)) -> Vec<u8> {
+        let font = format!(
+            "/Font << /T0 << /Type /Font /Subtype /Type3 /FontBBox [0 0 40 40] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 65 /LastChar 65 /Widths [40] /Encoding << /Type /Encoding /Differences [65 /a] >> \
+             /CharProcs << /a 5 0 R >> /Resources << {resources} >> >> >>"
+        );
+        let content = format!("40 0 d0 {content}");
+        middle_row(page_pdf("40", "BT /T0 1 Tf (A) Tj ET", &font, &[("", &content), form]))
+    }
+
+    /// A thin stroke of a Type 3 glyph stays where the glyph put it, across the pixel edge at
+    /// x = 10, also in a group the glyph draws that blends in `DeviceCMYK`.
+    #[test]
+    fn a_thin_stroke_in_a_cmyk_group_of_a_type3_glyph_is_not_snapped() {
+        let group = "/Type /XObject /Subtype /Form /BBox [0 0 40 40] \
+                     /Group << /S /Transparency /I true /CS /DeviceCMYK >>";
+        let row = type3_glyph_row("/F0 Do", "/XObject << /F0 6 0 R >>", (group, "0 0 0 1 K 0.5 w 10 0 m 10 40 l S"));
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+    }
+
+    /// Nor is one in a soft mask the glyph sets.
+    #[test]
+    fn a_thin_stroke_in_a_soft_mask_of_a_type3_glyph_is_not_snapped() {
+        let resources = "/ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >>";
+        let row = type3_glyph_row("/G0 gs 0 0 40 40 re f", resources, (MASK_GROUP, "1 G 0.5 w 10 0 m 10 40 l S"));
+        assert!(row[9] < 255 && row[9].abs_diff(row[10]) <= 2, "{row:?}");
+    }
+
+    /// A canvas rounded up from a fractional page (as PdfCraft sizes it) has a last column and row
+    /// the page barely reaches: a hairline just inside the page's right or bottom edge must not
+    /// move onto them, where the page's own clip leaves next to nothing of it.
+    #[test]
+    fn a_hairline_just_inside_a_fractional_page_edge_keeps_its_ink() {
+        // At this scale the page is 40.05 px wide and high; the lines lie at 40.0 px.
+        let scale = 40.05 / 40.0;
+        let (x, y) = (40.0 / scale, 0.05 / scale);
+        let body = format!("0.1 w {x} 0 m {x} 40 l S 0 {y} m 40 {y} l S");
+        let pdf = Pdf::new(page_pdf("40", &body, "", &[])).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let settings = RenderSettings {
+            x_scale: scale as f32,
+            y_scale: scale as f32,
+            width: Some(41),
+            height: Some(41),
+            bg_color: WHITE,
+            ..RenderSettings::default()
+        };
+        let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+        let (right, bottom) = (pixmap.sample(39, 20).r, pixmap.sample(20, 39).r);
+        assert!(right < 140 && bottom < 140, "right edge {right}, bottom edge {bottom}");
+    }
 }
