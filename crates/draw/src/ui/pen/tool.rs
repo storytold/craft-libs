@@ -196,7 +196,9 @@ struct Run {
 /// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
-///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. Each ending is [`PenEvent::Finished`].
+///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. In Curvature mode the two keys remove the anchor
+///   the last press placed or took, and the curve is solved again through the rest. Each ending is
+///   [`PenEvent::Finished`].
 /// - Look: the path so far, a dashed rubber band (with Path Options' Rubber Band) that is the segment a click would
 ///   add: it leaves the last anchor along its out handle and ends where the click puts the anchor (snapped, ⇧ as the
 ///   press), or on the first anchor with the closing segment, and none shows where a click adds no segment (the last
@@ -244,7 +246,8 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
-    /// Curvature mode: the anchor the last press placed or took, which the arrow keys move. `None` is the last anchor.
+    /// Curvature mode: the anchor the last press placed or took, which shows filled, the arrow keys move and Backspace
+    /// and Delete remove. `None` is the last anchor.
     pub(super) picked: Option<usize>,
     /// Whether the draft is open or closed by the host's rule.
     pub(super) shape: PenShape,
@@ -374,7 +377,7 @@ impl PenTool {
     }
 
     /// Replaces the draft with `draft`: one `Update`, beginning a run when none is open. False, and nothing
-    /// changes, while a press is down. With another number of anchors the last one is the arrow keys' again.
+    /// changes, while a press is down. With another number of anchors the last one is the selected one again.
     pub fn replace(&mut self, draft: &EditSubpath) -> bool {
         if self.drag.is_some() {
             return false;
@@ -454,7 +457,7 @@ impl PenTool {
         let last = self.shown.knots.len().checked_sub(1)?;
         let knot = match self.mode {
             PenMode::Pen => last,
-            PenMode::Curvature => self.picked.unwrap_or(last),
+            PenMode::Curvature => self.selected_anchor(),
             PenMode::Corners => return None,
         };
         (self.kept..=last).contains(&knot).then_some(knot)
@@ -600,7 +603,21 @@ impl PenTool {
         self.finish(end);
     }
 
+    /// The anchor that shows filled and that Backspace and Delete remove: the one the last press placed or took in
+    /// Curvature mode, else the draft's last one. Never one of the path the draft resumed ([`kept`](Self::kept)),
+    /// unless it is the last.
+    pub(super) fn selected_anchor(&self) -> usize {
+        let last = self.shown.knots.len().saturating_sub(1);
+        self.picked.filter(|knot| self.mode == PenMode::Curvature && (self.kept..=last).contains(knot)).unwrap_or(last)
+    }
+
+    /// Takes back the draft's last anchor: the host's Undo.
     fn remove_last_anchor(&mut self, reason: CancelReason) {
+        self.remove_anchor(self.shown.knots.len().saturating_sub(1), reason);
+    }
+
+    /// Removes the draft's anchor at `knot`; the only one ends the draft.
+    fn remove_anchor(&mut self, knot: usize, reason: CancelReason) {
         if self.kept > 0 && self.shown.knots.len() <= self.kept {
             // Undo never eats the anchors of the path the draft resumed.
             self.drop_run(reason);
@@ -612,10 +629,10 @@ impl PenTool {
             return;
         }
         let mut draft = self.shown.clone();
-        draft.knots.pop();
+        draft.remove_knot(knot);
         self.picked = None;
         if self.mode == PenMode::Curvature {
-            // Removing the last anchor changes the curve through the rest.
+            // Removing an anchor changes the curve through the rest.
             draft.reflow_kept(self.kept);
         }
         self.change(draft);
@@ -1000,7 +1017,7 @@ impl CanvasTool for PenTool {
                 true
             }
             ToolKey::Delete { .. } if self.takes_back() => {
-                self.remove_last_anchor(CancelReason::UndoDuringGesture);
+                self.remove_anchor(self.selected_anchor(), CancelReason::UndoDuringGesture);
                 true
             }
             ToolKey::Nudge { direction, mods, .. } if !mods.alt && !mods.cmd && !mods.ctrl => {
@@ -1073,6 +1090,8 @@ impl CanvasTool for PenTool {
             bounds = bounds.union_pt(knot.anchor);
             let at = knot.anchor;
             let value = format!("{}, {}", rulers.x.format_value(&units, at.x, rulers.zero.x), rulers.y.format_value(&units, at.y, rulers.zero.y));
+            let selected = self.mode == PenMode::Curvature && i == self.selected_anchor();
+            let value = if selected { words.selected.fill(&[("at", &value)]) } else { value };
             access = access.anchor(ToolAnchor::new(Self::knot_name(&words, i + 1, n), at).description(value));
         }
         Some(access.bounds(bounds))
@@ -1126,7 +1145,7 @@ impl PenTool {
             draw.stroke(&line, StrokeWidth::Thin, look.line);
         }
 
-        paint_anchors(draw, look, view, draft);
+        paint_anchors(draw, look, view, draft, n - 1);
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
                 let at = view.to_screen(last.handle(side));
@@ -1175,11 +1194,10 @@ fn segment_line(view: &CanvasView, [from, out, arrive, to]: [Point; 4]) -> Vec<P
     path_runs(view, &path).into_iter().flat_map(|(run, _)| run).collect()
 }
 
-/// The anchors as squares, the last one filled.
-pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView, draft: &EditSubpath) {
-    let n = draft.knots.len();
+/// The anchors as squares, the one at `selected` filled.
+pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView, draft: &EditSubpath, selected: usize) {
     for (i, knot) in draft.knots.iter().enumerate() {
-        let fill = if i + 1 == n { look.selected } else { look.handle.fill.off.rest };
+        let fill = if i == selected { look.selected } else { look.handle.fill.off.rest };
         square(draw, look, view.to_screen(knot.anchor), fill);
     }
 }

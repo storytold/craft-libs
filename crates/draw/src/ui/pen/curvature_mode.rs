@@ -47,6 +47,9 @@ impl PenTool {
     /// - the second click of a double click on an anchor toggles it between smooth and corner and reflows; on empty
     ///   canvas the first click's anchor is under it, so a double click places a corner point.
     /// - Alt alone toggles an existing anchor or puts a corner at the new or inserted anchor.
+    ///
+    /// The anchor a press grabbed or added is the selected one ([`picked`](PenTool::picked)) past the release: it shows
+    /// filled, and Backspace and Delete remove it.
     pub(super) fn press_curve(&mut self, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> ToolAction {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
@@ -172,7 +175,7 @@ impl PenTool {
         }
     }
 
-    /// The draft line, the hover preview, the square anchors (the last filled) and the close cue.
+    /// The draft line, the hover preview, the square anchors (the selected one filled, else the last) and the close cue.
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
@@ -191,7 +194,7 @@ impl PenTool {
                 draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
             }
         }
-        paint_anchors(draw, look, view, draft);
+        paint_anchors(draw, look, view, draft, self.selected_anchor());
         if !alt_corner
             && let Some(pointer) = pointer
             && self.closes_at(draft, pointer.pos, view, super::tool::reach(cx))
