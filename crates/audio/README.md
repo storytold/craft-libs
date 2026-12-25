@@ -22,7 +22,8 @@ by native decoders.
 ## Cargo features
 
 No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayout`, `AudioError`,
-`EncodeOptions`, `ByteSource`, …) build with none.
+`EncodeOptions`, `ByteSource`, …) and `downmix` (surround to stereo; its `aac_order` needs `aac-decode` or
+`aac-encode`) build with none.
 
 | Feature | Provides | Pulls in |
 |---|---|---|
