@@ -4,10 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-draw: Convert Point can move an anchor that is not drawn
+### craft-theme: text contrast counts the alpha of a translucent color
 
-- `BezierOverlay::hidden_anchor_move` (off by default): under `BezierTool::Convert` a drag from an anchor the selection
-  does not show moves it and draws the path's anchors, and a click on empty canvas hides them. A click still converts.
+- `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
+  moves from the opaque color it shows as, just far enough; it was returned translucent and too faint. A color that reads
+  as it shows, and one that is fully transparent, are returned unchanged. A moved color no longer keeps its alpha.
+- In a theme with translucent text colors, colored ranges in text fields, data-colored labels, tinted menus and dimmed
+  graph nodes now reach the text minimum. A faint caption and the muted text after a check box fall back to the stronger
+  text color where the quieter one does not read. The built-in themes look the same.
 
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
@@ -51,6 +55,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
   and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
   `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
+### craft-draw: Convert Point can move an anchor that is not drawn
+
+- `BezierOverlay::hidden_anchor_move` (off by default): under `BezierTool::Convert` a drag from an anchor the selection
+  does not show moves it and draws the path's anchors, and a click on empty canvas hides them. A click still converts.
 
 ### craft-ui-widgets: nested options of a `Select` or `ComboBox` step in evenly
 
@@ -1347,6 +1356,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
+
+### craft-cdr: arrowheads of versions 3 to 5 and of `.cmx` files are read
+
+- `Shape::arrowheads` holds the arrowheads of `.cdr` drawings of versions 3 to 5 and of `.cmx` files, as it did from
+  version 6. Lines of versions 4 and 5 lost them without a warning, and those of version 3 and of `.cmx` files with
+  `Warning::Arrowheads`.
+- `Warning::Arrowheads` now means that an open path names an arrowhead the file does not hold. A shape without an open
+  subpath no longer gives it.
+- `write` refuses a drawing with arrowheads, as before, so one of versions 3 to 5 or from a `.cmx` file that names them
+  on a line is refused until the caller clears `Shape::arrowheads`. `write_cmx` leaves them out and sets
+  `Written::left_out`.
 
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 

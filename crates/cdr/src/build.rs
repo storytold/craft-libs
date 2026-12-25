@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::arrows::{HeadChunk, Heads};
+use crate::arrows::{HeadChunk, Heads, has_ends};
 use crate::bitmap::{self, Fault};
 use crate::bytes::Rd;
 use crate::geometry;
@@ -1696,15 +1696,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
             read.flatten()
         });
         // Past the dashes a read takes, the outline is solid.
-        let outline = outline.map(|mut o| {
+        let outline = outline.map(|(mut o, heads)| {
             if !o.dashes.is_empty() && !self.budget.take_dashes(o.dashes.len()) {
                 o.dashes = Vec::new();
                 push(self.warn, Warning::TooDeep);
             }
-            o
+            (o, heads)
         });
+        let arrowheads = match &outline {
+            Some((_, heads)) if has_ends(&geometry) => self.both_heads(*heads),
+            _ => Arrowheads::default(),
+        };
         let nonzero = self.nonzero(loda);
-        let shape = Shape { nonzero, flags, ..Shape::new(geometry, outer.after(&own), fill, outline) };
+        let outline = outline.map(|(o, _)| o);
+        let shape = Shape { arrowheads, nonzero, flags, ..Shape::new(geometry, outer.after(&own), fill, outline) };
         Some(Object::Shape(Box::new(shape)))
     }
 
@@ -1828,7 +1833,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The arrowheads that outline record `id`, read by now, names.
     fn arrowheads(&mut self, id: u32) -> Arrowheads {
-        let Some(&[start, end]) = self.heads.named.get(&id) else { return Arrowheads::default() };
+        let named = self.heads.named.get(&id).copied().unwrap_or_default();
+        self.both_heads(named)
+    }
+
+    /// The arrowheads of the ids `start` and `end`.
+    fn both_heads(&mut self, [start, end]: [u32; 2]) -> Arrowheads {
         Arrowheads { start: self.head(start), end: self.head(end) }
     }
 
@@ -1843,7 +1853,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         while !self.heads.chunks.contains_key(&id) {
             let Some(c) = self.heads.list.next() else { break };
-            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c)) {
+            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c), &self.p) {
                 self.heads.chunks.entry(k).or_insert(head);
             }
         }
@@ -1970,11 +1980,6 @@ std::thread_local! {
     static DASHES_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OUTLINES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEXTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether a shape has the ends of an open subpath, where arrowheads go.
-fn has_ends(g: &Geometry) -> bool {
-    matches!(g, Geometry::Path(p) if p.subpaths.iter().any(|s| !s.closed))
 }
 
 /// Copies an outline, including its dashes only when the budget allows them.
