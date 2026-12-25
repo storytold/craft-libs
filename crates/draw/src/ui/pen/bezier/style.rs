@@ -19,7 +19,7 @@ pub struct BezierStyle {
     pub(crate) halo_width: f32,
     /// An anchor: a hollow square.
     pub(crate) anchor: HandleLook,
-    /// The end of a direction handle.
+    /// The end of a direction handle: its size and outline. Its fill follows the Path Options' handle style.
     pub(crate) control: HandleLook,
     /// The anchor or handle end under the pointer, which a click would take.
     pub(crate) close: HandleLook,
@@ -41,8 +41,7 @@ impl BezierStyle {
             crate::ui::PathHandles::Fine => tokens.size.handle.md,
             _ => tokens.size.handle.sm,
         };
-        let mut control = anchor.clone();
-        control.fill = cx.handle().fill;
+        let control = anchor.clone();
         let close = cx.handle();
         BezierStyle {
             metrics: Metrics::new(),
@@ -60,11 +59,11 @@ impl BezierStyle {
     }
 
     /// How far outside the overlay a handle's end may lie and still paint into it: the reach, or the half side,
-    /// stroke and halo of the largest handle end, and one point for its feathered edge, when that is further.
-    pub(super) fn handle_reach(&self) -> f32 {
+    /// stroke and halo of the largest handle end plus `feather` (the feathered edge's span in the layer's points),
+    /// when that is further.
+    pub(super) fn handle_reach(&self, feather: f32) -> f32 {
         let side = self.control.side.max(self.close.side);
         let stroke = self.control.stroke_width.max(self.close.stroke_width);
-        // egui's default feathering of one pixel spans at most one point on a display of one or more pixels per point.
-        self.reach.max(side / 2.0 + stroke + self.halo_width + 1.0)
+        self.reach.max(side / 2.0 + stroke + self.halo_width + feather.max(0.0))
     }
 }

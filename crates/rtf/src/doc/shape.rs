@@ -286,6 +286,7 @@ impl Reader {
         }) else {
             return;
         };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }

@@ -11,14 +11,15 @@ use crate::contract::{
 use crate::docking::SplitFramesCx as _;
 use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
-use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, native, open_requests};
+use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, native, open_requests};
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
     DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
     FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
-    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame, move_actions,
+    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, actions, dock_states, fit_widths,
+    frame, move_actions, stacked_height,
 };
-use crate::layout_components::Stack;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::HostStyle;
 use crate::runtime::Shift;
@@ -32,12 +33,13 @@ use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at, tree_panels,
 };
 use craft_behavior::overlay::Side;
-use craft_behavior::{CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{Axis, CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
 use craft_host::target::WindowKind;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2, ViewportId};
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -87,11 +89,15 @@ pub struct DockAreaOutput<P> {
     /// The changes the user made through the area that the workspace took, in order: split divider sizes and a
     /// floating window's move or resize (also in `edit`), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out. A given workspace is never
-    /// written: these are every change of the pass, for the host to apply.
+    /// written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or [`Self::install_edit`]
+    /// to install the final snapshot. A host that replays these actions and can restore an older snapshot (undo)
+    /// replays them into a candidate and installs it with [`Self::install`]. Staging the candidate acknowledges no
+    /// native report, so a report stays outstanding until the installation.
     pub actions: Vec<Action<P>>,
     /// The actions the panel bodies requested through [`request_actions`](crate::docking::request_actions) while the
     /// pass ran, in the order they came. The area applies none of them, to either binding: the host applies them
-    /// after `actions`.
+    /// after the area's edits. When applying these without an edit snapshot after undo, use
+    /// [`Workspace::raise_window_floor`] with the floor saved before restoring the older workspace.
     pub requested: Vec<Action<P>>,
     /// Requests for host state and reports of where things ended up.
     pub events: Vec<DockEvent<P>>,
@@ -109,7 +115,8 @@ pub struct DockAreaOutput<P> {
     pub error: Option<InvalidGeometry>,
     /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, and the
     /// applied `actions` as one undo step. A workspace bound by reference takes them itself; a given one needs the host
-    /// to apply them.
+    /// to apply them. Use [`Self::install_edit`] to install the final snapshot, or stage the events on a candidate
+    /// for [`Self::install`]. The snapshots carry the dock's window ID floor.
     pub edit: EditEvents<Arc<Workspace<P>>>,
     /// Where commands float a panel, group or column: the area's float bounds and the sizes of what it drew.
     pub float_space: Option<FloatSpace<P>>,
@@ -146,6 +153,27 @@ pub struct DockAreaOutput<P> {
     pub sources: Vec<DockSource<P>>,
     /// The area's response.
     pub response: Response,
+    /// The area whose native placement reports an installation acknowledges.
+    dock: u64,
+}
+
+impl<P> DockAreaOutput<P> {
+    /// Installs the workspace carried by [`Self::edit`] for a given binding, returning whether there was an edit.
+    /// Acknowledges native reports even if the host restores the previous workspace before drawing again.
+    pub fn install_edit(&self, workspace: &mut Arc<Workspace<P>>) -> bool {
+        let Some(next) = self.edit.landed() else { return false };
+        self.install(workspace, Arc::clone(next));
+        true
+    }
+
+    /// Installs `next`, a candidate the host staged from [`Self::edit`] or replayed [`Self::actions`] into, for a given
+    /// binding. Like [`Workspace::install`], it acknowledges native reports even if the host restores the previous
+    /// workspace before drawing again, but only the reports of this area, so another area showing a copy of the same
+    /// workspace keeps its own reports outstanding.
+    pub fn install(&self, workspace: &mut Arc<Workspace<P>>, next: Arc<Workspace<P>>) {
+        let previous = std::mem::replace(workspace, next);
+        previous.acknowledge_native_changes(workspace, Some(self.dock));
+    }
 }
 
 impl<P> Outcome for DockAreaOutput<P> {
@@ -176,8 +204,9 @@ impl<P> Outcome for DockAreaOutput<P> {
 /// - Replacement: a tab or group drag records the workspace generation it started under; when another arrangement
 ///   replaces the workspace ([`Workspace::replace`]), the drag ends without a drop.
 /// - Specs: the panels' specs and permissions come from the host's [`PanelSpecs`] in a `Tracked`. The area reads them
-///   only when that revision, the workspace's revision or the lock changed ([`derived`]), and keeps what it read
-///   otherwise: an idle pass reads no spec.
+///   only when that revision, the workspace's revision, the lock or a least width it measured
+///   (`PanelSpec::least_width_from_content`) changed ([`derived`]), and keeps what it read otherwise: an idle pass reads
+///   no spec.
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(DockArea<'static, usize>))]
 pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
@@ -291,6 +320,12 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         DockArea { locked: true, ..Self::new(label, Bind::given(Arc::clone(workspace)), specs, panels, config) }
     }
 
+    /// How [`floating_front_to_back`](crate::contract::overlay::floating_front_to_back) names the floating window
+    /// whose top group shows `panel`: by the panel's key, so a host tells its windows apart by their panels.
+    pub fn floating_window(panel: &P) -> crate::contract::overlay::FloatingWindow {
+        crate::contract::overlay::FloatingWindow::Group(crate::runtime::memory::unique(PanelKey::of(panel)))
+    }
+
     /// Keeps floating windows below the top `inset` points of the window: the height of the bars (notices) the
     /// windows float over. A window's place is clamped to the float bounds, so one at the top of the area sits just
     /// below the bars and moves with them as they show and close. A negative or non-finite inset is none.
@@ -307,8 +342,12 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
 struct AreaMemory<P> {
     /// The open flyout when the host binds none.
     open: Option<P>,
+    /// The panel open in a flyout in the last pass, while its column was collapsed. The flyout closes in the pass that
+    /// finds the panel out of a collapsed column (it floated out, or its column expanded or closed): left open, it
+    /// would show again by itself when that panel's column collapses.
+    in_flyout: Option<P>,
     /// The running resize or keyboard move of a floating window.
-    moving: Option<Moving<P>>,
+    moving: Option<Moving>,
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
@@ -320,16 +359,18 @@ struct AreaMemory<P> {
     column_runs: u64,
 }
 
-/// A floating window's move or resize as one workspace edit: its gesture and the workspace when it began.
-#[derive(Clone)]
-struct Moving<P> {
+/// A floating window's gesture and its geometry when the gesture began.
+#[derive(Clone, Copy)]
+struct Moving {
     id: GestureId,
-    before: Arc<Workspace<P>>,
+    window: u64,
+    rect: Rect,
+    edge: Option<DockEdge>,
 }
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, moving: None, window_floor: 0, focused: None, column_runs: 0 }
+        AreaMemory { open: None, in_flyout: None, moving: None, window_floor: 0, focused: None, column_runs: 0 }
     }
 }
 
@@ -356,26 +397,34 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Drops<'_, P> {
         let shell = cx.env.get::<ShellEntry>().0;
         let bounds = inset_top(shell.as_ref().map_or(cx.rect, ShellCx::float_bounds), self.top_inset);
         let space = float_space(&ctx, bounds, &sizes, self.config, self.specs);
-        self.with_target(&ctx, self.dock, sizes, shell.as_ref(), &space, |target| {
+        let origin = FloatOrigin::of(self.config, bounds);
+        let dropped = self.with_target(&ctx, self.dock, sizes, shell.as_ref(), (&space, origin), |target| {
             cx.drop_target::<GroupDrag<P>, _>(target).or_else(|| cx.drop_target::<PanelDrag, _>(target))
+        });
+        // The action keeps rects as the layout does.
+        dropped.map(|mut dropped| {
+            dropped.action = origin.stored(dropped.action);
+            dropped
         })
     }
 
     /// The area's drop target, resolving against the spots `dock` registered: the area's, or a revealed edge dock's
-    /// ([`revealed_dock_registry`]).
+    /// ([`revealed_dock_registry`]). The target works in the area's layer space, `space` and the floating windows
+    /// shown `origin` from where the layout keeps them.
     fn with_target<R>(
         &self,
         ctx: &Context,
         dock: Id,
         sizes: DockSizes,
         shell: Option<&ShellCx>,
-        space: &FloatSpace<P>,
+        (space, origin): (&FloatSpace<P>, FloatOrigin),
         take: impl FnOnce(&DockDropTarget<'_, P>) -> R,
     ) -> R {
         let spec = |panel: &P| spec_in(self.specs, self.unnamed, panel).clone();
         let protected = |panel: &P| (self.permissions)(panel).is_protected();
         let prune = hide::Prune::new(self.layout, self.hide, shell, self.config.overlay_edge_reveals);
-        let mut target = DockDropTarget::new(ctx, dock, self.layout, self.permissions);
+        let shown = origin.shown(self.layout);
+        let mut target = DockDropTarget::new(ctx, dock, &shown, self.permissions);
         target.rtl = self.rtl;
         target.space = Some(space);
         target.float_on_empty = self.config.float_on_empty_drop;
@@ -395,9 +444,45 @@ fn area_sizes(mut sizes: DockSizes, config: &DockConfig) -> DockSizes {
     sizes
 }
 
+/// A proposed rect for an in-app floating window sized by its content.
+struct Fit<P> {
+    /// The id of the window that was measured.
+    window: u64,
+    /// The panel that identifies the window for the move action.
+    panel: P,
+    /// The rect at the measured size.
+    rect: Rect,
+    /// The edge the window keeps to.
+    edge: Option<DockEdge>,
+}
+
+/// An action and the follow-ups that depend on the workspace taking it.
+struct Proposed<P> {
+    action: Action<P>,
+    then: Vec<Action<P>>,
+    /// Whether the root took this drop, so its rect is in the main window's points: a move of a floating window also
+    /// records its native placement.
+    on_root: bool,
+}
+
+impl<P> From<Action<P>> for Proposed<P> {
+    fn from(action: Action<P>) -> Self {
+        Self { action, then: Vec::new(), on_root: false }
+    }
+}
+
+impl<P> From<DockDropped<P>> for Proposed<P> {
+    fn from(drop: DockDropped<P>) -> Self {
+        Self { action: drop.action, then: drop.then, on_root: false }
+    }
+}
+
 /// What the area collects while it shows its parts.
 struct Report<P> {
-    actions: Vec<Action<P>>,
+    actions: Vec<Proposed<P>>,
+    /// The proposed rect changes for in-app windows sized by their content ([`shown_size_edit`]), applied before
+    /// `actions` so a drop that moves a panel elsewhere leaves the edit with the window it measured.
+    fitted: Vec<Fit<P>>,
     events: Vec<DockEvent<P>>,
     pressed: Option<P>,
     picked: Option<P>,
@@ -422,9 +507,9 @@ struct Report<P> {
     split: EditEvents<Layout<P>>,
     /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
     column_ran: bool,
-    /// The docks that lie over the canvas in body-only mode, each with its frame: the tree lays them out and the area
-    /// shows them after the views shown apart from the tree, so they show over the canvas.
-    over: Vec<(DockEdge, Rect)>,
+    /// The docks and groups that lie over the canvas in body-only mode, each with its frame: the tree lays them out and
+    /// the area shows them after the views shown apart from the tree, so they show over the canvas.
+    over: Vec<Over>,
 }
 
 /// A group the area showed: its shown panel, its rect and, where it is a `DockGroup` (not a host's view), its id.
@@ -447,22 +532,28 @@ impl<P: Clone> Shift for ShownGroup<P> {
 
 /// A docked group whose host view shows apart from the tree (`DockPanels::group_view_apart`): its panels, the shown
 /// one, the rect the tree reserved for the view (under the grip strip of a rail) and the place it reserved for the
-/// view's focus stops (`focus::reserve_slot`), so they keep their place in Tab and F6 order.
+/// view's focus stops (`focus::reserve_slot`), so they keep their place in Tab and F6 order. A group of a column whose
+/// groups scroll carries the view the column shows them in, which cuts the host view.
 #[derive(Clone, Debug, PartialEq)]
 struct ApartGroup<P> {
     panels: Vec<P>,
     active: usize,
     rect: Rect,
     slot: Id,
+    clip: Option<Rect>,
 }
 
 impl<P: Clone> Shift for ApartGroup<P> {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        ApartGroup { rect: self.rect.shifted(by), ..self.clone() }
+        ApartGroup { rect: self.rect.shifted(by), clip: self.clip.map(|clip| clip.shifted(by)), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        ApartGroup { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+        let clip = match (self.clip, to.clip) {
+            (Some(clip), Some(to)) => Some(clip.snapped(&to, within)),
+            (clip, _) => clip,
+        };
+        ApartGroup { rect: self.rect.snapped(&to.rect, within), clip, ..self.clone() }
     }
 }
 
@@ -483,20 +574,45 @@ impl<P: Clone> Shift for Placed<P> {
     }
 }
 
+/// A dock or group that lies over the canvas in body-only mode: its node's path in the tree and the frame the tree laid
+/// it out at.
+#[derive(Clone, Debug, PartialEq)]
+struct Over {
+    path: Vec<bool>,
+    rect: Rect,
+}
+
+impl Shift for Over {
+    fn shifted(&self, by: &egui::RecordShift) -> Self {
+        Over { rect: self.rect.shifted(by), ..self.clone() }
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        Over { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+    }
+}
+
 /// What a column or the docked tree drew in its run that the area reports in every pass it shows: the gesture
-/// sources, the groups, the placed dock columns and the groups whose host view shows apart from the tree. A view's
-/// replay returns its run's, moved with the record.
+/// sources, the groups, the placed dock columns, the groups whose host view shows apart from the tree, and the docks
+/// and groups laid out over the canvas in body-only mode. A view's replay returns its run's, moved with the record.
 #[derive(Clone, Debug, PartialEq)]
 struct Drawn<P> {
     sources: Vec<DockSource<P>>,
     shown: Vec<ShownGroup<P>>,
     placed: Vec<Placed<P>>,
     apart: Vec<ApartGroup<P>>,
+    over: Vec<Over>,
 }
 
 impl<P: Clone> Shift for Drawn<P> {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
-        Drawn { sources: self.sources.shifted(by), shown: self.shown.shifted(by), placed: self.placed.shifted(by), apart: self.apart.shifted(by) }
+        Drawn {
+            sources: self.sources.shifted(by),
+            shown: self.shown.shifted(by),
+            placed: self.placed.shifted(by),
+            apart: self.apart.shifted(by),
+            over: self.over.shifted(by),
+        }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
@@ -505,6 +621,7 @@ impl<P: Clone> Shift for Drawn<P> {
             shown: self.shown.snapped(&to.shown, within),
             placed: self.placed.snapped(&to.placed, within),
             apart: self.apart.snapped(&to.apart, within),
+            over: self.over.snapped(&to.over, within),
         }
     }
 }
@@ -516,14 +633,65 @@ struct Mark {
     shown: usize,
     placed: usize,
     apart: usize,
+    over: usize,
 }
 
-/// The inputs of the workspace's derived values: the workspace, the panels' specs and the lock.
+/// The inputs of the workspace's derived values: the workspace, the panels' specs, the lock and the least widths
+/// measured from the panels' content ([`LeastWidths::revision`]).
 #[derive(Clone, Copy, crate::contract::MemoProps)]
 pub(super) struct ModelKey {
     workspace: Revision,
     specs: Revision,
     locked: bool,
+    least_widths: u64,
+}
+
+/// The least widths the area measured of the groups showing panels with `PanelSpec::least_width_from_content`, by
+/// panel, kept in the session memory under the area's id. Each change bumps the revision, which the model's key reads.
+#[derive(Clone, Default)]
+struct LeastWidths {
+    revision: u64,
+    widths: HashMap<PanelKey, f32>,
+}
+
+impl LeastWidths {
+    fn id(dock: Id) -> Id {
+        crate::runtime::memory::sub(dock, "least widths")
+    }
+
+    /// What `f` reads of the widths kept for the area `dock`.
+    fn read<R>(ctx: &Context, dock: Id, f: impl FnOnce(&LeastWidths) -> R) -> R {
+        crate::runtime::memory::with_session::<LeastWidths, _>(ctx, Self::id(dock), |kept| f(kept))
+    }
+
+    /// Keeps `width` as `panel`'s least width where it is the first, is wider than the kept one, or is more than half a
+    /// point narrower, and returns whether it kept it. A width that is not finite, is negative or is above
+    /// [`SizeLimits::BOUND`] is not one the content can take: the width kept before stays.
+    fn note(ctx: &Context, dock: Id, panel: PanelKey, width: f32) -> bool {
+        if !(width.is_finite() && (0.0..=SizeLimits::BOUND).contains(&width)) {
+            return false;
+        }
+        crate::runtime::memory::with_session::<LeastWidths, _>(ctx, Self::id(dock), |kept| {
+            let keeps = kept.widths.get(&panel).is_none_or(|before| width > *before || *before - width > 0.5);
+            if keeps {
+                kept.widths.insert(panel, width);
+                kept.revision = kept.revision.wrapping_add(1);
+            }
+            keeps
+        })
+    }
+}
+
+/// `spec` with its least width raised to `width` where it is less, its maximum width with it where that is below (the
+/// least wins over a smaller most, as [`SizeLimits::clamp`] has it).
+fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
+    if width > spec.limits.min.x {
+        spec.limits.min.x = width;
+        if let Some(max) = spec.limits.max.as_mut() {
+            max.x = max.x.max(width);
+        }
+    }
+    spec
 }
 
 /// What every part of one pass reads.
@@ -543,6 +711,8 @@ struct Scene<'s, P> {
     keys: &'s HashMap<PanelKey, P>,
     space: &'s FloatSpace<P>,
     bounds: Rect,
+    /// Where the layout keeps its floating windows' rects from the area's layer space.
+    origin: FloatOrigin,
     auto_collapse: bool,
     /// The panel whose window takes over the held press, with its grab point (`DockArea::continue_move`).
     continue_move: Option<(&'s P, Vec2)>,
@@ -550,6 +720,9 @@ struct Scene<'s, P> {
     focus: Option<&'s P>,
     /// The panel whose window comes to the front (`DockArea::raise`).
     raise: Option<&'s P>,
+    /// The panel the window cycle landed on (`focus::take_brought`): its group shows it, and its window comes to the
+    /// front.
+    brought: Option<&'s P>,
     /// The panel whose group is the current one: `DockArea::current_panel`, else the group that last held key focus.
     current_panel: Option<&'s P>,
     /// The panel whose frame is maximized (`DockArea::maximized`).
@@ -569,9 +742,9 @@ fn spec_in<'s, P: Eq + Hash>(specs: &'s HashMap<P, PanelSpec>, unnamed: &'s Pane
     specs.get(panel).unwrap_or(unnamed)
 }
 
-/// What an area derives from its workspace, its panels' specs and its lock, kept while none of them changes: whether
-/// the workspace is valid, and for each panel in its layout the spec, the permissions (narrowed when locked) and the
-/// key.
+/// What an area derives from its workspace, its panels' specs, its lock and the least widths it measured, kept while none
+/// of them changes: whether the workspace is valid, and for each panel in its layout the spec (with its measured least
+/// width), the permissions (narrowed when locked) and the key.
 struct DockModel<P> {
     error: Option<InvalidGeometry>,
     specs: HashMap<P, PanelSpec>,
@@ -582,7 +755,9 @@ struct DockModel<P> {
 }
 
 impl<P: Clone + Eq + Hash> DockModel<P> {
-    fn of(workspace: &Workspace<P>, specs: &dyn SpecSource<P>, locked: bool) -> Self {
+    /// The model of `workspace`, with each spec that asks for it (`PanelSpec::least_width_from_content`) at least as
+    /// wide as `least` holds for its panel.
+    fn of(workspace: &Workspace<P>, specs: &dyn SpecSource<P>, locked: bool, least: &LeastWidths) -> Self {
         let error = workspace.validate().err().map(|error| InvalidGeometry { error });
         let panels = if error.is_none() { workspace.layout().panels() } else { Vec::new() };
         let rights = panels
@@ -594,7 +769,19 @@ impl<P: Clone + Eq + Hash> DockModel<P> {
             .collect();
         DockModel {
             error,
-            specs: panels.iter().map(|panel| ((*panel).clone(), specs.spec(panel))).collect(),
+            specs: panels
+                .iter()
+                .map(|panel| {
+                    let spec = specs.spec(panel);
+                    let measured =
+                        (spec.least_width_from_content && !spec.host_body).then(|| least.widths.get(&PanelKey::of(*panel)).copied()).flatten();
+                    let spec = match measured {
+                        Some(width) => at_least_wide(spec, width),
+                        None => spec,
+                    };
+                    ((*panel).clone(), spec)
+                })
+                .collect(),
             unnamed: PanelSpec::new(Label::default()),
             rights,
             keys: panels.iter().map(|panel| (PanelKey::of(*panel), (*panel).clone())).collect(),
@@ -608,6 +795,7 @@ enum HostPart {
     Body,
     Footer,
     RailFooter,
+    Strip,
     View,
 }
 
@@ -641,6 +829,12 @@ impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
 
     fn permissions(&self, panel: &P) -> Permissions {
         self.permissions.get(panel).copied().unwrap_or(Permissions::ALL)
+    }
+
+    /// Whether a double-click on this docked panel's title can return it to a floating window.
+    fn title_floats(&self, panel: &P, look: Look) -> bool {
+        let rights = self.permissions(panel);
+        self.config.title_double_docks && !look.in_window && !look.flyout && rights.movable && rights.floatable
     }
 
     fn panel(&self, key: PanelKey) -> Option<&P> {
@@ -742,7 +936,10 @@ struct TreeView<'v, 's, P> {
         reason = "the key holds the arrangement, the specs, the requests and the versions of every panel the tree shows"
     )]
     pass: &'v mut Pass<'s, P>,
-    #[memo_props(covered_by = "key", reason = "the key holds the room, the name, the open flyout, the shell's reveal and the geometry's key")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the room, the name, the open flyout, the shell's body mode and reveal, and the geometry's key"
+    )]
     at: TreeAt<P>,
 }
 
@@ -755,6 +952,8 @@ fn tree_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut Tr
 /// A column as a memoized view: it replays while its key holds and no input reaches it.
 #[derive(MemoProps)]
 struct ColumnView<'v, 's, P> {
+    /// The column placement, independent of the order of its tabs.
+    id: Id,
     /// [`Pass::column_key`].
     key: u128,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
@@ -766,7 +965,10 @@ struct ColumnView<'v, 's, P> {
     pass: &'v mut Pass<'s, P>,
     #[memo_props(covered_by = "key", reason = "the arrangement in the key holds the column")]
     column: &'v Column<P>,
-    #[memo_props(covered_by = "key", reason = "the key holds the column's place")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the column's size and the inputs a replay shift leaves unshifted; the column's place moves by that shift"
+    )]
     at: ColumnAt<P>,
     name: Label,
 }
@@ -778,7 +980,7 @@ fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut 
     if !crate::runtime::in_audit_run(ui.ctx()) {
         view.pass.report.column_ran = true;
     }
-    view.pass.column(ui, &view.name, view.column, view.at.clone());
+    view.pass.column(ui, &view.name, view.column, view.at.clone(), view.id);
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
     ui.expand_to_include_rect(cell);
     view.pass.drawn_since(mark)
@@ -788,8 +990,10 @@ fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut 
 struct Passed<P> {
     /// The divider sizes and window moves of `edit`, as actions on the workspace the pass started with.
     geometry: Vec<Action<P>>,
-    /// The pass's other actions: as `show_area` proposes them, then the ones the workspace took.
-    actions: Vec<Action<P>>,
+    /// The pass's other actions, as `show_area` proposes them.
+    actions: Vec<Proposed<P>>,
+    /// The proposed fits at the start of `actions`, checked against the installed workspace.
+    fitted: Vec<Fit<P>>,
     events: Vec<DockEvent<P>>,
     focused: Option<P>,
     pressed: Option<P>,
@@ -807,18 +1011,48 @@ struct Passed<P> {
 /// a floating window, where nothing goes beside it.
 #[derive(Clone, Copy)]
 struct Look {
+    /// A column group keeps its identity across the addition or removal of the scrolling parent.
+    id: Option<Id>,
     minimized: bool,
     section: Option<bool>,
     in_window: bool,
     /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
     flyout: bool,
+    /// The group is the lone one of a floating window whose title row names its panel ([`named_by_window`]): it shows
+    /// no header of its own.
+    named: bool,
+    /// The group is a tool rail alone in a compact floating window ([`Pass::bare_rail`]): it shows no grip strip.
+    bare: bool,
 }
 
-/// What a group's header shows besides its panels' bodies: the tab titles, the panel menu's rows and whether the host
-/// gave any, and the panel commands' states.
+/// Whether a floating window holding `column` names its panel in its title row, so its group shows no header: under
+/// `DockConfig::titled_headers`, an expanded column of one group of one panel.
+fn named_by_window<P>(config: &DockConfig, column: &Column<P>) -> bool {
+    config.titled_headers && !column.iconic && matches!(column.groups.as_slice(), [group] if group.panels.len() == 1)
+}
+
+/// How a group runs: shown or measured as [`GroupAt`] says, or measured at the size its content wants
+/// (`Proposal::Ideal`), which gives its width; the host's `group_view` takes no such measure.
+#[derive(Clone, Copy)]
+enum GroupRun {
+    At(GroupAt),
+    Ideal,
+}
+
+impl From<GroupAt> for GroupRun {
+    fn from(at: GroupAt) -> Self {
+        GroupRun::At(at)
+    }
+}
+
+/// What a group's header shows besides its panels' bodies: the tab titles, whether the host gave any panel menu rows,
+/// whether the panel menu has any row at all, the tab menu's rows when the dock shows one, and the panel commands'
+/// states.
 struct GroupParts {
     titles: Titles,
     hosted: bool,
+    menu: bool,
+    tab: Vec<PanelRow>,
     states: Vec<(DockCommands, CommandState)>,
 }
 
@@ -914,6 +1148,8 @@ struct ColumnAt<P> {
     open: Option<P>,
     /// Which outer inset the column's card takes, a docked column's in a dock that shows cards ([`DockSizes::card_place`]).
     card: Option<CardInset>,
+    /// The column is a tool rail alone in a compact floating window whose band holds the grip mark ([`Pass::bare_rail`]).
+    bare: bool,
 }
 
 /// What a column reported.
@@ -945,6 +1181,9 @@ struct Pass<'s, P> {
     apart_depth: usize,
     /// A revealed dock's host views stay in its layer, including views normally drawn apart.
     revealing_dock: bool,
+    /// The view the groups shown now scroll in, while a column whose groups are taller than it shows them: it cuts the
+    /// host views of those groups shown apart from the tree.
+    scroll_clip: Option<Rect>,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
@@ -980,8 +1219,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             Some(Mixed::Same(held)) => held,
             _ => Arc::default(),
         };
-        let key = ModelKey { workspace: held.revision(), specs: specs.revision(), locked };
-        let model = derived(&ctx, id, &key, || DockModel::of(&held, specs, locked));
+        let least_widths = LeastWidths::read(&ctx, id, |least| least.revision);
+        let key = ModelKey { workspace: held.revision(), specs: specs.revision(), locked, least_widths };
+        let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
         let error = model.error.clone();
         let current = if error.is_none() { held } else { Arc::default() };
         let rights = &model.rights;
@@ -1000,21 +1240,26 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         };
         let shows = Arrangement { dock: id, generation: current.generation() };
         end_replaced_drags::<P>(&ctx, shows);
-        let dropped: RefCell<Option<Action<P>>> = RefCell::new(None);
+        let dropped = RefCell::new(None);
         let root = DockRoot::new(|cx| {
             let taken = drops.take(cx);
-            *dropped.borrow_mut() = taken.as_ref().map(|taken| taken.action.clone());
+            *dropped.borrow_mut() = taken.clone().map(|drop| Proposed { on_root: true, ..drop.into() });
             taken
         })
         .id(id)
         .label(label.clone())
         .shows(shows);
         let mut passed = None;
+        let mut actions = Vec::new();
         open_requests::<P>(&ctx);
+        // The panel the window cycle landed on (`focus::pane_windows`, declared by each group below): its group shows
+        // it and its window comes to the front, as the host's `raise` brings it; the cycle puts the focus in its group.
+        let brought = crate::runtime::focus::take_brought(&ctx, id).and_then(|key| model.keys.get(&PanelKey::new(key)).cloned());
         let shown = root.show(ui, |ui, body| {
             let Some(sizes) = body.style::<DockRoot<'_, DockDropped<P>>>().map(|style| area_sizes(*style.sizes(), &config)) else { return };
             let memory = body.memory::<AreaMemory<P>>();
-            memory.window_floor = memory.window_floor.max(current.layout().window_floor());
+            let window_floor = memory.window_floor.max(current.layout().window_floor());
+            memory.window_floor = window_floor;
             let input = Input {
                 id,
                 ctx: &ctx,
@@ -1030,6 +1275,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 continue_move: continue_move.as_ref().map(|(panel, grab)| (panel, *grab)),
                 focus: focus.as_ref(),
                 raise: raise.as_ref(),
+                brought: brought.as_ref(),
                 current_panel: current_panel.as_ref(),
                 sizes,
                 rtl,
@@ -1039,42 +1285,48 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 host_style: &host_style,
             };
             let mut result = show_area(ui, body, &input, &drops, rights, &mut *panels, flyout.as_mut());
+            result.edit = result.edit.map(|mut snapshot| {
+                if snapshot.layout().window_floor() < window_floor {
+                    Arc::make_mut(&mut snapshot).raise_window_floor(window_floor);
+                }
+                snapshot
+            });
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
-            if let Some(action) = dropped.take() {
-                // A drop that moves a native window moves its OS window too: the window records the place the drop marked.
-                let placed = match &action {
-                    Action::MoveFloating { panel, rect, .. } => {
-                        current.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| {
-                            // A size the window reported in this pass stays: the drop changes only its place.
-                            let reported = result.actions.iter().rev().find_map(|action| match action {
-                                Action::SetNative { panel, placement: Some(placement), .. } if window.contains(panel) => Some(placement.clone()),
-                                _ => None,
-                            });
-                            let mut window = window.clone();
-                            window.native = reported.or(window.native);
-                            native::dropped(&ctx, &window, *rect)
-                        })
-                    }
-                    _ => None,
-                };
-                result.actions.push(action);
-                result.actions.extend(placed);
-            }
+            result.actions.extend(dropped.take());
             if !result.actions.is_empty() {
+                let workspace = workspace.reborrow();
+                let before = if workspace.is_given() {
+                    Arc::clone(result.edit.landed().unwrap_or(&current))
+                } else {
+                    match workspace.read(body) {
+                        Some(Mixed::Same(held)) => held,
+                        _ => Arc::clone(&current),
+                    }
+                };
                 let proposed = std::mem::take(&mut result.actions);
-                let applied = apply_actions(body, workspace.reborrow(), &current, specs, locked, &label, proposed);
-                result.actions = applied.actions;
+                let applied = apply_actions(body, workspace, before, specs, locked, (&label, id, &ctx), proposed);
+                // Repaint when the measured window holds its proposed rect after the binding's checks and the pass's other actions.
+                if applied.installed.as_ref().is_some_and(|installed| {
+                    result
+                        .fitted
+                        .iter()
+                        .any(|fit| installed.layout().floating.iter().any(|window| window.id == fit.window && window.rect == fit.rect))
+                }) {
+                    ctx.request_repaint();
+                }
+                actions = applied.actions;
                 result.edit.extend(applied.edit);
             }
             passed = Some(result);
         });
         let requested = close_requests::<P>(&ctx);
-        let Passed { geometry, actions, events, focused, pressed, picked, edit, space, columns, windows, files, window_events, sources } = passed
+        let Passed { geometry, events, focused, pressed, picked, edit, space, columns, windows, files, window_events, sources, .. } = passed
             .unwrap_or_else(|| Passed {
                 geometry: Vec::new(),
                 actions: Vec::new(),
+                fitted: Vec::new(),
                 events: Vec::new(),
                 focused: None,
                 pressed: None,
@@ -1110,6 +1362,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             window_events,
             sources,
             response: shown.output.response,
+            dock: id.value(),
         }
     }
 }
@@ -1118,40 +1371,60 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
 struct Applied<P> {
     actions: Vec<Action<P>>,
     edit: Option<EditEvent<Arc<Workspace<P>>>>,
+    /// The workspace read back after a successful binding write, including any changes the binding made.
+    /// A given workspace leaves installation to the host and returns `None` here.
+    installed: Option<Arc<Workspace<P>>>,
 }
 
-/// Applies `proposed` in order to the workspace the binding holds, with the panels' permissions from `specs` (narrowed
-/// when `locked`; an action may open a panel the layout does not hold). A refused action changes nothing and is left
-/// out of the result. The accepted ones are written as one edit, which a given workspace does not take. `current` is
-/// the workspace as the pass started. New windows take ids above every id the area has shown (`AreaMemory::window_floor`).
+/// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
+/// A refused action and its follow-ups are left out of the result. The accepted actions form one edit, which a
+/// given workspace leaves for the host to apply.
+/// New windows take ids above every id the area has shown (`AreaMemory::window_floor`). A write through a live binding
+/// acknowledges the native reports of the area `dock` only.
 fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
     mut workspace: BindMut<'_, Arc<Workspace<P>>>,
-    current: &Arc<Workspace<P>>,
+    before: Arc<Workspace<P>>,
     specs: &dyn SpecSource<P>,
     locked: bool,
-    label: &Label,
-    proposed: Vec<Action<P>>,
+    (label, dock, ctx): (&Label, Id, &Context),
+    proposed: Vec<Proposed<P>>,
 ) -> Applied<P> {
-    let before = match workspace.read(body) {
-        Some(Mixed::Same(held)) => held,
-        _ => Arc::clone(current),
-    };
     let permissions = |panel: &P| specs.permissions(panel);
     let mut next = Workspace::clone(&before);
     next.raise_window_floor(body.memory::<AreaMemory<P>>().window_floor);
     let mut actions = Vec::new();
-    for action in proposed {
-        if next.apply(action.clone(), locked, permissions).is_ok() {
-            actions.push(action);
+    for Proposed { action, then, on_root } in proposed {
+        if next.apply(action.clone(), locked, permissions).is_err() {
+            continue;
+        }
+        // A drop that moves a native window records the marked position and keeps the window's reported size.
+        let placed = match &action {
+            Action::MoveFloating { panel, rect, .. } if on_root => {
+                next.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(ctx, window, *rect))
+            }
+            _ => None,
+        };
+        actions.push(action);
+        for follow_up in placed.into_iter().chain(then) {
+            if next.apply(follow_up.clone(), locked, permissions).is_ok() {
+                actions.push(follow_up);
+            }
         }
     }
     if actions.is_empty() {
-        return Applied { actions, edit: None };
+        return Applied { actions, edit: None, installed: None };
     }
-    let edit = EditEvent::set(Mixed::Same(before), Arc::new(next), Arc::from(label.as_str()), None);
-    workspace.write(body, &edit);
-    Applied { actions, edit: Some(edit) }
+    let edit = EditEvent::set(Mixed::Same(Arc::clone(&before)), Arc::new(next), Arc::from(label.as_str()), None);
+    let installed = if workspace.write(body, &edit)
+        && let Some(Mixed::Same(installed)) = workspace.read(body)
+    {
+        before.acknowledge_native_changes(&installed, Some(dock.value()));
+        Some(installed)
+    } else {
+        None
+    };
+    Applied { actions, edit: Some(edit), installed }
 }
 
 /// What the pattern gives one pass.
@@ -1170,6 +1443,7 @@ struct Input<'i, P> {
     continue_move: Option<(&'i P, Vec2)>,
     focus: Option<&'i P>,
     raise: Option<&'i P>,
+    brought: Option<&'i P>,
     current_panel: Option<&'i P>,
     sizes: DockSizes,
     rtl: bool,
@@ -1183,6 +1457,56 @@ struct Input<'i, P> {
 fn inset_top(bounds: Rect, inset: f32) -> Rect {
     let top = (bounds.min.y + inset).min(bounds.max.y);
     Rect::from_min_max(egui::pos2(bounds.min.x, top), bounds.max)
+}
+
+/// Where the layout keeps its floating windows' rects, as the offset from there to the area's layer space. A dock that
+/// keeps its windows in the app window (`DockConfig::native_windows` off) keeps them from its float area's top-left
+/// corner, so one workspace shows alike in areas at different places (two previews of one app side by side); any other
+/// keeps them in the viewport, as saved app layouts hold them, and the offset is zero. The area works in its layer
+/// space: it shows the layout's rects moved by the offset, and moves the rects of the actions it measured back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FloatOrigin(Vec2);
+
+impl FloatOrigin {
+    /// The origin of a dock with `config` whose float area is `bounds`.
+    fn of(config: &DockConfig, bounds: Rect) -> Self {
+        FloatOrigin(if config.native_windows { Vec2::ZERO } else { bounds.min.to_vec2() })
+    }
+
+    /// `layout` with its floating windows where the area shows them.
+    fn shown<'l, P: Clone>(self, layout: &'l Layout<P>) -> Cow<'l, Layout<P>> {
+        let mut shown = Cow::Borrowed(layout);
+        self.show(&mut shown);
+        shown
+    }
+
+    /// Moves the floating windows of `layout` to where the area shows them.
+    fn show<P: Clone>(self, layout: &mut Cow<'_, Layout<P>>) {
+        if self.0 != Vec2::ZERO {
+            layout.to_mut().translate_floating(self.0);
+        }
+    }
+
+    /// Where the area shows a window whose rect the layout keeps as `rect`.
+    fn shown_rect(self, rect: Rect) -> Rect {
+        rect.translate(self.0)
+    }
+
+    /// The layer-space `rect` of a window as the layout keeps it.
+    fn stored_rect(self, rect: Rect) -> Rect {
+        rect.translate(-self.0)
+    }
+
+    /// The float space the area measured, with its area where the layout keeps rects.
+    fn stored_space<P>(self, mut space: FloatSpace<P>) -> FloatSpace<P> {
+        space.area = self.stored_rect(space.area);
+        space
+    }
+
+    /// The action the area measured in its layer space, with its rects as the layout keeps them.
+    fn stored<P>(self, action: Action<P>) -> Action<P> {
+        if self.0 == Vec2::ZERO { action } else { action.translated(-self.0) }
+    }
 }
 
 fn open_of<P: Clone + Send + Sync + 'static + PartialEq + Debug>(
@@ -1223,6 +1547,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        brought,
         current_panel,
         sizes,
         rtl,
@@ -1234,10 +1559,15 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let shell = body.shell();
     let mut memory = body.memory::<AreaMemory<P>>().clone();
     let protected = |panel: &P| rights.get(panel).is_some_and(|rights| rights.is_protected());
-    let prune = PruneKey::new(model, hide, shell.as_ref(), maximized.map(PanelKey::of), config.overlay_edge_reveals);
-    let view = derived(ctx, id.with("pruned"), &prune, || hide::shown(current.layout(), maximized, &prune, &protected).into_owned());
-    let layout: &Layout<P> = &view.layout;
     let bounds = inset_top(shell.as_ref().map_or(body.rect, ShellCx::float_bounds), top_inset);
+    let origin = FloatOrigin::of(config, bounds);
+    let prune = PruneKey::new(model, hide, shell.as_ref(), maximized.map(PanelKey::of), config.overlay_edge_reveals, origin.0);
+    let view = derived(ctx, id.with("pruned"), &prune, || {
+        let mut view = hide::shown(current.layout(), maximized, &prune, &protected).into_owned();
+        origin.show(&mut view.layout);
+        view
+    });
+    let layout: &Layout<P> = &view.layout;
     let space = float_space(ctx, bounds, &sizes, config, specs);
     let last_focused = memory.focused.clone();
     let scene = Scene {
@@ -1253,10 +1583,12 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         keys,
         space: &space,
         bounds,
+        origin,
         auto_collapse,
         continue_move,
         focus,
         raise,
+        brought,
         current_panel: current_panel.or(last_focused.as_ref()),
         maximized,
         rtl,
@@ -1273,6 +1605,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         panels: &host,
         report: Report {
             actions: Vec::new(),
+            fitted: Vec::new(),
             events: Vec::new(),
             pressed: None,
             picked: None,
@@ -1292,6 +1625,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         dock: id,
         apart_depth: crate::runtime::open_depth(ctx),
         revealing_dock: false,
+        scroll_clip: None,
     };
 
     let key = GeometryKey { view: scene.view, sizes, config };
@@ -1301,7 +1635,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let claim: [Option<f32>; 2] = if let Some(shell) = shell.as_ref().filter(|shell| revealed.contains(&true) && shell.body_mode() != BodyMode::Only)
     {
         let rest = shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false);
-        let rest_prune = PruneKey::new(model, hide, Some(&rest), maximized.map(PanelKey::of), false);
+        // Only the docks' widths are read, so the floating windows stay where the layout keeps them.
+        let rest_prune = PruneKey::new(model, hide, Some(&rest), maximized.map(PanelKey::of), false, Vec2::ZERO);
         let rest_key = GeometryKey { view: MemoKey::of(&rest_prune), sizes, config };
         let resting = derived(ctx, id.with("dock claim geometry"), &rest_key, || {
             let base = hide::shown(current.layout(), maximized, &rest_prune, &protected);
@@ -1328,26 +1663,35 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         reveal_bounds: edge_reveal_bounds,
         frames: frames.finish(),
     };
+    let (split_label, split_frames) = (tree.label.clone(), tree.frames);
     pass.tree(ui, tree);
     // The host views shown apart from the tree, at the rects the tree reserved (its run's, or its replay's moved with
     // the record): each runs on its own, and what it reads of the pointer is no fact of the tree's record.
     for group in std::mem::take(&mut pass.report.apart) {
         pass.group_apart(ui, body, &group);
     }
-    // The docks that lie over the canvas show after it, so they paint over it and take the pointer there.
-    for (edge, rect) in std::mem::take(&mut pass.report.over) {
-        let Some(path) = layout.dock_path(edge) else { continue };
-        let Some(Node::Dock { columns, .. }) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+    // The docks and groups that lie over the canvas show after it, so they paint over it and take the pointer there.
+    for Over { path, rect } in std::mem::take(&mut pass.report.over) {
+        let Some(node) = layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+        // Each holds its rect against the canvas beneath: a press on its empty body is its own.
+        let Node::Dock { side, columns, .. } = node else {
+            crate::runtime::pointer::hold_ground(ui, id.with(("over group", &path)), rect);
+            pass.leaf(ui, body, node, rect);
+            continue;
+        };
+        let edge = *side;
         let (natural, cards) = docks.dock(edge);
         let flow = Flow::new(body.rect, rtl);
-        // The dock holds its rect against the canvas beneath: a press on its empty body is the dock's.
         crate::runtime::pointer::hold_ground(ui, id.with(("over dock", edge)), rect);
         let within = body.rect;
         pass.dock(ui, body, &DockPlan { edge, columns, rect, within, flow, open: open.clone(), natural, cards });
     }
-    // A group of those docks whose host view shows apart from the tree shows after its dock, over the canvas too.
+    // A group of those whose host view shows apart from the tree shows after its dock, over the canvas too.
     for group in std::mem::take(&mut pass.report.apart) {
         pass.group_apart(ui, body, &group);
+    }
+    if shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only) {
+        pass.over_dividers(ui, body.rect, split_label, split_frames);
     }
     let split = std::mem::take(&mut pass.report.split);
     let mut edit = split.map(|edited| {
@@ -1366,8 +1710,25 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         (Some(from), Some(to)) => split_changes(from, to).into_iter().map(|(path, size)| Action::resize_split(path, size)).collect(),
         _ => Vec::new(),
     };
-    let started = memory.moving.as_ref().map(|moving| moving.before.layout());
-    let moved = if prune.floating { pass.windows(ui, body, &open, started) } else { None };
+    // Only a float in this pass's in-app view can deliver the end of its gesture.
+    let started = memory.moving;
+    if started.is_some_and(|moving| !prune.floating || !layout.floating.iter().any(|window| window.id == moving.window)) {
+        memory.moving = None;
+    }
+    let moved = if prune.floating { pass.windows(ui, body, &open, &mut memory.moving) } else { None };
+    if let Some(removed) = started.filter(|_| memory.moving.is_none()) {
+        // A window the host hid or moved to an OS window goes back to where its gesture began. A closed one is gone.
+        let restored = restored_window(edit.landed().unwrap_or(current), removed);
+        // A host that replays `actions` restores it too.
+        if restored.is_some()
+            && let Some(window) = current.layout().floating.iter().find(|window| window.id == removed.window)
+            && (window.rect, window.edge) != (removed.rect, removed.edge)
+            && let Some(panel) = window.panels().next()
+        {
+            geometry.push(Action::move_floating_with_edge(panel.clone(), removed.rect, removed.edge));
+        }
+        edit.push(EditEvent::cancel(removed.id, CancelReason::Removed, restored));
+    }
     let mut report = pass.report;
     if report.column_ran {
         memory.column_runs = memory.column_runs.wrapping_add(1);
@@ -1376,11 +1737,11 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     if let Some((anchor, change, edge)) = moved
         && let Some(event) = window_edit(
             ctx,
-            current,
+            edit.landed().unwrap_or(current),
             rights,
             &mut memory.moving,
             change.phase,
-            Action::move_floating_with_edge(anchor.clone(), change.rect, edge),
+            (&anchor, origin.stored_rect(change.rect), edge),
             label,
         )
     {
@@ -1391,6 +1752,13 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             geometry.push(Action::move_floating_with_edge(anchor.clone(), rect, edge));
         }
         edit.push(event);
+    }
+
+    let last = memory.in_flyout.take();
+    if last == open && last.as_ref().is_some_and(|panel| !current.layout().opens_in_flyout(panel)) {
+        let label = Arc::from(body.words::<DockWords>().panels.as_str());
+        // First: a flyout opened in this pass stays open.
+        report.flyout.insert(0, EditEvent::set(Mixed::Same(last), None, label, None));
     }
 
     // The collapsed column shows the panel named by its flyout binding. Activating a tab in
@@ -1420,6 +1788,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             shown = value.clone();
         }
     }
+    memory.in_flyout = shown.filter(|panel| current.layout().opens_in_flyout(panel));
     // The group holding key focus, by the panel it shows, or the one it picked in this pass: a replayed group reports
     // focus as a run does.
     let focused = report
@@ -1435,15 +1804,27 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         memory.focused = focused.clone();
     }
     *body.memory::<AreaMemory<P>>() = memory;
+    // The fitted rects as the layout keeps them, as the actions name them and the host compares them.
+    let fitted: Vec<Fit<P>> = report.fitted.into_iter().map(|fit| Fit { rect: origin.stored_rect(fit.rect), ..fit }).collect();
     Passed {
         geometry,
-        actions: report.actions,
+        actions: fitted
+            .iter()
+            .map(|fit| Action::move_floating_with_edge(fit.panel.clone(), fit.rect, fit.edge).into())
+            .chain(report.actions.into_iter().map(|proposed| Proposed {
+                action: origin.stored(proposed.action),
+                then: proposed.then.into_iter().map(|action| origin.stored(action)).collect(),
+                on_root: proposed.on_root,
+            }))
+            .collect(),
+        fitted,
         events: report.events,
         focused,
         pressed: report.pressed,
         picked: report.picked,
         edit,
-        space: Some(space),
+        // Hosts turn commands into actions with it, so it names rects as the layout keeps them.
+        space: Some(origin.stored_space(space)),
         columns: report.placed.into_iter().map(|placed| (placed.panel, placed.rect)).collect(),
         windows: report.windows,
         files: report.files,
@@ -1452,9 +1833,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
 }
 
-/// Registers the outer-edge bands and the new-dock bands as the dock's drop spots for the next pass, from the leaves
-/// the split area placed in this run (each as its tree path and rect). A new-dock band runs along a start or end edge
-/// that holds no dock.
+/// Registers the outer-edge bands, the bands between a canvas and the row under it, and the new-dock bands as the
+/// dock's drop spots for the next pass, from the leaves the split area placed in this run (each as its tree path and
+/// rect). A new-dock band runs along a start or end edge that holds no dock.
 fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
     scene: &Scene<'_, P>,
     ctx: &Context,
@@ -1467,6 +1848,10 @@ fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
     let canvas = |panel: &P| scene.spec(panel).canvas;
     let bands = frame::edge_bands(scene.layout, leaves, &canvas, scene.config, &scene.sizes, scene.rtl);
     frame::register_edge_bands::<P>(ctx, scene.dock, &bands, scene.sizes.strip_reach);
+    let accepts = |panel: &P| scene.permissions(panel).accepts_splits;
+    for row in frame::row_bands(scene.layout, leaves, &canvas, &accepts, scene.config, &scene.sizes) {
+        frame::register_row_band(ctx, scene.dock, &row);
+    }
     if scene.config.new_dock_zones {
         let flow = Flow::new(area, scene.rtl);
         let band = scene.sizes.new_dock_band;
@@ -1503,49 +1888,30 @@ fn float_space<P: Clone + PartialEq>(
 }
 
 /// The rows of the menu of `panel`'s group, and whether the host gave any (only then does the group show a menu
-/// button; a context request opens the menu either way): the host's rows, then the panel commands the config shows, with
-/// the Move Panel To submenu of the groups the panel can move to.
+/// button; a context request opens the menu either way): with `DockConfig::tab_group_item` the Tab Group submenu of the
+/// group's tabs and a separator, then the host's rows, then the panel commands the config shows and the host's
+/// `show_dock_menu_command` keeps for `panel`, with the Move Panel To submenu of the groups the panel can move to.
 fn panel_menu_rows<P: Clone + Eq + Hash>(
     scene: &Scene<'_, P>,
     panels: &mut dyn DockPanels<P>,
     words: &MenuWords,
     panel: &P,
 ) -> (Vec<PanelRow>, bool) {
+    let mut group = dock_menu_rows(scene, &*panels, words, panel);
     let config = scene.config;
-    // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
-    let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
-    let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
-    let mut group = vec![command(DockCommands::FloatPanel)];
-    if floating {
-        group.push(command(DockCommands::DockPanel));
+    let host = panels.panel_rows(panel);
+    let hosted = !host.is_empty();
+    // With the Tab Group item on, the menu starts with Tab Group > and a separator in either order (photocraft#19814).
+    let mut rows = Vec::new();
+    if config.tab_group_item {
+        let (tabs, active) = group_tabs(scene.layout, panel);
+        let tabs = tabs
+            .iter()
+            .enumerate()
+            .map(|(at, tab)| PanelRow::Item(Entry::new(GroupItem::ShowTab(at), scene.spec(tab).label.clone()).checked(at == active)));
+        rows.push(PanelRow::keyed("tabGroup", PanelRow::Submenu(Label::from(words.panel_tab_group.as_str().to_owned()), tabs.collect())));
+        rows.push(PanelRow::Separator);
     }
-    let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
-    if scene.permissions(panel).movable && !targets.is_empty() {
-        let rows = targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
-        let name = Label::from(words.panel_move_to.as_str().to_owned());
-        group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
-    }
-    if config.close_menu_items {
-        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
-            group.push(command(DockCommands::ClosePanel));
-        }
-        group.push(command(DockCommands::CloseGroup));
-    }
-    if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
-        group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
-    }
-    group.push(command(DockCommands::FloatGroup));
-    if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
-        group.push(command(DockCommands::CloseOthers));
-    }
-    if config.maximize_item {
-        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
-        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
-        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
-        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
-    }
-    let mut rows = panels.panel_rows(panel);
-    let hosted = !rows.is_empty();
     if config.menu_order == crate::docking::DockMenuOrder::DockFirst {
         // Closing first, then floating and moving, then the rest, as the order they were pushed in. A host row keyed
         // as a closing row (a panel that closes its own document in place of itself) takes the closing rows' place.
@@ -1554,15 +1920,17 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
             PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::CloseOthers) => 1,
             _ => 2,
         };
-        let (closing, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| rank(row) < 2);
+        let (closing, rest): (Vec<_>, Vec<_>) = host.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
         if !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);
-        return (group, hosted);
+        rows.extend(group);
+        return (rows, hosted);
     }
+    rows.extend(host);
     if hosted {
         rows.push(PanelRow::Separator);
     }
@@ -1570,25 +1938,161 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     (rows, hosted)
 }
 
+/// The dock's own rows of the menu of `panel`'s group, in the order the dock lists them: each one the config shows and
+/// the host's `show_dock_menu_command` keeps for `panel`. Close and Close Tab Group show only with
+/// `DockConfig::close_menu_items` on: with it on, a host that hides every row but those two gets a menu of its own rows
+/// and those two.
+fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    let config = scene.config;
+    let shows = |command: DockCommands| panels.show_dock_menu_command(panel, command);
+    // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
+    let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
+    let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
+    let mut group = Vec::new();
+    if shows(DockCommands::FloatPanel) {
+        group.push(command(DockCommands::FloatPanel));
+    }
+    if floating && shows(DockCommands::DockPanel) {
+        group.push(command(DockCommands::DockPanel));
+    }
+    if shows(DockCommands::MovePanelTo) {
+        let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
+        if scene.permissions(panel).movable && !targets.is_empty() {
+            let rows =
+                targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
+            let name = Label::from(words.panel_move_to.as_str().to_owned());
+            // An item row outside the command scope, so the host's hold greys it here.
+            let runs = panels.dock_command_enabled(panel, DockCommands::MovePanelTo);
+            group.push(PanelRow::keyed("moveTo", PanelRow::SubmenuEnabled(name, runs, rows.collect())));
+        }
+    }
+    if config.close_menu_items {
+        if shows(DockCommands::ClosePanel) {
+            group.push(command(DockCommands::ClosePanel));
+        }
+        if shows(DockCommands::CloseGroup) {
+            group.push(command(DockCommands::CloseGroup));
+        }
+    }
+    // A floating window minimizes as a docked group does; only a docked group steps along its column.
+    if config.group_order_items {
+        let order: &[DockCommands] = match scene.layout.place(panel) {
+            Some(PanelPlace::Dock { .. }) => &[DockCommands::ToggleMinimized, DockCommands::StepGroupUp, DockCommands::StepGroupDown],
+            Some(PanelPlace::Floating { .. }) => &[DockCommands::ToggleMinimized],
+            _ => &[],
+        };
+        group.extend(order.iter().copied().filter(|&row| shows(row)).map(command));
+    }
+    if shows(DockCommands::FloatGroup) {
+        group.push(command(DockCommands::FloatGroup));
+    }
+    if config.close_others_item && shows(DockCommands::CloseOthers) {
+        group.push(command(DockCommands::CloseOthers));
+    }
+    if config.maximize_item && shows(DockCommands::ToggleMaximize) {
+        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
+        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
+        let runs = !floating && panels.dock_command_enabled(panel, DockCommands::ToggleMaximize);
+        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(runs);
+        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
+    }
+    group
+}
+
+/// The state of each panel command in the scope of the group that shows `panel`: as the panel's permissions and place
+/// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command.
+fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
+    let permissions = |panel: &P| scene.permissions(panel);
+    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), panel);
+    let held = |(command, state): (DockCommands, CommandState)| {
+        let state = if panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
+        (command, state)
+    };
+    states.into_iter().map(held).collect()
+}
+
+/// The Auto-Collapse Iconic Panels row of a tab menu: the dock's own item row, checked from the dock's Auto-Collapse
+/// setting, which its pick reports back as the host's toggle event. The host's hold greys it (`runs` is `false`).
+fn auto_collapse_row(words: &MenuWords, on: bool, runs: bool) -> PanelRow {
+    let name = Label::from(words.panel_auto_collapse.as_str().to_owned());
+    PanelRow::Item(Entry::new(GroupItem::AutoCollapse, name).checked(on).enabled(runs))
+}
+
+/// Whether `panel` is in a tab group of a row under the canvas: on the way to it from the root, a split of rows has the
+/// canvas in its first child and `panel` in its second.
+fn under_canvas<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
+    let Some(PanelPlace::Node(path)) = scene.layout.place(panel) else { return false };
+    let Some(mut node) = scene.layout.root.as_ref() else { return false };
+    let mut under = false;
+    for &second_child in &path {
+        let Node::Split { axis, first, second, .. } = node else { return false };
+        under |= second_child && *axis == Axis::Y && tree_panels(first).into_iter().any(|other| scene.spec(other).canvas);
+        node = if second_child { second } else { first };
+    }
+    under && matches!(node, Node::Tabs { .. })
+}
+
+/// Whether a right click on the tab of `panel`, its group's shown panel, opens the tab menu: in a dock column and in a
+/// row under the canvas.
+fn has_tab_menu<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
+    matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) || under_canvas(scene, panel)
+}
+
+/// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
+/// config shows first (each only where the host's `show_dock_menu_command` shows it, as in the group menu), then the
+/// Minimize row it shows, a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels row, and
+/// the host's `tab_rows` rows after them. A group in a row under the canvas is in no column, so its menu has no Collapse
+/// to Icons row. The command rows reach the group's
+/// command scope, whose published states enable and check the Close and Collapse rows.
+fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    let config = scene.config;
+    let command = |command: DockCommands| PanelRow::Command(CommandRef::from(command));
+    let mut rows = Vec::new();
+    if config.close_menu_items {
+        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
+            rows.push(command(DockCommands::ClosePanel));
+        }
+        if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
+            rows.push(command(DockCommands::CloseGroup));
+        }
+    }
+    if config.group_order_items {
+        rows.push(command(DockCommands::ToggleMinimized));
+    }
+    if !rows.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    if matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+        rows.push(command(DockCommands::CollapseToIcons));
+    }
+    let runs = panels.dock_command_enabled(panel, DockCommands::AutoCollapse);
+    rows.push(auto_collapse_row(words, scene.auto_collapse, runs));
+    rows.extend(panels.tab_rows(panel));
+    rows
+}
+
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
-/// config shows them. Close shows where the host's `show_dock_menu_command` shows it and is enabled when the panel may
+/// config shows them, each where the host's `show_dock_menu_command` shows it. Close is enabled when the panel may
 /// close; Close Tab Group is enabled when every panel of the group may close, the panels the host hides included, as
-/// the workspace closes the whole group. The icon menu is outside the group's command scope, so they are item rows that
-/// [`Pass::pick`] runs as the commands.
+/// the workspace closes the whole group. The host's `dock_command_enabled` greys either. The icon menu is outside the
+/// group's command scope, so they are item rows that [`Pass::pick`] runs as the commands.
 fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     if !scene.config.close_menu_items {
         return rows;
     }
     let row = |item: GroupItem, label: &str, enabled: bool| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(enabled));
+    let runs = |command: DockCommands| panels.dock_command_enabled(panel, command);
     let group_closes = scene
         .unpruned
         .closed_by(&Action::close_group(panel.clone()))
         .is_ok_and(|members| !members.is_empty() && members.iter().all(|member| scene.permissions(member).closable));
     if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
-        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable));
+        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable && runs(DockCommands::ClosePanel)));
     }
-    rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes));
+    if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
+        rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes && runs(DockCommands::CloseGroup)));
+    }
     rows
 }
 
@@ -1614,6 +2118,18 @@ fn dock_row_part(command: DockCommands) -> &'static str {
     }
 }
 
+/// The tabs of `panel`'s group in tab order and the index of the active one: a tab group's, a floating or dock
+/// column group's, else `panel` alone, as an accordion section is.
+fn group_tabs<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> (Vec<P>, usize) {
+    let place = layout.place(panel);
+    let group = place.as_ref().and_then(|place| layout.group(place)).map(|group| (group.panels.clone(), group.active));
+    let node = || match place.as_ref().and_then(|place| layout.node_of(place)) {
+        Some(Node::Tabs { panels, active, .. }) => Some((panels.clone(), *active)),
+        _ => None,
+    };
+    group.or_else(node).unwrap_or_else(|| (vec![panel.clone()], 0))
+}
+
 /// Whether `spec` is a document's: its group shows its body edge to edge. Every other docked body fills its group's
 /// body, inset from its edges by the panel padding: the group is the body's panel and its tab the body's title, so a
 /// docked body pads and frames nothing itself.
@@ -1632,7 +2148,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     body,
                     members,
                     *active,
-                    Look { minimized: false, section: None, in_window: false, flyout: false },
+                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false, bare: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -1650,13 +2166,21 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
                         top += height;
-                        let look = Look { minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
+                        let look = Look {
+                            id: None,
+                            minimized: !entry.open,
+                            section: Some(entry.open),
+                            in_window: false,
+                            flyout: false,
+                            named: false,
+                            bare: false,
+                        };
                         self.group(ui, inner, std::slice::from_ref(&entry.panel), 0, look, GroupAt::Show(section));
                     }
                 });
                 for (at, height) in shown.output.resized {
                     if let Some(entry) = entries.get(at) {
-                        self.report.actions.push(Action::resize_stack(entry.panel.clone(), Some(height)));
+                        self.report.actions.push(Action::resize_stack(entry.panel.clone(), Some(height)).into());
                     }
                 }
             }
@@ -1685,8 +2209,49 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         } else if command.moves(panel).is_some() {
             report.events.push(DockEvent::PanelCommand { panel: panel.clone(), command });
         } else if let Ok(planned) = actions(&commands, command, panel) {
-            report.actions.extend(planned);
+            report.actions.extend(planned.into_iter().map(Proposed::from));
         }
+    }
+
+    /// Whether the host holds `command` on `panel` now. A command queued before the host's answer changed (a shortcut
+    /// between two passes) was enabled by the last pass's states, so it is asked again before it runs.
+    fn held(&self, panel: &P, command: DockCommands) -> bool {
+        !self.panels.borrow().dock_command_enabled(panel, command)
+    }
+
+    /// Runs the `commands` of the floating window whose active panel is `active`, `body` the size below its title row.
+    fn run_window(&mut self, active: &P, commands: Vec<DockCommands>, body: Vec2) {
+        for command in commands {
+            if !self.held(active, command) {
+                self.run(active, command, Some(body));
+            }
+        }
+    }
+
+    /// Runs the `commands` of the group that shows `shown` open, `source` its size. The Float rows of an open flyout's
+    /// menu float the panel as it shows, not its column's icons.
+    fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2) {
+        for command in commands {
+            if self.held(shown, command) {
+                continue;
+            }
+            let planned = self.report.actions.len();
+            self.run(shown, command, Some(source));
+            if matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup) {
+                for float in self.report.actions.split_off(planned) {
+                    self.float_open(shown, float.action);
+                }
+            }
+        }
+    }
+
+    /// Reports `action` and the actions that keep `panel` open when it floats out of its flyout
+    /// ([`float_follow_ups`]).
+    fn float_open(&mut self, panel: &P, action: Action<P>) {
+        let scene = self.scene;
+        // The unpruned layout is the one the action applies to: its group's active tab may be one the host hides.
+        let then = float_follow_ups(scene.unpruned, &action, panel, &|panel| scene.permissions(panel));
+        self.report.actions.push(Proposed { action, then, on_root: false });
     }
 
     /// Moves `panel` into the group of the move target at `at`, as Move Panel To.
@@ -1696,14 +2261,38 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let Some(target) = scene.layout.move_targets(panel, permissions).get(at).map(|target| (*target).clone()) else { return };
         let commands = DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated);
         if let Ok(planned) = move_actions(&commands, &DragUnit::Panel(panel.clone()), DockTo::tabs(target, None)) {
-            self.report.actions.extend(planned);
+            self.report.actions.extend(planned.into_iter().map(Proposed::from));
         }
     }
 
-    /// Runs a dock row of a panel or column menu that is not a command row.
+    /// Runs a dock row of a panel's menu that is not a command row, unless the host holds its command. The rows the
+    /// hold greys ask it again: a menu or submenu that was open when the hold began still offers its entries.
     fn pick(&mut self, panel: &P, item: GroupItem) {
+        let greyed_by = match item {
+            GroupItem::MoveTo(_) => Some(DockCommands::MovePanelTo),
+            GroupItem::ClosePanel => Some(DockCommands::ClosePanel),
+            GroupItem::CloseGroup => Some(DockCommands::CloseGroup),
+            GroupItem::Maximize => Some(DockCommands::ToggleMaximize),
+            GroupItem::CollapseToIcons => Some(DockCommands::CollapseToIcons),
+            GroupItem::AutoCollapse => Some(DockCommands::AutoCollapse),
+            GroupItem::ShowTab(_) => None,
+        };
+        if !greyed_by.is_some_and(|command| self.held(panel, command)) {
+            self.run_item(panel, item);
+        }
+    }
+
+    /// Runs a dock row that is not a command row on `panel`, whatever the host holds.
+    fn run_item(&mut self, panel: &P, item: GroupItem) {
         match item {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
+            GroupItem::ShowTab(at) => {
+                // The user's pick of a tab, as a click on it is.
+                if let Some(tab) = group_tabs(self.scene.layout, panel).0.get(at) {
+                    self.report.picked = Some(tab.clone());
+                    self.report.actions.push(Action::activate(tab.clone()).into());
+                }
+            }
             GroupItem::CollapseToIcons => self.run(panel, DockCommands::CollapseToIcons, None),
             GroupItem::AutoCollapse => self.run(panel, DockCommands::AutoCollapse, None),
             GroupItem::ClosePanel => self.run(panel, DockCommands::ClosePanel, None),
@@ -1757,9 +2346,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         grip.inner
     }
 
+    /// A click wins over the host's focus request, even on the front tab.
+    /// The host hears every click. Only a change of tab activates a panel.
+    fn pick_group_tab(&mut self, group: Id, front: &P, clicked: Option<&P>, shows: Option<&P>) {
+        if let Some(panel) = clicked {
+            self.report.picked = Some(panel.clone());
+        }
+        if let Some(panel) = clicked.or(shows).filter(|panel| *panel != front) {
+            self.report.actions.push(Action::activate(panel.clone()).into());
+            self.report.picks.push((group, panel.clone()));
+        }
+    }
+
     /// One group, by the host's `group_view` when it takes the group, else as a `DockGroup` over the host's panels:
-    /// shown in a rect, or measured at a width the way it would show, returning its height.
-    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: GroupAt) -> Option<f32> {
+    /// shown in a rect, or measured at a width the way it would show, returning its height, or at its content's size
+    /// ([`GroupRun::Ideal`]), returning its width.
+    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: impl Into<GroupRun>) -> Option<f32> {
+        let at = at.into();
         let scene = self.scene;
         let anchor = members.first()?;
         // The layout's front tab, which the host's pick and the user's click are changes of.
@@ -1767,15 +2370,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The host's focus request, when it names a panel of this group. The group shows that panel in the request's
         // pass, as the pick it makes will, so the body the request puts key focus in is the one that shows.
         let focus = scene.focus.filter(|panel| members.contains(panel));
-        let active = focus.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
+        // The panel the window cycle landed on shows as the host's focus request's does, and is picked as it is; the
+        // cycle, not the group, puts the focus in it.
+        let shows = focus.or(scene.brought.filter(|panel| members.contains(panel)));
+        let active = shows.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
         // A tool rail (a panel with a grid) that the host shows itself gets the dock's grip strip on top, under its
-        // column bar, as the references' toolbar: the host's view takes the room under it.
-        let grip = if members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
+        // column bar, as the references' toolbar: the host's view takes the room under it. A rail alone in a compact
+        // window has the window's band as its grip and gets none.
+        let grip = if !look.bare && members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
         // A measure runs in child `Ui`s with the scopes the show below runs in (the group's child `Ui`, and inside it
         // the host view's room), so the group measures under the ids it shows with: a memoized view inside it then
         // takes its shown run's measure instead of running in every measure.
-        let mut measuring = matches!(at, GroupAt::Measure(_)).then(|| ui.new_child(UiBuilder::new()));
+        let mut measuring = matches!(at, GroupRun::At(GroupAt::Measure(_)) | GroupRun::Ideal).then(|| ui.new_child(UiBuilder::new()));
         if let Some(scope) = measuring.as_mut()
+            && let GroupRun::At(at) = at
             && let Some(height) = {
                 let mut room = scope.new_child(UiBuilder::new());
                 scene.hosted_measure(&members[active], &mut room, |ui| self.panels.borrow_mut().group_view(members, active, ui, at, body))
@@ -1802,25 +2410,48 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             .iter()
                             .map(|panel| {
                                 let spec = scene.spec(panel);
+                                let closable = scene.permissions(panel).closable;
+                                let mut documents = spec.documents.clone();
+                                // The strip derives both its close button and middle-click permission from each document.
+                                if !closable {
+                                    for document in &mut documents {
+                                        document.closable = false;
+                                    }
+                                }
                                 PanelTitle::new(PanelKey::of(panel), spec.label.clone())
-                                    .closable(scene.permissions(panel).closable)
+                                    .closable(closable)
                                     .command(spec.command.clone())
                                     .count(spec.count)
                                     .caption(spec.caption.clone())
                                     .swatch(spec.swatch)
-                                    .documents(spec.documents.clone())
+                                    .documents(documents)
+                                    .hide_lone_tab(spec.hide_lone_tab)
                             })
                             .collect(),
                     )
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
-                let permissions = |panel: &P| scene.permissions(panel);
-                let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
+                let tab = if scene.config.tab_context_menu && !look.flyout && has_tab_menu(scene, shown) {
+                    panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown)
+                } else {
+                    Vec::new()
+                };
+                // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
+                // submenu is a row of its own.
+                let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
+                let mut states = menu_states(scene, &**panels.borrow(), shown);
                 names.retitle(&mut states, &command_words);
-                GroupParts { titles, hosted, states }
+                GroupParts { titles, hosted, menu, tab, states }
             })
         };
+        // A flyout's Float button, where the dock turns it on, floats the shown panel where the flyout is, as far as
+        // the panel may float and while the host does not hold Float. The press below reads the same value, so a press
+        // only floats from a button this pass showed.
+        let floats_out = scene.config.flyout_float_button
+            && scene.permissions(shown).movable
+            && scene.permissions(shown).floatable
+            && !self.held(shown, DockCommands::FloatPanel);
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
@@ -1828,14 +2459,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
             let words = &words;
-            let GroupParts { titles, hosted, states } = parts_of();
+            let GroupParts { titles, hosted, menu, tab, states } = parts_of();
             let (place, menu_key, menu_rows_key, panel_key) = {
                 let host = panels.borrow();
                 let panel = &members[at];
                 (host.header_place(members, at), host.menu_key(panel), host.menu_rows_key(panel), host.panel_key(panel))
             };
+            // The shown panel's header tools are an instance of its command scope, as its body is: a tool that takes key
+            // focus keeps the panel's bindings, and the panel's commands reach the tools.
+            let scope = scene.spec(&members[at]).command_scope;
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
-                .extra(move |ui, body| panels.borrow_mut().group_header(members, at, ui, body))
+                .extra(move |ui, body| match scope {
+                    Some(scope) => {
+                        Row::new().gap(Gap::Item).command_scope(scope).show(ui, |ui, inner| panels.borrow_mut().group_header(members, at, ui, inner));
+                    }
+                    None => panels.borrow_mut().group_header(members, at, ui, body),
+                })
                 .header_place(place)
                 .menu_key(menu_key)
                 .menu_rows_key(menu_rows_key)
@@ -1844,14 +2483,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .dock(self.dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
-                .menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0)
-                .panel_menu_shown(*hosted || scene.config.panel_menu_always)
+                .tab_menu(tab.clone())
+                .panel_menu_shown(*hosted || scene.config.panel_menu_always || panels.borrow().panel_menu_button(&members[at]))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
                 .command_states(states.clone());
+            if *menu {
+                group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
+            }
+            if let Some(id) = look.id {
+                group = group.id(id);
+            }
             if look.in_window {
                 group = group.in_window();
+            }
+            if look.flyout && floats_out {
+                group = group.float_button();
             }
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
@@ -1863,8 +2511,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if minimized {
                 group = group.minimized();
             } else if !document(spec) && !spec.host_body {
-                // The app's own egui body lays out in the whole body, as it did outside the dock.
-                group = group.pad(Pad::Regular);
+                group = group.pad(spec.body_pad);
             }
             if spec.host_body {
                 group = group.host_body();
@@ -1874,11 +2521,21 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     scene.hosted(&members[at], HostPart::Footer, ui, |ui| panels.borrow_mut().footer(&members[at], ui, body))
                 });
             }
+            if spec.strip && !minimized {
+                group = group
+                    .strip(move |ui, body| scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body)));
+            }
             if scene.config.tab_close_buttons {
                 group = group.closable();
             }
             if scene.config.titled_headers {
                 group = group.titled();
+                if scene.config.centered_titled_headers || spec.menu_at_start {
+                    group = group.centered_title().menu_at_start(spec.menu_at_start);
+                }
+            }
+            if look.named {
+                group = group.headless();
             }
             if scene.config.wheel_selects_tabs {
                 group = group.wheel_selects_tabs();
@@ -1886,13 +2543,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             group
         };
         let rect = match at {
-            GroupAt::Measure(width) => {
+            GroupRun::At(GroupAt::Measure(width)) => {
                 let scope = measuring.as_ref().unwrap_or(&*ui);
                 let measured =
                     make(active, look.minimized).measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
                 return Some(measured.y);
             }
-            GroupAt::Show(rect) => rect,
+            GroupRun::Ideal => {
+                // Measured as wide as its content in a room with no bound, as a least width from content is, so
+                // neither the room nor the group's fill sizing caps the width.
+                let scope = measuring.as_mut().unwrap_or(ui);
+                let open = Rect::from_min_size(scope.max_rect().min, Vec2::splat(SizeLimits::BOUND));
+                let measured = in_room(scope, open, |ui| {
+                    make(active, look.minimized)
+                        .sizing(Sizing::Content)
+                        .measure_in(ui, Proposal::Ideal, |ui, body| panel_body(scene, panels, shown, ui, body))
+                });
+                return Some(measured.x);
+            }
+            GroupRun::At(GroupAt::Show(rect)) => rect,
         };
         // A measuring run of the container around the group draws it too; the group reports what it drew from the
         // pass's real run only, once.
@@ -1914,7 +2583,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let slot = self.dock.with(("apart", PanelKey::of(anchor)));
         let apart_depth = self.apart_depth;
         if apart && reports {
-            self.report.apart.push(ApartGroup { panels: members.to_vec(), active, rect: view, slot });
+            self.report.apart.push(ApartGroup { panels: members.to_vec(), active, rect: view, slot, clip: self.scroll_clip });
         }
         let output = ui
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
@@ -1938,6 +2607,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(_) => None,
                     None => {
                         let group = make(active, look.minimized);
+                        // Measure the content minimum, including padding, before showing the group. A later
+                        // sizing pass under the same id can overwrite the tab row's visible widget rect in the
+                        // enclosing tree's replay record. Keep the id so the content reads its actual state.
+                        let spec = scene.spec(shown);
+                        if reports && spec.least_width_from_content && !spec.host_body && !look.minimized {
+                            let id = group.next_id(ui);
+                            let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
+                            let least = in_room(ui, open, |ui| {
+                                make(active, false).id(id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
+                                    panel_body(scene, panels, shown, ui, body);
+                                })
+                            });
+                            if LeastWidths::note(ui.ctx(), scene.dock, PanelKey::of(shown), least.x) {
+                                ui.ctx().request_repaint();
+                            }
+                        }
                         // The host's focus request puts key focus in the panel's body, on its first stop that is not a
                         // text entry; a body with none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
@@ -1946,6 +2631,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             group
                                 .show_at(ui, rect, |ui, body| {
                                     pressed.set(pressed.get() || body.pressed_within(ui));
+                                    pane_windows(ui.ctx(), scene, members, shown);
                                     if into_body {
                                         let ctx = ui.ctx().clone();
                                         crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
@@ -1960,7 +2646,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             })
             .inner;
         // A host view took the group: a rail's grip drags the group, as the band of a group's header does.
-        let Some(output) = output else {
+        let Some(mut output) = output else {
             if strip.is_positive()
                 && let Some(node) = self.rail_grip(ui, anchor, shown, strip, rect.size())
                 && reports
@@ -1997,6 +2683,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             Vec2::new(rect.width(), measured.y)
         };
+        if output.title_double_pressed && scene.title_floats(shown, look) {
+            output.commands.push(DockCommands::FloatPanel);
+        }
         let floats = output.commands.iter().any(|command| matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup));
         let source = if floats { fitted(ui, shown) } else { rect.size() };
         if output.drag_started {
@@ -2013,30 +2702,49 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     && scene.permissions(panel).floatable
                     && (scene.config.float_on_empty_drop || !ui.ctx().content_rect().contains(*pointer))
             });
+        // A group in an OS window reports the pointer in that window's points. Its panel floats in an OS window too,
+        // which goes on the desktop where it was let go, also outside the main window, at the panel's own float size,
+        // else the group's own size (a minimized group's expanded one, as the float opens expanded): its rect is in
+        // the main window's points, as the floating layout's, and not fitted into the main window.
+        let viewport = ui.ctx().viewport_id();
+        let host = WindowHost::of(ui.ctx());
+        let os_window = (viewport != ViewportId::ROOT).then(|| host.facts(viewport).zip(host.facts(ViewportId::ROOT))).flatten();
         let torn = torn.map(|(panel, pointer)| {
-            float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action
+            let action = match os_window {
+                Some((own, main)) => {
+                    let at = pointer + (own.inner.min - main.inner.min);
+                    let size = scene.space.panel(panel).unwrap_or_else(|| {
+                        let body = if look.minimized { fitted(ui, panel).y } else { rect.height() };
+                        Vec2::new(rect.width(), body + scene.space.chrome)
+                    });
+                    Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, scene.space.chrome * 0.5), size))
+                }
+                None => float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
+            };
+            (panel, action)
         });
         // A document's tab shows its panel, as the panel's own tab does, and names the document to the host.
         let document = output.picked_document.and_then(|(key, document)| Some((scene.panel(key)?, document)));
         let clicked = output.picked.and_then(|key| scene.panel(key)).or(document.map(|(panel, _)| panel));
-        if let Some(panel) = clicked {
-            self.report.picked = Some(panel.clone());
-        }
-        // The host's focus request picks its panel's tab as a click does; the user's click of the pass wins. A click on
-        // the front tab is a pick for the host, and no change of the workspace.
-        let front = &members[front];
-        let picked = match clicked {
-            Some(panel) => (panel != front).then_some(panel),
-            None => focus.filter(|panel| *panel != front),
-        };
-        if let Some(panel) = picked {
-            self.report.actions.push(Action::activate(panel.clone()));
-        }
+        self.pick_group_tab(output.response.id, &members[front], clicked, shows);
         if let Some((panel, document)) = document {
             self.report.events.push(DockEvent::DocumentPicked { panel: panel.clone(), document });
         }
-        for (panel, document) in output.closed_documents.into_iter().filter_map(|(key, document)| Some((scene.panel(key)?, document))) {
+        for (panel, document) in output
+            .closed_documents
+            .into_iter()
+            .filter_map(|(key, document)| Some((scene.panel(key)?, document)))
+            .filter(|(panel, _)| scene.permissions(panel).closable)
+        {
             self.report.events.push(DockEvent::DocumentClosed { panel: panel.clone(), document });
+        }
+        for (panel, document, index) in output
+            .moved_documents
+            .into_iter()
+            .filter_map(|(key, document, index)| Some((scene.panel(key)?, document, index)))
+            .filter(|(panel, _, _)| scene.permissions(panel).movable)
+        {
+            self.report.events.push(DockEvent::DocumentMoved { panel: panel.clone(), document, index });
         }
         if pressed.get() {
             self.report.pressed = Some(shown.clone());
@@ -2045,25 +2753,29 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if reports {
             self.report.shown[at_shown].id = Some(output.response.id);
         }
-        if let Some(panel) = picked {
-            self.report.picks.push((output.response.id, panel.clone()));
-        }
         for panel in output.closed.into_iter().filter_map(|key| scene.panel(key)) {
-            self.report.actions.push(Action::close(panel.clone()));
+            self.report.actions.push(Action::close(panel.clone()).into());
         }
         if let Some(item) = output.item {
             self.pick(shown, item);
         }
-        for command in output.commands {
-            self.run(shown, command, Some(source));
+        self.run_shown(shown, output.commands, source);
+        // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
+        if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
+            self.report.actions.push(
+                match look.section {
+                    Some(open) => Action::set_stack_open(shown.clone(), !open),
+                    None => Action::set_minimized(shown.clone(), !look.minimized),
+                }
+                .into(),
+            );
         }
-        if output.toggle_minimized {
-            self.report.actions.push(match look.section {
-                Some(open) => Action::set_stack_open(shown.clone(), !open),
-                None => Action::set_minimized(shown.clone(), !look.minimized),
-            });
+        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes once
+        // the panel is out of its collapsed column ([`AreaMemory::in_flyout`]).
+        let button = (output.float && floats_out).then(|| (shown, Action::float(shown.clone(), rect)));
+        for (panel, action) in torn.into_iter().chain(button) {
+            self.float_open(panel, action);
         }
-        self.report.actions.extend(torn);
         None
     }
 
@@ -2075,12 +2787,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// the tree's: egui parents a node by the `Ui` it is made in.)
     fn group_apart(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &ApartGroup<P>) {
         let scene = self.scene;
-        let ApartGroup { panels, active, rect, slot } = group;
+        let ApartGroup { panels, active, rect, slot, clip } = group;
         let Some(shown) = panels.get(*active) else { return };
-        let (panels, active, rect) = (panels.as_slice(), *active, *rect);
+        let (panels, active, rect, clip) = (panels.as_slice(), *active, *rect, *clip);
         let ctx = ui.ctx().clone();
         crate::runtime::focus::fill_slot(&ctx, *slot, || {
             ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                // A group of a scrolled column shows only where the column's view shows it.
+                if let Some(clip) = clip {
+                    ui.set_clip_rect(ui.clip_rect().intersect(clip));
+                }
                 in_room(ui, rect, |ui| {
                     scene.hosted(shown, HostPart::View, ui, |ui| self.panels.borrow_mut().group_view(panels, active, ui, GroupAt::Show(rect), body))
                 })
@@ -2091,7 +2807,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
     /// flyout (`flyout`).
     fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
-        let look = Look { minimized: group.minimized, section: None, in_window, flyout };
+        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, named: false, bare: false };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -2117,7 +2833,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             let card = plan.cards.get(at).copied().flatten();
             let place = ("docked", plan.edge, at);
-            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card };
+            let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false };
             self.shown_column(ui, &name, column, at, place);
         }
     }
@@ -2126,13 +2842,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// version, else run in this pass. `place` names the column among the area's: its dock edge and index, or its
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
-        let (Some(key), Some(first)) = (self.column_key(column, &at), column.panels().next().cloned()) else {
-            self.column(ui, name, column, at);
+        let id = self.dock.with(("column", place));
+        let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
+            self.column(ui, name, column, at, id);
             return;
         };
-        let id = self.dock.with(("column", place));
         let cell = at.cell;
-        let view = ColumnView { key, first, pass: &mut *self, column, at, name: name.clone() };
+        let view = ColumnView { id, key, first, pass: &mut *self, column, at, name: name.clone() };
         // The view's room is the column's cell, so the pointer over the cell, and nowhere else, runs it.
         let drawn = ui.scope_builder(UiBuilder::new().max_rect(cell), |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
         if let Some(drawn) = drawn {
@@ -2150,9 +2866,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.show_tree(ui, &at);
             return;
         }
-        // In body-only mode the tree runs every pass: it hands the docks over the canvas to the area, which shows them.
-        let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
-        let Some(key) = self.tree_key(&at).filter(|_| !body_only) else {
+        let Some(key) = self.tree_key(&at) else {
             self.show_tree(ui, &at);
             return;
         };
@@ -2179,96 +2893,138 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let rules =
             FrameRules::new(&limits).dock_width(&dock_width).dock_claim_width(&dock_claim).stripless(&stripless).dock_gap(scene.sizes.dock_gap);
-        // In body-only mode revealed docks lie over the canvas, which keeps its place.
+        // In body-only mode the revealed docks and the groups between them lie over the canvas, which keeps its place.
         let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         let rules = if body_only { rules.docks_over() } else { rules };
         // The frames' revision holds the rules, so the frames follow the window into and out of body-only mode.
         let mut revision = MemoKey::new();
         at.frames.key(&mut revision);
         body_only.key(&mut revision);
-        // The split dividers carry the host's keys, which the area asks for each divider it reports.
+        // The dividers of groups that lie over the canvas show after those groups (`Pass::over_dividers`).
+        let bare = scene.layout.root.as_ref().is_some_and(|root| rules.groups_over(root));
+        // The split dividers carry the host's keys and hints, which the area asks for each divider.
         let host = self.panels;
         let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
-        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish()).source_key(&source_key).show(
-            ui,
-            |ui, split| {
-                DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
-                // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
-                let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
-                for (anchor, rect) in split.group_frames::<P>() {
-                    let Some(place) = scene.layout.place(&anchor) else { continue };
-                    let Some(node) = scene.layout.node_of(&place) else { continue };
-                    if let PanelPlace::Node(path) = &place {
-                        leaves.push((path.clone(), rect));
-                    }
-                    self.leaf(ui, split, node, rect);
-                }
-                let flow = Flow::new(split.rect, scene.rtl);
-                let mut covered = Vec::new();
-                // In body-only mode a revealed dock starts below the revealed bars that cover the body, not under them.
-                let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
-                for (edge, rect) in split.dock_frames() {
-                    // A dock the covering bars leave no room for does not show.
-                    let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room)) else { continue };
-                    let Some(path) = scene.layout.dock_path(edge) else { continue };
-                    let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
-                    let revealing = dock_claim(edge).is_some();
-                    let start = edge == DockEdge::Start;
-                    let within = if revealing {
-                        at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
-                    } else {
-                        split.rect
-                    };
-                    let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
-                    // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
-                    if revealing && !rect.is_positive() {
-                        continue;
-                    }
+        let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
+        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish())
+            .source_key(&source_key)
+            .source_hint(&source_hint);
+        let area = if bare { area.without_dividers() } else { area };
+        let area = area.show(ui, |ui, split| {
+            DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
+            // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
+            let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
+            // In body-only mode what is revealed starts below the revealed bars that cover the body, not under them.
+            let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
+            let groups = split.group_frames::<P>();
+            let canvas = groups.iter().find(|(anchor, _)| body_only && stripless(anchor)).map(|(_, rect)| *rect);
+            for (anchor, rect) in groups {
+                let Some(place) = scene.layout.place(&anchor) else { continue };
+                let Some(node) = scene.layout.node_of(&place) else { continue };
+                if let PanelPlace::Node(path) = &place {
                     leaves.push((path.clone(), rect));
-                    if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
-                        shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
-                    }
-                    if body_only {
-                        // The area shows it once, from the pass's real run; a measuring run lays it out only.
-                        if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
-                            self.report.over.push((edge, rect));
+                    // A group over the canvas shows after it, as a dock over the canvas does.
+                    if !stripless(&anchor) && canvas.is_some_and(|canvas| canvas.contains_rect(rect)) {
+                        if let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room))
+                            && crate::runtime::measure::effect(ui.ctx(), "dock::over_report")
+                        {
+                            self.report.over.push(Over { path: path.clone(), rect });
                         }
                         continue;
                     }
-                    let (natural, cards) = at.geometry.dock(edge);
-                    let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
-                    if revealing {
-                        // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
-                        // a canvas group it covers.
-                        let layer = revealed_dock_registry(scene.dock, edge);
-                        DockTargets::<P>::register_room(&ctx, layer, split.rect);
-                        covered.push(rect);
-                        self.revealing_dock = true;
-                        let area_dock = std::mem::replace(&mut self.dock, layer);
-                        RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
-                            self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
-                            self.dock(ui, body, &plan);
-                        });
-                        self.dock = area_dock;
-                        self.revealing_dock = false;
-                    } else {
-                        self.dock(ui, split, &plan);
+                }
+                self.leaf(ui, split, node, rect);
+            }
+            let flow = Flow::new(split.rect, scene.rtl);
+            let mut covered = Vec::new();
+            for (edge, rect) in split.dock_frames() {
+                // A dock the covering bars leave no room for does not show.
+                let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room)) else { continue };
+                let Some(path) = scene.layout.dock_path(edge) else { continue };
+                let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
+                let revealing = dock_claim(edge).is_some();
+                let start = edge == DockEdge::Start;
+                let within = if revealing {
+                    at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
+                } else {
+                    split.rect
+                };
+                let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
+                // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
+                if revealing && !rect.is_positive() {
+                    continue;
+                }
+                leaves.push((path.clone(), rect));
+                if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
+                    shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
+                }
+                if body_only {
+                    // The area shows it once, from the pass's real run; a measuring run lays it out only.
+                    if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
+                        self.report.over.push(Over { path: path.clone(), rect });
                     }
+                    continue;
                 }
-                register_bands(scene, &ctx, at.room, &leaves);
-                // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
-                for rect in covered {
-                    DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+                let (natural, cards) = at.geometry.dock(edge);
+                let plan = DockPlan { edge, columns, rect, within, flow, open: at.open.clone(), natural, cards };
+                if revealing {
+                    // The revealed dock's spots go to a registry of their own, so a release over it cannot land on
+                    // a canvas group it covers.
+                    let layer = revealed_dock_registry(scene.dock, edge);
+                    DockTargets::<P>::register_room(&ctx, layer, split.rect);
+                    covered.push(rect);
+                    self.revealing_dock = true;
+                    let area_dock = std::mem::replace(&mut self.dock, layer);
+                    RevealedDock::new(rect).id_salt(("edge dock", scene.dock, edge)).show(ui, |ui, body| {
+                        self.take_revealed_drop(ui, edge, rect, at.shell.as_ref());
+                        self.dock(ui, body, &plan);
+                    });
+                    self.dock = area_dock;
+                    self.revealing_dock = false;
+                } else {
+                    self.dock(ui, split, &plan);
                 }
-            },
-        );
-        let splits = area
-            .output
-            .dividers
-            .iter()
-            .map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path.clone())), *rect, *node));
+            }
+            register_bands(scene, &ctx, at.room, &leaves);
+            // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
+            for rect in covered {
+                DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+            }
+        });
+        self.report_dividers(area.output);
+    }
+
+    /// The dividers of the groups that lie over the canvas in body-only mode, shown after those groups in `rect`, the
+    /// tree's: the tree itself shows none there, where the groups would cover them.
+    fn over_dividers(&mut self, ui: &mut Ui, rect: Rect, label: Label, frames: u128) {
+        let scene = self.scene;
+        let limits = |panel: &P| scene.spec(panel).limits;
+        let dock_width = |columns: &[Column<P>]| scene.natural(columns).iter().map(|(width, _)| *width).sum::<f32>();
+        let stripless = |panel: &P| scene.spec(panel).canvas;
+        let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless).dock_gap(scene.sizes.dock_gap).docks_over();
+        if !scene.layout.root.as_ref().is_some_and(|root| rules.groups_over(root)) {
+            return;
+        }
+        let host = self.panels;
+        let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
+        let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
+        // A room of its own over the tree, so the two areas do not share the body's.
+        let area = ui
+            .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                in_room(ui, rect, |ui| {
+                    let area = SplitArea::new(label, Bind::given(scene.layout.clone()), rules, frames);
+                    area.source_key(&source_key).source_hint(&source_hint).show_at(ui, rect, |_, _| {})
+                })
+            })
+            .inner;
+        self.report_dividers(area.output);
+    }
+
+    /// Reports the dividers a split area showed and what the pointer or the keys did to them.
+    fn report_dividers(&mut self, area: SplitAreaOutput<P>) {
+        let splits = area.dividers.into_iter().map(|(path, rect, node)| DockSource::new(SourceKind::Divider(DividerKind::Split(path)), rect, node));
         self.report.sources.extend(splits);
-        self.report.split = area.output.edit.events;
+        self.report.split = area.edit.events;
     }
 
     /// The root's target cannot see through the revealed layer, so take its spots on that layer.
@@ -2280,23 +3036,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let owner = scene.dock.with(("edge dock drop", edge));
         let zone = drag::DropZone::new(ui.layer_id(), rect);
         let layer = revealed_dock_registry(scene.dock, edge);
-        let dropped = self.drops.with_target(ui.ctx(), layer, scene.sizes, shell, scene.space, |target| {
+        let dropped = self.drops.with_target(ui.ctx(), layer, scene.sizes, shell, (scene.space, scene.origin), |target| {
             drag::zone_target::<GroupDrag<P>, _>(ui, owner, zone, target).or_else(|| drag::zone_target::<PanelDrag, _>(ui, owner, zone, target))
         });
         if let Some(dropped) = dropped {
-            self.report.actions.push(dropped.action);
+            self.report.actions.push(dropped.into());
             cross_window::accept_cross_window(ui.ctx());
         }
     }
 
     /// A key fed with what every column and the docked tree read of the area: the pruned layout, the dock their spots
-    /// register in, the float bounds, the direction, the look and the host's requests.
+    /// register in, the direction, the look and the host's requests.
     fn area_key(&self, open: Option<&P>) -> MemoKey {
         let scene = self.scene;
         let mut key = MemoKey::new();
         scene.view.key(&mut key);
         self.dock.key(&mut key);
-        scene.bounds.key(&mut key);
         scene.rtl.key(&mut key);
         scene.auto_collapse.key(&mut key);
         key.feed_hash(scene.config);
@@ -2307,32 +3062,82 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         key
     }
 
-    /// The key of `column` shown at `at` ([`Pass::area_key`], its place and the versions of the panels it shows), or
-    /// `None` where one of those panels has no version ([`DockPanels::content`]).
-    fn column_key(&self, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
-        let mut key = self.area_key(at.open.as_ref());
-        at.cell.key(&mut key);
-        at.within.key(&mut key);
-        key.feed_hash(&(at.edge, at.bar, at.card));
+    /// The key of `column` shown at `at` ([`Pass::area_key`], its size, any unshifted coordinates its splitters or open
+    /// flyout read, and the versions of the panels it shows), or `None` where one of those panels has no version
+    /// ([`DockPanels::content`]).
+    fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
+        let scene = self.scene;
+        let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
+        let mut key = self.area_key(open);
+        at.cell.size().key(&mut key);
+        let in_window = at.bar == ColumnBar::Window;
+        if open.is_some() {
+            // An open flyout places its popup from the column's rect inside `within` (`IconicColumn::flyout_plan`).
+            at.cell.min.key(&mut key);
+            at.within.key(&mut key);
+        } else {
+            // While AccessKit builds nodes, each splitter describes its screen coordinate and travel (`divider::describe`),
+            // which `RecordShift` does not move: a docked column's inner edge (`Axis::X`) reads `cell.min.x` and its travel
+            // ceiling in `within`, and stacked open groups' dividers (`Axis::Y`) read `cell.min.y`.
+            if ctx.with_accesskit_parents(|_| ()).is_some() {
+                if at.bar == ColumnBar::Own {
+                    at.cell.min.x.key(&mut key);
+                    self.feed_edge_ceiling(&mut key, column, at);
+                }
+                if !column.iconic && column.groups.iter().filter(|group| !group.minimized).count() >= 2 {
+                    at.cell.min.y.key(&mut key);
+                }
+            }
+            // An iconic column in flyout mode registers its closed popup anchors only while `within` leaves positive room
+            // beside the column (`IconicColumn::overlay`).
+            if column.iconic && (in_window || scene.config.iconic_mode == IconicMode::Flyouts) {
+                let right = (at.edge == DockEdge::Start) != scene.rtl;
+                let within = if at.within.is_positive() { at.within } else { crate::contract::overlay::layer_room(ctx) };
+                let bounds =
+                    if right { within.with_min_x(within.min.x.max(at.cell.right())) } else { within.with_max_x(within.max.x.min(at.cell.left())) };
+                bounds.is_positive().key(&mut key);
+            }
+        }
+        key.feed_hash(&(at.edge, at.bar, at.card, at.bare));
         // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
         // column leaves a group shown apart to the area.
-        let inline = self.revealing_dock || at.bar == ColumnBar::Window || column.iconic;
+        let inline = self.revealing_dock || in_window || column.iconic;
         self.revealing_dock.key(&mut key);
-        self.feed_column(&mut key, column, [at.open.as_ref(), self.scene.rail_footer], inline)?;
+        self.feed_column(&mut key, column, [open, scene.rail_footer], inline)?;
         Some(key.finish())
     }
 
-    /// The key of the docked tree shown at `at` ([`Pass::area_key`], its room, name, the shell's reveal, its frames'
-    /// revision and the versions of every panel it shows), or `None` where one of those panels has no version.
+    /// Feeds the room `within` leaves `column`'s inner-edge divider when that room lowers the divider's travel below the
+    /// column's own maximum width (`DockColumn::edge_divider`, `IconicColumn::edge_divider`).
+    fn feed_edge_ceiling(&self, key: &mut MemoKey, column: &Column<P>, at: &ColumnAt<P>) {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let inset = at.card.map_or(0.0, |place| scene.sizes.inset(place));
+        let most = if column.iconic {
+            scene.sizes.iconic_bounds(column, &spec).1 + inset
+        } else {
+            let expanded = scene.sizes.shown_bounds(column, &spec).1 + inset;
+            if scene.rail_beside(column) { expanded.max(scene.sizes.iconic_bounds(column, &spec).1) } else { expanded }
+        };
+        let room = at.within.width() - scene.sizes.least_pane;
+        (room < most || !room.is_finite()).then_some(room).key(key);
+    }
+
+    /// The key of the docked tree shown at `at` ([`Pass::area_key`], its room, name, the shell's body mode and reveal,
+    /// its frames' revision and the versions of every panel it shows), or `None` where one of those panels has no
+    /// version.
     fn tree_key(&self, at: &TreeAt<P>) -> Option<u128> {
         let mut key = self.area_key(at.open.as_ref());
+        let body_only = at.shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
         at.room.key(&mut key);
         at.label.key(&mut key);
+        body_only.key(&mut key);
         at.shell.as_ref().map(ShellCx::revealed).key(&mut key);
+        at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room).key(&mut key);
         at.frames.key(&mut key);
         at.reveal_bounds.key(&mut key);
         if let Some(root) = self.scene.layout.root.as_ref() {
-            self.feed_node(&mut key, root, at.open.as_ref(), at.claim)?;
+            self.feed_node(&mut key, root, at.open.as_ref(), at.claim, body_only)?;
         }
         Some(key.finish())
     }
@@ -2341,11 +3146,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// ([`Pass::feed_column`]). `None` where one has none. A group whose host view shows apart from the tree
     /// (`DockPanels::group_view_apart`) feeds only that it does: the tree shows nothing of it but the rect it reserves,
     /// which the arrangement and the room in the key hold.
-    fn feed_node(&self, key: &mut MemoKey, node: &Node<P>, open: Option<&P>, claim: [Option<f32>; 2]) -> Option<()> {
+    fn feed_node(&self, key: &mut MemoKey, node: &Node<P>, open: Option<&P>, claim: [Option<f32>; 2], body_only: bool) -> Option<()> {
         match node {
             Node::Split { first, second, .. } => {
-                self.feed_node(key, first, open, claim)?;
-                self.feed_node(key, second, open, claim)
+                self.feed_node(key, first, open, claim, body_only)?;
+                self.feed_node(key, second, open, claim, body_only)
             }
             Node::Tabs { panels, active, .. } => {
                 let active = (*active).min(panels.len().saturating_sub(1));
@@ -2365,6 +3170,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 Some(())
             }
             Node::Dock { side, columns, .. } => {
+                // In body-only mode the tree only records the dock's frame (`Over`); `show_area` draws its columns.
+                if body_only {
+                    return Some(());
+                }
                 let layered = match side {
                     DockEdge::Start => claim[0].is_some(),
                     DockEdge::End => claim[1].is_some(),
@@ -2413,7 +3222,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// How far the report has grown, for [`Pass::drawn_since`].
     fn mark(&self) -> Mark {
-        Mark { sources: self.report.sources.len(), shown: self.report.shown.len(), placed: self.report.placed.len(), apart: self.report.apart.len() }
+        Mark {
+            sources: self.report.sources.len(),
+            shown: self.report.shown.len(),
+            placed: self.report.placed.len(),
+            apart: self.report.apart.len(),
+            over: self.report.over.len(),
+        }
     }
 
     /// What the report gained since `mark`, taken out of it: what a view's run drew.
@@ -2423,6 +3238,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             shown: self.report.shown.split_off(mark.shown),
             placed: self.report.placed.split_off(mark.placed),
             apart: self.report.apart.split_off(mark.apart),
+            over: self.report.over.split_off(mark.over),
         }
     }
 
@@ -2436,6 +3252,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         self.report.shown.extend(drawn.shown);
         self.report.placed.extend(drawn.placed);
         self.report.apart.extend(drawn.apart);
+        self.report.over.extend(drawn.over);
     }
 
     /// The steps a resize `change` of the floating window of the stepped `column`, whose first panel is `first`, sets,
@@ -2469,7 +3286,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             grid.steps_within(change.rect.width())
         };
         if to != steps {
-            self.report.actions.push(Action::set_column_steps(first.clone(), to));
+            self.report.actions.push(Action::set_column_steps(first.clone(), to).into());
         }
         let size = Vec2::new(grid.width(to), chrome + self.stepped_height(ui, body, column, grid.width(to), true).unwrap_or(0.0));
         let left = match change.kind {
@@ -2485,7 +3302,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
     /// whether it continues a move), with its column's width and, for a column with steps ([`stepped`]), its content's
-    /// height at that width. Such a column shows at its steps' width and its content's height under `chrome`, the
+    /// height at that width; a column whose panels fit their content ([`Self::content_fit`]) takes its content's width
+    /// and height. Such a column shows at its steps' width and its content's height under `chrome`, the
     /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
     /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
     /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
@@ -2503,7 +3321,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let ctx = ui.ctx().clone();
         let spec_of = |panel: &P| scene.spec(panel).clone();
         let width = scene.sizes.expanded_width(&window.column, &spec_of);
-        let content = self.stepped_height(ui, body, &window.column, width, true);
+        let (width, content) = match self.stepped_height(ui, body, &window.column, width, true) {
+            Some(content) => (width, Some(content)),
+            None => self.content_fit(ui, body, &window.column, chrome).map_or((width, None), |fit| (fit.x, Some(fit.y))),
+        };
         let shown = content.map(|content| Vec2::new(width, content + chrome));
         let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
         let wrapped = window
@@ -2531,10 +3352,31 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if (moved || saved.scale != scale)
                 && let Some(rect) = native::in_app(&ctx, opening.rect)
             {
-                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect));
+                self.report.actions.extend(native::dropped(&ctx, &at_scale, rect).into_iter().map(Proposed::from));
             }
         }
         (opening, width, content)
+    }
+
+    /// The size under the window's `chrome` of the floating `column` whose every panel fits its content
+    /// ([`PanelSpec::float_fits_content`]): as wide as its widest group's content wants, and its groups' heights at
+    /// that width, and at least its panels' least widths ([`PanelSpec::limits`]), at most the float area's size.
+    /// `None` for any other column, a collapsed one, and one whose every group is minimized.
+    fn content_fit(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, chrome: f32) -> Option<Vec2> {
+        let scene = self.scene;
+        let fits = column.panels().all(|panel| scene.spec(panel).float_fits_content);
+        if !fits || column.iconic || column.groups.iter().all(|group| group.minimized) {
+            return None;
+        }
+        let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
+        for group in &column.groups {
+            let named = named_by_window(scene.config, column);
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false, named, bare: false };
+            width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
+        }
+        let room = scene.bounds.size() - Vec2::new(0.0, chrome);
+        let width = width.min(room.x);
+        Some(Vec2::new(width, self.measure_groups(ui, body, column, width, true).min(room.y.max(0.0))))
     }
 
     /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
@@ -2558,7 +3400,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let (grid, steps) = scene.sizes.stepped(column, &spec_of).filter(|_| height > room + 0.5)?;
         let to = grid.steps_above_for_height(steps, room - chrome, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0));
         (to > steps).then(|| {
-            self.report.actions.push(Action::set_column_steps(first.clone(), to));
+            self.report.actions.push(Action::set_column_steps(first.clone(), to).into());
             grid.width(to)
         })
     }
@@ -2595,13 +3437,42 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         Some(height)
     }
 
-    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
+    /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]), and at least the height
+    /// of its groups at their least heights (`stacked_height`), which the column lays them out at and scrolls them
+    /// under in a shorter body. A rail alone in a compact window ([`Pass::bare_rail`]) fills the body and keeps none.
     fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let bare = in_window && self.bare_rail(ui, column, width);
         let mut height = 0.0;
+        let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
-            height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout: false, named, bare };
+            height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
-        height
+        if bare { height } else { height.max(stacked_height(column, &spec, &scene.sizes)) }
+    }
+
+    /// Whether the floating window of `column`, `width` wide, shows a tool rail alone in a compact window whose band
+    /// holds the grip mark: the column is stepped ([`DockSizes::stepped`]), so the window fits its body to the rail's
+    /// rows, its only group is open and shows a panel with a grid, every panel of the column asks for a compact window
+    /// (`PanelSpec::compact_window`), the window's title row is not a grip (`DockConfig::floating_grip`), and the band
+    /// has room for the mark beside Close and the double arrow (`FloatingGroup::compact_band_holds_grip`). The band is
+    /// then the rail's grip: the rail shows no grip strip of its own and fills the window's body. A rail in a band too
+    /// narrow for the mark keeps its grip strip.
+    fn bare_rail(&self, ui: &Ui, column: &Column<P>, width: f32) -> bool {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let [group] = column.groups.as_slice() else { return false };
+        let active = scene.focus.filter(|panel| group.panels.contains(panel)).or_else(|| group.active_panel());
+        let closes = scene.config.close_button && column.panels().all(|panel| scene.permissions(panel).closable);
+        !column.iconic
+            && !group.minimized
+            && !scene.config.floating_grip
+            && active.is_some_and(|panel| scene.spec(panel).grid.is_some())
+            && column.panels().all(|panel| scene.spec(panel).compact_window)
+            && scene.sizes.stepped(column, &spec).is_some()
+            && FloatingGroup::compact_band_holds_grip(ui, width, usize::from(closes), self.arrow_of(column) != ColumnArrow::Fixed)
     }
 
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
@@ -2635,6 +3506,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses))
     }
 
+    /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
+    /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded.
+    fn window_shape(&self, ui: &Ui, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
+        let scene = self.scene;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let shape = if column.iconic {
+            let size = Vec2::new(scene.sizes.width(column, &spec_of), IconicSizes::of_scope(ui).icons_height(column));
+            WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(column, &spec_of))
+        } else if let Some(content) = content {
+            WindowColumn::fitted(edge, Vec2::new(width, content))
+        } else if let Some(strips) = scene.sizes.minimized_height(column) {
+            WindowColumn::minimized(edge, strips)
+        } else {
+            WindowColumn::expanded(edge)
+        };
+        shape.arrow(self.arrow_of(column))
+    }
+
     /// What a click on the double arrow of `column`, whose first panel is `first`, asks for when it reports
     /// `iconic`: the steps it switches to, or the collapse or expansion of the column; nothing for a column with no
     /// double arrow, whose bar's double click reports the same.
@@ -2650,11 +3539,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// One column, docked or floating: its icons and their flyouts while it is collapsed, else its stacked groups,
     /// each group shown by `group_of`. What the user did on it becomes actions.
-    fn column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>) {
+    fn column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, placement_id: Id) {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
         let dock = self.dock;
-        let ColumnAt { mut cell, edge, bar, within, open, card } = at;
+        let ColumnAt { mut cell, edge, bar, within, open, card, bare } = at;
         let in_window = bar == ColumnBar::Window;
         if in_window {
             DockTargets::<P>::register_room(ui.ctx(), dock, cell);
@@ -2667,11 +3556,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let words = Env::of(ui).words::<MenuWords>();
         let panels = self.panels;
         let icon_rows = |panel: &P| icon_menu_rows(scene, &**panels.borrow(), &words, panel);
+        let icon_runs = |panel: &P, command: DockCommands| panels.borrow().dock_command_enabled(panel, command);
+        // With the tab menu on, a docked icon's menu ends with the host's tab rows, as the docked tab's menu does.
+        let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
                 let shown = IconicColumn::new(name.clone(), dock, column, Bind::given(open), &spec)
+                    .id(placement_id.with("iconic column"))
                     .edge(edge)
                     .opens(opens)
                     .bar(bar)
@@ -2680,7 +3573,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
-                    .icon_menu(&icon_rows);
+                    .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
+                    .icon_menu(&icon_rows)
+                    .icon_command_enabled(&icon_runs);
+                let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {
@@ -2693,26 +3589,35 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
             };
-            if let Some(panel) = footer {
-                let height = IconicSizes::of(ui.ctx()).icons_height(column) + scene.sizes.bar;
-                Panel::new(name.clone())
-                    .id(dock.with(("rail footer", panel)))
-                    .pad(Pad::None)
-                    .footer(|ui, _| {
+            let icons = IconicSizes::of_scope(ui).icons_height(column);
+            let shown = match footer {
+                Some(panel) => {
+                    let shown = Panel::new(name.clone()).id(dock.with(("rail footer", panel))).pad(Pad::None).footer(|ui, _| {
                         // Compact rail controls leave room for the scrolling panel icons in short windows.
                         Stack::new().fill_width().gap(Gap::None).show(ui, |ui, body| {
                             scene.hosted(panel, HostPart::RailFooter, ui, |ui| pass.borrow_mut().panels.borrow_mut().rail_footer(panel, ui, body))
                         });
-                    })
-                    .show_at(ui, cell, |ui, _| {
-                        // design: allow[contract/allocate](the rail lays its icons out in a rect of its own: the panel body claims their height, so the host's footer sits under them)
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
-                        draw(ui, rect, open.clone())
-                    })
-                    .inner
-            } else {
-                Some(draw(ui, cell, open))
-            }
+                    });
+                    (shown, icons + scene.sizes.bar)
+                }
+                None => {
+                    let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
+                    let height = icons + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card);
+                    if height <= cell.height() {
+                        return Some(draw(ui, cell, open));
+                    }
+                    // Icons taller than the column scroll, so every panel's icon stays reachable in a short window.
+                    (Panel::new(name.clone()).id(placement_id.with("icon scroll")).pad(Pad::None), height)
+                }
+            };
+            let (shown, height) = shown;
+            shown
+                .show_at(ui, cell, |ui, _| {
+                    // design: allow[contract/allocate](the column lays its icons out in a rect of their own: the panel body claims their height and scrolls it, and a host's footer sits under them)
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+                    draw(ui, rect, open.clone())
+                })
+                .inner
         };
         let work = if column.iconic {
             let Some(output) = icons(cell, open, card) else { return };
@@ -2752,27 +3657,75 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 self.column_work(column, work);
                 if let (Some(width), Some(first)) = (output.width, column.groups.first().and_then(|group| group.panels.first())) {
-                    self.report.actions.push(Action::resize_iconic(first.clone(), Some(width)));
+                    self.report.actions.push(Action::resize_iconic(first.clone(), Some(width)).into());
                 }
             }
             // The column's dividers carry the host's keys, which the column asks for each divider it reports.
             let host = self.panels;
             let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
-            let shown = DockColumn::new(name.clone(), dock, column, &spec)
-                .source_key(&source_key)
-                .edge(edge)
-                .bar(bar)
-                .arrow(self.arrow_of(column))
-                .within(within)
-                .auto_collapse(scene.auto_collapse)
-                .tab_look(scene.config.tab_look);
-            let shown = match card {
-                Some(place) => shown.card(place),
-                None => shown,
+            let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
+            let arrow = self.arrow_of(column);
+            let column_id = placement_id.with("expanded column");
+            let named = in_window && named_by_window(scene.config, column);
+            // A tool rail alone in a compact window fills the window's body, which is as tall as the rail's rows: it
+            // keeps no group's least height there and never scrolls.
+            let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
+                let fill = bare.then_some(rect);
+                let shown = DockColumn::new(name.clone(), dock, column, &spec)
+                    .id(column_id)
+                    .saved_height_floors(scrolling)
+                    .source_key(&source_key)
+                    .source_hint(&source_hint)
+                    .edge(edge)
+                    .bar(bar)
+                    .arrow(arrow)
+                    .within(within)
+                    .auto_collapse(scene.auto_collapse)
+                    .tab_look(scene.config.tab_look);
+                let shown = match card {
+                    Some(place) => shown.card(place),
+                    None => shown,
+                };
+                shown.show_groups_at(ui, rect, |group, at, ui, body| {
+                    // Measuring and replay may invoke this callback again, so the position comes from the layout.
+                    let index = column.groups.iter().position(|candidate| std::ptr::eq(candidate, group));
+                    let look = Look {
+                        id: Some(column_id.with(("group", index))),
+                        minimized: group.minimized,
+                        section: None,
+                        in_window,
+                        flyout: false,
+                        named,
+                        bare,
+                    };
+                    pass.group(ui, body, &group.panels, group.active, look, GroupAt::Show(fill.unwrap_or(at)));
+                })
             };
-            let output = shown.show_groups_at(ui, cell, |group, rect, ui, body| {
-                self.group_of(ui, body, group, GroupAt::Show(rect), in_window, false);
-            });
+            let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
+            let height = if bare {
+                cell.height()
+            } else {
+                stacked_height(column, &spec, &scene.sizes) + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card)
+            };
+            let output = if height <= cell.height() {
+                show(ui, cell, false, self)
+            } else {
+                // Groups whose least heights are taller than the column scroll, so each group keeps its minimum and
+                // every group stays reachable in a short window.
+                let shown = Panel::new(name.clone()).id(placement_id.with("group scroll")).pad(Pad::None).show_at(ui, cell, |ui, _| {
+                    // design: allow[contract/allocate](the column lays its groups out in a rect of their own: the panel body claims their least heights and scrolls them)
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+                    // The groups take drops and the pointer only where the view shows them.
+                    let outer = self.scroll_clip.replace(ui.clip_rect());
+                    DockTargets::<P>::register_clip(ui.ctx(), dock, self.scroll_clip);
+                    let output = show(ui, rect, true, self);
+                    DockTargets::<P>::register_clip(ui.ctx(), dock, outer);
+                    self.scroll_clip = outer;
+                    output
+                });
+                let Some(output) = shown.inner else { return };
+                output
+            };
             if crate::runtime::measure::effect(ui.ctx(), "dock::divider_report") {
                 let dividers = output.dividers.into_iter().map(|(divider, rect, node)| DockSource::new(SourceKind::Divider(divider), rect, node));
                 self.report.sources.extend(dividers);
@@ -2785,7 +3738,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// Brings the panel a click on its rail icon chose, `front`, to the front of its group.
     fn rail_work(&mut self, front: Option<P>) {
-        self.report.actions.extend(front.map(Action::activate));
+        self.report.actions.extend(front.map(Action::activate).into_iter().map(Proposed::from));
     }
 
     /// Turns what a column reported into actions and drags.
@@ -2793,16 +3746,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let Some(first) = column.groups.first().and_then(|group| group.panels.first()) else { return };
         if let Some(iconic) = work.iconic {
             let action = self.arrow(column, first, iconic);
-            self.report.actions.extend(action);
+            self.report.actions.extend(action.into_iter().map(Proposed::from));
         }
         if let Some(item) = work.picked {
-            self.pick(first, item);
+            // The menu of the column's own bar is no panel's: a hold on the first panel does not stop it.
+            self.run_item(first, item);
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);
         }
         for (anchor, height) in work.resized {
-            self.report.actions.push(Action::resize_group(anchor, Some(height)));
+            self.report.actions.push(Action::resize_group(anchor, Some(height)).into());
         }
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
@@ -2812,26 +3766,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 Some((grid, steps)) if !column.iconic => {
                     let to = grid.steps_within(width);
                     if to != steps {
-                        self.report.actions.push(Action::set_column_steps(first.clone(), to));
+                        self.report.actions.push(Action::set_column_steps(first.clone(), to).into());
                     }
                 }
-                _ => self.report.actions.push(if column.iconic {
-                    Action::resize_iconic(first.clone(), Some(width))
-                } else {
-                    Action::resize_column(first.clone(), width)
-                }),
+                _ => self.report.actions.push(
+                    if column.iconic { Action::resize_iconic(first.clone(), Some(width)) } else { Action::resize_column(first.clone(), width) }
+                        .into(),
+                ),
             }
         }
         if let Some(resize) = work.flyout {
             let panel = resize.panel;
             if let Some(width) = resize.width {
-                self.report.actions.push(Action::resize_flyout_width(panel.clone(), Some(width)));
+                self.report.actions.push(Action::resize_flyout_width(panel.clone(), Some(width)).into());
             }
             if let Some(height) = resize.height {
-                self.report.actions.push(Action::resize_flyout_height(panel.clone(), Some(height)));
+                self.report.actions.push(Action::resize_flyout_height(panel.clone(), Some(height)).into());
             }
             if resize.offset.is_some() {
-                self.report.actions.push(Action::move_flyout_top(panel, resize.offset));
+                self.report.actions.push(Action::move_flyout_top(panel, resize.offset).into());
             }
         }
     }
@@ -2864,12 +3817,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The floating windows of the pruned layout, each a `FloatingGroup` holding its one column, drawn as a dock
     /// column is with the window's title row as the column's bar, in an OS window where the config, the platform and
     /// its panels allow one. A window takes the drops over it on its own layer, from the spots its column registers in
-    /// its own registry. `open` is the open flyout, which a collapsed window's icons share with the docks'. `started`
-    /// is the layout a running move or resize of a window began on. Returns the move or resize of a window in the app
-    /// window this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
+    /// its own registry. `open` is the open flyout, which a collapsed window's icons share with the docks'.
+    /// Clears the in-app gesture in `moving` if its float opens an OS window. Returns the move or resize of a window
+    /// in the app this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
     ///
-    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its title row's
-    /// double arrow sits at that end, and its collapsed column shows against that edge of its rect. A move or resize
+    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its collapsed column
+    /// shows against that edge of its rect, while its title row's double arrow sits at the row's end. A move or resize
     /// keeps the edge the window had when it began, so nothing jumps while the window crosses the middle. A collapsed
     /// window's move ends at the edge nearer the strip where it was dropped, with the rect that shows the strip there
     /// ([`WindowColumn::dropped`]); an expanded window's move leaves its edge to its rect. A collapsed window's sides
@@ -2887,13 +3840,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// bottom the fewest whose content fits the height, and the window keeps its place; a drag of its left side keeps
     /// its right edge. An OS window takes that rect at once ([`native::place`]); the app runs its grips, so the OS
     /// sizes it no other way. An OS window that is not yet at a recorded place opens at that size inside the work area
-    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it.
+    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it. A
+    /// resize of an in-app window records the rect of the steps it sets. An in-app window at rest whose rect holds
+    /// another size than the one it shows at records the shown size at its rect's place (`Action::MoveFloating`) when
+    /// it shows every panel it holds and all of them may move. Its move and its drop outline then take that size.
     fn windows(
         &mut self,
         ui: &mut Ui,
         body: &mut BodyCx<'_>,
         open: &Option<P>,
-        started: Option<&Layout<P>>,
+        moving: &mut Option<Moving>,
     ) -> Option<(P, PlacementChange, Option<DockEdge>)> {
         let scene = self.scene;
         let ctx = ui.ctx().clone();
@@ -2911,21 +3867,41 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the
-            // main window's. A grip title row draws no rule under it.
-            let ruled = !scene.config.floating_grip;
+            // main window's. A grip title row and a compact one, which a window of panels that all ask for it shows,
+            // draw no rule under them.
+            let compact = !specs.is_empty() && specs.iter().all(|spec| spec.compact_window);
+            let ruled = !scene.config.floating_grip && !compact;
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
             let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            // The window's column lays out as it was measured at that width.
+            let bare = self.bare_rail(ui, &window.column, width);
+            if opening.spec.is_some() && moving.is_some_and(|gesture| gesture.window == window.id) {
+                *moving = None;
+            }
             let scale = opening.spec.as_ref().and(os_scale);
             let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
             let mut actions = Vec::new();
+            let (rows, _) = self.menu_rows(body, &active);
+            // A window that names its one panel shows that panel's menu button in its title row, where the panel's own
+            // header showed it, keyed with the host's menu key.
+            let asked = self.panels.borrow().panel_menu_button(&active);
+            let menu_button = named_by_window(scene.config, &window.column)
+                && !rows.is_empty()
+                && (asked || scene.config.panel_menu_always || !self.panels.borrow_mut().panel_rows(&active).is_empty());
+            let menu_key = if menu_button { self.panels.borrow().menu_key(&active) } else { None };
+            // The menu's rows take the keys the panel's docked menu gives them, whether its button or a context request
+            // on the band opens it.
+            let menu_rows_key = self.panels.borrow().menu_rows_key(&active);
+            if menu_button {
+                actions.push(HeaderAction::Menu);
+            }
             if scene.config.close_button && rights.iter().all(|rights| rights.closable) {
                 actions.push(HeaderAction::Close);
             }
-            let (rows, _) = self.menu_rows(body, &active);
             let picked = Cell::new(None);
             let dropped = RefCell::new(None);
             let mut target = DockDropTarget::new(&ctx, dock, scene.layout, &policy);
@@ -2937,26 +3913,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             target.placing = Some(Placing::new(scene.sizes, &spec_of, &protected).window(window.id));
             // The window is an instance of the group scope: its menu's command rows reach it, and run on its active
             // panel through the same path as a docked group's.
-            let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &policy).floated(scene.floated), &active);
+            let mut states = menu_states(scene, &**self.panels.borrow(), &active);
             body.env.get::<DockCommandNames>().retitle(&mut states, &body.words::<DockCommandWords>());
             let mut commands = Vec::new();
+            let title_docks = scene.config.title_double_docks
+                && named_by_window(scene.config, &window.column)
+                && states.iter().any(|(cmd, state)| matches!(cmd, DockCommands::DockPanel) && state.is_enabled());
             let spec = scene.spec(&active);
-            let began = started.and_then(|layout| layout.floating.iter().find(|began| began.id == window.id));
+            let began = moving.filter(|began| began.window == window.id);
             // The window's rect in the app window: for an OS window, where it would sit there.
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
-            let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
+            let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (scene.origin.shown_rect(began.rect), began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let shape = if window.column.iconic {
-                let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
-                WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
-            } else if let Some(content) = content {
-                WindowColumn::fitted(edge, Vec2::new(width, content))
-            } else if let Some(strips) = scene.sizes.minimized_height(&window.column) {
-                WindowColumn::minimized(edge, strips)
-            } else {
-                WindowColumn::expanded(edge)
-            }
-            .arrow(self.arrow_of(&window.column));
+            let shape = self.window_shape(ui, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
             // emits their nodes, takes them as keys.
             let window_keys = {
@@ -2965,14 +3934,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     host.source_key(&SourceKind::WindowResize(anchor.clone(), edge))
                 })
             };
+            // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
+            // other limits, raising its width floor for content-sized panels just as the model raises each spec.
+            // A fitted stepped column still takes its steps' width instead of these limits.
+            let limits = specs
+                .iter()
+                .filter(|spec| spec.least_width_from_content && !spec.host_body)
+                .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
+                .limits;
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
-                .limits(scene.spec(&anchor).limits)
+                .limits(limits)
                 .sized(Sizing::Fill)
                 .column(shape)
-                .resizable(specs.iter().all(|spec| spec.allow_float_resize))
+                .resizable(specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content))
                 .actions(actions)
+                .menu_key(menu_key)
+                .menu_rows_key(menu_rows_key)
                 .grip(scene.config.floating_grip)
+                .compact(compact)
                 .rounded_body(scene.config.floating_rounded_body)
                 .window_of(anchor.clone())
                 .takes_drops(target, &dropped)
@@ -2981,15 +3961,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if let Some(scale) = scale {
                 group = group.scale(scale);
             }
-            // The host's focus request brings the window that holds its panel to the front.
-            if scene.focus.is_some_and(|focus| window.panels().any(|held| held == focus)) {
+            if named_by_window(scene.config, &window.column) {
+                group = group.titled();
+            }
+            // The host's focus or raise request, and the window cycle's landing, bring the window that holds the panel to
+            // the front.
+            let holds = |asked: Option<&P>| asked.is_some_and(|asked| window.panels().any(|held| held == asked));
+            let raised = holds(scene.focus) || holds(scene.raise) || holds(scene.brought);
+            if raised {
                 group = group.raise();
             }
             if let Some(grab) = continued {
                 group = group.continue_move(grab);
-            }
-            if scene.raise.is_some_and(|raised| window.panels().any(|held| held == raised)) {
-                group = group.raise();
             }
             group = match opening.spec.clone() {
                 Some(window_spec) => group.native(window_spec),
@@ -3006,6 +3989,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let area_dock = std::mem::replace(&mut self.dock, dock);
             let drawn = self.report.sources.len();
             let first_group = self.report.shown.len();
+            let first_action = self.report.actions.len();
             let shown = group.show_group(ui, |ui, body| {
                 for (command, state) in states.iter().cloned() {
                     body.publish(command, state);
@@ -3016,12 +4000,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // An OS window's flyouts and other layers take the room around the window (`overlay::layer_room`); an
                 // in-app window's stay in the float area.
                 let within = if opening.spec.is_some() { Rect::NOTHING } else { scene.bounds };
-                let at = ColumnAt { cell: body.rect, edge, bar: ColumnBar::Window, within, open: open.clone(), card: None };
+                let at = ColumnAt { cell: body.rect, edge, bar: ColumnBar::Window, within, open: open.clone(), card: None, bare };
                 let name = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
                 self.shown_column(ui, &name, &window.column, at, window.id);
             });
             self.dock = area_dock;
             let output = shown.output;
+            crate::contract::overlay::note_floating_group(&ctx, DockArea::<P>::floating_window(&active), output.response.id, raised);
             native::waited(&ctx, &opening, &output);
             // The window's grips, then everything it drew, in the OS window it shows in, if it has one.
             let grips = output.grip.map(|(rect, node)| DockSource::new(SourceKind::WindowGrip(anchor.clone()), rect, node));
@@ -3043,7 +4028,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             );
             if let Some(dropped) = dropped.into_inner() {
                 cross_window::accept_cross_window(&ctx);
-                self.report.actions.push(dropped.action);
+                self.report.actions.push(dropped.into());
             }
             // The height above the window's body at its scale: the title row, the rule under it unless the row is a
             // grip, and in the app window the band over it.
@@ -3074,14 +4059,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         let (rect, keeps) =
                             if output.collapsed_width.is_some() { (rect, Some(edge)) } else { shape.dropped(rect, scene.bounds, scene.rtl) };
                         kept.edge = keeps.unwrap_or(kept.edge);
-                        self.report.actions.push(Action::move_floating_with_edge(anchor.clone(), rect, keeps));
+                        self.report.actions.push(Action::move_floating_with_edge(anchor.clone(), rect, keeps).into());
                     }
                     // The OS window's place changes in every pass of a move; the workspace records it once, when the move
                     // ends.
-                    if !output.moving {
-                        let reported = native::reported(&ctx, window, viewport, |shown| kept.kept(shown, opening.rect, chrome, scene.rtl));
-                        self.report.actions.extend(reported);
-                    }
+                    let reported = native::recorded(&ctx, (window, scene.dock), viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
+                    self.report.actions.extend(reported.into_iter().map(Proposed::from));
                 }
             } else if let Some(mut change) = output.placed.filter(|change| change.kind != PlacementKind::Move || change.phase == GesturePhase::Commit)
             {
@@ -3092,15 +4075,39 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 if change.phase == GesturePhase::Commit && output.collapsed_width.is_none() {
                     (change.rect, keeps) = shape.dropped(change.rect, scene.bounds, scene.rtl);
                 }
-                // The window keeps the place of its steps; its size is the steps' own, whatever the rect keeps.
+                // The window records the place and the size of its steps.
                 if let Some(rect) = resized {
-                    change.rect = Rect::from_min_size(rect.min, opening.rect.size());
+                    change.rect = rect;
                 }
                 if change.phase == GesturePhase::Commit {
                     self.report.events.push(DockEvent::FloatPlaced { panel: anchor.clone(), rect: change.rect });
                 }
                 moved = Some((anchor.clone(), change, keeps));
             }
+            // A fit records the shown size of an in-app window at rest when it shows every panel it holds and every
+            // panel may move.
+            let at_rest = output.placed.is_none() && !output.moving && began.is_none() && continued.is_none();
+            // Record the fit with the selection that it was measured for. A click can override
+            // the host's focus request for this pass.
+            let transient_focus = scene.focus.is_some_and(|focus| {
+                window.column.groups.iter().any(|group| group.panels.contains(focus) && group.active_panel() != Some(focus))
+                    && !self.report.actions[first_action..]
+                        .iter()
+                        .flat_map(|proposed| std::iter::once(&proposed.action).chain(&proposed.then))
+                        .any(|action| matches!(action, Action::Activate { panel, .. } if panel == focus))
+            });
+            let fitted = shape.fitted.filter(|_| {
+                at_rest
+                    && !transient_focus
+                    && opening.spec.is_none()
+                    && scene
+                        .unpruned
+                        .floating
+                        .iter()
+                        .find(|held| held.id == window.id)
+                        .is_some_and(|held| held.panels().eq(window.panels()) && held.panels().all(|panel| scene.permissions(panel).movable))
+            });
+            self.report.fitted.extend(shown_size_edit(window, &anchor, &opening, (fitted, chrome)));
             // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
             if let Some(width) = output.collapsed_width {
                 let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
@@ -3108,20 +4115,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             // The OS close of a native window arrives here as well, also where the title row offers no Close.
             if output.action == Some(HeaderAction::Close) && rights.iter().all(|rights| rights.closable) {
-                self.report.actions.push(Action::close_window(anchor.clone()));
+                self.report.actions.push(Action::close_window(anchor.clone()).into());
             }
             if let Some(item) = picked.get() {
                 self.pick(&active, item);
             }
             // The window's commands run from its body, below the title row.
             let body = opening.rect.size() - Vec2::new(0.0, chrome);
-            for command in commands {
-                self.run(&active, command, Some(body));
-            }
+            self.run_window(&active, commands, body);
             // The title row is the column's bar: its double arrow collapses or expands the column.
-            if let Some(iconic) = output.iconic {
+            if title_docks && output.title_double_pressed {
+                self.run(&active, DockCommands::DockPanel, Some(body));
+            } else if let Some(iconic) = output.iconic {
                 let action = self.arrow(&window.column, &anchor, iconic);
-                self.report.actions.extend(action);
+                self.report.actions.extend(action.into_iter().map(Proposed::from));
             }
         }
         moved
@@ -3148,42 +4155,79 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     out
 }
 
-/// The workspace edit of a floating window's move or resize, the step `phase` of a gesture that `action`
-/// (`Action::MoveFloating`) places the window by: the gesture runs from the window's `Begin` to its `Commit`, so one
-/// drag is one undo step. A move by the title row arrives only as its `Commit`, which sets the place. `moving` holds
-/// the gesture and the workspace it began on; `rights` are the panels' permissions with the lock applied, which refuse
-/// the move of a locked workspace.
+/// The fit that records the size an in-app floating window shows at, when the rect it opened at (`opening`) holds
+/// another size: a new or copied window's rect, or one whose content grew or shrank. The window keeps its place and
+/// edge, and takes `fitted`, its content's size, with its `chrome` above it. The caller supplies `fitted` for a window
+/// at rest that shows every panel it holds and whose panels may all move. The move of its title row and the outline
+/// of its drop then take that rect. Returns `None` for an OS window, one waiting to open as one, one without a
+/// `fitted` size, and one whose rect is within half a point of that size.
+fn shown_size_edit<P: Clone>(window: &Floating<P>, panel: &P, opening: &native::Opening, (fitted, chrome): (Option<Vec2>, f32)) -> Option<Fit<P>> {
+    let size = fitted.filter(|_| opening.spec.is_none() && !opening.waits)? + Vec2::new(0.0, chrome);
+    let differs = (opening.rect.size() - size).abs().max_elem() > 0.5;
+    differs.then(|| Fit { window: window.id, panel: panel.clone(), rect: Rect::from_min_size(opening.rect.min, size), edge: window.edge })
+}
+
+/// The workspace `current` with the window of the gesture `held` back at the rect and edge the gesture began with,
+/// keeping the workspace's other edits. `None` once the workspace no longer holds the window.
+fn restored_window<P: Clone + Eq + Hash>(current: &Arc<Workspace<P>>, held: Moving) -> Option<Mixed<Arc<Workspace<P>>>> {
+    let panel = current.layout().floating.iter().find(|window| window.id == held.window)?.panels().next()?.clone();
+    let mut next = Workspace::clone(current);
+    next.apply(Action::move_floating_with_edge(panel, held.rect, held.edge), false, |_| Permissions::ALL).ok()?;
+    Some(Mixed::Same(Arc::new(next)))
+}
+
+/// Builds one step of a floating window's move or resize. A drag is one undo step, and a title-row move
+/// arrives as a single commit. Restoring the starting rect and edge preserves the workspace's other edits.
 fn window_edit<P: Clone + Eq + Hash>(
     ctx: &Context,
     current: &Arc<Workspace<P>>,
     rights: &HashMap<P, Permissions>,
-    moving: &mut Option<Moving<P>>,
+    moving: &mut Option<Moving>,
     phase: GesturePhase,
-    action: Action<P>,
+    (panel, rect, edge): (&P, Rect, Option<DockEdge>),
     label: Arc<str>,
 ) -> Option<EditEvent<Arc<Workspace<P>>>> {
-    let moved = || {
+    let window = current.layout().floating.iter().find(|window| window.contains(panel))?;
+    let placed = || {
         let mut next = Workspace::clone(current);
         let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
-        next.apply(action.clone(), false, policy).ok().map(|_| Arc::new(next))
+        next.apply(Action::move_floating_with_edge(panel.clone(), rect, edge), false, policy).ok().map(|_| Arc::new(next))
     };
-    let begin = |moving: &mut Option<Moving<P>>| {
+    let restored = |held: Moving| restored_window(current, held);
+    let begin = |moving: &mut Option<Moving>| {
         let id = crate::runtime::edit::next_gesture_id(ctx);
-        *moving = Some(Moving { id, before: Arc::clone(current) });
+        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge });
         EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&label), None)
     };
+    // Another tab can become the anchor during a resize. The window ID stays the same.
+    let matches = moving.is_some_and(|held| held.window == window.id);
     match phase {
-        GesturePhase::Begin => Some(begin(moving)),
-        GesturePhase::Update => match moving.as_ref() {
-            Some(held) => Some(EditEvent::update(held.id, moved()?)),
-            None => Some(begin(moving)),
+        GesturePhase::Begin if moving.is_none() || matches => Some(begin(moving)),
+        GesturePhase::Update => match moving.as_ref().filter(|_| matches) {
+            Some(held) => Some(EditEvent::update(held.id, placed()?)),
+            None if moving.is_none() => Some(begin(moving)),
+            None => None,
         },
-        GesturePhase::Commit => match moving.take() {
-            Some(held) => Some(EditEvent::commit(held.id, Mixed::Same(held.before), moved()?)),
-            None => Some(EditEvent::set(Mixed::Same(Arc::clone(current)), moved()?, label, None)),
-        },
-        _ => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, Some(Mixed::Same(held.before)))),
+        GesturePhase::Commit if matches => {
+            let held = moving.take()?;
+            // A commit the permissions refuse ends the gesture back at its starting rect and edge.
+            match placed() {
+                Some(after) => Some(EditEvent::commit(held.id, restored(held)?, after)),
+                None => Some(EditEvent::cancel(held.id, CancelReason::Refused, restored(held))),
+            }
+        }
+        GesturePhase::Commit => Some(EditEvent::set(Mixed::Same(Arc::clone(current)), placed()?, label, None)),
+        _ if matches => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(held))),
+        _ => None,
     }
+}
+
+/// Declares a group's panels as the windows its pane holds, `shown` in front, so the window cycle visits each of them,
+/// a covered one included, and brings the one it lands on to the front through the area (`focus::pane_windows`).
+fn pane_windows<P: Clone + Eq + Hash>(ctx: &Context, scene: &Scene<'_, P>, members: &[P], shown: &P) {
+    let windows =
+        members.iter().map(|panel| crate::runtime::focus::PaneWindow::new(PanelKey::of(panel).0, scene.spec(panel).label.as_str())).collect();
+    crate::runtime::focus::pane_windows(ctx, scene.dock, windows, PanelKey::of(shown).0);
 }
 
 /// Shows `panel`'s body in a group's body, in the host's style and once per pass where the body is the app's own egui

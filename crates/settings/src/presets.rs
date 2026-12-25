@@ -36,6 +36,7 @@ pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
 /// The longest preset name, in characters (`Profiles`' limit).
 pub const MAX_NAME_CHARS: usize = names::MAX_NAME_CHARS;
+pub use crate::names::{NameFault, checked_name};
 
 /// The envelope's version written by this library.
 pub const FORMAT_VERSION: u32 = 1;
@@ -193,7 +194,7 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     /// Renames preset `from` to `to`; `BadName` when `to` is not valid or another preset has it
     /// ignoring case (a change of case alone is allowed).
     pub fn rename(&self, from: &str, to: &str) -> Result<(), PresetFolderError> {
-        let to = checked_name(to)?;
+        let to = checked_entry_name(to)?;
         let stored = self.find(from)?;
         if self.entry_names().iter().any(|n| *n != stored && n.to_lowercase() == to.to_lowercase()) {
             return Err(PresetFolderError::BadName);
@@ -214,7 +215,7 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
     pub fn import(&self, file_name: &str, bytes: &[u8]) -> Result<String, PresetFolderError> {
         self.from_bytes(bytes)?;
         let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        let base = checked_name(stem)?;
+        let base = checked_entry_name(stem)?;
         let taken: Vec<String> = self.entry_names().iter().map(|n| n.to_lowercase()).collect();
         let name = std::iter::once(base.clone())
             .chain((2..).map(|n| format!("{base} {n}")))
@@ -295,7 +296,7 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
 
     /// The stored spelling of the entry whose name matches `name` ignoring case.
     fn find(&self, name: &str) -> Result<String, PresetFolderError> {
-        let wanted = checked_name(name)?.to_lowercase();
+        let wanted = checked_entry_name(name)?.to_lowercase();
         self.entry_names().into_iter().find(|n| n.to_lowercase() == wanted).ok_or(PresetFolderError::NotFound)
     }
 
@@ -328,7 +329,7 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
 
     /// Writes `bytes` as `name`, replacing a preset whose name matches ignoring case.
     fn put(&self, name: &str, bytes: &[u8]) -> Result<(), PresetFolderError> {
-        let name = checked_name(name)?;
+        let name = checked_entry_name(name)?;
         let wanted = name.to_lowercase();
         let old = self.entry_names().into_iter().find(|n| n.to_lowercase() == wanted);
         self.put_replacing(old.as_deref().unwrap_or(&name), &name, bytes)
@@ -410,7 +411,7 @@ fn unsupported() -> PresetFolderError {
 }
 
 /// `name` trimmed, or `BadName` when it can't be a file name on every platform.
-fn checked_name(name: &str) -> Result<String, PresetFolderError> {
+fn checked_entry_name(name: &str) -> Result<String, PresetFolderError> {
     names::checked_name(name).map_err(|_| PresetFolderError::BadName)
 }
 

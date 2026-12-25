@@ -469,6 +469,66 @@ fn palette_images_open_as_rgb() {
     assert!(decode(&build(true, false, &[d], &[0]).bytes).is_err());
 }
 
+/// TIFF LZW (MSB-first, 9-bit codes) of `data` as literals only; valid while the table stays
+/// under 512 entries.
+fn lzw_literals(data: &[u8]) -> Vec<u8> {
+    let (mut out, mut acc, mut nbits) = (Vec::new(), 0u32, 0u32);
+    for code in std::iter::once(256u32).chain(data.iter().map(|&b| u32::from(b))).chain(std::iter::once(257)) {
+        acc = acc << 9 | code;
+        nbits += 9;
+        while nbits >= 8 {
+            out.push((acc >> (nbits - 8)) as u8);
+            nbits -= 8;
+        }
+    }
+    if nbits > 0 {
+        out.push((acc << (8 - nbits)) as u8);
+    }
+    out
+}
+
+/// A palette image with one alpha sample after each index (`BitsPerSample` written once), as
+/// layout applications write EPS previews: it opens as RGBA with the palette colour and the alpha.
+#[test]
+fn palette_with_alpha_opens_as_rgba() {
+    let mut map = vec![0u64; 768];
+    map[0] = 0xffff;
+    map[1] = 16 * 257;
+    map[256 + 1] = 32 * 257;
+    map[512 + 1] = 48 * 257;
+    let with_alpha = |pixels: &[u8], extra: u64, lzw: bool| {
+        let mut d = strips(3, 1, 8, 1, 3, 1, pixels).tag(320, SHORT, &map).tag(338, SHORT, &[extra]);
+        for e in &mut d.entries {
+            match e.0 {
+                277 => e.2 = vec![V::N(2)],
+                259 if lzw => e.2 = vec![V::N(5)],
+                _ => {}
+            }
+        }
+        d.chunks = vec![if lzw { lzw_literals(pixels) } else { pixels.to_vec() }];
+        d
+    };
+    let unassociated = [0, 255, 1, 0, 1, 255];
+    for (little, big) in ORDERS {
+        for lzw in [false, true] {
+            let img = decode_ok(&build(little, big, &[with_alpha(&unassociated, 2, lzw)], &[0]).bytes);
+            assert_eq!((img.layout(), img.sample_type()), (ChannelLayout::Rgba, SampleType::U8));
+            assert_eq!(img.data(), &[255, 0, 0, 255, 16, 32, 48, 0, 16, 32, 48, 255], "little {little} big {big} lzw {lzw}");
+        }
+    }
+    // Associated alpha is turned straight: half-covered (16, 32, 48) was stored as is, so the
+    // colour was premultiplied by 128/255; fully transparent has no colour left.
+    let associated = [1, 128, 1, 0, 0, 255];
+    let img = decode_ok(&build(true, false, &[with_alpha(&associated, 1, false)], &[0]).bytes);
+    assert_eq!(img.data(), &[32, 64, 96, 128, 0, 0, 0, 0, 255, 0, 0, 255]);
+    // Alpha stored as a separate plane is refused, not misread.
+    let mut d = with_alpha(&unassociated, 2, false).tag(284, SHORT, &[2]);
+    d.chunks = vec![vec![0, 1, 0], vec![255, 0, 255]];
+    d.entries.retain(|e| e.0 != 278);
+    let d = d.tag(278, LONG, &[1]);
+    assert!(decode(&build(true, false, &[d], &[0]).bytes).is_err());
+}
+
 #[test]
 fn wide_and_odd_sample_formats() {
     for (little, big) in ORDERS {

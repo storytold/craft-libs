@@ -838,3 +838,45 @@ fn an_edit_of_a_value_a_nested_measurement_read_measures_the_enclosing_body_agai
     fresh.idle(6, |ui| show(ui, true, Some(11), None));
     assert_eq!(outer_rect.get(), edited, "the layout after the rerun equals a fresh measurement");
 }
+
+/// Changing whether a row fills its room invalidates its same-pass measurement, in either order.
+#[trial]
+fn width_proposals_do_not_reuse_content_width_measurements() {
+    use craft_behavior::Proposal;
+
+    for proposals in [[Proposal::Ideal, Proposal::Width(480.0)], [Proposal::Width(480.0), Proposal::Ideal]] {
+        let mut frames = Frames::new();
+        frames.frame(vec![], |ui| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(480.0, f32::INFINITY));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                Panel::new().layout(BodyLayout::row()).id_salt("content parent").show(ui, |ui, _| {
+                    let runs = Cell::new(0);
+                    let measure = |salt: &str, proposal| {
+                        let mut row = Panel::new().id_salt(salt).layout(BodyLayout::row()).sizing(Sizing::FillWidth);
+                        row.measure_in(ui, proposal, |ui, _| {
+                            runs.set(runs.get() + 1);
+                            Block::new(Vec2::new(10.0, 20.0)).sizing(Sizing::FillWidth).show(ui);
+                            Block::new(Vec2::new(100.0, 20.0)).show(ui);
+                        })
+                    };
+                    let expected = measure("fresh", proposals[1]);
+                    let before = runs.get();
+                    assert_eq!(measure("fresh", proposals[1]), expected);
+                    let compatible_runs = runs.get() - before;
+                    measure("reused", proposals[0]);
+                    let actual = measure("reused", proposals[1]);
+                    assert_eq!(actual, expected, "a prior {:?} must not change {:?}", proposals[0], proposals[1]);
+                    let before = runs.get();
+                    assert_eq!(measure("reused", proposals[1]), expected, "matching width states still serve the same size");
+                    assert_eq!(runs.get() - before, compatible_runs, "repeated proposals retain the fresh row's reuse behavior");
+                    let ideal = measure("ideal", Proposal::Ideal);
+                    assert_eq!(measure("unbounded", Proposal::Width(f32::INFINITY)), ideal, "an infinite proposal does not give a width");
+                    let wide = measure("wide", Proposal::Width(480.0));
+                    assert!(wide.x > ideal.x * 2.0, "the width proposal gives filling content more room: {wide:?}, {ideal:?}");
+                    // Measurements allocate nothing. Keep the content-sized parent at the same width in its real run.
+                    Block::new(Vec2::new(480.0, 10.0)).show(ui);
+                });
+            });
+        });
+    }
+}

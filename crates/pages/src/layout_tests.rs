@@ -76,4 +76,59 @@ fn a_page_fit_two_up_row_fits_the_spread_with_and_without_a_cover() {
     }
 }
 
+#[trial]
+fn continuous_fit_shows_one_whole_page_without_the_next() {
+    let sizes = [LETTER; 3];
+    let room = viewport();
+    let spacings = [
+        ("margin = 2 * gap", SPACING),
+        ("gap < margin < 2 * gap", PageSpacing { gap: 16.0, margin: 20.0, ..SPACING }),
+        ("margin = gap", PageSpacing { gap: 18.0, margin: 18.0, ..SPACING }),
+    ];
+    let alone = |laid: &PagedLayout, page: usize, top: f64, label: &str| {
+        let bottom = top + room.height;
+        let shown = laid.rects[page];
+        assert!(shown.y0 >= top - 1e-6 && shown.y1 <= bottom + 1e-6, "{label}: page {page} fits whole: {shown:?} in {top}..{bottom}");
+        for (other, r) in laid.rects.iter().enumerate() {
+            if other != page {
+                assert!(r.y1 <= top + 1e-6 || r.y0 >= bottom - 1e-6, "{label}: page {other} stays out of sight: {r:?} in {top}..{bottom}");
+            }
+        }
+    };
+    for (name, spacing) in spacings {
+        for fit in [Fit::Page, Fit::Height] {
+            let options = LayoutOptions { continuous: true, ..LayoutOptions::ACROBAT };
+            let Some(scale) = fit_scale(&sizes, room, fit, &options, &spacing, Some(0)) else {
+                panic!("{name} {fit:?}: a fit has a scale");
+            };
+            let laid = place_pages(&sizes, scale, room, &options, &spacing);
+            // At the top of the document, page 0 starts `margin` below 0.
+            alone(&laid, 0, 0.0, &format!("{name} {fit:?} at top"));
+            // Going to page 1 puts its top one `gap` below the viewport top (where page 0 ends).
+            let goto_page_1 = laid.rects[1].y0 - spacing.gap;
+            alone(&laid, 1, goto_page_1, &format!("{name} {fit:?} at page 1"));
+
+            // One page on its own keeps `margin` above and below it.
+            let single = LayoutOptions { continuous: false, ..options };
+            let Some(single_scale) = fit_scale(&sizes, room, fit, &single, &spacing, Some(0)) else {
+                panic!("{name} {fit:?}: a single-page fit has a scale");
+            };
+            let single_laid = place_pages(&sizes, single_scale, room, &single, &spacing);
+            assert!(single_laid.rects[0].height() <= room.height - 2.0 * spacing.margin + 1e-6, "{name} {fit:?}: single-page fit keeps both margins");
+            if spacing.margin > spacing.gap {
+                assert!(scale > single_scale, "{name} {fit:?}: continuous fits larger ({scale}) than single-page ({single_scale})");
+            } else {
+                assert!((scale - single_scale).abs() < 1e-9, "{name} {fit:?}: equal gap and margin keep the same scale");
+            }
+        }
+    }
+    // With page gaps hidden, continuous Fit::Page still leaves room for the top margin so page 0 fits whole at the top.
+    let gapless = LayoutOptions { continuous: true, page_gaps: false, ..LayoutOptions::ACROBAT };
+    let Some(scale) = fit_scale(&sizes, room, Fit::Page, &gapless, &SPACING, Some(0)) else {
+        panic!("gapless: Fit::Page has a scale");
+    };
+    let laid = place_pages(&sizes, scale, room, &gapless, &SPACING);
+    alone(&laid, 0, 0.0, "gapless at top");
+}
+
 // Every zoom the view offers lays out as shown: 6400 % is not cut to a smaller scale.

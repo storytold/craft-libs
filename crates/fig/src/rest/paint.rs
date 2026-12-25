@@ -316,6 +316,19 @@ pub(super) fn effect(e: &Kv, k: f64) -> Option<Value> {
     if e.get("blurOpType").and_then(Kv::str) == Some("PROGRESSIVE") {
         o.insert("blurType".into(), json!("PROGRESSIVE"));
     }
+    // A glass's light and lens under their REST names; the depth is a length. (Its splay is stored
+    // only as a bound variable.)
+    for (from, to, length) in [
+        ("specularAngle", "lightAngle", false),
+        ("specularIntensity", "lightIntensity", false),
+        ("refractionIntensity", "refraction", false),
+        ("refractionRadius", "depth", true),
+        ("chromaticAberration", "dispersion", false),
+    ] {
+        if let Some(x) = num(e, from).and_then(|x| scaled(x, if length { k } else { 1.0 })) {
+            o.insert(to.into(), json!(x));
+        }
+    }
     let vars = [
         ("colorVar", "color"),
         ("radiusVar", "radius"),
@@ -323,6 +336,12 @@ pub(super) fn effect(e: &Kv, k: f64) -> Option<Value> {
         ("xVar", "offsetX"),
         ("yVar", "offsetY"),
         ("startRadiusVar", "startRadius"),
+        ("specularAngleVar", "lightAngle"),
+        ("specularIntensityVar", "lightIntensity"),
+        ("refractionIntensityVar", "refraction"),
+        ("refractionRadiusVar", "depth"),
+        ("chromaticAberrationVar", "dispersion"),
+        ("splayVar", "splay"),
     ];
     if let Some(b) = bound(Some(e), &vars) {
         o.insert("boundVariables".into(), b);

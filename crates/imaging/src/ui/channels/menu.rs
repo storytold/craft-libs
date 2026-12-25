@@ -218,7 +218,8 @@ impl ChannelsCommands {
     }
 
     fn applies_to_row<K>(self, row: Option<&ChannelRow<K>>) -> bool {
-        self.applies_to(row.map(|row| row.kind)) || (self == Self::Delete && row.is_some_and(ChannelRow::can_delete_color))
+        self.applies_to(row.map(|row| row.kind))
+            || (self == Self::Delete && row.is_some_and(|row| row.can_delete_color() || row.can_delete_quick_mask()))
     }
 
     /// The event the command makes over `rows` with the modifiers `mods` held; `None` when it does nothing there.
@@ -411,8 +412,9 @@ fn checked(command: ChannelsCommands, kind: Option<ChannelKind>) -> Option<bool>
     }
 }
 
-/// Shows the context menu of the row `row`, hanging from `opener`, and returns the command that ran.
-pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<K>, words: &ChannelsWords) -> Option<ChannelsCommands> {
+/// Shows the context menu of the row `row`, hanging from `opener`, and returns the command that ran and whether the menu
+/// closed this pass.
+pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<K>, words: &ChannelsWords) -> (Option<ChannelsCommands>, bool) {
     let kind = Some(row.kind);
     let units = Env::of(ui).units();
     let lines = plan(kind, row.can_delete_color());
@@ -460,5 +462,6 @@ pub(super) fn show_row_menu<K>(ui: &mut Ui, opener: &Response, row: &ChannelRow<
         }
         ran
     });
-    shown.inner.flatten()
+    let closed = shown.output.closed.is_some();
+    (shown.inner.flatten(), closed)
 }

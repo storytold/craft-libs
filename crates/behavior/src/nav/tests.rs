@@ -57,6 +57,21 @@ fn flat_moves_skip_disabled_rows_and_stop_or_wrap_at_the_ends() {
     assert_eq!(go(NavShape::Flat, &rows, &mut none, NavMove::Up), NavStep::Moved(4), "the first backward move lands on the last row");
 }
 
+/// Seven rows flowing down columns of three: Left and Right keep the row across columns and stop where the next column
+/// is too short; Down at a column's foot goes on to the top of the next one.
+#[test]
+fn column_flow_moves_across_by_a_column_and_down_through_the_order() {
+    let rows = Rows::flat(7);
+    let shape = NavShape::column_flow(3);
+    let mut state = NavState::at(1);
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Moved(4), "Right keeps the row in the next column");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Forward), NavStep::Stay, "the last column has no second row");
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Moved(1));
+    assert_eq!(go(shape, &rows, &mut state, NavMove::Back), NavStep::Stay, "the first column has none before it");
+    let mut foot = NavState::at(2);
+    assert_eq!(go(shape, &rows, &mut foot, NavMove::Down), NavStep::Moved(3), "a column's foot leads to the next column's top");
+}
+
 /// Rows of 3, 1 and 2 positions; a sheet of 3 rows by 4 columns; four items at free positions.
 struct Shapes;
 
@@ -120,6 +135,116 @@ fn notched(notches: f32, mods: craft_keymap::Mods) -> crate::wheel::Wheel {
     wheel
 }
 
+/// `WheelCarry` adds part notches until they make a whole one, counts a point share's scroll in notches of the
+/// control, hands a share of several notches on whole, and drops its part on a turn the other way and at a gesture's
+/// end.
+#[test]
+fn wheel_carry_adds_part_notches_into_whole_ones() {
+    use crate::wheel::{Wheel, WheelPhase, WheelUnit};
+    use craft_keymap::Mods;
+    use emath::Vec2;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let notch = Vec2::splat(40.0);
+    let points = |y: f32| Wheel::new(Vec2::new(0.0, y), Mods::NONE, WheelUnit::Point, WheelPhase::Move);
+    let mut carry = WheelCarry::default();
+    let mut step = |wheel: Wheel| wheel_step(&steps, ValueAxes::Both, &carry.carry(wheel, notch), false);
+    let quarters: Vec<_> = (0..4).map(|_| step(notched(0.25, Mods::NONE))).collect();
+    let (ignored, one_up) = (StepResult::Ignored, StepResult::Set(51.0));
+    assert_eq!(quarters, [ignored, ignored, ignored, one_up], "four quarter lines step one notch");
+    let thirds: Vec<_> = (0..3).map(|_| step(notched(0.333, Mods::NONE))).collect();
+    assert_eq!(thirds, [ignored, ignored, one_up], "three thirds rounded to a thousandth step one notch");
+    assert_eq!(step(points(80.0)), StepResult::Set(52.0), "a point share of two notches steps two");
+    assert_eq!(step(points(20.0)), ignored, "half a notch of points steps nothing");
+    assert_eq!(step(points(20.0)), one_up, "the other half completes the notch");
+    for _ in 0..49 {
+        assert_eq!(step(points(0.8)), ignored);
+    }
+    assert_eq!(step(points(0.8)), one_up, "the fiftieth point share completes one notch");
+    assert_eq!(step(notched(0.75, Mods::NONE)), ignored);
+    assert_eq!(step(notched(-0.5, Mods::NONE)), ignored, "a turn the other way drops the part up");
+    assert_eq!(step(notched(-0.5, Mods::NONE)), StepResult::Set(49.0), "and counts from where it turned");
+    assert_eq!(step(notched(0.75, Mods::NONE)), ignored);
+    let mut end = points(0.0);
+    end.phase = WheelPhase::End;
+    assert_eq!(step(end), ignored, "a gesture's end steps nothing");
+    assert_eq!(step(notched(0.25, Mods::NONE)), ignored, "and the next gesture starts from no part");
+    assert_eq!(step(notched(0.75, Mods::NONE)), one_up);
+    assert_eq!(step(notched(1.999, Mods::NONE)), StepResult::Set(52.0), "1.999 lines round up to two notches");
+    assert_eq!(step(notched(-0.998, Mods::NONE)), ignored, "the remainder from rounding does not add to a reverse turn");
+    let mut nan = notched(0.5, Mods::NONE);
+    nan.lines = Vec2::new(0.0, f32::NAN);
+    assert_eq!(step(nan), ignored, "lines that are not a number step nothing");
+    assert_eq!(step(notched(0.5, Mods::NONE)), ignored, "and drop the part");
+    assert!(!carry.is_empty(), "half a notch is kept");
+    let mut infinite = notched(0.5, Mods::NONE);
+    infinite.scroll.y = f32::INFINITY;
+    assert_eq!(carry.carry(infinite, notch), infinite, "infinite scroll is returned unchanged");
+    assert!(carry.is_empty(), "infinite scroll drops the part");
+    carry.carry(points(20.0), notch);
+    assert!(!carry.is_empty(), "half a notch is kept");
+    let mut nan = points(0.0);
+    nan.lines = Vec2::new(f32::NAN, 0.0);
+    carry.carry(nan, notch);
+    assert!(carry.is_empty(), "NaN lines with zero scroll drop the part");
+    carry.carry(points(0.02), notch);
+    assert!(!carry.is_empty(), "a tiny point share is kept");
+}
+
+/// `wheel_notches` reads a share as its direction, its whole notches and the modifiers' scale, and a scroll that is not
+/// a number as no notches; `wheel_step_by` steps by their product.
+#[test]
+fn wheel_notches_count_whole_lines_in_the_scroll_s_direction() {
+    use craft_keymap::Mods;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let notches = |lines: f32, mods: Mods| wheel_notches(&steps, ValueAxes::Both, &notched(lines, mods), false, WheelRule::Scaled);
+    let two_down = notches(-2.0, Mods::NONE).expect("two lines down are notches");
+    assert_eq!((two_down.direction, two_down.count, two_down.scale), (-1, 2.0, 1.0));
+    let shift = notches(1.0, Mods { shift: true, ..Mods::NONE }).expect("a Shift line is a notch");
+    assert_eq!((shift.direction, shift.count, shift.scale), (1, 1.0, 10.0));
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &notched(-2.0, Mods::NONE), false, WheelRule::Scaled), StepResult::Set(48.0));
+    let mut nan = notched(1.0, Mods::NONE);
+    nan.scroll = emath::Vec2::new(0.0, f32::NAN);
+    assert_eq!(wheel_notches(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), None, "a scroll that is not a number steps nothing");
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), StepResult::Ignored);
+    let mut nan_lines = notched(1.0, Mods::NONE);
+    nan_lines.lines = emath::Vec2::new(0.0, f32::NAN);
+    for rule in [WheelRule::Bar, WheelRule::Scaled] {
+        assert_eq!(
+            wheel_notches(&steps, ValueAxes::Both, &nan_lines, false, rule),
+            None,
+            "{rule:?}: a line count that is not a number steps nothing"
+        );
+    }
+}
+
+/// Invalid line counts are ignored on either axis; finite point and line shares keep their rule.
+#[test]
+fn wheel_notches_reject_nonfinite_line_counts() {
+    use craft_keymap::Mods;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    for horizontal in [false, true] {
+        for rule in [WheelRule::Bar, WheelRule::Scaled] {
+            for lines in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 2.0] {
+                let mut wheel = notched(1.0, Mods::NONE);
+                wheel.lines.y = lines;
+                if horizontal {
+                    wheel.scroll = emath::Vec2::new(wheel.scroll.y, 0.0);
+                    wheel.lines = emath::Vec2::new(lines, 0.0);
+                }
+                let ignored = !lines.is_finite() || (rule == WheelRule::Bar && lines > 0.0 && lines < 1.0);
+                let turn = wheel_notches(&steps, ValueAxes::Both, &wheel, false, rule);
+                assert_eq!(turn.is_none(), ignored, "horizontal {horizontal}, {rule:?}, lines {lines}");
+                let stepped = wheel_step_by(&steps, ValueAxes::Both, &wheel, false, rule);
+                if ignored {
+                    assert_eq!(stepped, StepResult::Ignored);
+                } else {
+                    assert!(matches!(stepped, StepResult::Set(value) if value > steps.value && value < steps.max));
+                }
+            }
+        }
+    }
+}
+
 /// photocraft#19749: in an options bar only whole notches step, Alt and Ctrl/Cmd step like a plain notch on a whole-step
 /// field (Opacity) and not at all on a fractional one (Feather), and Shift, with Ctrl/Cmd too, steps ten; elsewhere
 /// the wheel keeps its rule.
@@ -160,4 +285,53 @@ fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s
     let scaled = |notches: f32, mods: Mods| set(wheel_step(&opacity, ValueAxes::Both, &notched(notches, mods), false));
     assert!(scaled(1.0, alt).is_some_and(|v| v > 50.0 && v < plain), "Alt steps fine outside a bar");
     assert_eq!(scaled(0.34, Mods::NONE), Some(plain), "a part notch counts one outside a bar");
+}
+
+/// A group head (0) over a line of three presets and a line of one, then a closed group (5): wrapped into columns.
+struct Wrapped {
+    open: [bool; 6],
+}
+
+impl NavOutline for Wrapped {
+    fn len(&self) -> usize {
+        6
+    }
+    fn depth(&self, at: usize) -> usize {
+        usize::from(!matches!(at, 0 | 5))
+    }
+    fn has_children(&self, at: usize) -> bool {
+        matches!(at, 0 | 5)
+    }
+    fn open(&self, at: usize) -> bool {
+        self.open[at]
+    }
+    fn is_section(&self, _: usize) -> bool {
+        false
+    }
+    fn enabled(&self, _: usize) -> bool {
+        true
+    }
+    fn row_len(&self, row: usize) -> Option<usize> {
+        [1, 3, 1, 1].get(row).copied()
+    }
+}
+
+/// In a grouped list wrapped into columns, Right opens a closed group and Left closes an open one, as in the tree;
+/// on a preset Left and Right step to the cell beside it and Up and Down to the line above or below.
+#[test]
+fn a_ragged_tree_opens_and_closes_its_groups_and_moves_between_cells() {
+    let rows = Wrapped { open: [true, false, false, false, false, false] };
+    let shape = NavShape::RaggedTree;
+    let at = |lead: usize, mv: NavMove| step(shape, &rows, &mut NavState::at(lead), mv, MoveMods::PLAIN);
+    assert_eq!(at(0, NavMove::Back), NavStep::Collapse(0), "Left closes an open group");
+    assert_eq!(at(5, NavMove::Forward), NavStep::Expand(5), "Right opens a closed group");
+    assert_eq!(at(2, NavMove::Forward), NavStep::Moved(3), "Right on a preset goes to the cell beside it");
+    assert_eq!(at(2, NavMove::Back), NavStep::Moved(1));
+    assert_eq!(at(2, NavMove::Down), NavStep::Moved(4), "Down goes to the line below");
+    assert_eq!(at(1, NavMove::Up), NavStep::Moved(0), "Up from the first line reaches the head");
+    assert_eq!(
+        step(NavShape::RaggedGrid, &rows, &mut NavState::at(5), NavMove::Forward, MoveMods::PLAIN),
+        NavStep::Stay,
+        "a plain ragged grid keeps its moves"
+    );
 }

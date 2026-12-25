@@ -2,6 +2,7 @@
 
 use crate::part::PartRef;
 use crate::sense::Sense;
+use craft_keymap::Mods;
 use emath::{Pos2, Rect, Vec2};
 use std::cmp::Ordering;
 
@@ -39,6 +40,14 @@ pub enum HitShape {
         closed: bool,
         /// How far from the chain a point still hits it, in points.
         reach: f32,
+    },
+    /// A retained open path placed in the hit layer without copying its vertices.
+    #[non_exhaustive]
+    SharedPath {
+        /// Vertices in path-local coordinates.
+        points: std::sync::Arc<[Pos2]>,
+        /// Translation into the hit layer.
+        offset: Vec2,
     },
     /// A filled polygon.
     Polygon(Vec<Pos2>),
@@ -85,6 +94,11 @@ impl HitShape {
         HitShape::Polyline { points, closed, reach }
     }
 
+    /// Hit a translated, immutable open line within the usual line reach.
+    pub fn shared_path(points: std::sync::Arc<[Pos2]>, offset: Vec2) -> Self {
+        Self::SharedPath { points, offset }
+    }
+
     /// The part of `within` outside `polygon`.
     pub fn outside_polygon(within: Rect, polygon: Vec<Pos2>) -> Self {
         HitShape::OutsidePolygon { within, polygon }
@@ -102,6 +116,7 @@ impl HitShape {
             HitShape::Excluding { shape, .. } => shape.bounds(),
             HitShape::Circle { center, radius } => Rect::from_center_size(*center, Vec2::splat(radius * 2.0)),
             HitShape::Segment { a, b } => Rect::from_two_pos(*a, *b),
+            HitShape::SharedPath { points, offset } => Rect::from_points(points).translate(*offset),
             HitShape::Polyline { points, .. } | HitShape::Polygon(points) => {
                 points.iter().fold(Rect::NOTHING, |bounds, point| bounds.union(Rect::from_min_max(*point, *point)))
             }
@@ -116,6 +131,7 @@ impl HitShape {
             HitShape::Rect(rect) => HitShape::Rect(rect.translate(by)),
             HitShape::Circle { center, radius } => HitShape::Circle { center: *center + by, radius: *radius },
             HitShape::Segment { a, b } => HitShape::Segment { a: *a + by, b: *b + by },
+            HitShape::SharedPath { points, offset } => Self::shared_path(points.clone(), *offset + by),
             HitShape::Polyline { points: line, closed, reach } => HitShape::Polyline { points: points(line), closed: *closed, reach: *reach },
             HitShape::Polygon(polygon) => HitShape::Polygon(points(polygon)),
             HitShape::OutsidePolygon { within, polygon } => HitShape::OutsidePolygon { within: within.translate(by), polygon: points(polygon) },
@@ -142,6 +158,12 @@ impl HitShape {
                 HitShape::Circle { center: pos(*center, *to_center), radius: near(*radius, *to_radius) }
             }
             (HitShape::Segment { a, b }, HitShape::Segment { a: to_a, b: to_b }) => HitShape::Segment { a: pos(*a, *to_a), b: pos(*b, *to_b) },
+            (Self::SharedPath { points: a, offset }, Self::SharedPath { points: b, offset: dest }) if std::sync::Arc::ptr_eq(a, b) => {
+                Self::shared_path(a.clone(), Vec2::new(near(offset.x, dest.x), near(offset.y, dest.y)))
+            }
+            (Self::SharedPath { points: a, offset }, Self::SharedPath { points: b, offset: dest }) if a.len() == b.len() => {
+                Self::shared_path(a.iter().zip(b.iter()).map(|(x, y)| pos(*x + (*offset - *dest), *y)).collect(), *dest)
+            }
             (HitShape::Polyline { points: line, closed, reach }, HitShape::Polyline { points: to_line, reach: to_reach, .. }) => {
                 HitShape::Polyline { points: points(line, to_line), closed: *closed, reach: near(*reach, *to_reach) }
             }
@@ -176,6 +198,7 @@ impl HitShape {
             }
             HitShape::Circle { center, radius } => center.distance(point) <= radius.max(across / 2.0),
             HitShape::Segment { a, b } => segment_distance(point, *a, *b) <= reach,
+            HitShape::SharedPath { points, offset } => points.windows(2).any(|p| segment_distance(point - *offset, p[0], p[1]) <= reach),
             HitShape::Polyline { points, closed, reach: own } => {
                 let reach = own.max(across / 2.0);
                 let closing = closed.then(|| points.first().zip(points.last())).flatten();
@@ -199,6 +222,7 @@ impl HitShape {
             HitShape::Rect(rect) => rect.contains(point),
             HitShape::Circle { center, radius } => center.distance(point) <= *radius,
             HitShape::Segment { a, b } => segment_distance(point, *a, *b) <= LINE_REACH,
+            HitShape::SharedPath { points, offset } => points.windows(2).any(|p| segment_distance(point - *offset, p[0], p[1]) <= LINE_REACH),
             HitShape::Polyline { points, closed, reach } => {
                 let closing = closed.then(|| points.first().zip(points.last())).flatten();
                 points.windows(2).any(|pair| segment_distance(point, pair[0], pair[1]) <= *reach)
@@ -314,6 +338,10 @@ pub struct Shape<O> {
     pub stacking: u32,
     /// Whether a passed drag targets the arena root instead of the next shape.
     pub drag_to_root: bool,
+    /// An optional runtime hit qualification: only a primary press with exactly these button-down modifiers.
+    /// The pointer runtime filters the recorded shape before geometric resolution; hover uses held modifiers.
+    /// None preserves ordinary routing, and nonmatching presses pass through.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl<O: Clone> Shape<O> {
@@ -335,7 +363,19 @@ impl<O: Clone> Shape<O> {
 impl<O> Shape<O> {
     /// A shape of `owner` at stack `position`.
     pub const fn new(shape: HitShape, sense: Sense, owner: O, part: Option<PartRef>, priority: HitPriority, position: u32) -> Self {
-        Shape { shape, sense, owner, part, priority, position, local: false, min_across: 0.0, stacking: 0, drag_to_root: false }
+        Shape {
+            shape,
+            sense,
+            owner,
+            part,
+            priority,
+            position,
+            local: false,
+            min_across: 0.0,
+            stacking: 0,
+            drag_to_root: false,
+            primary_modifiers: None,
+        }
     }
 
     /// The hit area is at least `across` points wide and high.

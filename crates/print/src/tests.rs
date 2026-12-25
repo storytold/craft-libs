@@ -633,6 +633,27 @@ fn queue_duplex_respects_explicit_and_matching_driver_settings() {
     assert_eq!(resolved.driver_settings, job.driver_settings);
 }
 
+/// Settings whose public part ends at `dmFields` (`dmSize` 76) hold no colour or two-sided field,
+/// even when `dmFields` names them: the private part after them is not read or written as those
+/// fields.
+#[trial]
+fn settings_too_short_for_colour_and_two_sided_leave_both_to_the_driver() {
+    let mut bytes = dev_mode_bytes(76, 24, 100, 0xAB);
+    bytes[72..76].copy_from_slice(&(0x800u32 | 0x1000).to_le_bytes());
+    // Private bytes at the offsets of dmColor (monochrome) and dmDuplex (long edge).
+    bytes[92..94].copy_from_slice(&1i16.to_le_bytes());
+    bytes[94..96].copy_from_slice(&2i16.to_le_bytes());
+    let short = rgb::DevMode::from_bytes(bytes).unwrap();
+    assert_eq!(DriverSettings::new("Office", short.clone()).choices(), DriverChoices::default());
+    for color in [crate::OutputColor::Monochrome, crate::OutputColor::Color] {
+        let changed = crate::dev_mode::with_color(&short, color);
+        assert_eq!(changed.as_bytes(), short.as_bytes(), "the private part is not written");
+    }
+    let job = Job::default();
+    let resolved = dev_mode::with_queue_duplex(&job, "Office", || Ok(short.clone()), || Some(true));
+    assert_eq!(resolved.as_ref(), &job);
+}
+
 #[trial]
 fn queue_duplex_leaves_missing_or_invalid_defaults_to_the_driver() {
     let job = Job::default();

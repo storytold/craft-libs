@@ -11,6 +11,7 @@ struct Prop {
     into: bool,
     optional: bool,
     flag: bool,
+    must_use: bool,
     boxed: bool,
     /// The trait-object bounds of a `boxed = ".."` option, for a field whose type is an alias of the box.
     boxed_bounds: Option<syn::punctuated::Punctuated<TypeParamBound, syn::Token![+]>>,
@@ -42,6 +43,8 @@ fn parse_prop(attr: &Attribute) -> syn::Result<Prop> {
             prop.optional = true;
         } else if meta.path.is_ident("flag") {
             prop.flag = true;
+        } else if meta.path.is_ident("must_use") {
+            prop.must_use = true;
         } else if meta.path.is_ident("boxed") {
             prop.boxed = true;
             if meta.input.peek(syn::Token![=]) {
@@ -65,7 +68,7 @@ fn parse_prop(attr: &Attribute) -> syn::Result<Prop> {
             read_quantity(&meta)?;
         } else {
             return Err(meta.error(
-                "unknown `prop` option; expected `into`, `optional`, `flag`, `boxed`, `boxed = \"..\"`, `name = \"..\"`, `func = \"..\"`, `vis = \"..\"` or `quantity = \"..\"`",
+                "unknown `prop` option; expected `into`, `optional`, `flag`, `must_use`, `boxed`, `boxed = \"..\"`, `name = \"..\"`, `func = \"..\"`, `vis = \"..\"` or `quantity = \"..\"`",
             ));
         }
         Ok(())
@@ -94,6 +97,7 @@ fn setter(field: &Field, attr: &Attribute) -> syn::Result<TokenStream> {
     }
     let name = prop.name.as_ref().unwrap_or(field_name);
     let vis = prop.vis.as_ref().map_or_else(|| quote!(pub), |vis| quote!(#vis));
+    let must_use = prop.must_use.then(|| quote!(#[must_use]));
     let ty = &field.ty;
     if prop.optional && (wrapped(ty, "Option").is_none() || prop.into || prop.flag || prop.boxed || prop.func.is_some()) {
         return Err(syn::Error::new_spanned(ty, "`optional` is for an Option field and takes no conversion"));
@@ -107,6 +111,7 @@ fn setter(field: &Field, attr: &Attribute) -> syn::Result<TokenStream> {
         let body = quote!(self.#field_name = true;);
         return Ok(quote! {
             #(#docs)*
+            #must_use
             #vis fn #name(mut self) -> Self {
                 #body
                 self
@@ -125,6 +130,7 @@ fn setter(field: &Field, attr: &Attribute) -> syn::Result<TokenStream> {
         };
         return Ok(quote! {
             #(#docs)*
+            #must_use
             #vis fn #name<T: #bounds>(mut self, value: T) -> Self {
                 self.#field_name = ::core::option::Option::Some(::std::boxed::Box::new(value));
                 self
@@ -150,6 +156,7 @@ fn setter(field: &Field, attr: &Attribute) -> syn::Result<TokenStream> {
     };
     Ok(quote! {
         #(#docs)*
+        #must_use
         #vis fn #name(mut self, #parameter) -> Self {
             self.#field_name = #stored;
             self
@@ -174,6 +181,11 @@ const COLLECTION: &[Forwarded] = &[
     ),
     ("slow_click_rename", "bool", "A plain click on the label of the only selected row, with no second click following, opens its rename editor."),
     (
+        "rename_selects_name",
+        "bool",
+        "The rename editor selects the name without its extension, the text before its last dot, as a file browser renames a file.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
@@ -183,6 +195,8 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "A double click on the rename column renames only on the row's painted name; elsewhere in the column it activates.",
     ),
+    ("rename_ignores_down", "bool", "The plain Down arrow does nothing in the rename editor; off, it commits the name and moves the lead."),
+    ("rename_plain_enter", "bool", "Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor; off, they commit the name."),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
@@ -192,6 +206,8 @@ const COLLECTION: &[Forwarded] = &[
     ("activate", "$ui::contract::ActivateOn", "Which gesture activates a row."),
     ("striped", "bool", "Odd rows are tinted: the item reads `ItemCx::row.striped`."),
     ("allow_empty", "bool", "A press on the empty space below the rows empties the selection."),
+    ("escape_clears", "bool", "Escape on the focused multi-select collection empties the selection; off, it stays with the commands around it."),
+    ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
     ("arrows_select", "bool", "The arrow keys select the row they move the lead to; off, they move the lead only."),
@@ -208,7 +224,11 @@ const COLLECTION: &[Forwarded] = &[
     ("header", "bool", "The header row over the columns is shown."),
     ("digit_keys", "bool", "Digit keys arrive as digit intents instead of type-ahead."),
     ("menu_on_click", "bool", "A plain click on a row asks for its menu, as a secondary click does."),
-    ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead) or the component around it."),
+    (
+        "item_keys",
+        "$ui::contract::ItemKeys",
+        "Who takes the arrow keys: the collection (moves the lead), the component around it, or a cursor of the collection's own.",
+    ),
     ("marquee", "bool", "A drag on the background selects the rows it covers."),
     ("deletable", "bool", "Delete and Backspace at the lead report the items to delete."),
     ("hover_keys", "$ui::contract::HoverKeys", "The item keys the collection also takes while the pointer is over it."),
@@ -236,10 +256,17 @@ const COLLECTION: &[Forwarded] = &[
         "The key of the current item, which shows the current mark and reports itself as the current one of its set.",
     ),
     (
+        "current_keys",
+        "::std::vec::Vec<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
+        "Several current items: each listed key shows the current mark and reports itself as a current one of its set.",
+    ),
+    ("drag_picture", "$ui::contract::DragPicture", "The picture an item drag shows by the pointer, mapped from the row drag (`RowPreview::Item`)."),
+    (
         "picks_beside_current",
         "bool",
         "The selection is a pick beside the current item: a plain click empties it, modified clicks pick without moving the lead.",
     ),
+    ("primary_picks", "bool", "Whether only a primary click picks an item, leaving secondary and middle clicks to menus or panning."),
 ];
 
 /// The `ContainerProps` builders a `#[container]` field forwards: the ones a collection or container takes from its
@@ -248,6 +275,7 @@ const COLLECTION: &[Forwarded] = &[
 const CONTAINER: &[Forwarded] = &[
     ("command_scope", "$ui::runtime::commands::CommandScope", "Commands of `scope` reach the component while focus is in it."),
     ("surface", "$ui::style::SurfaceKind", "The surface painted behind the body."),
+    ("framed_surface", "$ui::style::SurfaceKind", "The surface's fill and ink inside the theme's frame, without changing the body's layout."),
     ("pad", "$ui::contract::Pad", "The padding tier between the edge and the content."),
     ("live", "$ui::contract::Politeness", "The body is a live region announced with this politeness."),
     ("end", "$ui::contract::EndRegion", "The region at the line's end edge, outside the body scroll."),

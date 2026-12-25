@@ -47,6 +47,8 @@ pub(crate) struct Request {
     options: Vec<(String, String)>,
     /// The printer the driver's settings were chosen for, and their DEVMODE as hex.
     driver_settings: Option<(String, String)>,
+    /// [`crate::WindowsRoute::GdiRaster`] rather than the XPS route.
+    gdi_raster: bool,
 }
 
 impl Request {
@@ -67,6 +69,7 @@ impl Request {
             title: job.title.clone(),
             options: job.options.clone(),
             driver_settings: job.driver_settings.as_ref().map(|settings| (settings.printer().to_owned(), settings.dev_mode().to_hex())),
+            gdi_raster: job.windows_route == crate::WindowsRoute::GdiRaster,
         }
     }
 
@@ -91,6 +94,7 @@ impl Request {
             title: self.title,
             options: self.options,
             driver_settings,
+            windows_route: if self.gdi_raster { crate::WindowsRoute::GdiRaster } else { crate::WindowsRoute::Xps },
         })
     }
 }
