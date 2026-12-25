@@ -262,3 +262,35 @@ fn a_moved_right_click_never_opens_the_previous_rows_menu() {
     }
     assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
 }
+
+/// Whether each painted label reading `label` is italic, in paint order.
+fn painted_italics(shapes: &[egui::Shape], label: &str) -> Vec<bool> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => text.galley.job.sections.first().map(|section| section.format.italics),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The built-in first row (None, Basic Paragraph) is italic, also with its override mark; a style the user named is
+/// upright, even one called None (photocraft#27595).
+#[trial]
+fn only_the_built_in_style_row_is_italic() {
+    for (kind, first, overridden) in
+        [(TextStyleKind::Character, "None", false), (TextStyleKind::Character, "None", true), (TextStyleKind::Paragraph, "Basic Paragraph", false)]
+    {
+        let mut selection = Selection::<u64>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = [TextStyleRow::new(0, first), TextStyleRow::new(1, "None"), TextStyleRow::new(2, "Emphasis")];
+            let _ = TextStylesPanel::new("Styles", kind, &rows, Bind::bound(&mut selection)).current(Some(0), overridden).target(true).show(ui);
+        });
+        fixture.idle(10);
+        let shapes = fixture.frame_shapes();
+        let shown = if overridden { format!("{first}+") } else { first.to_owned() };
+        assert_eq!(painted_italics(&shapes, &shown).first(), Some(&true), "{shown} is italic");
+        assert_eq!(painted_italics(&shapes, "None").last(), Some(&false), "a style named None is upright");
+        assert_eq!(painted_italics(&shapes, "Emphasis"), vec![false], "a named style is upright");
+    }
+}
