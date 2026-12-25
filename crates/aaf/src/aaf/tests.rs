@@ -2354,6 +2354,36 @@ fn a_turnover_opens_sequences_that_only_group_clips() {
     assert_eq!(cuts(&grouped), cuts(&flat));
 }
 
+/// A group beside a dissolve is not opened, also when it is the only thing in another group: a dissolve longer than
+/// its last clip would refuse the whole song.
+#[test]
+fn a_group_beside_a_dissolve_is_left_out_alone_however_deep_it_is() {
+    let rate = FrameRate::FPS_24;
+    let clips = |i: usize, name: &str| vec![clip(rate, i, 0, 12, name), clip(rate, i, 24, 12, name), clip(rate, i, 0, 48, name)];
+    let root = store::read(&audio_turnover_with(clips, None)).unwrap();
+    let kept = |levels: usize| {
+        let mut root = root.clone();
+        let track = turnover_track(&mut root);
+        let items = objs_mut(track, pid::COMPONENTS);
+        let last = items.remove(2);
+        let (short, long) = (items[1].i64(pid::LENGTH).unwrap(), last.i64(pid::LENGTH).unwrap());
+        let mut inside = std::mem::take(items);
+        for _ in 0..levels {
+            inside = vec![sound_component(cls::SEQUENCE, 2 * short).with(pid::COMPONENTS, Value::StrongVec(inside))];
+        }
+        let n = short + 2;
+        let dissolve = sound_component(cls::TRANSITION, n)
+            .data_prop(pid::CUT_POINT, 0i64.to_le_bytes().to_vec())
+            .with(pid::OPERATION_GROUP, Value::Strong(Box::new(audio_group(def::MONO_AUDIO_DISSOLVE, n, vec![]))));
+        inside.extend([dissolve, last]);
+        track.set(pid::COMPONENTS, Value::StrongVec(inside));
+        track.set(pid::LENGTH, Value::Data((2 * short + long - n).to_le_bytes().to_vec()));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        turnover::read_with(&bytes, None, turnover::Options::with_mix().leave_out_unreadable()).unwrap().tracks[0].cuts.len()
+    };
+    assert_eq!((kept(1), kept(2)), (1, 1));
+}
+
 /// Some programs count every slot in samples, the timecode's too, put the one clip of a media item between two
 /// empty fillers, and give a clip without automation a gain line with no points.
 #[test]

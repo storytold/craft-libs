@@ -444,25 +444,23 @@ fn rounding(end: Ratio, limit: Ratio, frame: Ratio) -> Result<Option<Ratio>> {
 
 /// The components of a track with a sequence that only groups some of them opened up. One beside a
 /// transition is opened only when it holds a single component, which is then what the transition is for.
-fn ungrouped<'a>(items: &'a [Obj], depth: usize, out: &mut Vec<&'a Obj>) -> Result<()> {
+/// `beside` says whether `items` themselves are the inside of one beside a transition.
+fn ungrouped<'a>(items: &'a [Obj], depth: usize, beside: bool, out: &mut Vec<&'a Obj>) -> Result<()> {
     let transition = |i: Option<usize>| i.and_then(|i| items.get(i)).is_some_and(|o| o.class == cls::TRANSITION);
     for (i, item) in items.iter().enumerate() {
         let inner = item.objs(pid::COMPONENTS);
+        let beside = beside || transition(i.checked_sub(1)) || transition(Some(i + 1));
         let opens = item.class == cls::SEQUENCE
             && depth < 16
             && match inner {
                 [one] => same_span(item, one),
                 _ => {
                     let total = inner.iter().try_fold(0i64, |sum, c| sum.checked_add(c.i64(pid::LENGTH).filter(|n| *n >= 0)?));
-                    !transition(i.checked_sub(1))
-                        && !transition(Some(i + 1))
-                        && !inner.is_empty()
-                        && total == item.i64(pid::LENGTH)
-                        && inner.iter().all(|c| c.class != cls::TRANSITION)
+                    !beside && !inner.is_empty() && total == item.i64(pid::LENGTH) && inner.iter().all(|c| c.class != cls::TRANSITION)
                 }
             };
         if opens {
-            ungrouped(inner, depth + 1, out)?;
+            ungrouped(inner, depth + 1, beside, out)?;
         } else {
             out.push(item);
         }
@@ -728,8 +726,8 @@ fn chosen<'a>(mobs: &'a [Obj], mut choices: Vec<(String, &'a Obj)>, selection: O
     }
     // Without a selection only whole songs or cuts count, not the clips and sequences nested in them.
     if selection.is_none() {
-        let top = top_level(mobs);
-        choices.retain(|(_, m)| top.iter().any(|t| std::ptr::eq(*t, *m)));
+        let top: HashSet<*const Obj> = top_level(mobs).into_iter().map(std::ptr::from_ref).collect();
+        choices.retain(|(_, m)| top.contains(&std::ptr::from_ref(*m)));
     }
     let mut selected = choices.iter().filter(|(id, _)| selection.is_none_or(|s| s.trim().eq_ignore_ascii_case(id)));
     if let (Some((_, only)), None) = (selected.next(), selected.next()) {
@@ -834,7 +832,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             Err(why) => return Err(at(why)),
         };
         let mut items = Vec::new();
-        ungrouped(components(seg), 0, &mut items).map_err(at)?;
+        ungrouped(components(seg), 0, false, &mut items).map_err(at)?;
         // A track's own gain can be a line over all its clips; otherwise it goes to each clip.
         let track_gain = mix.gain(items.len() > 1 && !options.tracks);
         let (mut track_mix, track_gain) =
