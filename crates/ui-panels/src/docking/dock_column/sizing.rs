@@ -219,11 +219,18 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
 }
 
 /// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
-/// group's minimum or the height the user gave it, whichever is taller. A scrolling body needs at least this height
-/// to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
+/// group's minimum or the height the user gave it, whichever is taller; a lone open group counts only its minimum. A
+/// scrolling body needs at least this height to hold those floors. A scrolling [`DockColumn`](super::DockColumn) uses
 /// [`saved_height_floors`](super::DockColumn::saved_height_floors) to enforce them in its sizing plan.
 pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
-    group_sizes(column, spec, sizes).iter().map(|group| group.floor(sizes.strip)).sum()
+    floors(&group_sizes(column, spec, sizes), sizes.strip).iter().sum()
+}
+
+/// The [`GroupSize::floor`] of each group, except that a lone open group counts only its minimum: it fills the column,
+/// so [`group_heights`] ignores its saved height.
+pub(super) fn floors(groups: &[GroupSize], strip: f32) -> Vec<f32> {
+    let lone = groups.iter().filter(|group| !group.minimized).count() == 1;
+    groups.iter().map(|group| if lone && !group.minimized { group.min } else { group.floor(strip) }).collect()
 }
 
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's

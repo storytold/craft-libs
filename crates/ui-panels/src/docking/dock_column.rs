@@ -35,8 +35,8 @@ mod sizing;
 use bar::panel_names;
 
 pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slots, describe_chevron, paint_chevron, show_bar};
-use sizing::group_sizes;
 pub use sizing::{GroupSize, column_cells, fit_widths, group_heights, scale_widths, stacked, stacked_height, width_bounds};
+use sizing::{floors, group_sizes};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
@@ -218,7 +218,7 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
-    /// Keep finite saved heights as minimums when the column body scrolls.
+    /// Keep finite saved heights as minimums when the column body scrolls, except a lone open group's: it fills the body.
     #[prop]
     saved_height_floors: bool,
     /// The script name the host gives each source's access node; none from the host, no key.
@@ -452,8 +452,9 @@ fn body_plan<P>(
     // Saved heights constrain automatic layout; a deliberate divider move may still shrink to the panel minimum.
     let mins = group_sizes.iter().map(|size| size.min).collect();
     if saved_height_floors {
-        for group in &mut group_sizes {
-            group.min = group.floor(sizes.strip);
+        let floors = floors(&group_sizes, sizes.strip);
+        for (group, floor) in group_sizes.iter_mut().zip(floors) {
+            group.min = floor;
         }
     }
     let heights = group_heights(&group_sizes, sizes.strip, body.height());
