@@ -36,6 +36,7 @@ pub fn paint_flag_mark(painter: &egui::Painter, a: Pos2, b: Pos2, mark: FlagMark
     // Quarter-wave first peak keeps both endpoints on the baseline without redistributing the wavelength.
     let mut distance = width;
     let mut amplitude = width;
+    #[expect(clippy::while_float, reason = "one turn for each two widths of the line under a run of text")]
     while distance < length {
         points.push(a + along * distance + normal * amplitude);
         distance += half_wave;
