@@ -413,19 +413,21 @@ impl LedgerFamily {
     }
 
     /// Once the files are settled: a withdrawal that left a copy in place didn't go through, so the
-    /// family stays available. After one that did, the references to system files go too.
+    /// family stays available. After one that did, the references to system files go too. While a
+    /// copy is still listed that may yet go back, they stay as they are.
     fn settle_withdrawal(&mut self) {
-        let mut stopped = false;
+        let (mut stopped, mut waiting) = (false, false);
         for f in self.files.iter_mut().filter(|f| f.withdrawing && f.mechanism == Mechanism::Copy) {
             f.withdrawing = file_sha256(&f.path).as_ref() != Some(&f.sha256);
             stopped |= !f.withdrawing;
+            waiting |= f.withdrawing;
         }
         self.files.retain_mut(|f| {
             if f.mechanism == Mechanism::Copy || !f.withdrawing {
                 return true;
             }
-            f.withdrawing = false;
-            stopped
+            f.withdrawing = !stopped;
+            stopped || waiting
         });
     }
 }
@@ -487,13 +489,17 @@ impl Ledger {
                 match file_sha256(&f.path) {
                     Some(sha) if sha == f.sha256 => {}
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
-                    None if f.withdrawing && std::fs::symlink_metadata(&f.path).is_ok_and(|m| !m.is_file()) => {
+                    found if f.withdrawing && (found.is_some() || std::fs::symlink_metadata(&f.path).is_ok_and(|m| !m.is_file())) => {
                         // Something else took the place of a copy that a withdrawal left aside, so the
-                        // withdrawal goes through.
-                        if file_sha256(&replaced).as_ref() == Some(&f.sha256) {
-                            let _ = std::fs::remove_file(&replaced);
-                        }
-                        return folder.unregister(f).is_err();
+                        // withdrawal goes through. While that copy can't be read or deleted, it stays
+                        // listed, and the next change tries again.
+                        let left = match file_sha256(&replaced) {
+                            Some(sha) if sha == f.sha256 || f.replacing.as_ref() == Some(&sha) => std::fs::remove_file(&replaced).is_err(),
+                            Some(_) => false,
+                            None => replaced.is_file(),
+                        };
+                        // The withdrawal unregistered it, so this unloads nothing again meanwhile.
+                        return left || folder.unregister(f).is_err();
                     }
                     // A copy that a withdrawal left, but that can't go back or be read yet: the next
                     // change tries again.
@@ -955,8 +961,10 @@ impl FontStore {
             let registered =
                 copied.and_then(|()| renamed.try_for_each(|l| folder.unregister(l))).and_then(|()| new.iter().try_for_each(|f| folder.register(f)));
             let done = registered.and_then(|()| {
-                // `replacing` stays, to tell the earlier copy kept aside if deleting it fails.
-                for f in ledger.families.iter_mut().filter(|f| f.is(source, name)).flat_map(|f| &mut f.files) {
+                // `replacing` stays, to tell the earlier copy kept aside if deleting it fails. A copy
+                // that a withdrawal left stays `adding`, so the next change settles it.
+                let entries = ledger.families.iter_mut().filter(|f| f.is(source, name)).flat_map(|f| &mut f.files);
+                for f in entries.filter(|f| !f.withdrawing) {
                     f.state = State::Active;
                 }
                 self.write_ledger(&ledger)
@@ -1264,6 +1272,10 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
     }
     let what = || format!("removing {}", f.path.display());
     let removing = aside(&f.path, "removing");
+    // The copy is still aside after an earlier withdrawal, and something else took its place.
+    if f.withdrawing && removing.is_file() {
+        return Ok(true);
+    }
     std::fs::rename(&f.path, &removing).map_err(io(what()))?;
     if file_sha256(&removing).as_ref() == Some(&f.sha256) {
         Ok(true)
