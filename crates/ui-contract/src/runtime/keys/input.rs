@@ -178,7 +178,7 @@ impl Strip<'_> {
                 // Text an input method commits for the press is typing, whatever the press's chord binds.
                 let shortcut_text = self.alt_shortcut(&input) && !arrival.ime_next;
                 let shortcuts = batch.shortcuts.len();
-                let kept = self.press(batch, key, &input, repeat, at);
+                let kept = self.press(batch, key, &input, repeat, at, arrival.ime_next);
                 for shortcut in batch.shortcuts.iter_mut().skip(shortcuts) {
                     shortcut.alt_command = shortcut_text;
                 }
@@ -306,7 +306,7 @@ impl Strip<'_> {
                     .any(|shortcut| shortcut.phase == FirePhase::Press && shortcut.input.mods == input.mods && shortcut.input.typed == Some(key));
                 // A component that reads every chord gets the event as the chord's press, the way the key made it.
                 if self.records && !sent {
-                    self.press(batch, key, &input, false, at);
+                    self.press(batch, key, &input, false, at, false);
                 }
                 if !self.records {
                     if !sent {
@@ -390,7 +390,7 @@ impl Strip<'_> {
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
-        self.press(batch, key, &input, false, arrival.at);
+        self.press(batch, key, &input, false, arrival.at, false);
         if let Some(press) = batch.presses.get_mut(pushed) {
             press.text = Some(batch.texts.len());
             // The tap has no release event: it ends where it began.
@@ -530,9 +530,14 @@ impl Strip<'_> {
         }
     }
 
-    fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
+    fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>, ime: bool) -> bool {
         let mods = input.mods;
-        match self.use_of(key, input) {
+        let used = match self.use_of(key, input) {
+            // Text an input method commits for an Alt+letter is typing: the letter opens no menu.
+            PressUse::Mnemonic(_) if ime && mods.alt => PressUse::Press,
+            used => used,
+        };
+        match used {
             PressUse::Claimed { chord, egui } => {
                 batch.claimed.push(chord);
                 batch.claimed_places.push(batch.place);

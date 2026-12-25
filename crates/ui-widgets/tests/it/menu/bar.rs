@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use craft_behavior::PartKey;
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::contract::{Props as _, Show as _};
@@ -1546,19 +1547,21 @@ fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
 }
 
 /// A window with a File title and what `field` shows under it, with the keyboard in the control labelled "Name".
-fn typing_under_a_bar(mut field: impl FnMut(&mut egui::Ui) + 'static) -> Fixture {
+fn typing_under_a_bar(mut field: impl FnMut(&mut egui::Ui) + 'static) -> (Fixture, Rc<Cell<Id>>) {
+    let bar = Rc::new(Cell::new(Id::NULL));
+    let seen = Rc::clone(&bar);
     let mut fixture = Fixture::new(move |ui| {
         let titles = vec![MenuTitle::new("&File", |ui| {
             MenuItem::new("Open file").show(ui);
         })];
-        MenuBar::new("Main menu", titles).show(ui);
+        seen.set(MenuBar::new("Main menu", titles).show(ui).response.id);
         field(ui);
     });
     fixture.os(Os::Windows).settle();
     let name = fixture.by_label("Name").expect("the field");
     fixture.click(&name).settle();
     fixture.advance(1.0).settle();
-    fixture
+    (fixture, bar)
 }
 
 /// While a text field has the keyboard, F10 and a lone Alt move it to the bar and Escape gives it back to the field with
@@ -1570,7 +1573,7 @@ fn the_menu_keys_reach_the_bar_from_a_text_field() {
     use std::cell::RefCell;
     let text = Rc::new(RefCell::new(String::new()));
     let held = Rc::clone(&text);
-    let mut fixture = typing_under_a_bar(move |ui| {
+    let (mut fixture, bar) = typing_under_a_bar(move |ui| {
         TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
     });
     fixture.type_text("ab").settle();
@@ -1581,7 +1584,7 @@ fn the_menu_keys_reach_the_bar_from_a_text_field() {
             "Alt" => fixture.hold(Modifiers::ALT).settle().hold(Modifiers::NONE).settle(),
             _ => fixture.key(Key::F10, Modifiers::NONE).settle(),
         };
-        assert_ne!(fixture.focused_stop(), field, "{key} moves the keyboard to the bar");
+        assert_eq!(fixture.focused_stop(), Some((bar.get(), Some(PartKey::new("title").at(0)))), "{key} moves the keyboard to the first title");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert_eq!(fixture.focused_stop(), field, "{key}: Escape gives the keyboard back to the field");
     }
@@ -1595,8 +1598,8 @@ fn the_menu_keys_reach_the_bar_from_a_text_field() {
     assert_eq!(*text.borrow(), "abc", "and types nothing");
 }
 
-/// What a text field types with Alt stays typing: an AltGr character and an Alt+numpad code go into the field, and
-/// neither moves the keyboard to the bar nor opens a menu.
+/// What a text field types with Alt stays typing: an AltGr character, the text an input method commits for a press and an
+/// Alt+numpad code go into the field. None moves the keyboard to the bar or opens a menu.
 #[trial]
 fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
     use craft_ui::contract::Bind;
@@ -1604,7 +1607,7 @@ fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
     use std::cell::RefCell;
     let text = Rc::new(RefCell::new(String::new()));
     let held = Rc::clone(&text);
-    let mut fixture = typing_under_a_bar(move |ui| {
+    let (mut fixture, _) = typing_under_a_bar(move |ui| {
         TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
     });
     let field = fixture.focused_stop();
@@ -1616,12 +1619,18 @@ fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
     fixture.hold(Modifiers::NONE).frame(vec![press(Key::AltRight, Key::AltRight, false, Modifiers::NONE)]).settle();
     assert_eq!(*text.borrow(), "đ", "AltGr+F types its character");
     assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
+    let committed = Event::Ime(egui::ImeEvent::Commit("ğ".to_owned()));
+    fixture.hold(Modifiers::ALT).frame(vec![press(Key::F, Key::F, true, Modifiers::ALT), committed]);
+    fixture.frame(vec![press(Key::F, Key::F, false, Modifiers::ALT)]).hold(Modifiers::NONE).settle();
+    assert_eq!(*text.borrow(), "đğ", "the text an input method commits for Alt+F is typed");
+    assert!(fixture.by_label("Open file").is_none(), "and opens no menu");
+    assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
     fixture.hold(Modifiers::ALT).settle();
     for (key, physical) in [(Key::Num6, Key::Numpad6), (Key::Num5, Key::Numpad5)] {
         fixture.frame(vec![press(key, physical, true, Modifiers::ALT)]).frame(vec![press(key, physical, false, Modifiers::ALT)]);
     }
     fixture.hold(Modifiers::NONE).settle();
-    assert_eq!(*text.borrow(), "đA", "Alt+65 types its character");
+    assert_eq!(*text.borrow(), "đğA", "Alt+65 types its character");
     assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
     assert!(fixture.by_label("Open file").is_none(), "no menu opens");
 }
