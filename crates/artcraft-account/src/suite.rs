@@ -54,6 +54,12 @@ impl<S: TokenStore> SuiteStore<S> {
         self.accounts.usable().map_err(refused)
     }
 
+    /// The suite folder, when this process keeps one.
+    #[cfg(feature = "generate")]
+    pub(crate) fn dir(&self) -> Option<&std::path::Path> {
+        self.accounts.dir()
+    }
+
     /// The handles of the ArtCraft accounts on the list. There is one, unless a change was cut short.
     fn handles(&self) -> Result<Vec<String>, Error> {
         let list = self.accounts.accounts().map_err(refused)?;

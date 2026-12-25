@@ -405,6 +405,14 @@ pub enum DockSpot<P> {
         /// The column's side.
         side: DockSide,
     },
+    /// The boundary between the canvas and the row of panels under it: a new row between them, as wide as the canvas.
+    #[non_exhaustive]
+    Row {
+        /// The canvas panel above the boundary.
+        canvas: P,
+        /// A panel of the row below it.
+        below: P,
+    },
     /// A new dock along the docked area's start or end edge.
     NewDock(DockSide),
     /// A rect that takes no drop and hides the spots registered before it, such as a canvas that takes none.
@@ -432,7 +440,12 @@ impl<P> DockSpot<P> {
         DockSpot::Column { anchor, side }
     }
 
-    /// Which spot wins where rects overlap: the outer bands, then seams and columns, then a tab strip, then the
+    /// The boundary between `canvas` and the row of `below` under it.
+    pub const fn row(canvas: P, below: P) -> Self {
+        DockSpot::Row { canvas, below }
+    }
+
+    /// Which spot wins where rects overlap: the outer bands, then seams, rows and columns, then a tab strip, then the
     /// sides of a group, then its middle. Over a tab strip a band takes the drop only near its line
     /// ([`DockTargets::register_band`]), so the strip keeps the rest of its height.
     const fn priority(&self) -> u8 {
@@ -441,7 +454,7 @@ impl<P> DockSpot<P> {
             DockSpot::Group { side: DockSide::Center, .. } => 1,
             DockSpot::Group { .. } => 2,
             DockSpot::Tab { .. } => 3,
-            DockSpot::Seam { .. } | DockSpot::Column { .. } => 4,
+            DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } => 4,
             DockSpot::Edge(_) | DockSpot::NewDock(_) => 5,
         }
     }
@@ -452,7 +465,7 @@ impl<P> DockSpot<P> {
     /// `rect` is the rect the spot applies to: the group's rect for [`DockSpot::Group`]; the rect it registered with
     /// (`DockTargets::register_in`, else its hit rect) for the others. A group's middle marks the group as the region
     /// the panels join; a side of it marks a line along that edge of the group (mirrored under `rtl`). A tab insertion
-    /// marks a line across the hit rect's start edge. A band (edge, seam, column, new dock) marks a line along its
+    /// marks a line across the hit rect's start edge. A band (edge, seam, row, column, new dock) marks a line along its
     /// middle.
     pub fn mark(&self, rect: Rect, rtl: bool) -> Option<DropMark> {
         let (start, end) = if rtl { (rect.right(), rect.left()) } else { (rect.left(), rect.right()) };
@@ -468,7 +481,7 @@ impl<P> DockSpot<P> {
                 _ => DropMark::region(rect),
             }),
             DockSpot::Tab { .. } => self.tab_line(rect, rtl).map(|[from, to]| DropMark::line(from, to)),
-            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
+            DockSpot::Edge(_) | DockSpot::Seam { .. } | DockSpot::Row { .. } | DockSpot::Column { .. } | DockSpot::NewDock(_) => {
                 let centre = rect.center();
                 Some(if rect.width() <= rect.height() { across(centre.x) } else { along(centre.y) })
             }

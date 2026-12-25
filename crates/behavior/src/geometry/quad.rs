@@ -630,14 +630,20 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 }
 
 /// A plain corner or edge drag: scaling in the box's own frame (the unit square through the
-/// homography), so rotated and skewed boxes scale along their axes. A proportional corner follows
+/// homography), so rotated and skewed boxes scale along their axes. A distorted box scaled about its centre is the
+/// exception: it scales in the document along the mean directions of its sides ([`scale_about_centre`]). The grabbed
+/// corner or edge moves by the drag, so a press beside it keeps its distance. A proportional corner follows
 /// the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
 /// the factor turns negative and the box flips. Each scaled side keeps at least `min_side`
 /// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
 /// unchanged. `None` for a collapsed box.
 fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+    if about_pivot && is_distorted_centre(&g.quad0, g.pivot0) {
+        return scale_about_centre(g, p, mods, min_side, larger_axis);
+    }
     let p = match g.part {
         BoxPart::Corner(i) => g.quad0[usize::from(i) % 4] + (p - g.start),
+        BoxPart::Edge(i) => point_on_edge(&g.quad0, i, g.start) + (p - g.start),
         _ => p,
     };
     let h = Homography::unit_to_quad(g.quad0)?;
@@ -656,7 +662,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
         _ => ((true, false), (false, false)),
     };
     // Each axis scales by `k` about the opposite side or the reference point.
-    // The dragged side follows the pointer.
+    // The dragged side moves by the drag from the point it was grabbed at.
     let axis = |moving: (bool, bool), at: f64, pivot: f64| -> (f64, f64) {
         if !moving.0 && !moving.1 {
             return (0.5, 1.0);
@@ -716,6 +722,100 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     Some(BoxState { quad, pivot })
 }
 
+/// A [`scale_drag`] about the centre of a distorted box: the box scales in the document ([`scaled_along_sides`]), so its
+/// centre stays where it is, a proportional corner stays on the line from the centre and a side's middle on its axis.
+fn scale_about_centre(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+    let q = &g.quad0;
+    let inverse = sides_frame(q, g.pivot0)?.inverse();
+    // Seen from the centre, along the box's sides.
+    let local = |at: Point| (inverse * at).to_vec2();
+    let ratio = |to: f64, from: f64| if from.abs() > 1e-9 && (to / from).is_finite() { to / from } else { 1.0 };
+    let (lo_u, lo_v) = (scale_floor(q, 0, min_side), scale_floor(q, 1, min_side));
+    let lo = lo_u.max(lo_v);
+    let (ku, kv) = match g.part {
+        BoxPart::Corner(i) => {
+            let corner = q[usize::from(i) % 4];
+            let to = corner + (p - g.start);
+            let (from_local, to_local) = (local(corner), local(to));
+            let (ku, kv) = (ratio(to_local.x, from_local.x), ratio(to_local.y, from_local.y));
+            if mods.shift {
+                (ku.max(lo_u), kv.max(lo_v))
+            } else {
+                let arm = corner - g.pivot0;
+                let k = if !larger_axis {
+                    ratio((to - g.pivot0).dot(arm), arm.hypot2())
+                } else if (ku - 1.0).abs() > (kv - 1.0).abs() {
+                    ku
+                } else {
+                    kv
+                };
+                let k = k.max(lo);
+                (k, k)
+            }
+        }
+        BoxPart::Edge(i) => {
+            let i = usize::from(i) % 4;
+            // The middle of a side is on an axis, and follows the pointer along it. Past the centre only that axis flips.
+            let middle = q[i].midpoint(q[(i + 1) % 4]);
+            let (from, to) = (local(middle), local(middle + (p - g.start)));
+            if i % 2 == 0 {
+                let k = ratio(to.y, from.y);
+                if mods.shift { (1.0, k.max(lo_v)) } else { (k.max(lo).abs(), k.max(lo)) }
+            } else {
+                let k = ratio(to.x, from.x);
+                if mods.shift { (k.max(lo_u), 1.0) } else { (k.max(lo), k.max(lo).abs()) }
+            }
+        }
+        _ => return None,
+    };
+    let at = |t: f64| scaled_along_sides(q, g.pivot0, 1.0 + (ku - 1.0) * t, 1.0 + (kv - 1.0) * t);
+    let mut quad = at(1.0)?;
+    // Two factors shorten a side that lies along neither axis by more than the floor of one allows. Then the scale stops
+    // where the first side reaches the minimum; a side already shorter keeps its length.
+    let sides = |q: &[Point; 4]| -> [f64; 4] { std::array::from_fn(|k| q[k].distance(q[(k + 1) % 4])) };
+    let least = sides(q).map(|side| side.min(min_side) * (1.0 - 1e-9));
+    let long_enough = |quad: &[Point; 4]| sides(quad).iter().zip(least).all(|(side, least)| *side >= least);
+    if min_side > 0.0 && !long_enough(&quad) {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if long_enough(&at(mid)?) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        quad = at(lo)?;
+    }
+    Some(BoxState { quad, pivot: g.pivot0 })
+}
+
+/// The frame of `quad` with its origin at its centre `at`: one axis is the mean of its top and bottom, the other of its
+/// left and right, so the middles of the sides lie on the axes. `None` for a collapsed box.
+fn sides_frame(q: &[Point; 4], at: Point) -> Option<Affine> {
+    let x = ((q[1] - q[0]) + (q[2] - q[3])) / 2.0;
+    let y = ((q[3] - q[0]) + (q[2] - q[1])) / 2.0;
+    (x.cross(y).abs() >= 1e-12).then(|| Affine::new([x.x, x.y, y.x, y.y, at.x, at.y]))
+}
+
+/// `quad` scaled about its centre `at` by `ku` and `kv` along the mean directions of its sides: with two equal factors
+/// the same shape at another size. `None` for a collapsed box.
+fn scaled_along_sides(quad: &[Point; 4], at: Point, ku: f64, kv: f64) -> Option<[Point; 4]> {
+    let frame = sides_frame(quad, at)?;
+    let map = frame * Affine::scale_non_uniform(ku, kv) * frame.inverse();
+    let scaled = quad.map(|q| map * q);
+    scaled.iter().all(|q| q.is_finite()).then_some(scaled)
+}
+
+/// The point of `quad`'s edge `i` (its line, past the corners too) nearest to `p`: what a press beside the edge took
+/// hold of. A press on the edge is its own point.
+fn point_on_edge(quad: &[Point; 4], i: u8, p: Point) -> Point {
+    let a = quad[usize::from(i) % 4];
+    let along = quad[(usize::from(i) + 1) % 4] - a;
+    let len2 = along.hypot2();
+    if len2 > 1e-12 { a + along * ((p - a).dot(along) / len2) } else { a }
+}
+
 /// The smallest factor a scale drag may give `quad`'s `axis` (0: u, 1: v) so its sides along that
 /// axis keep `min_side`: `min_side` over the shorter of the two (for u the edges 0–1 and 3–2, for
 /// v 1–2 and 0–3), since the shorter one reaches the minimum first. At most 1, so a side already
@@ -768,9 +868,40 @@ fn keep_convex(from: [Point; 4], to: [Point; 4]) -> [Point; 4] {
     lerp(lo)
 }
 
-/// Where the reference point lands when the box goes from `quad0` to `quad`: the same place within
-/// the box. A box that has collapsed leaves it where it was.
+/// The centre of a box: the mean of its four corners. On a distorted box that is not where the diagonals cross.
+fn centre(quad: &[Point; 4]) -> Point {
+    quad[0].midpoint(quad[2]).midpoint(quad[1].midpoint(quad[3]))
+}
+
+/// How far rounding can put a difference of two corners of `quad` off, where the box lies.
+fn rounding(quad: &[Point; 4]) -> f64 {
+    quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+}
+
+/// Whether `p` is the box's [`centre`], within rounding. The reach is measured by the nearest of the box's other eight
+/// points, so that on a thin box the reference point on a long edge is not taken for it.
+fn is_centre(quad: &[Point; 4], p: Point) -> bool {
+    let c = centre(quad);
+    let state = BoxState::new(*quad, p);
+    let others = Anchor9::ALL.into_iter().filter(|&at| at != Anchor9::Centre);
+    let nearest = others.map(|at| state.point_at(at).distance(c)).fold(f64::INFINITY, f64::min);
+    // Rounding may not reach half way to the nearest point, or a far-off thin box takes its edge point for the centre.
+    let slack = if nearest > 0.0 { rounding(quad).min(nearest / 2.0) } else { rounding(quad) };
+    p.distance(c) <= nearest * 1e-6 + slack
+}
+
+/// Whether `quad` is distorted and `pivot` is its [`centre`]. Such a box scales in the document ([`scaled_along_sides`]):
+/// through its perspective the centre would not stay the centre.
+fn is_distorted_centre(quad: &[Point; 4], pivot: Point) -> bool {
+    is_centre(quad, pivot) && !BoxState::new(*quad, pivot).is_parallelogram()
+}
+
+/// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one goes to the new box's
+/// [`centre`], any other keeps its place within the box, or stays where it was when either box has collapsed.
 fn carry_pivot(quad0: [Point; 4], quad: [Point; 4], pivot0: Point) -> Point {
+    if is_centre(&quad0, pivot0) {
+        return centre(&quad);
+    }
     let (Some(h0), Some(h1)) = (Homography::unit_to_quad(quad0), Homography::unit_to_quad(quad)) else { return pivot0 };
     let Some(inv) = h0.inverse() else { return pivot0 };
     let p = h1.apply(inv.apply(pivot0));
@@ -862,11 +993,15 @@ fn unturn(c: Vec2, angle: f64) -> Vec2 {
 impl BoxState {
     /// The reference point's place within the box, carried to `rect`: the pivot through the
     /// inverse homography onto the unit square, then onto `rect` (the relative X and Y fields'
-    /// origin). A flattened box with no inverse is read through the affine map that fits its
-    /// four corners best; an empty `rect` gives its origin.
+    /// origin). A centred one is at `rect`'s centre, also on a distorted box. A flattened box with no
+    /// inverse is read through the affine map that fits its four corners best; an empty `rect` gives
+    /// its origin.
     pub fn origin_of_pivot(&self, rect: Rect) -> Point {
         if rect.is_zero_area() {
             return rect.origin();
+        }
+        if is_centre(&self.quad, self.pivot) {
+            return rect.center();
         }
         let unit = self.frame_maps().map(|(_, inv)| inv.apply(self.pivot)).filter(|u| u.is_finite()).unwrap_or_else(|| self.unit_by_least_squares());
         Point::new(rect.x0 + unit.x * rect.width(), rect.y0 + unit.y * rect.height())
@@ -913,7 +1048,7 @@ impl BoxState {
 
     /// How far rounding can put a difference of two corners off, where the box lies.
     fn rounding(&self) -> f64 {
-        self.quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+        rounding(&self.quad)
     }
 
     /// Whether the box is still an affine image of its rect (opposite sides parallel), so W and H
@@ -944,7 +1079,8 @@ impl BoxState {
         Parts { w, h, angle: angle.to_degrees(), skew_h: f.skew_h.to_degrees(), skew_v }
     }
 
-    /// The box with the options bar's fields set to `to`: W and H scale it along its own axes, the
+    /// The box with the options bar's fields set to `to`: W and H scale it along its own axes (a distorted box about its
+    /// centre along the mean directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
     /// angle turns it and the skews lean it, each about the reference point, which stays put.
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
     /// current reading change nothing. Skews stop at ±[`SKEW_LIMIT`].
@@ -958,9 +1094,11 @@ impl BoxState {
         let now = s.parts(rect, skew_v);
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(ratio(to.w, now.w), ratio(to.h, now.h));
-            // A distorted box scaled through its homography keeps its perspective, so its affine
-            // reading moves with the corners. When only W and H were asked to change, that drift
-            // is not an angle or skew edit and must not be undone.
+            // A distorted box scaled about a reference point other than its centre goes through its
+            // homography when its W and H scale unevenly; about its centre it scales in the document along
+            // the mean directions of its sides. Either way its affine reading moves with the corners.
+            // When only W and H were asked to change, that drift is not an angle or skew edit and
+            // must not be undone.
             let same_sides = (to.w < 0.0) == (now.w < 0.0) && (to.h < 0.0) == (now.h < 0.0);
             if !self.is_parallelogram() && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
                 return s;
@@ -993,9 +1131,12 @@ impl BoxState {
         if axis == 0 { (typed, other) } else { (other, typed) }
     }
 
-    /// One of the box's nine points, through the box's own frame (a distorted box's centre is
-    /// where its diagonals' frame puts it).
+    /// One of the box's nine points, through the box's own frame; the centre is the mean of the four corners, which on
+    /// a distorted box is not where its diagonals cross.
     pub fn point_at(&self, at: Anchor9) -> Point {
+        if at == Anchor9::Centre {
+            return centre(&self.quad);
+        }
         let (u, v) = at.uv();
         if let Some(h) = Homography::unit_to_quad(self.quad) {
             let p = h.apply(Point::new(u, v));
@@ -1004,19 +1145,28 @@ impl BoxState {
             }
         }
         // A collapsed box: the corners' averages.
+        self.between_corners(at)
+    }
+
+    /// One of the box's nine points as the average of its corners: an edge's midpoint, or the mean of all four. Only on a
+    /// distorted box is that not [`point_at`](Self::point_at).
+    fn between_corners(&self, at: Anchor9) -> Point {
+        let (u, v) = at.uv();
         let q = &self.quad;
         let top = q[0].lerp(q[1], u);
         let bottom = q[3].lerp(q[2], u);
         top.lerp(bottom, v)
     }
 
-    /// The point of the nine the reference point is on, within 0.05 document units; `None` for a
-    /// reference point placed elsewhere.
+    /// The point of the nine the reference point is on, within 0.05 document units: the nearest on a box so small that
+    /// several are. `None` for a reference point placed elsewhere. On a distorted box, an edge's midpoint and the mean of
+    /// the corners, where a dragged reference point snaps, count as well as [`point_at`](Self::point_at).
     pub fn anchor_of_pivot(&self) -> Option<Anchor9> {
-        Anchor9::ALL.into_iter().find(|&a| {
-            let p = self.point_at(a);
-            (p.x - self.pivot.x).abs() <= 0.05 && (p.y - self.pivot.y).abs() <= 0.05
-        })
+        let places = Anchor9::ALL.into_iter().flat_map(|a| [(a, self.point_at(a)), (a, self.between_corners(a))]);
+        places
+            .filter(|(_, p)| (p.x - self.pivot.x).abs() <= 0.05 && (p.y - self.pivot.y).abs() <= 0.05)
+            .min_by(|(_, a), (_, b)| a.distance(self.pivot).total_cmp(&b.distance(self.pivot)))
+            .map(|(a, _)| a)
     }
 
     /// The part at `p`: the nearest of the corners, edge midpoints and reference point within
@@ -1109,15 +1259,38 @@ impl BoxState {
         }
     }
 
-    /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
-    /// factor mirrors that axis; both negative is a half turn.
+    /// Scaled by `kx` and `ky` along the box's own axes about the reference point; two factors of one size
+    /// scale a distorted box evenly, so it keeps its shape. A negative
+    /// factor mirrors that axis; both negative is a half turn. A distorted box about its centre scales
+    /// along the mean directions of its sides, and a flip of it only swaps its corners.
     ///
     /// A box flat along one axis (a straight line, turned or not) takes the factor of the side that has length along
     /// the line, and that of its flat side across it: a line through the reference point stays on itself.
     pub fn scaled_about_pivot(&self, kx: f64, ky: f64) -> Self {
         let Some((h, inv)) = self.frame_maps() else { return self.scaled_flat(kx, ky) };
+        if is_distorted_centre(&self.quad, self.pivot) {
+            let mut quad = self.quad;
+            if kx < 0.0 {
+                quad = [quad[1], quad[0], quad[3], quad[2]];
+            }
+            if ky < 0.0 {
+                quad = [quad[3], quad[2], quad[1], quad[0]];
+            }
+            let (kx, ky) = (kx.abs(), ky.abs());
+            if kx != 1.0 || ky != 1.0 {
+                let Some(scaled) = scaled_along_sides(&quad, self.pivot, kx, ky) else { return *self };
+                quad = scaled;
+            }
+            return BoxState { quad, pivot: self.pivot };
+        }
         let p = inv.apply(self.pivot);
-        let at = |u: f64, v: f64| h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
+        // Both sides by one factor: the same shape at another size, which scaling through the perspective does not give.
+        let even = (kx.abs() - ky.abs()).abs() <= kx.abs() * 1e-9 && !self.is_parallelogram();
+        let (kx, ky, by) = if even { (1f64.copysign(kx), 1f64.copysign(ky), kx.abs()) } else { (kx, ky, 1.0) };
+        let at = |u: f64, v: f64| {
+            let corner = h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
+            if even { self.pivot + (corner - self.pivot) * by } else { corner }
+        };
         BoxState { quad: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], pivot: self.pivot }
     }
 
