@@ -26,8 +26,8 @@ use std::time::Duration;
 mod backend;
 #[cfg(feature = "testing")]
 pub mod testing;
-use backend::{Backend, SettingsBox};
-use craft_platform::autosave::{Autosave, AutosaveDoc};
+use backend::{Adoption, Backend, SettingsBox};
+use craft_platform::autosave::{AdoptionWait, Autosave, AutosaveDoc};
 use craft_settings::SettingsFiles;
 use std::path::PathBuf;
 
@@ -171,7 +171,7 @@ impl Drafts {
     /// The drafts in the recovery folder `dir`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Drafts> {
-        Ok(Drafts::over(Backend::Recovery(Box::new(craft_platform::autosave::RecoveryStore::open(dir)?))))
+        Ok(Drafts::over(Backend::recovery(craft_platform::autosave::RecoveryStore::open(dir)?)))
     }
 
     /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser
@@ -253,9 +253,19 @@ impl Drafts {
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
     /// A record that another window of the app has changed, moved or removed since this one read the settings item is
-    /// left to that window.
+    /// left to that window. A record whose ownership stayed busy with another instance's transaction is left for the
+    /// next run with a note, and no older record of the same theme is restored in its place.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
+        // One wait for the whole pass, as the legacy-folder move waits once per launch: a stuck ownership
+        // transaction delays restore by this much in total, however many themes it holds up.
+        self.restore_waiting(files, Duration::from_secs(5))
+    }
+
+    /// [`Self::restore`], waiting at most `wait` in total for ownership contention to clear.
+    fn restore_waiting(&mut self, files: &dyn Files, wait: Duration) -> Vec<ThemeSession> {
+        let wait = AdoptionWait::new(wait);
         let mut restored: Vec<ThemeSession> = Vec::new();
+        let mut busy: BTreeSet<SessionKey> = BTreeSet::new();
         for left in self.store.leftovers(files) {
             let Some(bytes) = left.bytes.as_deref() else { continue };
             let Some(session) = serde_json::from_slice::<Record>(bytes).ok().and_then(|record| record.restore()) else {
@@ -271,9 +281,18 @@ impl Drafts {
                 let _ = self.store.remove(&left);
                 continue;
             }
-            let doc = self.doc(session.key());
-            if !self.store.adopt(doc, &left) {
+            if busy.contains(&session.key()) {
                 continue;
+            }
+            let doc = self.doc(session.key());
+            match self.store.adopt(doc, &left, &wait) {
+                Adoption::Adopted => {}
+                Adoption::Unavailable => continue,
+                Adoption::Busy => {
+                    busy.insert(session.key());
+                    self.note = Some("A theme draft could not be restored yet: another window is recording draft ownership".to_owned());
+                    continue;
+                }
             }
             self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);

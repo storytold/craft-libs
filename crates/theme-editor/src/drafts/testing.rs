@@ -1,11 +1,13 @@
 //! A record store for trials of the order of draft writes: it keeps the revision of each record, reports every write,
 //! removal, wait and deferred removal as a [`ProbeEvent`], and can hold a write until the trial lets it go.
 
-use super::Drafts;
 use super::backend::Backend;
+use super::{Drafts, ThemeSession};
+use craft_host::Files;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// A step the probe's store saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,19 @@ pub enum ProbeEvent {
     #[non_exhaustive]
     Deferred {
         /// The document whose record the removal is for.
+        doc: u64,
+    },
+    /// A leftover record's adoption started: one per record restore tries,
+    /// however often contention makes it retry that record.
+    #[non_exhaustive]
+    Adopting {
+        /// The document the record would be adopted for.
+        doc: u64,
+    },
+    /// An adoption found recovery ownership busy and waits or gives up.
+    #[non_exhaustive]
+    OwnershipBusy {
+        /// The document whose record's adoption is busy.
         doc: u64,
     },
 }
@@ -140,6 +155,14 @@ impl Probe {
         self.report(ProbeEvent::Deferred { doc });
     }
 
+    pub(super) fn adopting(&self, doc: u64) {
+        self.report(ProbeEvent::Adopting { doc });
+    }
+
+    pub(super) fn ownership_busy(&self, doc: u64) {
+        self.report(ProbeEvent::OwnershipBusy { doc });
+    }
+
     pub(super) fn collecting(&self) {
         // Taken in its own statement, so the state is free while the step runs.
         let step = self.state().during_collect.take();
@@ -163,5 +186,22 @@ impl Drafts {
     /// The drafts in `probe`'s store, which has no records from earlier runs.
     pub fn probed(probe: Arc<Probe>) -> Drafts {
         Drafts::over(Backend::Probe(probe))
+    }
+
+    /// The drafts in the recovery folder `dir`, as [`Drafts::open`], with
+    /// `probe` reporting each adoption restore tries and each time it finds
+    /// ownership busy, so a trial can release contention only once restore
+    /// has met it and can count the records restore tried.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_probed(dir: &std::path::Path, probe: Arc<Probe>) -> std::io::Result<Drafts> {
+        Ok(Drafts::over(Backend::recovery_probed(dir, probe)?))
+    }
+}
+
+impl Drafts {
+    /// [`Drafts::restore`], waiting at most `wait` in total for ownership contention: a trial that holds the
+    /// contention past the wait need not hold it for the whole production wait.
+    pub fn restore_within(&mut self, files: &dyn Files, wait: Duration) -> Vec<ThemeSession> {
+        Drafts::restore_waiting(self, files, wait)
     }
 }

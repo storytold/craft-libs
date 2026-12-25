@@ -1401,6 +1401,33 @@ impl std::fmt::Display for CallbackError {
 
 impl std::error::Error for CallbackError {}
 
+/// A rename another process's hold on the file refused: the transient-lock
+/// failure the rename retries already recognise. Its text and kind are the
+/// message and kind of the returned error; the kind alone cannot say this,
+/// because a Windows sharing or lock violation (32/33) has no `ErrorKind`
+/// of its own and a permanent refusal is also `PermissionDenied`.
+#[derive(Debug)]
+struct LockedError(String);
+
+impl std::fmt::Display for LockedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LockedError {}
+
+/// Whether a failed save was refused at the rename because another process
+/// holds the file: `PermissionDenied` from the rename itself, or on Windows
+/// a sharing or lock violation, whose raw code the error kind does not keep.
+/// A caller may wait and retry. A read-only file refuses before the rename
+/// on Unix and is not this; on Windows its rename is refused the same way,
+/// so a caller that must tell them apart checks the file itself.
+/// [`read_only_location`] still reads the kind of a locked rename as before.
+pub fn locked_by_another(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<LockedError>())
+}
+
 /// An error writing the bytes of [`atomic_write`] or [`write_new`] into the stage: an error of the
 /// save itself, not of a caller's callback.
 #[derive(Debug)]
@@ -2074,12 +2101,12 @@ fn rename_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
     let kept = unchanged(existed);
     let msg = if is_cross_device(&e) {
         format!("cannot save {}: the temporary file is on a different volume than the destination ({e}){kept}", path.display())
-    } else if e.kind() == io::ErrorKind::PermissionDenied {
+    } else if is_transient_lock(&e) {
         format!("cannot save {}: the file is locked or read-only ({e}){kept}", path.display())
     } else {
         format!("cannot save {}: {e}{kept}", path.display())
     };
-    io::Error::new(e.kind(), msg)
+    if is_transient_lock(&e) { io::Error::new(e.kind(), LockedError(msg)) } else { io::Error::new(e.kind(), msg) }
 }
 
 fn is_cross_device(e: &io::Error) -> bool {

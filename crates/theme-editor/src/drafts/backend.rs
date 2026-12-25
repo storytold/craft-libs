@@ -2,6 +2,7 @@
 //! the web fills with browser storage.
 
 use craft_host::Files;
+use craft_platform::autosave::AdoptionWait;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_platform::autosave::{RecoveryEntry, RecoveryMeta, RecoveryStore};
 use craft_settings::error::Source;
@@ -27,11 +28,31 @@ enum Origin {
     Settings(Held),
 }
 
+/// How adopting a leftover went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Adoption {
+    /// The document owns the record now.
+    Adopted,
+    /// The record is not this window's to restore: another window changed, moved or
+    /// removed it, or another instance took it.
+    Unavailable,
+    /// Recording ownership stayed busy with another instance's transaction for the
+    /// whole wait: the record may still be there, so no older record of the same
+    /// theme may take its place.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "only the recovery folder can be busy, and it is native only"))]
+    Busy,
+}
+
 /// The record store behind [`Drafts`](super::Drafts).
 pub(super) enum Backend {
     // Boxed: both stores are large beside the enum's tag.
     #[cfg(not(target_arch = "wasm32"))]
-    Recovery(Box<RecoveryStore>),
+    Recovery {
+        store: Box<RecoveryStore>,
+        /// The trials' probe, when one is watching this store's adoptions.
+        #[cfg(feature = "testing")]
+        probe: Option<Arc<super::testing::Probe>>,
+    },
     Settings(Box<SettingsBox>),
     /// The trials' store, which reports each step and can hold a write.
     #[cfg(feature = "testing")]
@@ -39,12 +60,27 @@ pub(super) enum Backend {
 }
 
 impl Backend {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn recovery(store: RecoveryStore) -> Backend {
+        Backend::Recovery {
+            store: Box::new(store),
+            #[cfg(feature = "testing")]
+            probe: None,
+        }
+    }
+
+    /// The recovery store in `dir`, reporting its adoptions to `probe`.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(super) fn recovery_probed(dir: &Path, probe: Arc<super::testing::Probe>) -> io::Result<Backend> {
+        Ok(Backend::Recovery { store: Box::new(RecoveryStore::open(dir)?), probe: Some(probe) })
+    }
+
     /// Writes the record of document `doc`, the draft of the theme `name`, at `revision`; the settings item keeps it
     /// under `key`.
     pub(super) fn write(&self, doc: u64, name: &str, key: &str, revision: u64, bytes: &[u8]) -> Result<(), String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::Recovery(store) => {
+            Backend::Recovery { store, .. } => {
                 let meta = RecoveryMeta { name: name.to_owned(), original: None, extension: super::EXTENSION.to_owned(), revision, protected: false };
                 store.write(doc, &meta, bytes).map_err(|error| error.to_string())
             }
@@ -66,7 +102,7 @@ impl Backend {
     pub(super) fn discard(&self, doc: u64) -> Result<(), String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::Recovery(store) => store.discard(doc).map_err(|error| error.to_string()),
+            Backend::Recovery { store, .. } => store.discard(doc).map_err(|error| error.to_string()),
             Backend::Settings(settings) => settings.discard(doc),
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => probe.discard(doc),
@@ -105,7 +141,7 @@ impl Backend {
     pub(super) fn leftovers(&self, files: &dyn Files) -> Vec<Leftover> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::Recovery(store) => store
+            Backend::Recovery { store, .. } => store
                 .leftovers()
                 .into_iter()
                 .filter(|entry| entry.meta.extension == super::EXTENSION)
@@ -120,20 +156,56 @@ impl Backend {
         }
     }
 
-    /// Makes document `doc`'s next write replace `left`. False when another window of the app changed or removed `left`
-    /// in the settings item since this one read it: the draft is that window's, and this one does not restore it.
-    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> bool {
+    /// Makes document `doc`'s next write replace `left`. [`Adoption::Unavailable`] when another window of the app
+    /// changed or removed `left` in the settings item since this one read it, or when another instance took `left` in
+    /// the recovery folder or its ownership could not be recorded: the draft is not this window's, and this one does
+    /// not restore it. A recovery ownership transaction of another instance, even for an unrelated draft, is only
+    /// temporary contention (`WouldBlock`): it is waited out within `wait`, as the legacy-folder move waits, and
+    /// only a wait that runs out is [`Adoption::Busy`], never a reason to restore an older record instead. The
+    /// wait belongs to the restore pass and is shared by every record, so a stuck transaction delays it once,
+    /// not once per theme; a record reached after it still gets one try. The deadline itself lives in
+    /// craft-platform, with the filesystem work it bounds, so this crate reads no clock to wait.
+    pub(super) fn adopt(
+        &self,
+        doc: u64,
+        left: &Leftover,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "only the recovery folder waits, and it is native only"))]
+        wait: &AdoptionWait,
+    ) -> Adoption {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
-            (Backend::Recovery(store), Origin::Recovery(entry)) => {
-                store.adopt(doc, entry);
-                true
+            (Backend::Recovery { store, .. }, Origin::Recovery(entry)) => {
+                #[cfg(feature = "testing")]
+                if let Backend::Recovery { probe: Some(probe), .. } = self {
+                    probe.adopting(doc);
+                }
+                #[cfg(feature = "testing")]
+                let probe = match self {
+                    Backend::Recovery { probe, .. } => probe.clone(),
+                    _ => None,
+                };
+                match store.try_adopt_waiting(doc, entry, wait, || {
+                    #[cfg(feature = "testing")]
+                    if let Some(probe) = &probe {
+                        probe.ownership_busy(doc);
+                    }
+                }) {
+                    Ok(()) => Adoption::Adopted,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Adoption::Busy,
+                    Err(_) => Adoption::Unavailable,
+                }
             }
-            (Backend::Settings(settings), Origin::Settings(left)) => settings.adopt(doc, left),
+            (Backend::Settings(settings), Origin::Settings(left)) => {
+                if settings.adopt(doc, left) {
+                    Adoption::Adopted
+                } else {
+                    Adoption::Unavailable
+                }
+            }
             #[cfg(feature = "testing")]
-            (Backend::Probe(_), _) => true,
+            (Backend::Probe(_), _) => Adoption::Adopted,
             #[cfg(not(target_arch = "wasm32"))]
-            _ => true,
+            _ => Adoption::Adopted,
         }
     }
 
@@ -142,7 +214,7 @@ impl Backend {
     pub(super) fn remove(&self, left: &Leftover) -> bool {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
-            (Backend::Recovery(store), Origin::Recovery(entry)) => store.remove(entry).is_ok(),
+            (Backend::Recovery { store, .. }, Origin::Recovery(entry)) => store.remove(entry).is_ok(),
             (Backend::Settings(settings), Origin::Settings(left)) => settings.remove(left),
             #[cfg(feature = "testing")]
             (Backend::Probe(_), _) => true,

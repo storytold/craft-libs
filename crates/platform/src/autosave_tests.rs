@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::autosave::*;
 
@@ -166,7 +166,7 @@ fn leftovers_skip_live_instances() {
     assert_eq!(std::fs::read(&found[0].path).unwrap(), b"first");
 
     // Recovering adopts the key: the next autosave replaces the copy in place.
-    second.adopt(7, &found[0]);
+    second.try_adopt(7, &found[0]).unwrap();
     assert_eq!(second.key(7), key);
     second.write(7, &meta("a.psd", 4), b"third").unwrap();
     assert!(second.leftovers().is_empty(), "adopted copies now belong to the live run");
@@ -184,7 +184,7 @@ fn a_failed_discard_keeps_the_adopted_copy() {
     drop(first);
     let store = RecoveryStore::open(&dir).unwrap();
     let found = store.leftovers();
-    store.adopt(7, &found[0]);
+    store.try_adopt(7, &found[0]).unwrap();
     // A folder under the copy's key cannot be removed as a file.
     let blocked = dir.join(format!("{}.blocked", found[0].key));
     std::fs::create_dir(&blocked).unwrap();
@@ -205,6 +205,75 @@ fn sidecar(name: &str, instance: Option<&str>) -> String {
 /// The leftover listed under `key`.
 fn listed(store: &RecoveryStore, key: &str) -> Option<RecoveryEntry> {
     store.leftovers().into_iter().find(|e| e.key == key)
+}
+
+// Retrying adoption is idempotent only while the store still owns a copy.
+#[test]
+fn an_adoption_retry_requires_a_live_owned_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = store.leftovers().pop().unwrap();
+    store.try_adopt(7, &entry).unwrap();
+    store.try_adopt(7, &entry).unwrap();
+
+    let mut updated = meta("a.psd", 2);
+    updated.extension = "pdf".into();
+    store.write(7, &updated, b"updated").unwrap();
+    std::fs::remove_file(&entry.path).unwrap();
+    store.try_adopt(7, &entry).unwrap();
+
+    store.remove(&entry).unwrap();
+    assert!(store.try_adopt(7, &entry).is_err(), "deleted snapshot must not be reported as adopted");
+}
+
+// Adopting or removing one leftover must not visit unrelated owners.
+#[test]
+fn revalidating_a_selected_copy_does_not_probe_unrelated_owners() {
+    for adopt in [true, false] {
+        let scratch = Scratch::new();
+        let store = RecoveryStore::open(scratch.0.join("Recovery")).unwrap();
+        let dir = store.dir();
+        std::fs::write(dir.join("selected.pcraft"), b"selected").unwrap();
+        std::fs::write(dir.join("selected.json"), sidecar("selected", None)).unwrap();
+        let entry = listed(&store, "selected").unwrap();
+
+        let marker = "instance-stale-1-0.lock";
+        std::fs::write(dir.join(marker), b"").unwrap();
+        std::fs::write(dir.join("unrelated.pcraft"), b"unrelated").unwrap();
+        std::fs::write(dir.join("unrelated.json"), sidecar("unrelated", Some(marker))).unwrap();
+
+        if adopt {
+            store.try_adopt(1, &entry).unwrap();
+        } else {
+            store.remove(&entry).unwrap();
+        }
+        assert!(dir.join(marker).exists(), "selected revalidation must not probe unrelated owner");
+        assert_eq!(std::fs::read(dir.join("unrelated.pcraft")).unwrap(), b"unrelated");
+    }
+}
+
+// An old in-memory mapping is not proof of present ownership.
+#[test]
+fn an_adoption_retry_rejects_a_copy_without_its_owner() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = store.leftovers().pop().unwrap();
+    store.try_adopt(7, &entry).unwrap();
+
+    let side = dir.join(format!("{}.json", entry.key));
+    std::fs::write(&side, sidecar("a.psd", None)).unwrap();
+    assert!(store.try_adopt(7, &entry).is_err());
+    std::fs::remove_file(side).unwrap();
+    assert!(store.try_adopt(7, &entry).is_err());
+    assert_eq!(std::fs::read(&entry.path).unwrap(), b"first");
 }
 
 // The recovery folder is untrusted: a planted sidecar over MAX_SIDECAR is never read whole (its
@@ -288,4 +357,592 @@ fn a_sidecar_naming_a_lock_outside_the_folder_is_a_plain_leftover() {
         assert_eq!(entry.map(|e| e.meta.name), Some("a.pdf".to_owned()), "{instance}");
     }
     assert!(outside.exists());
+}
+
+#[test]
+fn a_stale_adopter_cannot_discard_another_instances_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+
+    // An earlier instance leaves an unsaved recovery copy.
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+
+    let key = original.key(1);
+    drop(original);
+
+    // Both instances discover the same abandoned copy before
+    // either has adopted it.
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+
+    let first_entry = first.leftovers().into_iter().find(|entry| entry.key == key).expect("first instance sees the abandoned copy");
+
+    let second_entry = second.leftovers().into_iter().find(|entry| entry.key == key).expect("second instance sees the abandoned copy");
+
+    assert_eq!(first_entry.key, second_entry.key);
+
+    first.try_adopt(7, &first_entry).unwrap();
+    let rejected = second.try_adopt(9, &second_entry);
+
+    println!("OWNERSHIP | original={} | first={} | second={}", key, first.key(7), second.key(9),);
+
+    first.write(7, &meta("poster.psd", 2), b"first instance's unsaved changes").unwrap();
+
+    let path = first_entry.path;
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"first instance's unsaved changes",);
+
+    // A second instance must not be able to delete a recovery
+    // snapshot belonging to the first live instance.
+    let discarded = second.discard(9);
+
+    println!("DISCARD | result={discarded:?}");
+    println!("SNAPSHOT | exists={}", path.exists());
+
+    let remaining = std::fs::read(&path).ok();
+
+    assert_eq!(
+        remaining.as_deref(),
+        Some(b"first instance's unsaved changes".as_slice()),
+        "RECOVERY_OWNERSHIP: a stale adopter deleted another live instance's snapshot",
+    );
+
+    assert!(rejected.is_err(), "a second instance must not acquire the same recovery entry",);
+}
+
+#[test]
+fn an_adopted_copy_is_not_offered_to_another_instance() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+
+    let key = original.key(1);
+    drop(original);
+
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+
+    let entry = listed(&first, &key).unwrap();
+    first.try_adopt(7, &entry).unwrap();
+
+    // Ownership must take effect at adoption, not only after
+    // the recovered document's next successful autosave.
+    assert!(listed(&second, &key).is_none(), "RECOVERY_VISIBILITY: another instance offers an adopted copy",);
+
+    // Exiting without another write must preserve the recovery
+    // copy and make it available for recovery again.
+    drop(first);
+
+    let recovered = listed(&second, &key).unwrap();
+
+    assert_eq!(std::fs::read(&recovered.path).unwrap(), b"original recovery",);
+}
+
+#[test]
+fn a_stale_recovery_entry_cannot_remove_a_live_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+
+    let key = original.key(1);
+    drop(original);
+
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+
+    let first_entry = listed(&first, &key).unwrap();
+    let stale_entry = listed(&second, &key).unwrap();
+
+    first.try_adopt(7, &first_entry).unwrap();
+
+    first.write(7, &meta("poster.psd", 2), b"new unsaved changes").unwrap();
+
+    // The stale entry was obtained while its original owner
+    // was gone, but the copy now belongs to a live instance.
+    let result = second.remove(&stale_entry);
+
+    println!("STALE_REMOVE | result={result:?}");
+
+    assert_eq!(
+        std::fs::read(&first_entry.path).ok().as_deref(),
+        Some(b"new unsaved changes".as_slice()),
+        "RECOVERY_REMOVE: stale entry removed another instance's live copy",
+    );
+
+    assert!(result.is_err(), "removing another instance's copy must report failure",);
+}
+
+#[test]
+fn concurrent_adopters_cannot_share_a_recovery_key() {
+    use std::sync::{Arc, Barrier};
+
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+
+    let key = original.key(1);
+    drop(original);
+
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+
+    let first_entry = listed(&first, &key).unwrap();
+    let second_entry = listed(&second, &key).unwrap();
+
+    let barrier = Arc::new(Barrier::new(2));
+    let first_barrier = Arc::clone(&barrier);
+
+    let a = std::thread::spawn(move || {
+        first_barrier.wait();
+        let result = first.try_adopt(7, &first_entry);
+        (first, result)
+    });
+
+    let b = std::thread::spawn(move || {
+        barrier.wait();
+        let result = second.try_adopt(7, &second_entry);
+        (second, result)
+    });
+
+    let (first, first_result) = a.join().unwrap();
+    let (second, second_result) = b.join().unwrap();
+
+    println!("CONCURRENT | first={first_result:?} | second={second_result:?}",);
+
+    assert_ne!(first_result.is_ok(), second_result.is_ok(), "exactly one instance must acquire the recovery copy",);
+
+    let (winner, loser) = if first_result.is_ok() { (first, second) } else { (second, first) };
+
+    assert_eq!(winner.key(7), key);
+    assert_ne!(loser.key(7), key);
+    assert!(listed(&loser, &key).is_none());
+
+    let path = dir.join(format!("{key}.pcraft"));
+
+    winner.write(7, &meta("poster.psd", 2), b"winner's unsaved changes").unwrap();
+
+    loser.write(7, &meta("other.psd", 1), b"loser's independent changes").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"winner's unsaved changes",);
+
+    loser.discard(7).unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"winner's unsaved changes",);
+
+    drop(winner);
+
+    let entry = listed(&loser, &key).unwrap();
+
+    loser.try_adopt(9, &entry).unwrap();
+
+    assert_eq!(loser.key(9), key);
+    assert_eq!(std::fs::read(&entry.path).unwrap(), b"winner's unsaved changes",);
+}
+
+// A copy another instance took is gone for this one (NotFound), while an ownership
+// transaction still running is temporary (WouldBlock): callers restoring newest-first
+// must be able to tell the two apart, retrying the second instead of falling through
+// to an older copy.
+#[test]
+fn adoption_distinguishes_a_taken_copy_from_ownership_contention() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+    let key = original.key(1);
+    drop(original);
+
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+    let first_entry = listed(&first, &key).unwrap();
+    let second_entry = listed(&second, &key).unwrap();
+    first.try_adopt(7, &first_entry).unwrap();
+    let taken = second.try_adopt(7, &second_entry).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::NotFound, "a taken copy is unavailable, not busy: {taken}");
+    drop(first);
+
+    let entry = listed(&second, &key).unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".recovery-ownership.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let busy = second.try_adopt(7, &entry).unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock, "a running ownership transaction is temporary: {busy}");
+    lock.unlock().unwrap();
+    drop(lock);
+    second.try_adopt(7, &entry).unwrap();
+    assert_eq!(second.key(7), key);
+}
+
+#[test]
+fn failed_adoption_preserves_the_original_recovery_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    let key = "orphan";
+    let copy = dir.join("orphan.pcraft");
+
+    std::fs::write(&copy, b"recoverable work").unwrap();
+
+    // Simulate an unusable metadata destination without
+    // modifying the recovery payload.
+    std::fs::create_dir(dir.join("orphan.json")).unwrap();
+
+    let entry = listed(&store, key).unwrap();
+    let own_key = store.key(7);
+
+    let result = store.try_adopt(7, &entry);
+
+    println!("FAILED_ADOPTION | result={result:?}");
+
+    assert!(result.is_err());
+    assert_eq!(store.key(7), own_key);
+
+    assert_eq!(std::fs::read(&copy).unwrap(), b"recoverable work",);
+
+    store.discard(7).unwrap();
+
+    assert_eq!(std::fs::read(&copy).unwrap(), b"recoverable work",);
+
+    drop(store);
+
+    let next = RecoveryStore::open(&dir).unwrap();
+
+    assert!(listed(&next, key).is_some());
+}
+
+#[test]
+fn recovery_ownership_survives_and_releases_across_processes() {
+    const CHILD_DIR: &str = "CRAFT_TEST_RECOVERY_OWNERSHIP_CHILD_DIR";
+
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let store = RecoveryStore::open(PathBuf::from(dir)).unwrap();
+
+        let entries = store.leftovers();
+
+        assert!(entries.iter().all(|entry| { entry.meta.name != "parent.psd" }), "the parent process's adopted copy must not be offered",);
+
+        let entry = entries.into_iter().find(|entry| entry.meta.name == "child.psd").expect("child process sees its abandoned copy");
+
+        store.try_adopt(9, &entry).unwrap();
+
+        assert_eq!(std::fs::read(&entry.path).unwrap(), b"child recovery",);
+
+        // Deliberately omit RecoveryStore's normal Drop cleanup.
+        // The test process exits and the OS releases its lock.
+        std::mem::forget(store);
+
+        println!("PROCESS | child adopted and retained its recovery lock");
+
+        return;
+    }
+
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+
+    let original = RecoveryStore::open(&dir).unwrap();
+
+    original.write(1, &meta("parent.psd", 1), b"parent recovery").unwrap();
+
+    original.write(2, &meta("child.psd", 1), b"child recovery").unwrap();
+
+    let parent_key = original.key(1);
+    let child_key = original.key(2);
+
+    drop(original);
+
+    let parent = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&parent, &parent_key).unwrap();
+
+    parent.try_adopt(7, &entry).unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "autosave_tests::recovery_ownership_survives_and_releases_across_processes", "--nocapture"])
+        .env(CHILD_DIR, &dir)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    println!("{stdout}");
+
+    assert!(output.status.success(), "child process failed: {stdout}\n{stderr}",);
+
+    assert!(stdout.contains("PROCESS | child adopted"), "the subprocess must actually execute the child trial",);
+
+    // A terminated process no longer owns its recovery copy,
+    // even when normal Rust destructors did not run.
+    let recovered = listed(&parent, &child_key).unwrap();
+
+    assert_eq!(std::fs::read(&recovered.path).unwrap(), b"child recovery",);
+
+    assert!(listed(&parent, &parent_key).is_none());
+
+    parent.try_adopt(8, &recovered).unwrap();
+
+    assert_eq!(parent.key(8), child_key);
+}
+
+#[test]
+fn adoption_does_not_make_a_valid_sidecar_unreadable() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    let cap = usize::try_from(MAX_SIDECAR).unwrap();
+
+    // Construct a compact, valid legacy sidecar at the read limit.
+    // Adding the instance owner would exceed that limit.
+    let overhead = sidecar("", None).len();
+    let name = "x".repeat(cap - overhead);
+    let original = sidecar(&name, None);
+
+    assert_eq!(original.len(), cap);
+
+    let payload = dir.join("legacy.pcraft");
+    let metadata = dir.join("legacy.json");
+
+    std::fs::write(&payload, b"recoverable work").unwrap();
+    std::fs::write(&metadata, &original).unwrap();
+
+    let entry = listed(&store, "legacy").unwrap();
+
+    assert_eq!(entry.meta.name, name);
+
+    let own_key = store.key(7);
+    let result = store.try_adopt(7, &entry);
+
+    println!("SIDECAR_LIMIT | result={result:?}");
+
+    assert!(result.is_err(), "RECOVERY_SIDECAR_LIMIT: adoption accepted unreadable ownership metadata",);
+
+    assert_eq!(store.key(7), own_key);
+
+    assert_eq!(std::fs::read_to_string(&metadata).unwrap(), original,);
+
+    assert_eq!(std::fs::read(&payload).unwrap(), b"recoverable work",);
+
+    assert_eq!(listed(&store, "legacy").unwrap().meta.name, name,);
+}
+
+#[test]
+fn orphan_discovery_preserves_a_pending_instance_lock() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    std::fs::write(dir.join("orphan.pcraft"), b"recoverable work").unwrap();
+
+    // Model an instance between opening its unique lock file
+    // and acquiring the OS lock.
+    let pending_path = dir.join("instance-pending.lock");
+
+    let pending = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&pending_path).unwrap();
+
+    assert!(listed(&store, "orphan").is_some());
+
+    assert!(pending_path.exists(), "RECOVERY_PENDING_LOCK: discovery removed a pending instance lock",);
+
+    pending.try_lock().unwrap();
+
+    // The newly active instance must now be recognised.
+    assert!(listed(&store, "orphan").is_none());
+
+    drop(pending);
+}
+
+#[test]
+fn owned_discard_does_not_wait_for_unrelated_ownership_changes() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    store.write(1, &meta("poster.psd", 1), b"owned recovery").unwrap();
+
+    let key = store.key(1);
+
+    // Model another instance performing an unrelated
+    // ownership transaction.
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".recovery-ownership.lock")).unwrap();
+
+    lock.try_lock().unwrap();
+
+    let result = store.discard(1);
+
+    assert!(result.is_ok(), "RECOVERY_DISCARD_CONTENTION: owned discard failed: {result:?}",);
+
+    assert!(!dir.join(format!("{key}.pcraft")).exists());
+    assert!(!dir.join(format!("{key}.json")).exists());
+
+    drop(lock);
+}
+
+#[test]
+fn oversized_autosave_metadata_preserves_the_previous_snapshot() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    store.write(1, &meta("poster.psd", 1), b"previous valid recovery").unwrap();
+
+    let key = store.key(1);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+
+    let previous_metadata = std::fs::read(&sidecar).unwrap();
+
+    let oversized_name = "x".repeat(usize::try_from(MAX_SIDECAR).unwrap());
+
+    let result = store.write(1, &meta(&oversized_name, 2), b"new recovery");
+
+    assert!(result.is_err(), "RECOVERY_WRITE_LIMIT: oversized metadata was accepted",);
+
+    assert_eq!(std::fs::read(&payload).unwrap(), b"previous valid recovery",);
+
+    assert_eq!(std::fs::read(&sidecar).unwrap(), previous_metadata,);
+
+    // A later valid autosave must still work.
+    store.write(1, &meta("poster.psd", 2), b"new valid recovery").unwrap();
+
+    assert_eq!(std::fs::read(&payload).unwrap(), b"new valid recovery",);
+
+    drop(store);
+
+    let next = RecoveryStore::open(&dir).unwrap();
+    let recovered = listed(&next, &key).unwrap();
+
+    assert_eq!(recovered.meta.revision, 2);
+}
+
+// A sidecar that is a symbolic link to the copy must not be followed by the ownership
+// write: adoption refuses, and the recoverable payload stays byte-identical.
+#[cfg(unix)]
+#[test]
+fn adoption_refuses_a_symlinked_sidecar_without_touching_the_payload() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::os::unix::fs::symlink(&payload, &sidecar).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("the copy is still offered");
+    assert!(store.try_adopt(7, &entry).is_err(), "a symlinked sidecar must not be adopted through");
+    assert_eq!(std::fs::read(&payload).unwrap(), b"original recovery");
+    assert!(std::fs::symlink_metadata(&sidecar).unwrap().file_type().is_symlink());
+}
+
+// The same guard on an autosave write: a planted sidecar link must not turn the
+// metadata write into a payload overwrite.
+#[cfg(unix)]
+#[test]
+fn a_write_refuses_a_symlinked_sidecar_without_touching_the_payload() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = store.key(1);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::os::unix::fs::symlink(&payload, &sidecar).unwrap();
+    assert!(store.write(1, &meta("a.psd", 2), b"new recovery").is_err());
+    assert_eq!(std::fs::read(&payload).unwrap(), b"original recovery");
+}
+
+// Recording ownership is not an edit: an adopted copy that was never rewritten keeps
+// the time it was saved, so it cannot outrank a genuinely newer leftover.
+#[test]
+fn adoption_does_not_change_when_the_copy_was_saved() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"first").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let saved = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let sidecar = std::fs::OpenOptions::new().write(true).open(dir.join(format!("{key}.json"))).unwrap();
+    sidecar.set_modified(saved).unwrap();
+    drop(sidecar);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("leftover");
+    assert_eq!(entry.saved, saved);
+    store.try_adopt(7, &entry).unwrap();
+    drop(store);
+    let observer = RecoveryStore::open(&dir).unwrap();
+    assert_eq!(listed(&observer, &key).expect("leftover again").saved, saved);
+}
+#[test]
+fn reserved_extensions_do_not_collide_with_the_sidecar() {
+    for ext in ["json", "lock"] {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("Recovery");
+        let store = RecoveryStore::open(&dir).unwrap();
+        let mut m = meta("a.psd", 1);
+        m.extension = ext.into();
+        store.write(1, &m, b"document bytes").unwrap();
+        let key = store.key(1);
+        assert_eq!(std::fs::read(dir.join(format!("{key}.bin"))).unwrap(), b"document bytes");
+    }
+}
+// `json` and `lock` are reserved in any case (`sanitize_extension`): a legacy payload
+// under a differently-cased `.JSON` name is not a copy to offer, because on a
+// case-insensitive folder recording ownership through `<key>.json` would replace
+// that very file. It stays untouched instead.
+#[test]
+fn a_differently_cased_reserved_extension_is_not_a_leftover() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.JSON"), b"payload, not a sidecar").unwrap();
+    std::fs::write(dir.join("held.LOCK"), b"payload, not a lock").unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    assert!(store.leftovers().is_empty(), "{:?}", store.leftovers());
+    assert_eq!(std::fs::read(dir.join("legacy.JSON")).unwrap(), b"payload, not a sidecar");
+    assert_eq!(std::fs::read(dir.join("held.LOCK")).unwrap(), b"payload, not a lock");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_refuses_a_symlinked_copy_without_touching_its_target() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+    store.write(1, &meta("a.psd", 1), b"original").unwrap();
+    let key = store.key(1);
+    let sentinel = scratch.0.join("sentinel");
+    std::fs::write(&sentinel, b"sentinel").unwrap();
+    let copy = dir.join(format!("{key}.pcraft"));
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&sentinel, &copy).unwrap();
+    assert!(store.write(1, &meta("a.psd", 2), b"new").is_err());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel");
+}
+#[cfg(unix)]
+#[test]
+fn adoption_refuses_a_hardlinked_sidecar() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 1), b"original recovery").unwrap();
+    let key = first.key(1);
+    drop(first);
+    let payload = dir.join(format!("{key}.pcraft"));
+    let sidecar = dir.join(format!("{key}.json"));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::hard_link(&payload, &sidecar).unwrap();
+    let store = RecoveryStore::open(&dir).unwrap();
+    let entry = listed(&store, &key).expect("copy");
+    assert!(store.try_adopt(7, &entry).is_err());
 }

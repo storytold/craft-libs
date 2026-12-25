@@ -47,6 +47,102 @@ fn a_draft_written_in_one_run_is_restored_in_the_next() {
     assert!(written.contains("kept by every write"), "an unknown key of the loaded file survives the write: {written}");
 }
 
+/// Two records of one theme, the newest first: a recovery-ownership transaction of another
+/// instance that is still running when restore reaches the newest record is temporary
+/// contention, not that draft being gone. Restore waits it out and restores the newest
+/// record; it must not fall through to the older one (or to nothing).
+/// Two records of one theme in `dir`, the older saved unambiguously before the newest; the newest draft.
+fn two_records_of_one_theme(dir: &Path) -> craft_theme::ThemeDef {
+    let write_record = |level: u8| {
+        let mut sessions = Sessions::default();
+        let session = sessions.open(library_session());
+        session.edit(panel(level)).unwrap();
+        let edited = (***session.draft()).clone();
+        let mut drafts = Drafts::open(dir).unwrap();
+        assert_eq!(write_on_the_timer(&mut drafts, &sessions), 1, "the dirty draft is written once");
+        edited
+    };
+    let _older = write_record(70);
+    let older_sidecars: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(older_sidecars.len(), 1, "the older record");
+    let newest = write_record(90);
+    // Newest-first is by when the record was saved; make the gap unambiguous.
+    for sidecar in &older_sidecars {
+        let file = std::fs::OpenOptions::new().write(true).open(sidecar).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
+    }
+    newest
+}
+
+#[trial]
+fn restore_waits_out_ownership_contention_on_the_newest_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let newest = two_records_of_one_theme(dir.path());
+    // Another instance's ownership transaction, released only once restore
+    // has met it: a timed release could end before restore's first try and
+    // the trial would pass without the retry it is about.
+    let lock =
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.path().join(".recovery-ownership.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (probe, events) = Probe::new();
+    let holder = std::thread::spawn(move || {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(ProbeEvent::OwnershipBusy { .. }) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let _ = lock.unlock();
+    });
+    let mut drafts = Drafts::open_probed(dir.path(), probe).unwrap();
+    let restored = drafts.restore(&NoPickFiles::default());
+    holder.join().unwrap();
+    assert_eq!(restored.len(), 1, "the newest record is restored once the transaction ends");
+    assert_eq!(***restored[0].draft(), newest, "the newest draft, not the older record of the same theme");
+}
+
+/// The same two records, but the ownership transaction outlasts the whole wait: restore restores
+/// neither record, removes neither, and says so in a note; once the transaction ends, the next
+/// restore still gets the newest record, not the older one.
+#[trial]
+fn restore_leaves_both_records_when_ownership_stays_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let newest = two_records_of_one_theme(dir.path());
+    let records = |dir: &Path| {
+        let mut names: Vec<_> =
+            std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.file_name()).filter(|name| name != ".recovery-ownership.lock").collect();
+        names.sort();
+        names
+    };
+    let lock =
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.path().join(".recovery-ownership.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::open_probed(dir.path(), probe).unwrap();
+    // Baseline after opening: the store publishes its instance lock, which is not a record.
+    let before = records(dir.path());
+    let restored = drafts.restore_within(&NoPickFiles::default(), std::time::Duration::from_millis(200));
+    // The ownership lock is the folder's, so an attempt on the older record
+    // would also come back busy and leave no other trace: count the records
+    // restore tried. Only the newest may be tried while it stays busy.
+    let tried = std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, ProbeEvent::Adopting { .. })).count();
+    assert_eq!(tried, 1, "only the newest record is tried while ownership stays busy");
+    assert!(restored.is_empty(), "neither the newest record nor the older one is restored while ownership is busy");
+    assert!(drafts.take_note().is_some(), "the draft left for the next run is noted");
+    assert_eq!(records(dir.path()), before, "neither record is removed");
+    lock.unlock().unwrap();
+    drop(lock);
+    let restored = drafts.restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1, "the newest record is restored once the transaction ends");
+    assert_eq!(***restored[0].draft(), newest, "the newest draft, not the older record of the same theme");
+}
+
 /// Holds the write job of `sessions`' one dirty draft in `probe`'s store, runs `change` while that write is running, and
 /// returns the first store step after it (`change` waiting for the write, leaving a removal to it, or reaching the
 /// store); none when `change` did none of these. The write is let go when `change` waits for it, or else when `change`
