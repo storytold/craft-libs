@@ -98,12 +98,16 @@ pub struct Location<P> {
     /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_with: Vec<P>,
-    /// The height in points the panel's row below the canvas was shown at when it closed; `None` when it was not alone
-    /// in such a row, or its room went to another row, as Close Group gives it. The row comes back at this height, and the canvas
-    /// gives the room. A panel that reopens at the place of another hidden panel takes that panel's height when its own
-    /// has none.
+    /// The height in points the panel's row below the canvas was shown at when it closed; `None` when the panel's group
+    /// was not alone in such a row, or kept other tabs. The row comes back at this height, and the canvas and the rows
+    /// that [grew](Self::grown) give the room. A panel without one that reopens at the place of another hidden panel
+    /// takes that panel's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_height: Option<f32>,
+    /// The rows below the canvas that took part of the closed row's room, as Close Group gives it, each with the share of
+    /// its new height it had before. They go back to that share when the row comes back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grown: Vec<(P, f32)>,
 }
 
 /// Groups, columns and floating windows are named by a panel they contain.
@@ -389,6 +393,7 @@ impl<P> Location<P> {
             group: None,
             closed_with: Vec::new(),
             row_height: None,
+            grown: Vec::new(),
         }
     }
 }

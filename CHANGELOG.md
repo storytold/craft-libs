@@ -438,10 +438,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Closing a panel that is alone in a row below the canvas of a `DockArea` makes the canvas taller by that row. The other
   rows keep their heights. Before, the row in the same split grew over the closed one, or a row above it grew with the
   canvas. Reopening the panel brings the row back at its old place and height, and the canvas gives the room.
-- `Location::row_height` saves that height with the closed panel. A file without it loads as before.
+- `Location::row_height` saves that height with the closed panel, and `Location::grown` the rows that took its room when
+  its group closed. Rows come back at their heights in any order. A file without the fields loads as before.
 - Rows that do not fit beside the canvas when one reopens are all lowered by the same share, and the canvas keeps its
   least height.
-- Closing a whole group, a row with several panels side by side and a layout no `DockArea` has drawn work as before.
+- Closing a whole group still gives its room to the neighbouring row. A row with several panels side by side and a
+  layout no `DockArea` has drawn work as before.
 
 ### craft-layers, craft-ui-contract: a rename can ignore the Down arrow
 

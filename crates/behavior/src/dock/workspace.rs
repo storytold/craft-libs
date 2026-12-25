@@ -17,7 +17,7 @@ use super::{
     limits::{MAX_PANELS, valid_height},
     node::Node,
     policy::{DockError, Permissions},
-    rows::{RowHeights, RowNote, same_rooms},
+    rows::{ReopenedRow, RowHeights, RowNote, same_rooms},
 };
 
 /// A saved arrangement of panels: the [`Layout`] and the closed panels' former places.
@@ -262,7 +262,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             if visible.contains(panel) || !seen.insert(panel) {
                 return Err(DockError::DuplicatePanel);
             }
-            if location.closed_with.len() > MAX_PANELS {
+            if location.closed_with.len() > MAX_PANELS || location.grown.len() > MAX_PANELS {
                 return Err(DockError::LimitExceeded);
             }
         }
@@ -307,19 +307,12 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             let closed = proposed.layout.closed_by(&action)?;
             closing_groups.extend(closed.iter().map(|panel| proposed.layout.members(panel, Unit::Group).unwrap_or_else(|_| vec![panel.clone()])));
             let mut locations = close_locations(&proposed.layout, &closed);
-            // The row below the canvas a close takes away, and those a reopen brings back.
             let closed_row = match (&heights, &proposed.layout.root) {
                 (Some(heights), Some(root)) => heights.closed_row(root, &closed, &canvas),
                 _ => None,
             };
-            // Another close than Close gives the room to the neighbour; the last row's only neighbour is the canvas.
+            // Another close than Close gives the room to the neighbour.
             let settles = closed_row.is_some() && matches!(action, Action::Close { .. });
-            let hidden_rows: Vec<(P, f32)> = proposed
-                .hidden
-                .iter()
-                .filter(|(_, location)| valid_height(location.row_height))
-                .filter_map(|(panel, location)| Some((panel.clone(), location.row_height?)))
-                .collect();
             let before = proposed.layout.clone();
             // Opening a hidden panel puts it back where it was.
             let reopened_at = match &action {
@@ -327,18 +320,6 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 _ => None,
             };
             let reopened = reopened_at.is_some();
-            // A panel that took the place of another hidden panel gets that panel's row height when its own record
-            // has none.
-            let hidden_rows: Vec<(P, f32)> = hidden_rows
-                .iter()
-                .cloned()
-                .chain(
-                    reopened_at
-                        .into_iter()
-                        .flatten()
-                        .filter(|(panel, height)| valid_height(Some(*height)) && !hidden_rows.iter().any(|(p, _)| p == panel)),
-                )
-                .collect();
             // Floating a hidden panel records the docked place it would reopen at, without reopening it there. A panel
             // that would reopen in a floating window has no docked place.
             let hidden_place = match &action {
@@ -359,19 +340,36 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                     proposed.layout.apply_with_permissions(action, policy)?;
                 }
             }
+            let rows = reopened_at.unwrap_or_default();
+            // A row that closed after it grew into the room of a row now back gives that room up too.
+            for (row, share) in rows.iter().flat_map(|row| &row.grown) {
+                if let Some((_, location)) = proposed.hidden.iter_mut().find(|(panel, _)| panel == row) {
+                    location.row_height = location.row_height.map(|height| height * share);
+                }
+            }
             if let Some(heights) = &mut heights {
                 let (mut moved, mut settled) = (settles, false);
-                if reopened && let Some(root) = &proposed.layout.root {
-                    for (panel, height) in &hidden_rows {
-                        moved |= !before.contains(panel) && heights.reopen_row(root, panel, *height, &canvas, |p| before.contains(p));
+                if let Some(root) = &proposed.layout.root {
+                    for row in &rows {
+                        if heights.reopen_row(root, &row.panel, row.height, &canvas, |p| before.contains(p)) {
+                            heights.give_back(root, &row.grown, &canvas);
+                            moved = true;
+                        }
                     }
                 }
                 if moved && let Some(root) = proposed.layout.root.as_ref().and_then(|root| heights.settled(root, &canvas)) {
                     proposed.layout.root = Some(root);
                     settled = true;
                 }
-                if let Some(row) = closed_row.filter(|row| settled || row.last) {
-                    locations.iter_mut().for_each(|(_, location)| location.row_height = Some(row.height));
+                if closed_row.is_some() {
+                    locations.iter_mut().for_each(|(_, location)| location.row_height = closed_row);
+                    if !settled
+                        && let Some((_, location)) = locations.first_mut()
+                        && let (Some(root), Some(next)) = (&before.root, &proposed.layout.root)
+                    {
+                        // One record is enough: the panels closed together come back together.
+                        location.grown = heights.grown(root, next, &canvas);
+                    }
                 }
                 // The next action runs before the renderer draws this one.
                 if let Some(root) = &proposed.layout.root
@@ -442,16 +440,15 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     /// record cannot be restored, or the place it restores to refuses the panel under `permissions`; the workspace
     /// stays as it was and the caller opens the panel by the ordinary, checked path.
     ///
-    /// On success it returns, for each restored panel that took the place of another hidden panel, the row height
-    /// that panel's record holds ([`Self::restore_from_hidden`]); `None` when the panel was not reopened.
-    fn reopen(&mut self, panel: &P, permissions: &impl Fn(&P) -> Permissions) -> Result<Option<Vec<(P, f32)>>, DockError> {
+    /// On success it returns the rows that come back with the panels; `None` when the panel was not reopened.
+    fn reopen(&mut self, panel: &P, permissions: &impl Fn(&P) -> Permissions) -> Result<Option<Vec<ReopenedRow<P>>>, DockError> {
         let mut restored = self.clone();
-        let mut places = Vec::new();
+        let mut rows = Vec::new();
         for member in self.closed_together(panel) {
             match restored.restored(&member, permissions) {
-                Some((next, height)) => {
+                Some((next, row)) => {
                     restored = next;
-                    places.extend(height.map(|height| (member, height)));
+                    rows.extend(row);
                 }
                 None if &member == panel => return Ok(None),
                 None => {}
@@ -460,17 +457,17 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         restored.layout.apply(Action::Activate { panel: panel.clone() })?;
         self.layout = restored.layout;
         self.hidden = restored.hidden;
-        Ok(Some(places))
+        Ok(Some(rows))
     }
 
     /// The workspace with the hidden `panel` restored to its recorded place, `None` when the record cannot be
     /// restored or the place refuses the panel under `permissions`. The restore also rewrites the records of the
-    /// hidden panels it passed, so it runs on a copy. With it, the row height of the record whose place `panel` took
-    /// ([`Self::restore_from_hidden`]).
-    fn restored(&self, panel: &P, permissions: &impl Fn(&P) -> Permissions) -> Option<(Self, Option<f32>)> {
+    /// hidden panels it passed, so it runs on a copy. With it, the row that comes back ([`Self::take_row`]).
+    fn restored(&self, panel: &P, permissions: &impl Fn(&P) -> Permissions) -> Option<(Self, Option<ReopenedRow<P>>)> {
         let mut trial = self.clone();
         let mut layout = self.layout.clone();
-        let height = trial.restore_from_hidden(&mut layout, panel).ok()?;
+        let place = trial.restore_from_hidden(&mut layout, panel).ok()?;
+        let row = trial.take_row(panel, &place);
         let allowed = layout
             .location(panel)
             .ok()
@@ -481,7 +478,23 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         }
         trial.layout = layout;
         trial.hidden.retain(|(p, _)| p != panel);
-        Some((trial, height))
+        Some((trial, row))
+    }
+
+    /// The row the hidden `panel` comes back with: its own, or, when it closed as one tab of several, that of the hidden
+    /// panel whose `place` it takes. That one's record gives the row up, so the row comes back once.
+    fn take_row(&mut self, panel: &P, place: &P) -> Option<ReopenedRow<P>> {
+        for from in [panel, place] {
+            if let Some((_, location)) = self.hidden.iter_mut().find(|(p, _)| p == from)
+                && valid_height(location.row_height)
+                && let Some(height) = location.row_height.take()
+            {
+                let mut grown = std::mem::take(&mut location.grown);
+                grown.retain(|(_, share)| (0.0..=1.0).contains(share));
+                return Some(ReopenedRow { panel: panel.clone(), height, grown });
+            }
+        }
+        None
     }
 
     /// The hidden `panel` and the hidden panels closed with it, in group order: those its record's
@@ -556,9 +569,9 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     /// Restore `panel` where the chain of hidden anchors from its location ends, else at the
     /// nearest location before that end that restores. The hidden panels it passed then anchor
     /// on the panel before them in the chain, on the recorded side, so reopening them joins it
-    /// instead of rebuilding their group or window a second time. Returns the row height of the record whose place
-    /// `panel` took (its own when it took its own place), for the caller to note for `panel`.
-    fn restore_from_hidden(&mut self, layout: &mut Layout<P>, panel: &P) -> Result<Option<f32>, DockError> {
+    /// instead of rebuilding their group or window a second time. Returns the hidden panel whose recorded
+    /// place `panel` took, itself when that was its own.
+    fn restore_from_hidden(&mut self, layout: &mut Layout<P>, panel: &P) -> Result<P, DockError> {
         let find = |p: &P| self.hidden.iter().find(|(q, _)| q == p).map(|(_, location)| location);
         let mut chain = vec![(panel.clone(), find(panel).ok_or(DockError::MissingTarget)?.clone())];
         while let Some(anchor) = chain.last().and_then(|(_, location)| location.anchor.as_ref())
@@ -589,7 +602,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             let Some(location) = reversed(own, location, before) else { break };
             *own = location;
         }
-        Ok(chain[used].1.row_height)
+        Ok(chain[used].0.clone())
     }
 
     /// Fit a loaded workspace to the panels the application registers now. An invalid
@@ -809,8 +822,7 @@ fn close_locations<P: Clone + Eq + Hash>(layout: &Layout<P>, closed: &[P]) -> Ve
 }
 
 /// The location of a hidden panel beside `panel`, whose `location` anchors on it: the same
-/// relation from the other side. `None` for an outer-edge frame, which only sat beside it. The hidden panel keeps its
-/// [`row_height`](Location::row_height) only when `location` has one too.
+/// relation from the other side. `None` for an outer-edge frame, which only sat beside it.
 fn reversed<P: Clone + Eq>(hidden: &Location<P>, location: &Location<P>, panel: &P) -> Option<Location<P>> {
     let next = match &hidden.placement {
         DockPlacement::Tab { before } => before.clone(),
@@ -836,8 +848,5 @@ fn reversed<P: Clone + Eq>(hidden: &Location<P>, location: &Location<P>, panel: 
         },
         DockPlacement::Edge(_) => return None,
     };
-    // The hidden panel's row height stays only when the panel that took its place has one too: both rows then gave
-    // their height to the canvas. Otherwise the two shared one room, which the recorded split size divides.
-    let row_height = location.row_height.and(hidden.row_height);
-    Some(Location { floating: None, anchor: Some(panel.clone()), placement, size, sibling: Vec::new(), row_height, ..hidden.clone() })
+    Some(Location { floating: None, anchor: Some(panel.clone()), placement, size, sibling: Vec::new(), ..hidden.clone() })
 }

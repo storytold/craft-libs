@@ -1216,22 +1216,27 @@ fn reopening_a_row_after_the_remaining_row_was_resized_keeps_both_heights() {
     }
 }
 
-/// Closing one row with Close Group, which gives the room to its neighbour, and the other with Close Panel, which gives
-/// it to the canvas: the canvas has its height again when both are back, in every order.
+/// Closing one row with Close Group, which gives the room to its neighbours, and the other with Close Panel, which gives
+/// it to the canvas: every height is back when both rows are, in every order.
 #[test]
 fn rows_closed_as_a_group_and_as_a_panel_reopen_at_their_heights() {
     for (name, root) in row_nestings(tabs(&[2], 0), tabs(&[3], 0)) {
-        for (group_first, reopened) in [(true, [2, 3]), (true, [3, 2]), (false, [2, 3]), (false, [3, 2])] {
+        for (group, group_first, reopened) in
+            [2, 3].into_iter().flat_map(|g| [true, false].map(|f| (g, f))).flat_map(|(g, f)| [[2, 3], [3, 2]].map(|r| (g, f, r)))
+        {
             let mut workspace = Workspace::new(Layout::new(Some(root.clone()), Vec::new()));
             note(&workspace);
-            let closes = if group_first { [Action::close_group(2), Action::close(3)] } else { [Action::close(3), Action::close_group(2)] };
+            let mut closes = [Action::close_group(group), Action::close(5 - group)];
+            if !group_first {
+                closes.reverse();
+            }
             for close in closes {
                 workspace.apply(close, false, row_permissions).unwrap();
             }
             for panel in reopened {
                 workspace.set_visible(panel, true, None, false, row_permissions).unwrap();
             }
-            let case = format!("{name}, group first {group_first}, reopened {reopened:?}");
+            let case = format!("{name}, group {group} first {group_first}, reopened {reopened:?}");
             assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (3, 196.0)], &case);
         }
     }
@@ -1293,4 +1298,38 @@ fn heights_drawn_by_two_areas_resize_no_row() {
     workspace.clone().note_row_heights(1, 404.0, ROW_GAP, vec![(1, 218.0, 120.0), (2, 60.0, 60.0), (3, 118.0, 60.0)]);
     workspace.apply(Action::close(2), false, row_permissions).unwrap();
     assert_heights(&workspace, &[(1, 440.0), (3, 360.0)], "closed");
+}
+
+/// Three rows below the canvas, closed with Close Panel or Close Group in any order and reopened in any order: every
+/// height comes back, however the splits nest.
+#[test]
+fn three_rows_closed_and_reopened_in_any_order_keep_their_heights() {
+    let split = |first, second, share| Node::split(Axis::Y, SplitSize::Ratio(share), first, second);
+    let row = |panel: u32| tabs(&[panel], 0);
+    let roots = [
+        split(row(1), split(row(2), split(row(3), row(4), 0.4), 0.3), 0.4),
+        split(split(split(row(1), row(2), 0.6), row(3), 0.7), row(4), 0.8),
+        split(split(row(1), row(2), 0.6), split(row(3), row(4), 0.4), 0.6),
+    ];
+    let orders = [[2, 3, 4], [2, 4, 3], [3, 2, 4], [3, 4, 2], [4, 2, 3], [4, 3, 2]];
+    let cases = orders.into_iter().flat_map(|closed| orders.map(|reopened| (closed, reopened)));
+    for (index, root) in roots.iter().enumerate() {
+        for ((closed, reopened), groups) in cases.clone().flat_map(|case| (0..8).map(move |groups| (case, groups))) {
+            let mut workspace = Workspace::new(Layout::new(Some(root.clone()), Vec::new()));
+            note(&workspace);
+            let start = drawn_heights(&workspace);
+            for (at, panel) in closed.into_iter().enumerate() {
+                let close = if groups >> at & 1 == 1 { Action::close_group(panel) } else { Action::close(panel) };
+                workspace.apply(close, false, row_permissions).unwrap();
+            }
+            for panel in reopened {
+                workspace.set_visible(panel, true, None, false, row_permissions).unwrap();
+            }
+            for (panel, height) in start {
+                let back = drawn_height(&workspace, panel);
+                // A row at its least height on the way leaves a rest below a point.
+                assert!((back - height).abs() < 1.0, "{index}: closed {closed:?} ({groups:03b}), reopened {reopened:?}: {panel} {height} to {back}");
+            }
+        }
+    }
 }
