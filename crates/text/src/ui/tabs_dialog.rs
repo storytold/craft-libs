@@ -27,6 +27,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, Units};
 use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::table::Table;
@@ -386,7 +387,8 @@ impl TabStopsDialog {
             });
         });
         let editing = editing || self.editing();
-        let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        // Enter as a footer's default button takes it, and the Escape no component took.
+        let keys = (keys::take_submit(ui.ctx()), keys::with_window_intents(ui.ctx(), false, |window| window.take(keys::Intent::Cancel)));
         picked.or(match keys {
             // An Enter or Escape that begins or ends a position edit is the edit's.
             _ if editing => None,
