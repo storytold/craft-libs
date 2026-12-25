@@ -6,6 +6,7 @@ pub(crate) mod extras;
 pub(crate) mod flyout_click_closes;
 pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
+pub(crate) mod script_row;
 pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};

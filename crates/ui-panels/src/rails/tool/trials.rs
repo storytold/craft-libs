@@ -140,9 +140,9 @@ fn a_scaled_rail_and_its_grid_grow_together() {
 }
 
 /// Each column of a scaled rail's grid holds the button the rail draws, at sizes that leave the scaled side next to a
-/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike. The
-/// sides the percentages start from are the tokens' own: a dense button is a control high, and a regular one a rail
-/// button less the tight gap.
+/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike. No
+/// button is drawn smaller than a control is high. The sides the percentages start from are the tokens' own: a dense
+/// button is a control high, and a regular one a rail button less the tight gap.
 #[trial]
 fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
     const GAP: f32 = 0.5;
@@ -159,6 +159,7 @@ fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
         let size = &cx.tokens.size;
         (size.control.md, size.rail.button - cx.tokens.space.gap.tight)
     });
+    let least = StyleCx::with_root(fixture.ctx(), |cx| cx.control().height);
     for (base, side) in [(RailDensity::Regular, regular), (RailDensity::Dense, control)] {
         let unscaled = button(base.scaled(100));
         assert!(same(unscaled, side), "{base:?}: the button at 100 percent has the tokens' side: {unscaled} against {side}");
@@ -169,7 +170,7 @@ fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
         for percent in [100, 125, 150] {
             let density = base.scaled(percent);
             let grid = DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
-            let (step, needed) = (grid.width(2) - grid.width(1), button(density) + GAP);
+            let (step, needed) = (grid.width(2) - grid.width(1), button(density).max(least) + GAP);
             assert!(same(step, needed), "{density:?}: a further column is a button and its gap: {step} against {needed}");
         }
     }

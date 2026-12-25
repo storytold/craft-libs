@@ -603,6 +603,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui-panels: a tool rail's columns hold its buttons in every interface font
+
+- A docked `ToolRail` is as wide as the buttons it draws when the interface font has tall lines, as in Arabic and Urdu. Its
+  second column was cut at the edge. `DockSizes::rail_button_least` is the least side a rail button is drawn at.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It

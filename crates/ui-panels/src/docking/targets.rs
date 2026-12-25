@@ -11,6 +11,7 @@ use crate::runtime::frame::{self, PassStep, PerViewport, Stamped, Stored};
 use crate::style::{RuleKind, RuleWidth, StyleCx};
 use craft_behavior::DockSide;
 use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node, ZoneSize, node_at, zones};
+use craft_theme::ControlSize;
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::fmt::Debug;
 
@@ -89,11 +90,14 @@ pub struct DockSizes {
     pub dense_rail_first: f32,
     /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_step: f32,
-    /// The side of the button in [`rail_first`](Self::rail_first) and [`rail_step`](Self::rail_step), which a scaled rail
-    /// ([`RailDensity::scaled`]) enlarges.
+    /// The side a regular rail's button has from the size tokens, which a scaled rail ([`RailDensity::scaled`])
+    /// enlarges. The button is drawn no smaller than [`rail_button_least`](Self::rail_button_least).
     pub rail_button: f32,
     /// [`rail_button`](Self::rail_button) of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_button: f32,
+    /// The least side a rail button is drawn at, at every density: the height of a medium control, which grows with
+    /// the line height of the interface font. The widths of the rail's columns hold a button of at least this side.
+    pub rail_button_least: f32,
     /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
     /// on its outer side at the dock's window edge: `space.gap.stack`.
     pub card: f32,
@@ -150,9 +154,11 @@ impl DockSizes {
     /// The sizes of the style context `cx`.
     pub fn style(cx: &StyleCx<'_>) -> Self {
         let size = &cx.tokens.size;
+        let rail_button_least = cx.control_of(ControlSize::Md).height;
         let rail = |density: RailDensity| {
             let button = density.button(cx.tokens);
-            (button, button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
+            let drawn = button.max(rail_button_least);
+            (button, drawn + 2.0 * cx.tokens.space.pad.control, drawn + cx.tokens.space.gap.tight)
         };
         let (rail_button, rail_first, rail_step) = rail(RailDensity::Regular);
         let (dense_rail_button, dense_rail_first, dense_rail_step) = rail(RailDensity::Dense);
@@ -187,6 +193,7 @@ impl DockSizes {
             dense_rail_step,
             rail_button,
             dense_rail_button,
+            rail_button_least,
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,
