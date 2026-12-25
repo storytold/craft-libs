@@ -158,7 +158,7 @@ fn k_curve(src_l: &[f64], dst_l: &[f64]) -> Result<(Vec<f32>, f32), CmsError> {
 /// L* of `p`'s K-only ramp at `K_SAMPLES` points, light to dark; refused when it is not
 /// non-increasing.
 fn k_ramp_lightness(p: &Profile, opts: TransformOptions) -> Result<Vec<f64>, CmsError> {
-    let to_lab = Transform::with_options(p, Builtin::LabD50.profile(), TransformOptions { precise_float: true, ..opts })?;
+    let to_lab = Transform::exact_with_options(p, Builtin::LabD50.profile(), TransformOptions { precise_float: true, ..opts })?;
     let mut ramp = Vec::with_capacity(K_SAMPLES);
     let mut lab = [0.0f32; 3];
     for i in 0..K_SAMPLES {
@@ -176,7 +176,7 @@ fn k_ramp_lightness(p: &Profile, opts: TransformOptions) -> Result<Vec<f64>, Cms
 /// that prints lighter than a lighter one takes the darker lightness when the two are at most
 /// [`PRINT_NOISE`] apart, and is refused otherwise.
 fn printed_k_ramp(transform: &Transform, dst: &Profile, print: TransformOptions) -> Result<Vec<f64>, CmsError> {
-    let to_lab = Transform::with_options(dst, Builtin::LabD50.profile(), TransformOptions { precise_float: true, ..print })?;
+    let to_lab = Transform::exact_with_options(dst, Builtin::LabD50.profile(), TransformOptions { precise_float: true, ..print })?;
     let mut ramp = Vec::with_capacity(K_SAMPLES);
     let mut darkest = f64::INFINITY;
     let (mut inks, mut lab) = ([0.0f32; 4], [0.0f32; 3]);
