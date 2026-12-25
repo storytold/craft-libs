@@ -343,6 +343,8 @@ pub(super) struct Drags<K> {
     pub(super) command: Option<K>,
     /// The origin of a secondary click that has not moved beyond click slop.
     pub(super) secondary_origin: Option<Pos2>,
+    /// The row and column the latest secondary press landed on: a release on the same ones is a click on them.
+    pub(super) secondary_target: Option<(K, Option<ColumnKey>)>,
     /// The marquee a press on empty space started.
     pub(super) marquee: Option<MarqueeDrag<K>>,
     /// A plain press on the only selected item of a `slow_click_rename` collection, waiting to become a rename.
@@ -397,6 +399,7 @@ impl<K> Default for Drags<K> {
             activate: None,
             command: None,
             secondary_origin: None,
+            secondary_target: None,
             marquee: None,
             slow: None,
             label_rename: None,
