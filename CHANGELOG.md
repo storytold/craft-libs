@@ -876,6 +876,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
   from W and H (storytold/photocraft#28332).
 
+### craft-behavior: a centred reference point stays at the middle of a distorted box
+
+- A reference point at the centre of a transform box stays at the mean of the four corners when a drag distorts the box.
+  It used to go where the diagonals cross. `BoxState::point_at` gives the same centre, and `BoxState::origin_of_pivot`
+  reads a point there as the centre of the starting rect (storytold/photocraft#27205). A box that is only moved, scaled,
+  turned or skewed keeps the centre it had.
+- A distorted box scaled about its centre keeps the reference point there. It scales in the document, no longer through its
+  perspective, so an even scale keeps its shape (storytold/photocraft#28334). A flip about the centre only swaps the corners.
+
 ### craft-window: macOS displays have a work area
 
 - On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives

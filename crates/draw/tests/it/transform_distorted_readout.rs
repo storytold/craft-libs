@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::{BoxState, Parts};
 use craft_behavior::kurbo::{Rect, Vec2};
-use craft_behavior::{EditEvent, GestureId, Mixed};
+use craft_behavior::{Anchor9, EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession};
 use craft_ui::testing::trial;
 use std::sync::Arc;
@@ -225,16 +225,20 @@ fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_turned() {
 
 #[trial]
 fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_scaled() {
-    for (kx, ky) in [(1.5, 1.0), (1.0, 0.6), (-0.8, 1.3)] {
+    // About its centre a distorted box scales in the document, about any other point through its perspective.
+    let cases = [Anchor9::Centre, Anchor9::TopLeft].into_iter().flat_map(|at| [(1.5, 1.0), (1.0, 0.6), (-0.8, 1.3)].map(|by| (at, by)));
+    for (at, (kx, ky)) in cases {
         let mut s = session();
-        drag(&mut s, [(100.0, 50.0), STAY, STAY, STAY]);
+        let mut distorted = offset(s.state(), [(100.0, 50.0), STAY, STAY, STAY]);
+        distorted.pivot = distorted.point_at(at);
+        drag_to(&mut s, &[distorted]);
         type_fields(&mut s, |to| to.skew_v = 10.0);
         let scaled = s.state().scaled_about_pivot(kx, ky);
         drag_to(&mut s, &[scaled]);
-        assert_eq!(s.skew_v(), 10.0, "scaled by {kx} and {ky}");
+        assert_eq!(s.skew_v(), 10.0, "scaled by {kx} and {ky} about {at:?}");
         // A corner pulled out of the scaled box leans it anew.
         drag(&mut s, [STAY, STAY, (90.0, 40.0), STAY]);
-        assert_eq!(s.skew_v(), 0.0, "distorted after a scale by {kx} and {ky}");
+        assert_eq!(s.skew_v(), 0.0, "distorted after a scale by {kx} and {ky} about {at:?}");
     }
 }
 
