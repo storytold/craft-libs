@@ -7843,10 +7843,12 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let focused = |on| ViewportInfo { focused: Some(on), ..ViewportInfo::default() };
     windows.root_info(focused(false));
     windows.child_info(focused(true));
+    assert!(!host.focused(child()), "a window that has run no pass has no focus");
     for _ in 0..2 {
         frame();
     }
     assert_eq!(host.key_window(), child(), "the focused child window has the keys");
+    assert!(host.focused(child()) && !host.focused(ViewportId::ROOT), "the focus is told without a window position");
     assert!(!host.typing(), "nothing is focused in it yet");
     focus.set(Some(field));
     for _ in 0..3 {
@@ -7876,6 +7878,78 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     windows.child_info(ViewportInfo::default());
     frame();
     assert_eq!(host.key_window(), ViewportId::ROOT, "with no window reported focused, the main window has the keys");
+}
+
+/// The web tells the page's focus in the input and not in the window's facts: a page without the keys is not focused,
+/// and a memoized view that read the focus runs again when it changes.
+#[trial]
+fn a_window_that_does_not_tell_its_focus_has_the_focus_of_its_input() {
+    use craft_ui::contract::MemoProps;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    #[derive(MemoProps)]
+    struct FocusReader;
+
+    fn read_focus(_: &mut FocusReader, ui: &mut egui::Ui) -> bool {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        WindowHost::of(ui.ctx()).focused(ViewportId::ROOT)
+    }
+
+    let frames = Frames::new();
+    let read = |focused: bool| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()));
+        let input = egui::RawInput { focused, ..egui::RawInput::default() };
+        let mut seen = None;
+        let show = |ui: &mut egui::Ui| seen = MemoView::new("focus-reader", FocusReader, read_focus).show(ui);
+        frames.ctx.run_ui(input, show).drop_without_applying_deltas();
+        (WindowHost::of(&frames.ctx).focused(ViewportId::ROOT), seen)
+    };
+    for _ in 0..4 {
+        assert_eq!(read(true), (true, Some(true)), "the page has the focus");
+    }
+    let replayed = |run: &MemoRun| *run == MemoRun::Replayed;
+    assert!(last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| replayed(run)), "the view replays while the focus stays");
+    assert_eq!(read(false), (false, Some(false)), "the page lost the focus");
+}
+
+/// The root's input lists a new window, with its focus, before the window runs its first pass.
+#[trial]
+fn a_window_listed_before_its_first_pass_is_not_focused() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let frames = Frames::new();
+    let host = WindowHost::of(&frames.ctx);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(false);
+    input.viewports.insert(child(), ViewportInfo { focused: Some(true), inner_rect: Some(rect), ..ViewportInfo::default() });
+    for _ in 0..2 {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()));
+        frames.ctx.run_ui(input.clone(), |_| {}).drop_without_applying_deltas();
+    }
+    assert!(host.facts(child()).is_some_and(|facts| facts.focused), "the root's input lists the window as focused");
+    assert!(!host.focused(child()), "the window has run no pass");
+}
+
+/// The focus a window's own pass read stands until its next pass, though the root's input still lists the window without
+/// it.
+#[trial]
+fn a_late_listing_does_not_take_a_windows_focus_away() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let info = |on| ViewportInfo { focused: Some(on), inner_rect: Some(rect), ..ViewportInfo::default() };
+    windows.root_info(info(false));
+    windows.child_info(info(true));
+    windows.child_listed(Some(info(false)));
+    let mut before_the_child = (None, false);
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            before_the_child = (host.facts(child()).map(|facts| facts.focused), host.focused(child()));
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {});
+        });
+    }
+    assert_eq!(before_the_child, (Some(false), true), "the root lists the window without the focus its last pass had");
 }
 
 /// A floating panel opened from the body of a full-window container lies above the container, in its family's tier,
@@ -12130,6 +12204,37 @@ fn a_double_click_on_an_app_drawn_frame_follows_the_setting() {
         assert_eq!(double_click_action(frame, DoubleClick::Nothing, false), None, "{frame:?}");
     }
     assert_eq!(double_click_action(&Frame::Native, DoubleClick::Zoom, false), None, "the OS acts on its own frame");
+}
+
+/// `ToggleMaximize` and `WindowHost::maximized_now` go by the state the platform tells of the window with that title, and
+/// by the reported one where it tells none. In full screen, `maximized_now` is false whatever the platform tells.
+#[trial]
+fn toggle_maximize_goes_by_the_state_the_platform_tells() {
+    let toggled = |asked: &str, reported: bool, fullscreen: bool| {
+        let system = Arc::new(FakeSystem::new());
+        system.set_window_maximized(asked, !reported);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac)), system));
+        windows.root_info(ViewportInfo {
+            title: Some("Poster".to_owned()),
+            ..reported_root(Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::new(800.0, 510.0)), reported, fullscreen)
+        });
+        windows.frame(vec![], vec![], |_| {});
+        let now = Cell::new(false);
+        let out = windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            now.set(host.maximized_now(ViewportId::ROOT));
+            host.act(ViewportId::ROOT, WindowAction::ToggleMaximize);
+        });
+        let sent = out.commands.into_iter().find_map(|(_, command)| match command {
+            ViewportCommand::Maximized(on) => Some(on),
+            _ => None,
+        });
+        (now.get(), sent)
+    };
+    assert_eq!(toggled("Poster", true, false), (false, Some(true)), "the window is not zoomed any more");
+    assert_eq!(toggled("Poster", false, false), (true, Some(false)), "the user zoomed the window");
+    assert_eq!(toggled("Another window", true, false), (true, Some(false)), "nothing is told of this window");
+    assert_eq!(toggled("Poster", false, true), (false, None), "full screen is not maximized, and the toggle is refused there");
 }
 
 /// What the hosted child window's passes saw: its last pass's pointer, events and OS files, and the clicks since the

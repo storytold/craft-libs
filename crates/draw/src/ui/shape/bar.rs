@@ -31,12 +31,16 @@ pub struct ShapeBarOutput {
     /// A chip asked for the app's full colour picker, with the chip it is for.
     pub pick_color: Option<(ShapePaint, ColorRequest)>,
     /// A value typed past its cell's range this pass (the stroke width, or the kind's Radius, Sides or Weight), which
-    /// the field clamped: the app answers with its range alert.
+    /// the field clamped: the app answers with its range alert. Also an emptied stroke width, Rectangle Radius or Weight
+    /// that committed: the cell keeps its value, and `typed` and `kept` are both that value.
     pub out_of_range: Option<RangeAlert>,
     /// Text the stroke width, the Radius or the Weight could not read was committed this pass (another decimal mark,
     /// letters, a percentage): the cell kept the number the text begins with, or its value from before the edit when it
     /// begins with none. The app answers with its invalid-entry alert.
     pub invalid_entry: Option<RangeAlert>,
+    /// The Polygon's Sides were emptied and committed this pass: the cell keeps its value, and the app answers with the
+    /// alert that says the previous value is back (`Alert::invalid_entry`).
+    pub emptied: Option<RangeAlert>,
     /// With [`length_units`](ShapeBar::length_units): the unit picked from the stroke width's units menu, or named by
     /// the length typed into it. The host shows the stroke width in it from then on.
     pub stroke_width_unit: Option<UnitKind>,
@@ -71,6 +75,8 @@ pub struct ShapeBarOutput {
 ///   Escape puts the text back. The kind's cell applies as it is typed.
 /// - The stroke width, the Radius and the Weight read the locale's decimal mark only; text they cannot read is reported
 ///   in [`ShapeBarOutput::invalid_entry`].
+/// - An emptied field keeps its value: the stroke width, the Rectangle's Radius and the Weight report it as out of range,
+///   the Polygon's Sides in [`ShapeBarOutput::emptied`], and the Triangle's Radius and the Star's points not at all.
 #[must_use = "show the cells with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct ShapeBar<'a> {
@@ -165,12 +171,12 @@ impl<'a> ShapeBar<'a> {
         let mut stroke_open = stroke_open;
         let menu = shown_units.map(|_| length_menu(&units));
         let (mut stroke_width_unit, mut radius_unit, mut weight_unit) = (None, None, None);
-        let mut invalid_entry = None;
+        let (mut invalid_entry, mut emptied) = (None, None);
         Row::new().enabled(!appearance.locked).show(ui, |ui, _| {
             // The body may run more than once in a pass; each run starts clean.
             pass.begin();
             (stroke_width_unit, radius_unit, weight_unit) = (None, None, None);
-            invalid_entry = None;
+            (invalid_entry, emptied) = (None, None);
             if paint {
                 let fill_on = !matches!(appearance.fill, craft_color_ui::ui::Paint::None);
                 let check = Checkbox::new(Bind::given(fill_on)).label(words.fill.clone()).show(ui).events;
@@ -198,7 +204,7 @@ impl<'a> ShapeBar<'a> {
                 }
                 let out = cells.show(ui);
                 pass.events.extend(out.events);
-                pass.alert(out.out_of_range);
+                pass.alert(out.out_of_range.or(out.emptied));
                 invalid_entry = out.invalid_entry;
                 stroke_width_unit = out.unit;
             }
@@ -254,6 +260,11 @@ impl<'a> ShapeBar<'a> {
                     .unwrap_or_default();
                 pass.events.extend(out.events.map(change));
                 pass.alert(out.out_of_range);
+                match kind {
+                    ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Line => pass.alert(out.emptied),
+                    ShapeKind::Polygon => emptied = out.emptied,
+                    _ => {}
+                }
                 invalid_entry = out.invalid_entry.or(invalid_entry.take());
                 if shown_weight.is_some() {
                     weight_unit = out.unit;
@@ -268,6 +279,7 @@ impl<'a> ShapeBar<'a> {
             pick_color: pass.pick_color,
             out_of_range: pass.out_of_range,
             invalid_entry,
+            emptied,
             stroke_width_unit,
             radius_unit,
             weight_unit,
@@ -285,6 +297,7 @@ fn show_typed_unit(cell: &NumberCell, ui: &mut Ui) -> BarCellOutput {
         events: out.edit.events.map(|value| value.unwrap_or(kept)),
         out_of_range: out.out_of_range,
         invalid_entry: out.invalid_entry,
+        emptied: out.emptied,
         unit,
     }
 }

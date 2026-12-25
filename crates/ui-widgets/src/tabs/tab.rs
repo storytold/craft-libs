@@ -142,7 +142,8 @@ fn tab_height(cx: &StyleCx<'_>, key: &TabStyleKey, role: TypeRole, face_side: f3
     if key.kind == TabKind::Ribbon {
         size.bar.tab + space.gap.tight
     } else if key.kind.text_only() {
-        tokens.typography.get(role).line_height + space.gap.tight + tokens.stroke.thick
+        let line = tokens.typography.get(role).line_height + space.gap.tight + tokens.stroke.thick;
+        cx.env::<super::TextTabHeight>().resolve(tokens, cx.control().height, line)
     } else if key.kind == TabKind::Filled {
         size.control.sm
     } else if key.kind == TabKind::Icon {
@@ -189,7 +190,11 @@ struct Sizes {
     /// Whether the shown tab underlines its own label: a text tab, a panel tab in [`PanelTabLook::Underline`] and a
     /// document tab in [`DocumentTabLook::Underline`](super::DocumentTabLook::Underline).
     underlined: bool,
-    /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
+    /// Whether the shown tab's underline lies on the tab's bottom edge under the label and the detail: a text tab taller
+    /// than its line ([`TextTabHeight`](super::TextTabHeight)).
+    underline_on_edge: bool,
+    /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar, and a text tab
+    /// taller than its line.
     middle: bool,
     /// The label centred across the tab's width and, where the shown tab is underlined, the underline across the whole
     /// tab: an even or fill text tab ([`TabWidth::Even`](super::TabWidth::Even), [`TabWidth::Fill`](super::TabWidth::Fill)),
@@ -537,7 +542,29 @@ impl<'a> Tab<'a> {
             close = Some(if style.close_glyph.is_some() { Rect::from_center_size(slot.center(), Vec2::splat(sizes.close_box)) } else { slot });
             flow = if at_start { rest.take_start(sizes.gap).1 } else { rest.take_end(sizes.gap).1 };
         }
-        flow = flow.take_end(sizes.tail).1;
+        if sizes.tail > 0.0 {
+            // The room after the label, or after an icon alone, gives way before they are cut: the strip's last tab may
+            // have less of it.
+            let mut parts = 0.0;
+            if self.icon_only() {
+                parts += sizes.icon;
+            } else {
+                parts += natural(&self.label_run(style, label));
+                if self.icon.is_some() {
+                    parts += sizes.icon + sizes.gap;
+                }
+                if let Some(detail) = self.detail_text() {
+                    parts += sizes.gap + natural(&TextRun::new(detail).role(style.detail.role));
+                }
+                if self.starred(style, label) {
+                    parts += natural(&self.mark_run(style));
+                }
+                if self.dotted(style) {
+                    parts += sizes.gap + style.marker;
+                }
+            }
+            flow = flow.take_end((flow.rect().width() - parts).clamp(0.0, sizes.tail)).1;
+        }
         if self.icon_only() {
             // The icon stands in the middle of the square; the title is wholly cut, so the text part over the band
             // shows it as the tooltip.
@@ -633,6 +660,7 @@ impl Component for Tab<'_> {
         let (role, idle_role) = label_roles(&key, strong, cx.env::<super::TabTitleWidth>(), text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         let height = tab_height(cx, &key, role, face_side);
+        let tall_text = key.kind == TabKind::Text && cx.env::<super::TextTabHeight>() != super::TextTabHeight::Line;
         let shared_width = text_only && !ribbon && matches!(key.width, super::TabWidth::Even | super::TabWidth::Fill);
         let centred = shared_width || icon_tab;
         // An icon tab's face fills its height and stands in the middle of its pitch, so it takes no side padding.
@@ -732,7 +760,8 @@ impl Component for Tab<'_> {
             text_only,
             // A strip that slides its underline paints the one underline itself.
             underlined: (text_only && !key.kind.slides_underline()) || bare_underlined,
-            middle: ribbon,
+            underline_on_edge: tall_text,
+            middle: ribbon || tall_text,
             centred,
         };
         let face = icon_tab.then(|| Face {
@@ -896,7 +925,7 @@ impl Component for Tab<'_> {
         let label = cx.resolved.label;
         let name = self.name(label, &words);
         let tooltip = self.document_tooltip.as_ref().map(|label| cx.env.resolve(label));
-        let tooltip = tooltip.as_ref().map(Label::as_str).filter(|tip| !tip.is_empty() && *tip != name);
+        let tooltip = tooltip.as_ref().map(Label::as_str).filter(|tip| !tip.is_empty() && *tip != name && *tip != label);
         if let Some(status) = self.status_description.as_deref().filter(|status| !status.is_empty()) {
             if let Some(tip) = tooltip.filter(|tip| *tip != status) {
                 access.description(format!("{tip}\n{status}"));
@@ -952,11 +981,14 @@ impl Component for Tab<'_> {
             draw.fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), color);
         }
         if sizes.underlined && selected {
-            let y = placed.label.bottom() + sizes.underline_gap;
+            let y = if sizes.underline_on_edge { rect.bottom() - sizes.indicator / 2.0 } else { placed.label.bottom() + sizes.underline_gap };
             // A wide strip's underline runs on past the label's end, at the reading end.
             let run = sizes.underline_run.min(sizes.tail);
             let (left, right) = if sizes.centred {
                 (rect.left(), rect.right())
+            } else if let Some(detail) = placed.detail.filter(|_| sizes.underline_on_edge) {
+                let both = placed.label.union(detail);
+                (both.left(), both.right())
             } else if cx.flow.is_rtl() {
                 (placed.label.left() - run, placed.label.right())
             } else {

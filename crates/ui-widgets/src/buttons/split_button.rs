@@ -61,7 +61,7 @@ pub struct SplitButtonStyle {
     part_fill: Stateful<StyleColor>,
     /// The chevron: the variant's secondary-glyph ink, muted on a neutral button without fill.
     chevron: Stateful<StyleColor>,
-    /// The line between the parts, in the variant's edge colour.
+    /// The line between the parts, in the variant's edge color, or its text color on a fill without an edge.
     divider: Stateful<StyleColor>,
     /// The divider rule's width.
     divider_width: RuleWidth,
@@ -233,7 +233,8 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
         let mut surface = face::surface(cx, &parts);
         let (fill, clear) = (parts.fill.off, cx.color(craft_theme::Rgba::TRANSPARENT));
         surface.fill = Stateful::new(fill.rest).off(States::new(fill.rest, fill.rest, fill.rest, fill.disabled));
-        let divider = parts.edge.unwrap_or_else(|| Stateful::new(clear));
+        // A button without an edge shows the line in its text's color on a fill, and none where it is flat.
+        let divider = parts.edge.unwrap_or_else(|| if fill.rest.egui().a() > 0 { parts.text } else { Stateful::new(clear) });
         let chevron = parts.muted;
         let (text, icon) = face::ink(cx);
         let ground = Rgba::from(fill.rest.egui());

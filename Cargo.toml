@@ -188,6 +188,7 @@ craft-kra = { path = "crates/kra" }
 craft-asr = { path = "crates/asr" }
 craft-layers = { path = "crates/layers" }
 craft-audio = { path = "crates/audio" }
+craft-barcode = { path = "crates/barcode" }
 craft-latex = { path = "crates/latex" }
 craft-markdown = { path = "crates/markdown" }
 craft-macho = { path = "crates/macho" }
