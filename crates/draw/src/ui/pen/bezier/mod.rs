@@ -112,8 +112,9 @@ pub enum BezierTool {
     /// ([`CanvasSpace::precise`]).
     AddAnchor,
     /// Delete Anchor Point: a click on an anchor reports [`delete`](BezierOutput::delete) of that anchor; ⌥ makes it
-    /// Add Anchor Point, except that a ⌥ click on an anchor selects its whole subpath, and with only ⌥ held a drag from it moves a
-    /// copy of the subpath ([`PathEdit::DuplicateSubpath`]). Hover: the anchor mark.
+    /// Add Anchor Point, except that a ⌥ click on an anchor selects its whole subpath, and with only ⌥ held a drag from
+    /// it moves a copy of the subpath ([`PathEdit::DuplicateSubpath`]; nothing on a path that takes no copies, or when ⇧,
+    /// Ctrl or ⌘ was held at the press). Hover: the anchor mark.
     DeleteAnchor,
     /// The Pen's Auto Add/Delete while no path is being drawn: Add on a segment, Delete on an anchor that is not an
     /// open subpath's end (the pen draft takes those), no ⌥ swap, no marquee. Presses on empty canvas are left to the
@@ -975,8 +976,8 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// The target a press drags: for the tools that act on the press ([`BezierTool::clicks`]) an insert into a
-    /// segment they add to, a segment Delete Anchor drags, an anchor or handle Add Anchor edits, or the ⌥ pick of a
-    /// subpath, else nothing; for the others [`target`](Self::target).
+    /// segment they add to, a segment Delete Anchor drags, an anchor or handle Add Anchor edits, the ⌥ copy of an
+    /// anchor's subpath or the ⌥ pick of it, else nothing; for the others [`target`](Self::target).
     fn press_target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
         if !self.tool.clicks() {
             return self.target(hit, start, mods, paths);
@@ -1537,8 +1538,10 @@ impl<'a> BezierOverlay<'a> {
             if let Some(edit) = Self::edit_pulled(self.tool, &mut target, at) {
                 self.propose(cx, &held.start, edit);
             }
-            // The copy is what was dragged: it ends up selected, not the source.
-            if let Target::Duplicate { path, subpath, .. } = held.target {
+            // The copy is what was dragged: it ends up selected, not the source. Escape during the drag made no copy.
+            if let Target::Duplicate { path, subpath, .. } = held.target
+                && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            {
                 self.report.select = Some(self.copied(&held.start, path, subpath));
             }
             cx.commit();

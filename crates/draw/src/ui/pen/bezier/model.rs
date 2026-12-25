@@ -130,7 +130,7 @@ pub struct EditPath {
     /// Whether the path takes copies of its subpaths: Direct Selection's ⌥ drag on a segment drags a copy of the
     /// subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path
     /// whose subpaths are not copied that way (PhotoCraft: the pen draft and Type Paths, where the drag moves the
-    /// subpath).
+    /// subpath). It also allows the ⌥ drag from an anchor under Add Anchor and Delete Anchor, which does nothing without it.
     pub copies: bool,
     /// Whether Direct Selection with only the command modifier (Command on macOS, Ctrl elsewhere)
     /// selects and drags the pressed subpath ([`PathEdit::MoveSubpath`]). Off by default; the host enables it only for eligible
@@ -510,8 +510,8 @@ pub enum PathEdit {
         knot: KnotRef,
     },
     /// An ⌥ drag on a segment, or on an anchor under Add Anchor or Delete Anchor: a copy of subpath `subpath` goes last
-    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step "Drag Path" for a
-    /// segment and "Duplicate Paths" for an anchor (`grabbed`).
+    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step
+    /// "Drag Path" for a segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {
         /// The path's host key.

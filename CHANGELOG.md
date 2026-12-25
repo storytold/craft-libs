@@ -582,8 +582,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-draw: Delete Anchor's ⌥ drag from an anchor copies its subpath
 
-- Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, reported
-  as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used to do nothing. A click still picks the subpath.
+- Under `BezierTool::DeleteAnchor` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath, on a path
+  that takes copies (`EditPath::copies`), reported as `PathEdit::DuplicateSubpath` with the anchor in `grabbed`. It used
+  to do nothing. A click still picks the subpath.
+- Escape during a drag of a copy no longer selects the copy that was not made.
 
 ### craft-draw: Add Anchor's ⌥ drag from an anchor copies its subpath
 

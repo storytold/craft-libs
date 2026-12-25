@@ -1520,12 +1520,28 @@ fn alt_under_delete_anchor_picks_the_subpath_on_a_click_and_copies_it_on_a_drag(
         assert!(st.deletes.is_empty() && st.changes.is_empty() && st.seen.is_empty());
     }
 
+    // Escape during the drag: no copy, so none is selected.
     h.fixture.hold(egui::Modifiers::ALT);
+    h.press_at(anchor);
+    h.move_to(anchor + vec2(0.0, 25.0));
+    h.move_to(anchor + vec2(0.0, 50.0));
+    h.fixture.key(egui::Key::Escape, egui::Modifiers::ALT).settle();
+    h.release_at(anchor + vec2(0.0, 50.0));
+    {
+        let st = h.state.borrow();
+        assert_eq!((&st.selection, &st.paths[0]), (&PathSelection::default(), &path_a()));
+    }
+
     h.drag(anchor, vec2(0.0, 50.0));
     let st = h.state.borrow();
-    assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, grabbed: Some(_), .. })), "{:?}", st.changes);
+    assert!(
+        matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 1, subpath: 0, by, grabbed: Some(knot), .. }) if *knot == kr(1) && near(Point::ZERO + *by, p(0.0, 50.0))),
+        "{:?}",
+        st.changes
+    );
     let subs = &st.paths[0].subpaths;
     assert_eq!((subs.len(), &subs[0]), (2, &path_a().subpaths[0]), "the source stays");
+    assert!(near(subs[1].knots[1].anchor, p(160.0, 110.0)), "the copy moved: {:?}", subs[1]);
     assert_eq!(st.selection, sel(1, &[(1, 0), (1, 1), (1, 2), (1, 3)]), "the copy is selected");
     assert!(st.deletes.is_empty(), "{:?}", st.deletes);
 }
