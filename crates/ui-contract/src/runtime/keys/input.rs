@@ -795,7 +795,8 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 /// (`focus::host_empty_canvas`); `layer` is what the layer stack says about the focus
 /// and `focused` is the `KeyUse` of the focused component, `None` when nothing is focused.
 ///
-/// `pressed` is whether a pointer press moved focus onto the focused component (`focus::origin`).
+/// `pressed` is whether the user reached the focused component by a pointer press, also when a flyout or a menu that
+/// closed gave it the focus back since (`focus::reached_by_press`).
 ///
 /// A modal or dialog layer never toggles: Tab moves focus inside it. In a window with a canvas the toggle is on when
 /// nothing is focused, the canvas is, or a press focused a component other than a text field, as clicking a panel's row
@@ -822,7 +823,7 @@ pub(super) fn tab_toggles_now(ctx: &Context, shift: bool) -> bool {
     let focused = focus::focused_rec(ctx);
     let canvas = focus::canvas_stop(ctx, viewport).is_some() || (!shift && focus::canvas_empty(ctx, viewport));
     let layer = overlay::key_layer(ctx, &focused.as_ref().map(|rec| focus::scope_chain(ctx, rec)).unwrap_or_default(), None);
-    let pressed = focused.as_ref().is_some_and(|rec| focus::origin(ctx, rec) == Some(focus::FocusOrigin::Press));
+    let pressed = focused.as_ref().is_some_and(|rec| focus::reached_by_press(ctx, rec));
     tab_toggles_chrome(enabled, canvas, layer, focused.as_ref().map(|rec| &rec.stop), pressed)
 }
 

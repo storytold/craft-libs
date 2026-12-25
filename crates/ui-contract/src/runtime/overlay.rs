@@ -512,6 +512,22 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
     push_close(ctx, id, why, Wait::Owner);
 }
 
+/// Queues a close of the layer `id` that the latest pass of another viewport showed, and wakes that viewport to take it;
+/// nothing when that pass did not show the layer. A viewport waiting in its pass for the running child it opened may not
+/// have come to the layer yet; its pass before then says whether the layer is shown.
+pub(crate) fn request_close_in(ctx: &Context, viewport: ViewportId, id: Id, why: CloseReason) {
+    let waiting = pass_state::outer_running(ctx, viewport);
+    let shown = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| {
+        let pass = pass.value();
+        let of = |entries: &[OpenEntry]| entries.iter().find(|entry| entry.id == id).map(|entry| !entry.exiting);
+        of(&pass.current).or_else(|| if waiting { of(&pass.last) } else { None }).unwrap_or(false)
+    });
+    if shown == Some(true) {
+        push_close(ctx, id, why, Wait::Owner);
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+}
+
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
 /// (`Dismiss::commands`): its menus, dropdowns and lists, not a dock panel's flyout. The
 /// runtime's command dispatcher calls it when a key runs a command; an app whose own dispatcher runs a shortcut from the
@@ -1059,13 +1075,15 @@ pub(crate) fn note_dragged_release(ctx: &Context, popup: Id, at: Pos2) {
     with_pass(ctx, |pass| pass.dragged_release = Some((popup, at)));
 }
 
-/// Whether a press that opened the layer whose body is running ended inside `rect` (screen space) in this pass.
-pub(crate) fn released_inside(ctx: &Context, rect: Rect) -> bool {
-    with_pass(ctx, |pass| pass.dragged_release.is_some_and(|(popup, at)| pass.drawing.iter().any(|(id, _)| *id == popup) && rect.contains(at)))
+/// Whether a press that opened the layer whose body is running ended inside `rect` (screen space) of the egui layer
+/// `layer` in this pass, with no other layer above it there: a submenu over its parent menu's rows takes the release.
+pub(crate) fn released_inside(ctx: &Context, layer: Layer, rect: Rect) -> bool {
+    let released = with_pass(ctx, |pass| pass.dragged_release.filter(|(popup, _)| pass.drawing.iter().any(|(id, _)| id == popup)).map(|(_, at)| at));
+    released.is_some_and(|at| rect.contains(at) && crate::runtime::egui::areas::layer_at(ctx, at).is_none_or(|top| top == layer))
 }
 
-/// Whether the press that opened the drawing layer is still being dragged inside `rect` in screen space.
-pub(crate) fn opening_drag_inside(ctx: &Context, rect: Rect) -> bool {
+/// Whether the press that opened the drawing layer is still being dragged.
+pub(crate) fn opening_drag(ctx: &Context) -> bool {
     let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id).filter(|_| pass.exiting.last() == Some(&false))) else {
         return false;
     };
@@ -1073,7 +1091,7 @@ pub(crate) fn opening_drag_inside(ctx: &Context, rect: Rect) -> bool {
         return false;
     }
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Pointer);
-    pointer::with_pass_raw(ctx, |read| read.primary_down && read.frame.as_ref().and_then(|frame| frame.pos).is_some_and(|at| rect.contains(at)))
+    pointer::with_pass_raw(ctx, |read| read.primary_down)
 }
 
 /// Brings the family of the open layer `id` in front of the other families of its class at the end of this pass, as a

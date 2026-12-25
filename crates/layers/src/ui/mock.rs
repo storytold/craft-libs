@@ -64,6 +64,9 @@ pub struct FakeLayers {
     pub order: Option<u64>,
     /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
     pub group_color_menu: Option<String>,
+    /// The [tooltip](LayerTree::row_tip) over the empty part of a layer's row, `{name}` standing for the layer's name;
+    /// `None` shows none.
+    pub row_tip: Option<String>,
     /// Only [`LayerKind::Layer`] rows may lie at the top level (VectorCraft).
     pub layers_on_top: bool,
     /// The layer that takes no drop inside it, as a locked one does.
@@ -368,6 +371,47 @@ impl FakeLayers {
         tree
     }
 
+    /// Every look of the eye and lock cells (story `layers_panel_lock_column`): in the open group "Layer 1", which has
+    /// Lock All, two rows with its inherited lock, one of them hidden; then a selected layer with Lock All, a partial
+    /// lock with a hint, a hidden layer, and one that is hidden and locked.
+    pub fn locks() -> Self {
+        let mut tree = Self::default();
+        let color = Some(DataColor::new(Color32::from_rgb(0x4f, 0x80, 0xff)));
+        let row = |name: &str, set: fn(&mut LayerInfo)| {
+            named(name, LayerKind::Path, |i| {
+                i.color = color;
+                i.thumbnail = false;
+                set(i);
+            })
+        };
+        let layer = named("Layer 1", LayerKind::Layer, |i| {
+            i.color = color;
+            i.locks.all = true;
+        });
+        let layer = tree.add(None, layer, true);
+        tree.add(Some(layer), row("Inherited", |i| i.inherited_lock = true), false);
+        let hidden_inherited = |i: &mut LayerInfo| {
+            i.inherited_lock = true;
+            i.visible = false;
+        };
+        tree.add(Some(layer), row("Inherited, Hidden", hidden_inherited), false);
+        let selected = tree.add(None, row("Locked", |i| i.locks.all = true), false);
+        let partial = |i: &mut LayerInfo| {
+            i.locks.position = true;
+            i.lock_hint = Some(String::from("it can still be painted"));
+        };
+        tree.add(None, row("Partly Locked", partial), false);
+        tree.add(None, row("Hidden", |i| i.visible = false), false);
+        let hidden_locked = |i: &mut LayerInfo| {
+            i.locks.all = true;
+            i.visible = false;
+        };
+        tree.add(None, row("Hidden, Locked", hidden_locked), false);
+        tree.add(None, row("Open", |_| {}), false);
+        tree.selection = LayerSelection::new(vec![selected], Some(selected), LayerPart::Pixels);
+        tree
+    }
+
     /// TextureCraft's rows (stories `layers_panel_headless_stacks`, `layers_panel_mask_slot`,
     /// `layers_panel_solo_marks`): "Rust" with an open, headless effect stack and a mask with its own stack, both
     /// opened from disclosure badges on their thumbnails, its mask the view; "Scratches", soloed, with a detail line;
@@ -600,6 +644,11 @@ impl LayerTree for FakeLayers {
 
     fn hovered(&self) -> Option<u32> {
         self.hovered
+    }
+
+    fn row_tip(&self, id: &u32) -> Option<Label> {
+        let name = &self.layers.iter().find(|layer| layer.id == *id)?.info.name;
+        self.row_tip.as_ref().map(|tip| Label::from(tip.replace("{name}", name)))
     }
 
     fn label_color_menu_title(&self, target: &MenuTarget<u32>) -> Option<Label> {

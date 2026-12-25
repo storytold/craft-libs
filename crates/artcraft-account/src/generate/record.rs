@@ -194,6 +194,9 @@ pub(super) struct Record {
     /// The account's identifier.
     pub account: String,
     pub pressed_at: i64,
+    /// How many seconds ArtCraft's clock was ahead of this computer's at the press. `None` when ArtCraft
+    /// did not say, and in a record of a version that did not keep it.
+    pub clock_ahead: Option<i64>,
     pub settings: Settings,
     pub model_name: String,
     pub description: String,
@@ -220,6 +223,7 @@ impl Record {
             "id": self.id.as_str(),
             "account": self.account,
             "pressed_at": self.pressed_at,
+            "clock_ahead": self.clock_ahead,
             "model": self.settings.model.as_str(),
             "model_name": self.model_name,
             "shape": self.settings.shape.as_str(),
@@ -251,6 +255,7 @@ impl Record {
             id: JobId::parse(text("id")?)?,
             account: text("account")?.to_owned(),
             pressed_at: field("pressed_at")?.as_i64()?,
+            clock_ahead: field("clock_ahead").and_then(Value::as_i64),
             settings: Settings { model: ModelId::new(text("model")?), shape: Shape::named(text("shape")?)?, size: Size::named(text("size")?)? },
             model_name: text("model_name")?.to_owned(),
             description: text("description")?.to_owned(),

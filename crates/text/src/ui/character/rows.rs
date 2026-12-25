@@ -550,12 +550,14 @@ pub(crate) fn size_menu(units: &Units, unit: DocUnit) -> Vec<Entry<NumberPick>> 
     length_menu(units, unit, &SIZE_PRESETS)
 }
 
-/// The rows of a length field's presets menu: `presets` in points, shown in `unit`.
+/// The rows of a length field's presets menu: `presets` in points, shown in `unit`. In points of another size than the
+/// stored ones (`DocUnit::stored_points`) each row keeps its number and picks what typing it stores.
 pub(crate) fn length_menu(units: &Units, unit: DocUnit, presets: &[f32]) -> Vec<Entry<NumberPick>> {
+    let scale = if unit.kind == UnitKind::Points { shown(units, unit, 1.0) } else { 1.0 };
     presets
         .iter()
         .map(|&p| {
-            let points = f64::from(p);
+            let points = f64::from(p) / scale;
             Entry::new(NumberPick::Number(points), units.text(unit.kind, shown(units, unit, points), 0..=PRESET_DECIMALS))
         })
         .collect()
@@ -608,22 +610,23 @@ pub(crate) fn leading_row_keyed(
     edits
 }
 
-/// The range of a leading field, points, and the decimals it paints and names in its report ([`fraction_decimals`],
-/// [`report_decimals`]).
+/// How a leading field is set up: its range, points, the decimals it paints and names in its report
+/// ([`fraction_decimals`], [`report_decimals`]), its menu, and the document key a host focuses it by.
 ///
 /// [`fraction_decimals`]: crate::ui::length::fraction_decimals
 /// [`report_decimals`]: crate::ui::length::report_decimals
-pub(crate) struct LeadingRange {
+pub(crate) struct LeadingField<'a> {
     pub(crate) range: RangeInclusive<f64>,
     pub(crate) decimals: Option<usize>,
     pub(crate) report_decimals: Option<usize>,
+    pub(crate) presets: &'a [Entry<NumberPick>],
+    pub(crate) key: Option<DocKey>,
 }
 
 /// The leading field that knows Auto by name: a number in points, or Auto, typed or picked. Automatic leading reads
 /// "(Auto)" at rest, over one size or several; focus still starts an edit from the worked-out number (size × the
 /// auto-leading), or from the name over several sizes, where there is no one number though the leading is not mixed.
-/// With the edits comes the report of a typed number that was clamped to `limits`.
-#[allow(clippy::too_many_arguments)]
+/// With the edits comes the report of a typed number that was clamped to the range of `setup`.
 pub(crate) fn named_leading_row(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -631,9 +634,7 @@ pub(crate) fn named_leading_row(
     side: SideLabel,
     leading: Option<Leading>,
     size: Option<f32>,
-    presets: &[Entry<NumberPick>],
-    limits: LeadingRange,
-    key: Option<DocKey>,
+    setup: LeadingField<'_>,
 ) -> (Vec<EditEvent<CharacterChange>>, Option<RangeAlert>) {
     let shown = match leading {
         Some(Leading::Fixed(points)) => Some(NamedOr::Number(f64::from(points))),
@@ -645,16 +646,16 @@ pub(crate) fn named_leading_row(
     let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
         let field = NumberField::named(label.clone(), Bind::given(mixed(shown)))
             .lengths(lengths.unit.lengths())
-            .range(limits.range.clone())
-            .presets(presets)
+            .range(setup.range.clone())
+            .presets(setup.presets)
             .scrub_by_label()
             .mixed_word(true)
             .sizing(Sizing::FillWidth);
-        let field = match key {
+        let field = match setup.key {
             Some(key) => field.doc_key(key),
             None => field,
         };
-        let field = match limits.decimals {
+        let field = match setup.decimals {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
@@ -669,7 +670,7 @@ pub(crate) fn named_leading_row(
     let edits = leading_events(ui, events, leading, |value: NamedOr<AutoLeading>| {
         Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
     });
-    (edits, at_decimals(alert, limits.report_decimals))
+    (edits, at_decimals(alert, setup.report_decimals))
 }
 
 /// Select entries over `(value, text)` pairs.

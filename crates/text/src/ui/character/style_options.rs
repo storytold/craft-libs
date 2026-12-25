@@ -21,13 +21,13 @@ use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
 use super::rows::{
-    LeadingRange, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, at_decimals, family_field, hidden_side, leading_menu, leading_row, mark,
+    LeadingField, LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, at_decimals, family_field, hidden_side, leading_menu, leading_row, mark,
     mixed, named_leading_row, number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 use super::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, FINE_LEADING_RANGE, FINE_SIZE_RANGE, Kerning, LEADING_RANGE,
-    METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues, ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS, TRACKING_RANGE,
-    TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
+    AUTO_LEADING, BaselinePosition, Caps, CharacterChange, CharacterValues, CharacterWords, FINE_LEADING_RANGE, FINE_SIZE_RANGE, Kerning,
+    LEADING_RANGE, Leading, METRICS_ROW, OPTICAL_ROW, ParagraphChange, ParagraphValues, ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS,
+    TRACKING_RANGE, TWO_COLUMNS, TextAlign, kerning_of, kerning_shown,
 };
 use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 
@@ -314,7 +314,9 @@ impl<'a> TextStyleOptions<'a> {
         // Checked, a field in points goes down to 0.01 pt and paints the decimals its range ends in.
         let fine = checked && unit.kind == UnitKind::Points;
         let (size_range, leading_range) = if fine { (FINE_SIZE_RANGE, FINE_LEADING_RANGE) } else { (SIZE_RANGE, LEADING_RANGE) };
-        let painted = |range: &RangeInclusive<f64>| if fine { fraction_decimals(&units, unit, range.clone()) } else { None };
+        let painted = |range: &RangeInclusive<f64>, held: Option<f32>| {
+            if fine { fraction_decimals(&units, unit, range.clone(), held.map(f64::from)) } else { None }
+        };
         let (mut out_of_range, mut invalid_size) = (None, None);
 
         let size_presets = size_menu(&units, unit);
@@ -412,7 +414,9 @@ impl<'a> TextStyleOptions<'a> {
                             disabled: None,
                         };
                         let look = RowLook { reports_text: checked, shift_adds_ten: fine, ..RowLook::default() };
-                        let Some(out) = lengths.row_output(ui, row, None, painted(&size_range), RowMode::Panel, look) else { return Vec::new() };
+                        let Some(out) = lengths.row_output(ui, row, None, painted(&size_range, c.size), RowMode::Panel, look) else {
+                            return Vec::new();
+                        };
                         if checked {
                             let ends = report_decimals(&units, unit, size_range.clone());
                             out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, ends));
@@ -425,12 +429,19 @@ impl<'a> TextStyleOptions<'a> {
                         if !checked {
                             return character(leading_row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets));
                         }
-                        let limits = LeadingRange {
-                            range: leading_range.clone(),
-                            decimals: painted(&leading_range),
-                            report_decimals: report_decimals(&units, unit, leading_range.clone()),
+                        let held = match c.leading {
+                            Some(Leading::Fixed(points)) => Some(points),
+                            Some(Leading::Auto) => c.size.map(|size| size * AUTO_LEADING),
+                            None => None,
                         };
-                        let (found, alert) = named_leading_row(&lengths, ui, &cw, side, c.leading, c.size, &leading_presets, limits, None);
+                        let setup = LeadingField {
+                            range: leading_range.clone(),
+                            decimals: painted(&leading_range, held),
+                            report_decimals: report_decimals(&units, unit, leading_range.clone()),
+                            presets: &leading_presets,
+                            key: None,
+                        };
+                        let (found, alert) = named_leading_row(&lengths, ui, &cw, side, c.leading, c.size, setup);
                         out_of_range = out_of_range.take().or(alert);
                         character(found)
                     }),

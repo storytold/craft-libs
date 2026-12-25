@@ -268,14 +268,20 @@ impl FontsPanel {
             if !column && ui.available_width() >= INLINE_SAMPLE {
                 self.sample_open = false;
                 Grid::new(&INLINE_TOOLBAR).fill_width().show(ui, |ui, _| {
-                    self.search_field(ui, browse, search);
-                    self.sample_field(ui, browse, &browse.sample_text);
+                    // Three fields share the row, so the hints are the short ones: the tab names the list, and the cards
+                    // show the sample.
+                    self.search_field(ui, browse, search, &browse.search_catalogue);
+                    self.sample_field(ui, browse, &browse.sample_text, Some(&browse.sample_text));
                     self.size_field(ui, browse);
                 });
                 return;
             }
+            let hint = match self.tab {
+                Tab::Catalogue => &browse.search_catalogue,
+                Tab::Installed => &browse.search_installed,
+            };
             Row::new().fill_width().show(ui, |ui, _| {
-                let field = self.search_field(ui, browse, search);
+                let field = self.search_field(ui, browse, search, hint);
                 let filters = column.then(|| {
                     let on = self.filters_on();
                     let tip = (on > 0).then(|| Label::from(browse.filters_on.text(on as u64, &texts.format.integer(on as u64))));
@@ -308,12 +314,12 @@ impl FontsPanel {
         });
     }
 
-    /// The tab's search field. Down in it goes to the list.
-    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id) -> Response {
+    /// The tab's search field, with `hint` while it is empty. Down in it goes to the list.
+    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id, hint: &Label) -> Response {
         let list = self.list_id(search);
-        let (text, hint) = match self.tab {
-            Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
-            Tab::Installed => (&mut self.installed_text, &browse.search_installed),
+        let text = match self.tab {
+            Tab::Catalogue => &mut self.query.text,
+            Tab::Installed => &mut self.installed_text,
         };
         let field = TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).sizing(Sizing::FillWidth);
         let out = field.up_down_reports().id(search).show(ui);
@@ -516,7 +522,7 @@ impl FontsPanel {
     fn sample_popover(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
         Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
             FieldGroup::new(browse.sample_text.clone()).gap(Gap::Stack).show(ui, |ui, _| {
-                Field::new(browse.text.clone()).show(ui, |ui, _| self.sample_field(ui, browse, &browse.text));
+                Field::new(browse.text.clone()).show(ui, |ui, _| self.sample_field(ui, browse, &browse.text, None));
                 Field::new(browse.size.clone()).show(ui, |ui, _| self.size_field(ui, browse));
             });
             Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -552,17 +558,20 @@ impl FontsPanel {
         self.settings.sample.clear();
     }
 
-    /// The user's sample text; read only, with the host's selected text, while there is one.
-    fn sample_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, label: &Label) {
+    /// The user's sample text, with `hint` while there is none, or the sample the cards show then; read only, with the
+    /// host's selected text, while there is one.
+    fn sample_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, label: &Label, hint: Option<&Label>) {
         if let Some(text) = &self.selected_text {
             let field = TextField::new(browse.selected_text.clone(), Bind::given(text.clone())).id_salt("selected-text");
             field.read_only(true).sizing(Sizing::FillWidth).show(ui);
             return;
         }
-        let index = self.index();
-        let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
-        let hint = self.sample_for(latin, ["Latn"]);
-        TextField::new(label.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).sizing(Sizing::FillWidth).show(ui);
+        let hint = hint.cloned().unwrap_or_else(|| {
+            let index = self.index();
+            let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
+            Label::from(self.sample_for(latin, ["Latn"]))
+        });
+        TextField::new(label.clone(), Bind::bound(&mut self.settings.sample)).placeholder(hint).sizing(Sizing::FillWidth).show(ui);
     }
 
     /// The sample's size.

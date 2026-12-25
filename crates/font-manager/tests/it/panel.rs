@@ -718,6 +718,35 @@ fn injected_source_changes_and_restricted_updates_are_refused() {
     assert!(rig.present(ONLY_THE_USER));
 }
 
+/// An update of the sources whose job the host drops unrun, as when its thread can't start, says why until one succeeds.
+#[trial]
+fn a_source_update_the_host_drops_says_so_and_can_be_repeated() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-source-update", Arc::new(MemorySections::default()), deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), deferred.clone())).settle();
+
+    rig.click("Update sources");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().fetching_sources());
+
+    rig.click("Update sources");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.present(NOT_STARTED));
+    assert!(!rig.panel.borrow().fetching_sources());
+}
+
+const NOT_STARTED: &str = "the background job couldn't start";
+
 #[trial]
 fn host_settings_update_preserves_panel_state_and_persists() {
     let sections = Arc::new(MemorySections::default());
@@ -773,6 +802,168 @@ fn queued_installs_run_one_runner_in_request_order() {
     assert!(rig.store.calls().is_empty(), "nothing runs before the runner does");
     spawned.remove(0)();
     assert_eq!(rig.store.calls(), [Call::Install("Amiri".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// A host that drops the panel's runner while `refuse` is set, as when a thread can't start, and else keeps it for the
+/// test.
+#[derive(Default)]
+struct Refusing {
+    refuse: AtomicBool,
+    jobs: Deferred,
+}
+
+impl Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Task) {
+        if name == FACE_JOBS || !self.refuse.load(Ordering::SeqCst) {
+            self.jobs.spawn(name, job);
+        }
+    }
+}
+
+/// An install whose runner the host can't start fails with a Retry, and the retry runs.
+#[trial]
+fn an_install_the_host_cannot_start_fails_and_can_be_retried() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-runner", Arc::new(MemorySections::default()), jobs.clone());
+    // The start-up copy's runner.
+    jobs.jobs.runner()();
+    rig.allow();
+    rig.type_into("Search", "Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Install");
+    assert!(rig.present("Retry"), "the refused install failed: {:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy(), "nothing is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Retry");
+    assert!(rig.panel.borrow().is_busy(), "the retry is queued");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"));
+}
+
+/// A runner dropped after it was accepted ends every install that waited for it, and a later request starts another.
+#[trial]
+fn dropping_the_runner_fails_every_waiting_install() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-runner", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    // Amiri's, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(!rig.panel.borrow().is_busy(), "neither install is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    rig.type_into("Search", "Hack");
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// An install that panics fails with a Retry, and the installs after it still run.
+#[trial]
+fn an_install_that_panics_leaves_the_queue_running() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panicking-install", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.store.fail_next_with(|| panic!("the install panics"));
+    // Amiri's, which panics, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"), "the install after it ran");
+    assert!(!rig.panel.borrow().is_busy(), "the install that panicked has ended");
+    rig.type_into("Search", "Amiri");
+    assert!(rig.present("Retry"), "Amiri's install failed: {:?}", rig.shown_texts());
+}
+
+/// A panic after the store wrote the family's files still lists the family.
+#[trial]
+fn an_install_that_panics_after_writing_its_files_lists_the_family() {
+    let mut rig = setup("panic-after-write");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.after_next_install(|| panic!("the install panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+/// A panic while the installed family is copied to the system fonts leaves it installed, with the copy to try again.
+#[trial]
+fn a_copy_that_panics_leaves_the_family_installed() {
+    let mut rig = setup("panic-in-copy");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.before_next_copy(|| panic!("the copy panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"), "the install itself did not fail");
+    rig.open("Hack");
+    assert!(rig.present(COPY_STOPPED), "{:?}", rig.shown_texts());
+    rig.click("Make available to all apps");
+    assert!(rig.present("Available to all apps"));
+    assert!(!rig.present(COPY_STOPPED));
+}
+
+const COPY_STOPPED: &str = "Couldn't copy to your system's fonts folder: the background job stopped unexpectedly";
+
+/// A family's switch whose runner the host can't start reports it with the family until the switch succeeds.
+#[trial]
+fn a_switch_the_host_cannot_start_reports_it_with_the_family() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-switch", Arc::new(MemorySections::default()), jobs.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    rig.open("Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    let failure = "Couldn't save where this family should be available: the background job couldn't start";
+    assert!(rig.present(failure), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Kept in Craft apps only"));
+    assert!(!rig.present(failure));
+}
+
+/// A download that panics after its Cancel ends as canceled, with no failure to retry.
+#[trial]
+fn a_canceled_install_that_panics_offers_install_again() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panic-after-cancel", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (download, hold) = rig.stop();
+    rig.store.fail_next_with(move || {
+        hold();
+        panic!("the download panics");
+    });
+    rig.click("Install");
+    let runner = rig.run(deferred.runner());
+    download.wait(&runner);
+    rig.click("Cancel");
+    download.release();
+    runner.join();
+    rig.fx.settle();
+    assert_eq!(canceled_announcements(&rig.fx), 1);
+    assert!(rig.present("Install"));
+    assert!(!rig.present("Retry"));
 }
 
 impl Rig {
@@ -2129,6 +2320,26 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     rig.fx.settle();
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")), "reopening reads the notice automatically");
     assert!(!rig.present(ONLY_THE_USER));
+}
+
+/// A read of a NOTICE that the host drops unrun, as when its thread can't start, fails with a Retry.
+#[trial]
+fn a_notice_read_the_host_drops_can_be_retried() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = notice_rig("notice-dropped", deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    rig.open("Noticed");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")));
+    assert!(!rig.present(NOT_STARTED));
 }
 
 #[trial]
@@ -4395,6 +4606,28 @@ fn a_wide_toolbar_gives_its_room_to_the_fields() {
     rig.fx.advance(1.0).settle();
     rig.click("Numerals");
     assert!(rig.says("0123456789"), "{:?}", rig.shown_texts());
+}
+
+/// The empty fields of a wide toolbar show their hints whole on both tabs. In a column the installed search field has the
+/// row nearly to itself and names its list.
+#[trial]
+fn the_toolbars_hints_are_whole() {
+    let mut rig = setup("toolbar-hints");
+    for room in [Vec2::new(860.0, 720.0), Vec2::new(900.0, 720.0), COLUMN_ROOM] {
+        rig.fx.room(room);
+        let wide = room != COLUMN_ROOM;
+        for tab in [Tab::Catalogue, Tab::Installed] {
+            rig.panel.borrow_mut().set_tab(tab);
+            rig.fx.settle();
+            let search = if !wide && tab == Tab::Installed { "Search installed fonts" } else { "Search fonts" };
+            let hints = [("Search", Some(search)), ("Sample Text", wide.then_some("Sample Text"))];
+            for (field, hint) in hints.into_iter().filter_map(|(field, hint)| Some((field, hint?))) {
+                let rect = rig.named(Role::TEXT_INPUT, field).rect;
+                let shown: Vec<_> = rig.fx.texts().iter().filter(|painted| rect.contains(painted.rect.center())).collect();
+                assert!(shown.iter().any(|run| run.text == hint && !run.elided), "{field} on {tab:?} in {room:?}: {shown:?}");
+            }
+        }
+    }
 }
 
 /// A popover of the toolbar ends where the toolbar's row ends, whichever button opened it, stands clear of the row's
