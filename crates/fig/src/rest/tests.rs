@@ -837,3 +837,164 @@ fn a_glass_effects_light_and_lens_carry_over() {
     );
     assert_eq!(fx["boundVariables"]["splay"]["id"], "1:5", "{fx}");
 }
+
+/// Encode without the encoder's own nesting limit.
+fn put(sc: &Schema, def: usize, v: &Kv, w: &mut encode::Writer) {
+    use crate::kiwi::{Kind, Type};
+    let d = &sc.defs[def];
+    if d.kind == Kind::Enum {
+        w.var_uint(d.fields.iter().find(|f| Some(f.name.as_str()) == v.str()).unwrap().value);
+        return;
+    }
+    let Kv::Object(fields) = v else { panic!("{v:?}") };
+    for (name, x) in fields {
+        let f = d.fields.iter().find(|f| f.name == *name).unwrap();
+        if d.kind == Kind::Message {
+            w.var_uint(f.value);
+        }
+        let one = |x: &Kv, w: &mut encode::Writer| match (f.ty.unwrap(), x) {
+            (Type::Def(i), x) => put(sc, i, x, w),
+            (Type::Float, Kv::Float(x)) => w.var_float(*x),
+            (Type::Uint, Kv::Uint(x)) => w.var_uint(*x as u32),
+            (Type::Str, Kv::Str(x)) => w.string(x),
+            (Type::Bool, Kv::Bool(x)) => w.byte(u8::from(*x)),
+            other => panic!("{other:?}"),
+        };
+        match x {
+            Kv::Bytes(b) => {
+                w.var_uint(b.len() as u32);
+                w.0.extend_from_slice(b);
+            }
+            Kv::Array(items) => {
+                w.var_uint(items.len() as u32);
+                items.iter().for_each(|x| one(x, w));
+            }
+            x => one(x, w),
+        }
+    }
+    if d.kind == Kind::Message {
+        w.var_uint(0);
+    }
+}
+
+/// `((n + 1) + colour) + 1 …`, `ops` deep in its first or last argument.
+fn deep_data(ops: usize, last: bool) -> Kv<'static> {
+    let mut data = alias_data(5);
+    for i in 0..ops {
+        let literal = match i % 2 {
+            0 => o(vec![("value", o(vec![("floatValue", f(i as f64 + 1.0))])), ("dataType", e("FLOAT"))]),
+            _ => o(vec![("value", o(vec![("colorValue", rgb(0.25, 0.5, 0.75))])), ("dataType", e("COLOR"))]),
+        };
+        let args = if last { vec![literal, data] } else { vec![data, literal] };
+        let expr = o(vec![("expressionFunction", e("ADDITION")), ("expressionArguments", arr(args))]);
+        data = o(vec![("value", o(vec![("expressionValue", expr)])), ("dataType", e("EXPRESSION"))]);
+    }
+    data
+}
+
+fn set_variable(data: Kv<'static>) -> Kv<'static> {
+    o(vec![("connectionType", e("SET_VARIABLE")), ("targetVariable", o(vec![("id", o(vec![("guid", g(5))]))])), ("targetVariableData", data)])
+}
+
+fn when(condition: Option<Kv<'static>>, actions: Vec<Kv<'static>>) -> Kv<'static> {
+    let mut block = vec![("actions", arr(actions))];
+    block.extend(condition.map(|c| ("condition", c)));
+    o(block)
+}
+
+fn conditional(blocks: Vec<Kv<'static>>) -> Kv<'static> {
+    o(vec![("connectionType", e("CONDITIONAL")), ("conditionalActions", arr(blocks))])
+}
+
+/// The fixture with one more interaction on its frame.
+fn with_actions(actions: Vec<Kv<'static>>) -> Kv<'static> {
+    let mut msg = message();
+    let Kv::Object(top) = &mut msg else { panic!() };
+    let Kv::Array(nodes) = &mut top[0].1 else { panic!() };
+    let screen = nodes.iter_mut().find(|n| n.get("name").and_then(Kv::str) == Some("Screen")).unwrap();
+    let Kv::Object(fields) = screen else { panic!() };
+    fields.push(("prototypeInteractions", arr(vec![o(vec![("event", o(vec![("interactionType", e("ON_CLICK"))])), ("actions", arr(actions))])])));
+    msg
+}
+
+#[test]
+fn an_action_nested_too_deeply_is_left_out_whole() {
+    let sc = schema();
+    let root = sc.find("Message").unwrap();
+    let back = || o(vec![("connectionType", e("BACK"))]);
+    let (mut kept, mut lost) = (0, 0);
+    // Every alignment of the limit with an expression's three levels, conditionals adding two.
+    for ops in 0..=60 {
+        for wraps in 0..4 {
+            for last in [false, true] {
+                for as_condition in [false, true] {
+                    let mut deep = if as_condition {
+                        conditional(vec![when(Some(deep_data(ops, last)), vec![back()]), when(None, vec![set_variable(deep_data(1, last))])])
+                    } else {
+                        set_variable(deep_data(ops, last))
+                    };
+                    for _ in 0..wraps {
+                        deep = conditional(vec![when(Some(deep_data(1, false)), vec![back(), deep]), when(None, vec![back()])]);
+                    }
+                    let msg = with_actions(vec![set_variable(deep_data(2, false)), deep, back()]);
+                    let mut w = encode::Writer::default();
+                    put(&sc, root, &msg, &mut w);
+                    let got = crate::decode_message(&sc, root, &w.0, crate::value_budget(0)).unwrap();
+                    let full = mapped(&msg);
+                    let read = mapped(&got.value);
+                    if got.skipped == 0 {
+                        assert_eq!(got.value, msg);
+                        assert_eq!(read.json, full.json);
+                        kept += 1;
+                        continue;
+                    }
+                    assert_eq!(got.skipped, 1);
+                    assert!(sc.decode_message(root, &w.0).is_err());
+                    lost += 1;
+                    // Exactly the full result with the one action taken out of its list.
+                    let mut want = full.json.clone();
+                    let mut list = screen(&mut want["document"]).unwrap().pointer_mut("/interactions/0/actions").unwrap();
+                    let mut at = 1;
+                    for _ in 0..wraps {
+                        list = &mut list[at]["conditionalBlocks"][0]["actions"];
+                        at = 1;
+                    }
+                    list.as_array_mut().unwrap().remove(at);
+                    assert_eq!(read.json, want, "ops {ops}, wraps {wraps}");
+                }
+            }
+        }
+    }
+    assert!(kept > 50 && lost > 50, "{kept} kept, {lost} lost");
+}
+
+fn screen(n: &mut Value) -> Option<&mut Value> {
+    if n["name"] == "Screen" {
+        return Some(n);
+    }
+    n["children"].as_array_mut()?.iter_mut().find_map(screen)
+}
+
+/// An expression nested past the encoder's limit is read whole, on wasm32's 1 MiB stack; one past
+/// the decoder's costs its action, not the file.
+#[test]
+fn a_long_expression_does_not_cost_the_file() {
+    let check = || {
+        let sc = schema();
+        let root = sc.find("Message").unwrap();
+        for (operators, skipped) in [(26, 0), (60, 1)] {
+            let mut w = encode::Writer::default();
+            put(&sc, root, &with_actions(vec![set_variable(deep_data(operators, false))]), &mut w);
+            let got = crate::decode_message(&sc, root, &w.0, crate::value_budget(0)).unwrap();
+            assert_eq!(got.skipped, skipped, "{operators} operators");
+            let mut json = mapped(&got.value).json;
+            let actions = &screen(&mut json["document"]).unwrap()["interactions"][0]["actions"];
+            let (mut value, mut found) = (&actions[0]["variableValue"], 0);
+            while value["type"] == "EXPRESSION" {
+                (value, found) = (&value["value"]["expressionArguments"][0], found + 1);
+            }
+            assert_eq!(found, if skipped == 0 { operators } else { 0 });
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(check).unwrap().join().unwrap();
+}
