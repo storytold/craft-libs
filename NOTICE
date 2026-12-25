@@ -265,7 +265,7 @@ of pdfcer, https://github.com/KenM76/pdfcer at 0362afa0bd935a56d5963e635152d8787
 (crates/pdfcer-print/src/lib.rs and crates/pdfcer-print/src/pdf_direct.rs), and of pdfcer-gui,
 https://github.com/KenM76/pdfcer-gui at a0b86ba3c1461f74a8d5ae2fca3e33c25f3ba78a
 (crates/pdfcer-gui-print/src/text/print/mod.rs), both under the MIT License:
-Copyright (c) 2026 Ken Mantle (KenM76). The permission notice is the one in LICENSE-MIT.
+Copyright (c) 2026 Ken Mantle (KenM76). The permission notice is in crates/print/NOTICE.
 
 The menu layout and native-menu driver in crates/menu are extracted from:
 - PhotoCraft, crates/ui-egui/src/native_menu.rs, revision 6f85054288a564f9fbbccb99268ffdb34e581584.

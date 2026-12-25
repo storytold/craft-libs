@@ -1,6 +1,6 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer): the `keyword` accessor of
 // `FallbackReason` (crates/pdfcer-print/src/pdf_direct.rs), and the resolution record and wording.
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in this crate's NOTICE.
 //! What a print job did to the resolution it was asked for: every picture drawn for it, at what
 //! resolution and why lower, the sheets that kept their vectors, and how much of each limit the
 //! job used. Platform-neutral data, filled by whatever draws pictures for the job (Print as
@@ -306,7 +306,7 @@ pub fn lowered_by(asked: f64, used: f64, capped: f64, limit: Lowered, cap: Lower
 
 /// `used`, or `target` when `used` is within half a dpi of it (an `f32` scale's round-off).
 pub fn snapped(used: f64, target: f64) -> f64 {
-    if (used - target).abs() < 0.5 { target } else { used }
+    if (used - target).abs() <= 0.5 { target } else { used }
 }
 
 #[cfg(test)]
@@ -364,5 +364,12 @@ pub(crate) mod tests {
         assert_eq!(lowered_by(300.0, 299.8, 300.0, limit, cap), None, "half a dpi is noise");
         assert_eq!(lowered_by(600.0, 150.0, 150.0, limit, cap), Some(cap));
         assert_eq!(lowered_by(600.0, 120.0, 150.0, limit, cap), Some(limit));
+    }
+
+    #[trial]
+    fn half_a_dpi_is_noise_to_both_helpers() {
+        let reason = |used| lowered_by(300.0, used, 300.0, Lowered::Renderer, Lowered::Permission);
+        assert_eq!((snapped(299.5, 300.0), reason(299.5)), (300.0, None));
+        assert_eq!((snapped(299.25, 300.0), reason(299.25)), (299.25, Some(Lowered::Renderer)));
     }
 }

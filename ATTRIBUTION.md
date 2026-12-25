@@ -143,7 +143,7 @@ and the shape of the stable `keyword` accessor (`FallbackReason::keyword` in
 [`crates/pdfcer-print/src/pdf_direct.rs`](https://github.com/KenM76/pdfcer/blob/0362afa0bd935a56d5963e635152d8787140ce31/crates/pdfcer-print/src/pdf_direct.rs));
 and [pdfcer-gui](https://github.com/KenM76/pdfcer-gui) at commit `a0b86ba3c1461f74a8d5ae2fca3e33c25f3ba78a`, the
 "resolution used, then the cause" wording (`dpi_capped` in `crates/pdfcer-gui-print/src/text/print/mod.rs`).
-The reason and limit names, the report type and the tests are new. The MIT notice is in `NOTICE`.
+The reason and limit names, the report type and the tests are new. The MIT notice is in `crates/print/NOTICE`.
 
 ## Assets embedded by the optional PDF writer
 
