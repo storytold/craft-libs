@@ -99,10 +99,14 @@ pub fn glyph_index(font: &PDict, glyph: &[u8]) -> u32 {
 /// A Type 42 font's TrueType data, and the programs that its glyphs are drawn with.
 pub struct Face {
     data: Vec<u8>,
-    /// The `sfnts` array the data was read from, which the file can change afterwards.
-    array: PArr,
+    /// The `sfnts` arrays the data was read from, which the file can change afterwards.
+    /// Fonts with the same data in different arrays share a face, and it is dropped
+    /// only when the last of those arrays changes.
+    arrays: RefCell<Vec<PArr>>,
     programs: FontPrograms,
-    /// The glyphs drawn from a font that needs its programs, so that another size of it runs and reads nothing again.
+    /// The glyphs drawn from this data, so that another size of the font, or a CIDFont
+    /// whose strings still hold this data, draws nothing again. Keyed by the data, not
+    /// the font: rewritten `sfnts` strings produce a new face with its own glyphs.
     glyphs: RefCell<HashMap<GlyphId, Rc<Glyph>>>,
 }
 
@@ -186,10 +190,19 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         // Each comparison reads the list of strings again.
         ip.charge(steps + strings.len() as u64).ok()?;
         if is_joined(&face.data, &strings) {
+            // This array holds the data now, whatever it held before, so a later
+            // change to another array that shares the face must not drop it.
+            drop_changed(ip, &array, len, Some(&face))?;
+            // Searching the arrays that already share this face is work too, and
+            // charging it bounds how many a file can register within the step limit.
+            ip.charge(face.arrays.borrow().len() as u64 / 16).ok()?;
+            if !face.arrays.borrow().iter().any(|held| array_key(held) == array_key(&array)) {
+                face.arrays.borrow_mut().push(array);
+            }
             return Some(face);
         }
     }
-    drop_changed(ip, &array, len)?;
+    drop_changed(ip, &array, len, None)?;
     // One string can be in the array many times, so the data is charged before it is joined.
     ip.alloc(len.saturating_add(KEPT_FACE_BYTES)).ok()?;
     ip.charge(steps).ok()?;
@@ -205,20 +218,70 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
             programs = FontPrograms::default();
         }
     }
-    let face = Rc::new(Face { data, array, programs, glyphs: RefCell::default() });
+    let face = Rc::new(Face { data, arrays: RefCell::new(vec![array]), programs, glyphs: RefCell::default() });
     ip.faces.read.entry(len).or_default().push(face.clone());
     Some(face)
 }
 
-/// Forget the data that was read from `array` before the file changed it. `len` is the length of its data now.
-fn drop_changed(ip: &mut Interp, array: &PArr, len: usize) -> Option<()> {
-    let key = |array: &PArr| (Rc::as_ptr(&array.buf).addr(), array.off, array.len);
-    let Some(old) = ip.faces.by_array.insert(key(array), len) else { return Some(()) };
-    // The search for the font is work too.
-    ip.charge(ip.faces.read.get(&old).map_or(0, Vec::len) as u64 / 16).ok()?;
+/// An `sfnts` array by the address of its storage and its start and length in it.
+fn array_key(array: &PArr) -> (usize, usize, usize) {
+    (Rc::as_ptr(&array.buf).addr(), array.off, array.len)
+}
+
+/// Forget the data that was read from `array` before the file changed it, unless
+/// another array still holds it or it is `keep`, the face `array` holds now.
+/// `len` is the length of its data now. Another array can share the strings
+/// `array` holds, so writing them changed that array too: each array the face
+/// is held by is checked against the data before it keeps the face, and one
+/// that no longer holds it is forgotten with `array`.
+fn drop_changed(ip: &mut Interp, array: &PArr, len: usize, keep: Option<&Rc<Face>>) -> Option<()> {
+    let Some(&old) = ip.faces.by_array.get(&array_key(array)) else {
+        ip.faces.by_array.insert(array_key(array), len);
+        return Some(());
+    };
+    // The search for the font is work too, including the arrays each face in
+    // the bucket is held by, which are searched to find this one.
+    let bucket = ip.faces.read.get(&old);
+    let search = bucket.map_or(0, |faces| faces.iter().fold(faces.len(), |n, face| n.saturating_add(face.arrays.borrow().len())));
+    let held = |face: &Rc<Face>| {
+        keep.is_none_or(|keep| !Rc::ptr_eq(face, keep)) && face.arrays.borrow().iter().any(|held| array_key(held) == array_key(array))
+    };
+    let Some(at) = bucket.and_then(|faces| faces.iter().position(held)) else {
+        ip.charge(search as u64 / 16).ok()?;
+        ip.faces.by_array.insert(array_key(array), len);
+        return Some(());
+    };
+    let checked = bucket.and_then(|faces| faces.get(at)).cloned()?;
+    // Checking an array lists its strings and compares the data with them.
+    let checking = checked
+        .arrays
+        .borrow()
+        .iter()
+        .filter(|held| array_key(held) != array_key(array))
+        .fold(0u64, |n, other| n.saturating_add(2 * other.len as u64 + old.div_ceil(DATA_BYTES_PER_STEP) as u64));
+    ip.charge(search as u64 / 16 + checking).ok()?;
+    ip.faces.by_array.insert(array_key(array), len);
+    let mut arrays = checked.arrays.borrow_mut();
+    arrays.retain(|held| {
+        if array_key(held) == array_key(array) {
+            return false;
+        }
+        let strings = held.items().into_iter().map(|s| if let Obj::Str(s, _) = s { Some(s) } else { None }).collect::<Option<Vec<_>>>();
+        let holds = strings.is_some_and(|strings| is_joined(&checked.data, &strings));
+        if !holds && ip.faces.by_array.get(&array_key(held)) == Some(&old) {
+            // It holds other data now, or none; reading it again starts from
+            // what it holds then, not from this face.
+            ip.faces.by_array.remove(&array_key(held));
+        }
+        holds
+    });
+    if !arrays.is_empty() {
+        return Some(());
+    }
+    drop(arrays);
     let Some(faces) = ip.faces.read.get_mut(&old) else { return Some(()) };
-    let Some(at) = faces.iter().position(|face| key(&face.array) == key(array)) else { return Some(()) };
     let face = faces.remove(at);
+    drop(checked);
     if faces.is_empty() {
         ip.faces.read.remove(&old);
     }
@@ -256,7 +319,7 @@ pub fn glyph(ip: &mut Interp, face: &Face, gid: u32) -> Option<Rc<Glyph>> {
     let _ = outlines.draw(gid, &mut pen);
     let glyph = ip.made(Glyph { cost: pen.path.len() * 4 + 16, path: pen.path, width: (adv, 0.0) });
     // A file can ask for any number of glyphs that the font lacks, so an empty one takes memory too.
-    if face.programs.are_needed() && ip.alloc(KEPT_GLYPH_BYTES).is_ok() {
+    if ip.alloc(KEPT_GLYPH_BYTES).is_ok() {
         face.glyphs.borrow_mut().insert(gid, glyph.clone());
     }
     Some(glyph)
@@ -340,6 +403,97 @@ mod tests {
         ip.faces.points = 0;
         assert_eq!(starts(&moved_glyph(&mut ip, &scaled)), drawn);
         assert!(ip.warnings.is_empty());
+    }
+
+    /// Two fonts can hold the same data in different strings; writing into one of
+    /// them must not drop the face (and its glyphs) the other still holds.
+    #[test]
+    fn a_face_two_fonts_share_survives_one_of_them_changing() {
+        let mut ip = interp();
+        let strings = [PStr::new(stroke_font(INSTRUCTED_FAMILY)), PStr::new(stroke_font(INSTRUCTED_FAMILY))];
+        let fonts = strings.each_ref().map(|string| {
+            let font = PDict::new(1);
+            font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(string.clone(), false)]), false));
+            font
+        });
+        let drawn = moved_glyph(&mut ip, &fonts[0]);
+        assert_eq!(starts(&drawn), [0.0, f64::from(MOVED_BY)]);
+        assert!(Rc::ptr_eq(&drawn, &moved_glyph(&mut ip, &fonts[1])), "the same data shares a face");
+        ip.faces.points = 0;
+        strings[0].buf.borrow_mut().copy_from_slice(&stroke_font("Ordinary"));
+        assert_eq!(starts(&moved_glyph(&mut ip, &fonts[0])), STORED, "the written font is read again");
+        assert!(Rc::ptr_eq(&drawn, &moved_glyph(&mut ip, &fonts[1])), "the unchanged font keeps its face and glyph");
+        assert!(ip.warnings.is_empty());
+    }
+
+    /// Two arrays can hold the same string, so writing it changes both. The
+    /// face neither holds any more is dropped, however many fresh arrays
+    /// shared the string before each write, unless an FID still holds it.
+    #[test]
+    fn writing_a_string_two_arrays_share_drops_the_face_both_held() {
+        let mut ip = interp();
+        let string = PStr::new(vec![0; 1000]);
+        let font = |string: &PStr| {
+            let font = PDict::new(1);
+            font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(string.clone(), false)]), false));
+            font
+        };
+        let held = font(&string);
+        assert!(face(&mut ip, &held).is_some());
+        let (memory, steps) = (ip.memory, ip.steps);
+        for version in 1..=100u8 {
+            assert!(face(&mut ip, &font(&string)).is_some(), "a fresh array sharing the string");
+            string.buf.borrow_mut()[0] = version;
+            assert_eq!(face(&mut ip, &held).expect("the font has data").data[0], version);
+            assert_eq!(ip.memory, memory, "one version is kept");
+        }
+        assert_eq!(ip.faces.read.len(), 1, "no obsolete face is left");
+        // Each round: the fresh array is listed and compared (3 steps), then
+        // the held one is listed, compared, checked against the fresh array
+        // that changed with it, and copied (7 steps).
+        assert_eq!(ip.steps - steps, 100 * 10);
+
+        // An FID holds the face it was first drawn with, shared string or not.
+        let mut ip = interp();
+        let string = PStr::new(vec![0; 1000]);
+        let held = font(&string);
+        let first = face_by_fid(&mut ip, &held, 1).expect("the font has data");
+        assert!(face(&mut ip, &font(&string)).is_some());
+        let memory = ip.memory;
+        string.buf.borrow_mut()[0] = 1;
+        assert_eq!(face(&mut ip, &held).expect("the font has data").data[0], 1);
+        assert_eq!(first.data[0], 0);
+        assert_eq!(ip.memory - memory, 1000 + KEPT_FACE_BYTES, "the FID keeps the old face");
+    }
+
+    /// Every array that shares a face is searched when another joins or one
+    /// changes, so registering or dropping one must cost more as the list grows.
+    #[test]
+    fn sharing_a_face_charges_for_the_arrays_it_searches() {
+        let mut ip = interp();
+        let data = stroke_font("Ordinary");
+        let sharing = |ip: &mut Interp| {
+            let before = ip.steps;
+            assert!(face(ip, &with_data(data.clone())).is_some());
+            ip.steps - before
+        };
+        assert!(face(&mut ip, &with_data(data.clone())).is_some());
+        let early = sharing(&mut ip);
+        for _ in 0..512 {
+            sharing(&mut ip);
+        }
+        let late = sharing(&mut ip);
+        assert!(late > early + 16, "joining 514 arrays charged {late} steps, joining 1 charged {early}");
+        // Changing one of the sharing fonts searches the same list to drop it.
+        let string = PStr::new(data.clone());
+        let font = PDict::new(1);
+        font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(string.clone(), false)]), false));
+        assert!(face(&mut ip, &font).is_some());
+        string.buf.borrow_mut().copy_from_slice(&stroke_font(INSTRUCTED_FAMILY));
+        let before = ip.steps;
+        assert!(face(&mut ip, &font).is_some());
+        let dropped = ip.steps - before;
+        assert!(dropped > early + 16, "dropping one of 515 arrays charged {dropped} steps, joining 1 charged {early}");
     }
 
     #[test]
