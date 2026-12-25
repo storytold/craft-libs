@@ -320,6 +320,9 @@ pub struct CollectionProps {
     /// The plain Down arrow does nothing in the rename editor, which stays open with the typed text; off, it moves the lead to
     /// the next item, which commits the name.
     pub rename_ignores_down: bool,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor, which stays open with the typed text; off, they
+    /// commit the name.
+    pub rename_plain_enter: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -558,6 +561,7 @@ impl CollectionProps {
             label_double_click_rename: false,
             rename_on_name_only: false,
             rename_ignores_down: false,
+            rename_plain_enter: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
@@ -750,6 +754,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_ignores_down(mut self, on: bool) -> Self {
         self.rename_ignores_down = on;
+        self
+    }
+
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and
+    /// Alt+Enter still commit it.
+    #[must_use]
+    pub const fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
         self
     }
 

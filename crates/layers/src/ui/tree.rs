@@ -102,6 +102,13 @@ pub trait LayerTree: PlainData {
     /// Paint.NET modes).
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>>;
 
+    /// The Mode filter's blend modes, `current` being the one it filters by: by default
+    /// [`blend_modes`](Self::blend_modes) without Pass Through. An app that disables the modes its document cannot give a
+    /// layer returns them enabled here, as a layer may hold one already.
+    fn filter_blend_modes(&self, current: &str) -> Vec<Entry<String>> {
+        self.blend_modes(false, current)
+    }
+
     /// What the footer shows: the mask and delete wording, what is enabled, the two menus.
     fn footer(&self) -> LayersFooterState {
         LayersFooterState::new("")
@@ -796,10 +803,14 @@ pub struct LayerProperties {
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,
+    /// The locks that do not apply to this kind of layer, such as the pixel locks of a type layer: their buttons grey
+    /// out. `locks` still says which are on.
+    pub locks_not_applicable: LayerLocks,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled
+    /// and all applicable.
     pub fn new(blend_key: impl Into<String>) -> Self {
         Self {
             blend_key: blend_key.into(),
@@ -809,6 +820,7 @@ impl LayerProperties {
             locks: LayerLocks::default(),
             editable: true,
             locks_enabled: true,
+            locks_not_applicable: LayerLocks::default(),
         }
     }
 }

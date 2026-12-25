@@ -780,6 +780,27 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
     if sense.is_empty() && resolved.tooltip.is_some() && e.shape() == ShapeKind::Leaf { Sense::HOVER } else { sense }
 }
 
+/// Changes the stop's `keys` to those of its region: in one that leaves Enter to its dialog (`EnterConfirms`), a closed
+/// dropdown gives up Enter and keeps Space. An editable combo box is a text stop, whose Enter is its own.
+// It edits in place: the caller's frame counts on the stack of nested containers.
+fn leave_enter(env: &Env, facts: &TypeFacts, keys: &mut focus::KeyUse) {
+    let dropdown = facts.role == Role::COMBO_BOX && !focus::takes_letters(keys) && keys.activate == focus::ActivateKeys::Both;
+    if dropdown && env.values.get::<crate::contract::EnterConfirms>().0 {
+        keys.activate = focus::ActivateKeys::Space;
+    }
+}
+
+/// In a region that leaves Enter to its dialog (`EnterConfirms`), a press on a control that takes no Enter takes the
+/// focus. A text field keeps its own rule: a scrub over it leaves the focus alone. `keys` are those its stop registers
+/// with, before `leave_enter`.
+fn press_confirms(env: &Env, facts: &TypeFacts, mut keys: focus::KeyUse, resolved: &Resolved, own: &mut Sense) {
+    leave_enter(env, facts, &mut keys);
+    let stop = resolved.enabled && own.contains(Sense::FOCUS) && own.takes_press() && !own.contains(Sense::KEEP_FOCUS);
+    if stop && !keys.activate.enter() && !focus::takes_letters(&keys) && env.values.get::<crate::contract::EnterConfirms>().0 {
+        *own |= Sense::TAKE_FOCUS;
+    }
+}
+
 /// The widget that holds the component's text or editor and the keys it keeps, when it has either. `drafting` is
 /// whether the text part holds a draft.
 fn text_holder(id: Id, parts: &PartsStep, base: focus::KeyUse, drafting: bool) -> (Option<Id>, Option<focus::KeyUse>) {
@@ -847,7 +868,8 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
     let (bound, resets) = e.bound();
     let resettable = !facts.text() && resets;
     let text = holder_widget.is_some();
-    let keys = text_keys.unwrap_or_else(|| e.keys());
+    let mut keys = text_keys.unwrap_or_else(|| e.keys());
+    leave_enter(env, facts, &mut keys);
     // A stop in the body of a canvas with a view is on a document; the canvas's own role says it itself.
     let role = e.key_role().nudge(keys.nudge);
     let role = role.document(role.document || env.in_view_body());
@@ -1261,7 +1283,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let drafting = parts.text.decl.is_some() && crate::contract::text::draft(e.core().memory, id).is_some();
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
-    let own = own_sense(e, resolved, inert, keeps);
+    let mut own = own_sense(e, resolved, inert, keeps);
+    press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own);
     if keeps {
         parts.decls.keep_focus();
     }

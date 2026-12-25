@@ -38,7 +38,8 @@ fn a_permission_ends_by_the_clock() {
     assert_eq!(records.permission(at(100)), Some(until), "neither changed it");
 
     records.allow(Permission::Always, at(100), Actor::Person).unwrap();
-    assert_eq!(records.permission(at(1 << 40)), Some(Permission::Always));
+    // A date past the year 10000. Windows has no `SystemTime` much later than the year 30000.
+    assert_eq!(records.permission(at(1 << 38)), Some(Permission::Always));
     records.set_low_told("2026-12-23").unwrap();
     records.forbid().unwrap();
     assert_eq!((records.permission(at(100)), records.low_told().as_deref()), (None, Some("2026-12-23")));

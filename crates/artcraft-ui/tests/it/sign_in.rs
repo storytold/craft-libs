@@ -210,12 +210,14 @@ fn a_double_click_on_copy_link_does_not_cancel() {
     assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)));
 }
 
-/// When the browser did not open, copying the link is the step that goes on, so it ends the footer.
+/// When the browser did not open, copying the link is the step that goes on, so it has the main button's place: the
+/// last of the footer, and right before Cancel on Windows.
 #[trial]
-fn copy_link_is_the_last_button_of_the_footer() {
+fn copy_link_has_the_main_buttons_place_in_the_footer() {
     let rig = at(waiting(1182, Some(WaitTrouble::BrowserDidNotOpen)));
     let [again, cancel, copy] = ["Try Again", "Cancel", "Copy Link"].map(|label| find(&rig.fixture, label).rect);
-    assert!(again.right() <= cancel.left() && cancel.right() <= copy.left(), "{again:?}, {cancel:?}, {copy:?}");
+    let (first, last) = if cfg!(windows) { (copy, cancel) } else { (cancel, copy) };
+    assert!(again.right() <= first.left() && first.right() <= last.left(), "{again:?}, {cancel:?}, {copy:?}");
     assert!(again.height() == cancel.height() && cancel.height() == copy.height(), "{again:?}, {cancel:?}, {copy:?}");
 }
 

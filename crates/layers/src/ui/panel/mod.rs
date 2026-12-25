@@ -117,6 +117,8 @@ craft_ui::words! {
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
         frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
+        /// The tooltip of a type layer's T thumbnail.
+        type_thumb_tip: "layersPanel.typeThumbTip" = "Indicates text layer";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
@@ -286,6 +288,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     eye_alt: EyeAlt,
     rename_on: RenameOn,
     rename_ignores_down: bool,
+    rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -390,6 +393,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
             rename_ignores_down: false,
+            rename_plain_enter: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -615,6 +619,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
+    /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
+    pub fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -710,6 +721,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_ignores_down,
+            rename_plain_enter,
             label_colors,
             reveal,
             rename,
@@ -751,6 +763,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             eye_alt,
             rename_on,
             rename_ignores_down,
+            rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
@@ -778,7 +791,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 switch.as_mut().and_then(|on| on.reborrow().read(stack)).and_then(|on| on.same().copied())
             };
             if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
+                let modes = tree.filter_blend_modes(before.same().map_or("normal", |filter| &filter.mode));
                 let mut filter_edits = Vec::new();
                 let mut switch_edits = Vec::new();
                 let props = FilterProps {
