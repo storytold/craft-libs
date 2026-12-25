@@ -160,7 +160,10 @@ fn a_clip_region_that_cannot_be_read_leaves_the_clip_and_is_counted() {
     // The region data starts at 16: a header of 32 bytes, then the rectangles.
     let one = clip_region(&[[0, 0, 10, 10]], 5);
     assert_eq!(under(one.clone()), (false, 0));
-    for (rec, len) in [(&empty, 28), (&empty, 44), (&one, 60)] {
+    // Without region data the default clip is selected. The mode at 12 has to be there for that too.
+    let none = erec(75, &cat(vec![h32(0), h32(5)]));
+    assert_eq!(under(none.clone()), (true, 0));
+    for (rec, len) in [(&none, 12), (&one, 8), (&one, 12), (&one, 16), (&empty, 28), (&empty, 44), (&one, 60)] {
         let mut cut = rec[..len].to_vec();
         cut[4..8].copy_from_slice(&(len as u32).to_le_bytes());
         assert_eq!(under(cut), (true, 1), "a record of {len} bytes");

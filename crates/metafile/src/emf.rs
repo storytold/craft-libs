@@ -254,16 +254,18 @@ fn record(cv: &mut Canvas, typ: u32, r: Bytes) {
 const IGNORED: &[u32] = &[1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 65, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 119, 120, 121, 122];
 
 /// EMR_EXTSELECTCLIPRGN: `cbRgnData` bytes of `RGNDATA` (rectangles in logical units) and a region
-/// mode. No region data selects the default clip. With a region that is not read, the clip stays as it
-/// was and is counted in `ignored_clips`.
+/// mode. No region data selects the default clip. With a region that is not read, or a record that ends
+/// before the mode does, the clip stays as it was and is counted in `ignored_clips`.
 fn ext_select_clip(cv: &mut Canvas, r: Bytes) -> Option<()> {
-    let cb = r.u32(8)? as usize;
-    let mode = r.u32(12)?;
+    let (Some(cb), Some(mode)) = (r.u32(8), r.u32(12)) else {
+        cv.ignore_clip();
+        return None;
+    };
     if cb == 0 {
         cv.reset_clip();
         return Some(());
     }
-    match held_rects(r, 16, cb) {
+    match held_rects(r, 16, cb as usize) {
         Some(rects) => cv.select_clip_rects(&rects, mode),
         None => cv.ignore_clip(),
     }
