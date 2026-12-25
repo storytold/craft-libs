@@ -285,7 +285,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
 | Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
-| Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
+| Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
@@ -1210,6 +1210,15 @@ Control channel, screenshot queue, profiler and recorded actions for tests and s
 | `trace` | Frame timing trace | exists |
 
 Agents in the open window. The ArtCraft Launcher's *Settings › AI agents › Let AI agents use Craft apps* is the one switch for every Craft app: with the suite's `AI-MCP` flag on, an app lets agents in when the launcher's app list (`craft-ai-agents`) names it, which `AgentSwitch` watches on a thread; without the flag, the app's own earlier consent decides. While agents may connect, the app's `AgentLink` runs a control server on loopback with the settings' port and the token kept in the settings folder, and publishes `agent-connection.json` there (port, process id, token file, app version). It reads and writes these files off the UI thread, and the frame after a start gives the app the server's requests. The app's `<id>-cli mcp` reads that file on every tool call and authenticates with the challenge handshake, so an MCP client's configuration holds no port and no token. The handshake's proof labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`, the wire label of version 1 of the protocol. The Agents page of Preferences (`AgentsPage`) is a custom page over the same settings; it has no switch of its own.
+
+#### craft-barcode
+
+Code 128 and QR Code symbols from text, as dark bars or modules on a grid. No egui, no drawing. Exists.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `code128` | Code sets A, B and C, the check symbol, the bars of a line | exists |
+| `qr` | QR Code modules from `qrcodegen`, as runs with the quiet zone | exists |
 
 #### craft-behavior
 
