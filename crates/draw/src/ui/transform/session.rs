@@ -315,11 +315,11 @@ impl<W: TransformWarp> TransformSession<W> {
         }
     }
 
-    /// Read a half turn of a rectangle produced by two same-direction quarter-turn presets as
-    /// both scales negative at zero degrees. Other command origins keep the normal geometric
-    /// decomposition of a rectangle. The flag governs the half turn of a rectangle only: a leaned
-    /// or distorted box reads from its corners either way, so a half turn of one can read as both
-    /// sides negative at zero degrees whether or not the flag is set.
+    /// Read a half turn produced by two same-direction quarter-turn presets as both scales
+    /// negative at zero degrees. This is for rectangles, which otherwise keep the normal geometric decomposition.
+    /// A leaned or distorted box reads its corners with or without it ([`BoxState::corner_reading`]),
+    /// except one that keeps a typed skew: that box is read as typed and the pair of quarter turns
+    /// reads as for a rectangle.
     /// The hint follows session undo/redo; document geometry and commit results are unchanged.
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;
@@ -639,8 +639,8 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// Tracks a run of same-direction quarter turns for the
     /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box from
-    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one whose skew was typed also
-    /// takes the paired readout, as a rectangle does.
+    /// `before`, read as `held`. A leaned or distorted box is read as after a drag; one that keeps a
+    /// typed reading then goes on to the pair check like a rectangle.
     fn note_preset_readout(&mut self, preset: TransformPreset, before: &BoxState, held: Reading) {
         let direction = match preset {
             TransformPreset::Rotate90Clockwise => 1,
@@ -657,7 +657,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if !self.draft.state.is_square_cornered() {
             let reading = self.draft.state.reading_after(before, held, self.draft.frame);
             self.draft.set_reading(reading);
-            // Read from its corners, the box has its half turn already; a typed lean goes on to the paired check.
+            // A reading from the corners is final; a typed one goes on to the pair check below.
             if !reading.typed {
                 return;
             }
