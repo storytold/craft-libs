@@ -2990,7 +2990,8 @@ impl Lane<'_> {
             ClipEdge::In => corner.x,
             ClipEdge::Out => corner.x + self.glyph,
         };
-        let on_frame = self.rate_snap(self.axis.tick_at(x, self.lane.left()));
+        // A fade ends on a frame of the view, also on a lane whose clips are edited on a grid of their own.
+        let on_frame = self.axis.format.rate.snap_nearest(self.axis.tick_at(x, self.lane.left()));
         let (at, hit) = match self.fade_snap {
             FadeSnap::Targets => self.snapped(on_frame, &[clip.id]),
             FadeSnap::Frames => (on_frame, None),

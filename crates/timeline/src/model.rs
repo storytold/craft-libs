@@ -492,7 +492,9 @@ pub trait TimelineModel {
 
     /// The grid the clips of `track` land on when they are dragged, and a Razor cut without Shift, when that is not the
     /// view's frames: an audio track edited in audio time units gives its sample rate, so its clips move, trim and are cut
-    /// between frames. `None`, the default, keeps the frames.
+    /// between frames (a fade's end stays on a frame). A move or trim begun on such a lane reports one delta, between
+    /// frames too, also for the linked and selected clips that go with it on other tracks: a host that keeps those on
+    /// frames puts them back itself. `None`, the default, keeps the frames.
     fn edit_grid(&self, track: TrackId) -> Option<FrameRate> {
         let _ = track;
         None
