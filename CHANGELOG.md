@@ -731,6 +731,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
   Retry instead of no text. An update of the font sources that could not start shows the error too.
 
+### craft-font-store, craft-font-manager: a panic while a font preview loads fails that preview only
+
+- `Previews` gives a request whose load panics back as the new `PreviewError::Stopped`, and its thread goes on to the
+  next request. Before, the preview stayed loading and the thread ended. Once every thread had ended, no preview loaded
+  until the app was restarted.
+- A cached file that panics the WOFF2 decoder is removed and fetched again.
+- The Fonts panel offers the whole-family preview for a family whose preview panicked, and does not ask for that preview
+  again on its 30-second retry. It asks again when the preview settings change, and when Try Again or a finished
+  download ends the notice about a preview server that doesn't answer.
+- After a change of the preview settings, the Fonts panel ignores failures that waited from before it.
+- A panic in the `Previews::on_ready` callback no longer ends the thread that called it.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
