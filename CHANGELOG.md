@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
+
+- Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
+  opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
+  nothing.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
