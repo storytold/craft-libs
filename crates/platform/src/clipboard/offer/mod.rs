@@ -60,6 +60,8 @@ pub use self::windows::ClipboardSession;
 #[cfg(windows)]
 pub(super) use self::windows::in_session;
 
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub(super) use self::unix::FakeOffer;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use platform::sequence;
 
@@ -141,6 +143,12 @@ impl Offer {
         self.state.set_deferred(deferred);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = deferred;
+    }
+
+    /// Makes reads see `fake` instead of the OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn set_fake(&mut self, fake: unix::FakeOffer) {
+        self.state.set_fake(fake);
     }
 
     pub(super) fn begin_read(&mut self) {

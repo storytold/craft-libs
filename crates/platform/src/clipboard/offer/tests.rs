@@ -1258,6 +1258,36 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
     assert_eq!(read_targets, vec!["Image/PNG"]);
 }
 
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn system_clipboard_read_lists_the_offer_once_across_requested_types() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::FakeOffer;
+    use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
+    use crate::clipboard::types::{PDF, PNG, RTF, SVG};
+
+    let listed = Arc::new(AtomicUsize::new(0));
+    let fake = FakeOffer {
+        formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()],
+        payloads: [("Image/PNG".to_owned(), b"png".to_vec())].into(),
+        listed: Arc::clone(&listed),
+    };
+    let mut clipboard = SystemClipboard::with_fake_offer(fake);
+
+    // Three types the offer lacks are tried before the one it holds; all four share one listing.
+    let types = [SVG, PDF, RTF, PNG];
+    let flavor = clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(flavor.mime, PNG);
+    assert_eq!(flavor.data, b"png");
+    assert_eq!(listed.load(Ordering::SeqCst), 1, "one read lists the offer once, not once per requested type");
+
+    // The cache lasts one read: the clipboard may have changed before the next.
+    clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(listed.load(Ordering::SeqCst), 2);
+}
+
 // A write reports the smallest index among the flavours it set and fails only when none was set.
 #[test]
 fn a_write_reports_its_first_flavour_written() {
