@@ -565,3 +565,21 @@ proptest! {
         let _ = read(&file, Limits::default());
     }
 }
+
+#[test]
+fn a_bitmap_crop_outline_is_kept_as_its_clip_path() {
+    let v = V(1300);
+    let stored = bitmap(5, 8, vec![0; 3], vec![0; 3], vec![]);
+    let outline = [(2.0, 2.0, 0x00), (8.0, 2.0, 0x40), (8.0, 8.0, 0x40), (2.0, 8.0, 0x48)];
+    let object = synth::cropped_bitmap(v, 1, (0.0, 0.0), (10.0, 10.0), None, &outline);
+    let file = drawing(1300, vec![synth::bmp(v, 1, &stored, None)], vec![object]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let [image] = images(&d)[..] else { panic!("{:?}", d.pages) };
+    let clip = image.clip.as_ref().expect("crop outline");
+    assert_eq!(clip.subpaths.len(), 1);
+    let s = &clip.subpaths[0];
+    assert!(s.closed);
+    let near = |a: Pt, x: f64, y: f64| (a.x - x).abs() < 0.01 && (a.y - y).abs() < 0.01;
+    assert!(near(s.start, 2.0, 2.0), "{:?}", s.start);
+}
