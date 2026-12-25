@@ -173,9 +173,9 @@ impl CropBox {
     /// frame about its centre, so the handle stays under the pointer while the frame stays centred on screen. The
     /// opposite edge stays put on the image (the centre with `alt`), so the frame's centre moves by the difference
     /// and the view follows it. A handle dragged past the opposite edge flips the frame to that side of it. `None`
-    /// when the result is not finite or `part` is not a corner or an edge.
+    /// when the frame or the result is not finite, or `part` is not a corner or an edge.
     pub fn resized_centred(&self, part: BoxPart, by: Vec2, hold: AspectHold, alt: bool) -> Option<Self> {
-        part_handle(part)?;
+        part_handle(part).filter(|_| self.is_finite())?;
         // The frame stays centred on screen, so both sides move there by the drag: the size changes by twice it.
         let next = self.resized(part, if alt { by } else { by * 2.0 }, hold, alt);
         next.is_finite().then_some(next)
