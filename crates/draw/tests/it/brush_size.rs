@@ -138,3 +138,30 @@ fn a_read_only_unoffered_curve_keeps_its_button_without_editing() {
     assert_eq!(host.borrow().held, Mixed::Same(ROTATION));
     assert_eq!(fixture.tree().toggled_of(toggle.node), Some(Mixed::Same(false)));
 }
+
+#[trial]
+fn fade_steps_typed_past_either_end_are_clamped_and_reported() {
+    let host = Rc::new(RefCell::new((25.0, Vec::new())));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let controls = [DynamicControl::new(FADE, "Fade").fade()];
+        let (steps, reported) = &mut *shown.borrow_mut();
+        let out = DynamicControlRow::new(&controls, Bind::given(FADE), Bind::bound(steps)).show(ui);
+        reported.extend(out.steps_out_of_range.map(|alert| (alert.kept, alert.range)));
+    });
+    fixture.room(Vec2::new(320.0, 120.0)).settle();
+    for (typed, kept, reports) in [("10000", 9999.0, true), ("0", 1.0, true), ("40", 40.0, false), ("9999", 9999.0, false)] {
+        host.borrow_mut().1.clear();
+        let field = fixture.by_label("Fade steps").expect("the step count shows with Fade");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+        let host = host.borrow();
+        assert_eq!(host.0, kept, "{typed}: the closest step count");
+        assert_eq!(host.1, if reports { vec![(kept, 1.0..=9999.0)] } else { Vec::new() }, "{typed}");
+    }
+
+    host.borrow_mut().1.clear();
+    let field = fixture.by_label("Fade steps").expect("the step count shows with Fade");
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().0, 9999.0);
+    assert!(host.borrow().1.is_empty(), "a step held at the end reports nothing");
+}

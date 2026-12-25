@@ -46,8 +46,8 @@ pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
-    take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, presses_history, queue_nav, queue_window_cycle, sent,
+    stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -392,6 +392,8 @@ struct Item {
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
     reported: Option<Arc<crate::runtime::access::text::Report>>,
+    /// A hold binding fired this edit command (`Fired::from_hold`); `false` for every other intent.
+    from_hold: bool,
 }
 
 /// The press or text an intent came from.
@@ -546,8 +548,8 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component.
-    queued_edits: Vec<EditCommand>,
+    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
+    queued_edits: Vec<(EditCommand, bool)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,

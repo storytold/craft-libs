@@ -249,7 +249,7 @@ pub struct PublicKey {
 pub(crate) const MAX_CHECKS_PER_CALL: usize = 1_024;
 /// How many revocations of one key are checked: never cut short; a key with more is refused.
 /// Room for two of each part of two merged copies of the largest key kept.
-const MAX_REVOCATION_CHECKS: usize = 256;
+pub(crate) const MAX_REVOCATION_CHECKS: usize = 256;
 
 /// How many signature checks some reading may cost.
 pub(crate) struct Budget {
@@ -305,7 +305,7 @@ impl PublicKey {
 
     /// At most `room` keys in binary packets.
     pub(crate) fn binary(bytes: &[u8], room: usize, total: &mut Budget) -> Vec<PublicKey> {
-        if room == 0 || count_packets(bytes) > MAX_PACKETS {
+        if room == 0 || !few_packets(bytes) {
             return Vec::new();
         }
         let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
@@ -325,6 +325,15 @@ impl PublicKey {
             || key.details.users.len() > MAX_USERS
             || key.public_subkeys.len() > MAX_SUBKEYS
         {
+            return None;
+        }
+        // A malformed signature may be a revocation: no key at all. (rPGP leaves out one cut short
+        // before it gets here: that is no more than one taken away.)
+        let signatures = (key.details.revocation_signatures.iter().chain(&key.details.direct_signatures))
+            .chain(key.details.users.iter().flat_map(|u| &u.signatures))
+            .chain(key.details.user_attributes.iter().flat_map(|a| &a.signatures))
+            .chain(key.public_subkeys.iter().flat_map(|s| &s.signatures));
+        if signatures.into_iter().any(malformed) {
             return None;
         }
         let primary = &key.primary_key;
@@ -417,29 +426,43 @@ impl PublicKey {
             weak: weak_key(primary),
         }];
         let mut subkeys = Vec::new();
-        for sub in &key.public_subkeys {
-            if !matches!(sub.key.version(), KeyVersion::V4 | KeyVersion::V6) {
-                continue;
-            }
-            let mut binding: Option<&Signature> = None;
-            let mut sub_revocation: Option<&Signature> = None;
+        let known = || key.public_subkeys.iter().filter(|s| matches!(s.key.version(), KeyVersion::V4 | KeyVersion::V6));
+        // The strongest revocation of each subkey: a key may hold copies of one, and a revocation
+        // on any of them counts for all.
+        let mut sub_revocations: Vec<(Fingerprint, &Signature)> = Vec::new();
+        for sub in known() {
             for sig in &sub.signatures {
-                if !usable(sig) || !is_self(sig, primary) {
+                if sig.typ() != Some(SignatureType::SubkeyRevocation) || !usable(sig) || !is_self(sig, primary) {
                     continue;
                 }
-                match sig.typ() {
-                    Some(SignatureType::SubkeyRevocation) => {
-                        if spend(&mut revocations, total) && sig.verify_subkey_binding(primary, &sub.key).is_ok() {
-                            sub_revocation = stronger(sub_revocation, sig);
-                        }
+                if spend(&mut revocations, total) && sig.verify_subkey_binding(primary, &sub.key).is_ok() {
+                    let fingerprint = Fingerprint::of(&sub.key.fingerprint());
+                    match sub_revocations.iter_mut().find(|(f, _)| *f == fingerprint) {
+                        Some((_, strongest)) => *strongest = stronger(Some(*strongest), sig).unwrap_or(sig),
+                        None => sub_revocations.push((fingerprint, sig)),
                     }
-                    Some(SignatureType::SubkeyBinding) if spend(&mut local, total) && sig.verify_subkey_binding(primary, &sub.key).is_ok() => {
-                        consider(sig, &mut binding);
-                    }
-                    _ => {}
                 }
             }
-            let Some(binding) = binding else { continue };
+        }
+        for sub in known() {
+            let fingerprint = Fingerprint::of(&sub.key.fingerprint());
+            let sub_revocation = sub_revocations.iter().find(|(f, _)| *f == fingerprint).map(|(_, sig)| *sig);
+            let mut binding: Option<&Signature> = None;
+            for sig in &sub.signatures {
+                if sig.typ() == Some(SignatureType::SubkeyBinding)
+                    && usable(sig)
+                    && is_self(sig, primary)
+                    && spend(&mut local, total)
+                    && sig.verify_subkey_binding(primary, &sub.key).is_ok()
+                {
+                    consider(sig, &mut binding);
+                }
+            }
+            let Some(binding) = binding else {
+                // Its revocation is kept: it counts for a copy of the key that binds the subkey.
+                subkeys.extend(sub_revocation.map(|sig| SignedPublicSubKey::new(sub.key.clone(), vec![sig.clone()])));
+                continue;
+            };
             let place = subkeys.len();
             subkeys.push(SignedPublicSubKey::new(sub.key.clone(), std::iter::once(binding).chain(sub_revocation).cloned().collect()));
             if !flags(binding).is_some_and(|f| f.sign()) {
@@ -453,7 +476,7 @@ impl PublicKey {
             let sub_created = sub.key.created_at().as_secs();
             signing.push(Signing {
                 subkey: Some(place),
-                fingerprint: Fingerprint::of(&sub.key.fingerprint()),
+                fingerprint,
                 key_id: KeyId::of(&sub.key.legacy_key_id()),
                 version: sub.key.version(),
                 algorithm: sub.key.algorithm(),
@@ -545,8 +568,8 @@ fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 /// When a signature stops being valid by its own expiry (RFC 9580 §5.2.3.18).
 fn signature_until(sig: &Signature) -> Option<u64> {
-    let after = sig.signature_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created(sig)).saturating_add(u64::from(after)))
+    let after = sig.signature_expiration_time()?.as_secs()?;
+    Some(u64::from(created(sig)).saturating_add(u64::from(after)))
 }
 
 /// Makes `sig` the `newest` when it is at least as new.
@@ -564,12 +587,18 @@ fn created(sig: &Signature) -> u32 {
 /// A self-signature with a hash that may still be trusted for one: everything but MD5 (SHA-1
 /// self-signatures are still on many keys, and rPGP checks SHA-1 for collision attacks), and
 /// of version 4 or 6.
-fn usable(sig: &Signature) -> bool {
+pub(crate) fn usable(sig: &Signature) -> bool {
     sig.hash_alg().is_some_and(|h| h != HashAlgorithm::Md5) && matches!(sig.version(), SignatureVersion::V4 | SignatureVersion::V6)
 }
 
+/// Whether `sig` is of a version that is read and still has no fields: rPGP gives one with bytes
+/// left over after its value so (malformed: RFC 9580 §5.2.5).
+pub(crate) fn malformed(sig: &Signature) -> bool {
+    sig.config().is_none() && matches!(sig.version(), SignatureVersion::V2 | SignatureVersion::V3 | SignatureVersion::V4 | SignatureVersion::V6)
+}
+
 /// Whether `sig` names `key` as its issuer, or names nobody (a hint only: the check decides).
-fn is_self(sig: &Signature, key: &impl KeyDetails) -> bool {
+pub(crate) fn is_self(sig: &Signature, key: &impl KeyDetails) -> bool {
     let (ids, fps) = (sig.issuer_key_id(), sig.issuer_fingerprint());
     (ids.is_empty() && fps.is_empty()) || ids.iter().any(|id| **id == key.legacy_key_id()) || fps.iter().any(|fp| **fp == key.fingerprint())
 }
@@ -584,26 +613,38 @@ fn flags(sig: &Signature) -> Option<KeyFlags> {
 
 /// When a key made at `created` stops being valid by self-signature `sig`.
 fn expiry(created: u32, sig: &Signature) -> Option<u64> {
-    let after = sig.key_expiration_time()?.as_secs();
-    (after > 0).then(|| u64::from(created).saturating_add(u64::from(after)))
+    let after = sig.key_expiration_time()?.as_secs()?;
+    Some(u64::from(created).saturating_add(u64::from(after)))
 }
 
-/// How many packet headers `bytes` holds, counted without reading them (RFC 9580 §4.2): a
-/// cap on work for a block of many tiny packets.
-fn count_packets(bytes: &[u8]) -> usize {
-    packet_tags(bytes, MAX_PACKETS.saturating_add(1)).len()
+/// Whether `bytes` holds at most [`MAX_PACKETS`] packets, counted from their headers without
+/// reading them (RFC 9580 §4.2): a cap on work for a block of many tiny packets. A packet of
+/// partial or indeterminate length hides how many follow it, and none is in a key (partial ones
+/// are for data only, §4.2.1.4): a block with one is over the cap.
+fn few_packets(bytes: &[u8]) -> bool {
+    let (tags, end) = packets(bytes, MAX_PACKETS.saturating_add(1));
+    // Under the cap, the count stops at a packet's header only for such a length.
+    tags.len() <= MAX_PACKETS && bytes.get(end).is_none_or(|b| b & 0x80 == 0)
 }
 
 /// The tags of the first `max` packets of `bytes` (RFC 9580 §4.2), read from their headers
-/// alone: as far as a header reads, and a packet of partial length as the last.
+/// alone, as far as a header reads. A packet of partial length counts as one, and what follows
+/// its last part is read too; one of indeterminate length has all the rest as its data.
 pub(crate) fn packet_tags(bytes: &[u8], max: usize) -> Vec<u8> {
-    packets(bytes, max).0
+    walk(bytes, max, true).0
 }
 
-/// [`packet_tags`], with where the packets read end: the length of `bytes` when they are all
+/// The tags of the first `max` packets of `bytes`, up to the first of partial or indeterminate
+/// length and with it, and where the packets read end: the length of `bytes` when they are all
 /// there is, short of it when something follows that isn't a packet (or a packet of partial or
 /// indeterminate length, or more than `max`), past it when the last says more than is there.
 pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
+    walk(bytes, max, false)
+}
+
+/// [`packets`], reading on after a packet of partial length when `through`. Each step goes
+/// forward at least a byte, whatever the lengths say.
+fn walk(bytes: &[u8], max: usize, through: bool) -> (Vec<u8>, usize) {
     let mut at = 0usize;
     let mut tags = Vec::new();
     while let Some(&tag) = bytes.get(at) {
@@ -611,26 +652,57 @@ pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
             break;
         }
         tags.push(if tag & 0x40 != 0 { tag & 0x3f } else { (tag >> 2) & 0x0f });
-        let len = |o: usize| bytes.get(at.saturating_add(o)).copied().map_or(0usize, usize::from);
-        let (header, body) = if tag & 0x40 != 0 {
-            match len(1) {
-                0..=191 => (2, len(1)),
-                192..=223 => (3, ((len(1) - 192) << 8) + len(2) + 192),
-                255 => (6, (len(2) << 24) | (len(3) << 16) | (len(4) << 8) | len(5)),
-                // A partial length: the rest is one stream, counted as one.
-                _ => break,
+        let mut next = at.saturating_add(1);
+        let mut length = if tag & 0x40 != 0 { new_length(bytes, &mut next) } else { old_length(tag, bytes, &mut next) };
+        while let Length::Partial(part) = length {
+            next = next.saturating_add(part);
+            // The next length has to be there: without one, the packet is cut short.
+            if !through || next >= bytes.len() {
+                break;
             }
-        } else {
-            match tag & 0x03 {
-                0 => (2, len(1)),
-                1 => (3, (len(1) << 8) | len(2)),
-                2 => (5, (len(1) << 24) | (len(2) << 16) | (len(3) << 8) | len(4)),
-                _ => break,
-            }
-        };
-        at = at.saturating_add(header).saturating_add(body);
+            length = new_length(bytes, &mut next);
+        }
+        let Length::Fixed(body) = length else { break };
+        at = next.saturating_add(body);
     }
     (tags, at)
+}
+
+/// How long a packet's body, or the next part of it, is (RFC 9580 §4.2.1, §4.2.2).
+#[derive(Clone, Copy)]
+enum Length {
+    /// This many bytes, the last of the packet.
+    Fixed(usize),
+    /// This many bytes, then another length.
+    Partial(usize),
+    /// Up to the end of the file.
+    Indeterminate,
+}
+
+/// The new format's length at `at`, which moves past it. An octet that isn't there reads as 0.
+fn new_length(bytes: &[u8], at: &mut usize) -> Length {
+    let octet = |o: usize| bytes.get(at.saturating_add(o)).copied().map_or(0usize, usize::from);
+    let (octets, length) = match octet(0) {
+        n @ 0..=191 => (1, Length::Fixed(n)),
+        n @ 192..=223 => (2, Length::Fixed(((n - 192) << 8) + octet(1) + 192)),
+        255 => (5, Length::Fixed((octet(1) << 24) | (octet(2) << 16) | (octet(3) << 8) | octet(4))),
+        n => (1, Length::Partial(1 << (n & 0x1f))),
+    };
+    *at = at.saturating_add(octets);
+    length
+}
+
+/// The old format's length at `at`, which moves past it, of the type `tag` says.
+fn old_length(tag: u8, bytes: &[u8], at: &mut usize) -> Length {
+    let octet = |o: usize| bytes.get(at.saturating_add(o)).copied().map_or(0usize, usize::from);
+    let (octets, length) = match tag & 0x03 {
+        0 => (1, Length::Fixed(octet(0))),
+        1 => (2, Length::Fixed((octet(0) << 8) | octet(1))),
+        2 => (4, Length::Fixed((octet(0) << 24) | (octet(1) << 16) | (octet(2) << 8) | octet(3))),
+        _ => (0, Length::Indeterminate),
+    };
+    *at = at.saturating_add(octets);
+    length
 }
 
 /// Of two revocations of one thing, the one that counts for more: a hard one (it undoes
