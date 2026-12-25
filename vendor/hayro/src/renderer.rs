@@ -2276,6 +2276,13 @@ impl Renderer {
     fn draw_tiles_on_backdrop(&mut self, paint: &Paint<'_>, shape: &BezPath, transform: Affine, fill_rule: FillRule, is_stroke: bool) -> bool {
         let Paint::Pattern(pattern) = paint else { return false };
         let Pattern::Tiling(t) = pattern.as_ref() else { return false };
+        // PdfCraft patch (79): a pattern set under a fill or stroke opacity below 1 keeps the cell
+        // pixmap, which carries it (`apply_tiling_opacity`). Tiles drawn over the backdrop would
+        // need that opacity on a group that still blends with the backdrop, and a layer here is
+        // isolated: its cell would blend with nothing.
+        if t.opacity < 1.0 {
+            return false;
+        }
         let (clip, clip_rule) = if is_stroke {
             let scale = f64::from(max_factor(&transform));
             if !scale.is_finite() || scale <= 0.0 {

@@ -20,7 +20,8 @@ const BACKDROP: &str = "0.2 g 0 0 100 200 re f 0.6 g 100 0 100 200 re f";
 
 /// One page whose content `content` paints with `/P1`: a tiling pattern with `/PaintType`
 /// `paint_type`, `/BBox [0 0 cell cell]`, steps `cell` and content `cell_content`, with
-/// `/GM << /BM /Multiply >>` among its graphics states. The page has `/PM`, the same state, and
+/// `/GM << /BM /Multiply >>` among its graphics states. The page has `/PM`, the same state,
+/// `/PH`, a fill opacity of one half, and
 /// `/CP`, an uncoloured pattern space over `DeviceRGB`.
 fn page_pdf(content: &str, paint_type: u8, cell: u32, cell_content: &str) -> Vec<u8> {
     page_pdf_with(content, paint_type, cell, cell_content, "", "")
@@ -48,7 +49,7 @@ endstream endobj
         "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {SIDE} {SIDE}] /Contents 4 0 R /Resources << /ColorSpace << /CP [/Pattern /DeviceRGB] >> /Pattern << /P1 5 0 R >> /ExtGState << /PM << /BM /Multiply >> >> >> >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {SIDE} {SIDE}] /Contents 4 0 R /Resources << /ColorSpace << /CP [/Pattern /DeviceRGB] >> /Pattern << /P1 5 0 R >> /ExtGState << /PM << /BM /Multiply >> /PH << /ca 0.5 >> >> >> >> endobj
 4 0 obj << /Length {} >> stream
 {content}
 endstream endobj
@@ -279,4 +280,15 @@ fn a_blending_cell_keeps_the_fills_partial_edge_pixel() {
     let edge = page.at(20, 100);
     assert!(near(edge, [51, 26, 26]), "the edge pixel: {edge:?}");
     assert!(near(page.at(21, 100), DARK), "inside: {:?}", page.at(21, 100));
+}
+
+/// A blending cell under a fill opacity of one half (`ca` captured when the pattern is set) keeps
+/// that opacity: the cell pixmap, which carries it (patch 79), is painted as for any cell, red at
+/// one half over the grey. Tiles drawn over the backdrop at full opacity lost the `ca`.
+#[test]
+fn a_blending_cell_under_a_fill_opacity_keeps_it() {
+    let content = format!("{BACKDROP} /PH gs /CP cs 1 0 0 /P1 scn 20 20 160 160 re f");
+    let page = render(page_pdf(&content, 2, 200, "/GM gs 0 0 200 200 re f"));
+    assert!(near(page.at(50, 100), [153, 26, 26]), "left half: {:?}", page.at(50, 100));
+    assert!(near(page.at(150, 100), [204, 77, 77]), "right half: {:?}", page.at(150, 100));
 }
