@@ -796,10 +796,14 @@ pub struct LayerProperties {
     pub editable: bool,
     /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
     pub locks_enabled: bool,
+    /// The locks that do not apply to this kind of layer, such as the pixel locks of a type layer: their buttons grey
+    /// out. `locks` still says which are on.
+    pub locks_not_applicable: LayerLocks,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled
+    /// and all applicable.
     pub fn new(blend_key: impl Into<String>) -> Self {
         Self {
             blend_key: blend_key.into(),
@@ -809,6 +813,7 @@ impl LayerProperties {
             locks: LayerLocks::default(),
             editable: true,
             locks_enabled: true,
+            locks_not_applicable: LayerLocks::default(),
         }
     }
 }
