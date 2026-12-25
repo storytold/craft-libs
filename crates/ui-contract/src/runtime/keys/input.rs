@@ -656,7 +656,7 @@ impl Strip<'_> {
     }
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
-    /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
+    /// request after key input, or a Tab, pane or menu key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
@@ -677,7 +677,9 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                ((typed || edited || selected)
+                    && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_) | PressUse::MenuBar | PressUse::Mnemonic(_)))
+                    || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {

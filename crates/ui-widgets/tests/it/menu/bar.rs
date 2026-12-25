@@ -1634,3 +1634,31 @@ fn altgr_and_an_alt_code_type_into_the_field_and_leave_the_bar_alone() {
     assert_eq!(fixture.focused_stop(), field, "and the keyboard stays in the field");
     assert!(fixture.by_label("Open file").is_none(), "no menu opens");
 }
+
+/// Text typed in the frame of the key that moves the keyboard to the bar still goes into the field, as in a slow frame.
+#[trial]
+fn text_typed_in_the_frame_of_a_menu_key_stays_in_the_field() {
+    use craft_ui::contract::Bind;
+    use craft_ui::text::TextField;
+    use std::cell::RefCell;
+    let press = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+    let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
+    let keys: [(&str, Vec<Event>, bool); 2] = [
+        ("F10", vec![press(Key::F10, true, none), press(Key::F10, false, none)], false),
+        ("Alt+F", vec![press(Key::AltLeft, true, alt), press(Key::F, true, alt), press(Key::F, false, alt), press(Key::AltLeft, false, none)], true),
+    ];
+    for (name, events, opens) in keys {
+        let text = Rc::new(RefCell::new(String::new()));
+        let held = Rc::clone(&text);
+        let (mut fixture, bar) = typing_under_a_bar(move |ui| {
+            TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        let typed = vec![press(Key::X, true, none), Event::Text("x".to_owned()), press(Key::X, false, none)];
+        fixture.frame(typed.into_iter().chain(events).collect()).settle();
+        assert_eq!(*text.borrow(), "x", "{name}: the text is typed");
+        assert_eq!(fixture.by_label("Open file").is_some(), opens, "{name}: opens the menu");
+        if !opens {
+            assert_eq!(fixture.focused_stop().map(|stop| stop.0), Some(bar.get()), "{name}: the keyboard is on the bar");
+        }
+    }
+}
