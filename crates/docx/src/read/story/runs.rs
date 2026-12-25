@@ -19,7 +19,7 @@ impl Reader<'_> {
             }
             let current = if to { run.props.ins } else { run.props.del };
             if current == Some(revision) {
-                self.moves.stamps.member(range, revision);
+                self.moves.stamps.member(range, revision, false);
                 return;
             }
             remaining = remaining.saturating_sub(run.len);
@@ -63,7 +63,8 @@ impl Reader<'_> {
             }
             "w:ins" | "w:del" | "w:moveTo" | "w:moveFrom" => {
                 let to = matches!(k.name.as_str(), "w:ins" | "w:moveTo");
-                let (rev, range) = if matches!(k.name.as_str(), "w:moveTo" | "w:moveFrom") {
+                let moved = matches!(k.name.as_str(), "w:moveTo" | "w:moveFrom");
+                let (rev, range) = if moved {
                     self.move_revision(sc, to, k, false)
                 } else {
                     let kind = if to { RevisionKind::Insert } else { RevisionKind::Delete };
@@ -76,7 +77,13 @@ impl Reader<'_> {
                     c.del = Some(rev)
                 }
                 let before = pb.text.len();
+                let in_wrapper = &mut sc.move_ranges.in_wrapper[usize::from(to)];
+                let outer_wrapper = *in_wrapper;
+                *in_wrapper |= moved;
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
+                sc.move_ranges.in_wrapper[usize::from(to)] = outer_wrapper;
+                // Credit emitted content only if the same range was open for the wrapper.
+                // A boundary inside it invalidates the range even if some text was covered.
                 self.note_move_content(pb, before, to, rev, range);
             }
             "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(sc, k),
@@ -126,35 +133,37 @@ impl Reader<'_> {
                 for c in k.els() {
                     match c.name.as_str() {
                         "m:oMath" => self.emit_omath(sc, pb, c, jc, true, &base_props),
-                        "w:ins" | "w:moveTo" => {
+                        "w:ins" | "w:moveTo" | "w:del" | "w:moveFrom" => {
+                            let to = matches!(c.name.as_str(), "w:ins" | "w:moveTo");
+                            let moved = matches!(c.name.as_str(), "w:moveTo" | "w:moveFrom");
                             let mut sub_ctx = ctx.clone();
-                            let (rev, range) = if c.name == "w:moveTo" {
-                                self.move_revision(sc, true, c, false)
+                            let (rev, range) = if moved {
+                                self.move_revision(sc, to, c, false)
                             } else {
-                                (self.revision(RevisionKind::Insert, c), None)
+                                let kind = if to { RevisionKind::Insert } else { RevisionKind::Delete };
+                                (self.revision(kind, c), None)
                             };
-                            sub_ctx.ins = Some(rev);
+                            if to {
+                                sub_ctx.ins = Some(rev);
+                            } else {
+                                sub_ctx.del = Some(rev);
+                            }
                             let sub_props = self.run_props_none(&sub_ctx);
                             let before = pb.text.len();
-                            for m in c.children("m:oMath") {
-                                self.emit_omath(sc, pb, m, jc, true, &sub_props);
+                            let in_wrapper = &mut sc.move_ranges.in_wrapper[usize::from(to)];
+                            let outer_wrapper = *in_wrapper;
+                            *in_wrapper |= moved;
+                            for m in c.els() {
+                                match m.name.as_str() {
+                                    "m:oMath" => self.emit_omath(sc, pb, m, jc, true, &sub_props),
+                                    "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => {
+                                        self.move_range(sc, m)
+                                    }
+                                    _ => {}
+                                }
                             }
-                            self.note_move_content(pb, before, true, rev, range);
-                        }
-                        "w:del" | "w:moveFrom" => {
-                            let mut sub_ctx = ctx.clone();
-                            let (rev, range) = if c.name == "w:moveFrom" {
-                                self.move_revision(sc, false, c, false)
-                            } else {
-                                (self.revision(RevisionKind::Delete, c), None)
-                            };
-                            sub_ctx.del = Some(rev);
-                            let sub_props = self.run_props_none(&sub_ctx);
-                            let before = pb.text.len();
-                            for m in c.children("m:oMath") {
-                                self.emit_omath(sc, pb, m, jc, true, &sub_props);
-                            }
-                            self.note_move_content(pb, before, false, rev, range);
+                            sc.move_ranges.in_wrapper[usize::from(to)] = outer_wrapper;
+                            self.note_move_content(pb, before, to, rev, range);
                         }
                         _ => {}
                     }

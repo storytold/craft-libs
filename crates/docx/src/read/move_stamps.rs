@@ -7,6 +7,7 @@ pub(super) struct StoryRanges {
     pub(super) id: Option<usize>,
     pub(super) open: [Vec<Open>; 2],
     pub(super) closed_here: [Option<Open>; 2],
+    pub(super) in_wrapper: [bool; 2],
 }
 
 pub(super) struct Open {
@@ -62,10 +63,10 @@ impl Stamps {
         Some(index)
     }
 
-    pub(super) fn close(&mut self, index: Option<usize>, nested: bool) {
+    pub(super) fn close(&mut self, index: Option<usize>, valid_boundary: bool) {
         if let Some(range) = index.and_then(|i| self.ranges.get_mut(i)) {
             range.closed = true;
-            range.invalid |= !nested;
+            range.invalid |= !valid_boundary;
         }
     }
 
@@ -83,8 +84,10 @@ impl Stamps {
         }
     }
 
-    pub(super) fn member(&mut self, index: Option<usize>, revision: u32) {
-        if let Some(range) = index.and_then(|i| self.ranges.get_mut(i)) {
+    pub(super) fn member(&mut self, index: Option<usize>, revision: u32, mark: bool) {
+        if let Some(range) = index.and_then(|i| self.ranges.get_mut(i))
+            && (!range.closed || mark)
+        {
             range.invalid |= *range.revision.get_or_insert(revision) != revision;
         }
     }

@@ -409,30 +409,39 @@ impl Reader<'_> {
             "w:moveToRangeEnd" => (1, false),
             _ => return,
         };
-        let id = e.attr("w:id").unwrap_or("").chars().take(64).collect::<String>();
+        let id = e.attr("w:id").unwrap_or("");
         let m = &mut self.moves;
         let scope = &mut sc.move_ranges;
-        let scope_id = *scope.id.get_or_insert_with(|| m.stamps.new_story());
         let open = &mut scope.open[side];
+        // Range identities must fit the key bounds in full. A truncated start or end could
+        // otherwise link to a different range, even without the extension stamps.
+        if id.chars().nth(64).is_some() {
+            if start {
+                m.stamps.overlap(None, open);
+            }
+            return;
+        }
+        let scope_id = *scope.id.get_or_insert_with(|| m.stamps.new_story());
+        let in_wrapper = scope.in_wrapper[side];
         if start {
-            let name = e.attr("w:name").unwrap_or("").chars().take(256).collect::<String>();
+            let name = e.attr("w:name").filter(|name| name.chars().nth(256).is_none()).unwrap_or("");
             let stamp = e.attr_exact(crate::xml::MOVE_STAMP_ATTR);
-            let range = m.stamps.start(scope_id, side, &id, &name, stamp);
-            if !open.is_empty() {
+            let range = m.stamps.start(scope_id, side, id, name, stamp);
+            if in_wrapper || !open.is_empty() {
                 m.stamps.overlap(range, open);
             }
-            if name.is_empty() || open.len() >= MAX_OPEN_MOVES || (m.seen.len() >= MAX_MOVES && !m.seen.contains_key(&name)) {
+            if name.is_empty() || open.len() >= MAX_OPEN_MOVES || (m.seen.len() >= MAX_MOVES && !m.seen.contains_key(name)) {
                 return;
             }
-            *m.seen.entry(name.clone()).or_default() |= 1 << (side * 2);
-            open.push(move_stamps::Open { id, name, range });
+            *m.seen.entry(name.to_owned()).or_default() |= 1 << (side * 2);
+            open.push(move_stamps::Open { id: id.to_owned(), name: name.to_owned(), range });
         } else if let Some(i) = open.iter().rposition(|r| r.id == id) {
             let range = open.remove(i);
             *m.seen.entry(range.name.clone()).or_default() |= 2 << (side * 2);
-            m.stamps.close(range.range, i == open.len());
+            m.stamps.close(range.range, i == open.len() && !in_wrapper);
             scope.closed_here[side] = Some(range);
         } else {
-            m.stamps.unmatched_end(scope_id, side, &id);
+            m.stamps.unmatched_end(scope_id, side, id);
         }
     }
 
@@ -447,7 +456,7 @@ impl Reader<'_> {
         let revision = self.revision_named(kind, e, range.map(|r| r.name.clone()));
         let token = range.and_then(|r| r.range).filter(|&i| self.moves.stamps.is_stamped(i));
         if mark {
-            self.moves.stamps.member(token, revision);
+            self.moves.stamps.member(token, revision, true);
         }
         (revision, token)
     }

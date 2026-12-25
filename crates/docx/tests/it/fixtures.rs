@@ -2762,6 +2762,55 @@ fn move_pair_stamps_follow_complete_range_membership_before_name_grouping() {
     assert_eq!(read.revisions.iter().filter(|r| r.move_name.as_deref() == Some("move")).count(), 2);
 }
 
+// Generated WordprocessingML; retain the stamp even when mutating the range boundaries or keys.
+fn stamped_move_body(from_name: &str, to_name: &str, start_id: &str, to_content: &str, after_wrapper: &str) -> Document {
+    read_body(&format!(
+        r#"<w:p xmlns:alias="urn:craft:docx:move-pair:v1">
+<w:moveFromRangeStart w:id="1" w:name="{from_name}" alias:pairId="test-pair"/>
+<w:moveFrom w:id="2"><w:r><w:t>Two words</w:t></w:r></w:moveFrom>
+<w:moveFromRangeEnd w:id="1"/>
+<w:moveToRangeStart w:id="{start_id}" w:name="{to_name}" alias:pairId="test-pair"/>
+<w:moveTo w:id="4">{to_content}</w:moveTo>{after_wrapper}
+</w:p>"#,
+    ))
+}
+
+const MOVE_FIRST_RUN: &str = "<w:r><w:t xml:space=\"preserve\">Two </w:t></w:r>";
+const MOVE_SECOND_RUN: &str = "<w:r><w:t>words</w:t></w:r>";
+
+#[test]
+fn move_pair_stamps_decline_range_closed_before_first_run() {
+    let content = format!(r#"<w:moveToRangeEnd w:id="3"/>{MOVE_FIRST_RUN}{MOVE_SECOND_RUN}"#);
+    let doc = stamped_move_body("move", "move", "3", &content, "");
+    assert!(doc.move_stamps.is_empty());
+}
+
+#[test]
+fn move_pair_stamps_decline_range_closed_between_runs() {
+    let content = format!(r#"{MOVE_FIRST_RUN}<w:moveToRangeEnd w:id="3"/>{MOVE_SECOND_RUN}"#);
+    let doc = stamped_move_body("move", "move", "3", &content, "");
+    assert!(doc.move_stamps.is_empty());
+}
+
+#[test]
+fn move_pair_stamps_decline_names_sharing_only_a_prefix() {
+    let prefix = "a".repeat(256);
+    let content = format!("{MOVE_FIRST_RUN}{MOVE_SECOND_RUN}");
+    let doc = stamped_move_body(&format!("{prefix}X"), &format!("{prefix}Y"), "3", &content, r#"<w:moveToRangeEnd w:id="3"/>"#);
+    assert!(doc.move_stamps.is_empty());
+    assert!(doc.revisions.iter().all(|r| r.move_name.is_none()));
+}
+
+#[test]
+fn move_pair_stamps_decline_range_ids_sharing_only_a_prefix() {
+    let prefix = "0".repeat(64);
+    let content = format!("{MOVE_FIRST_RUN}{MOVE_SECOND_RUN}");
+    let end = format!(r#"<w:moveToRangeEnd w:id="{prefix}2"/>"#);
+    let doc = stamped_move_body("move", "move", &format!("{prefix}1"), &content, &end);
+    assert!(doc.move_stamps.is_empty());
+    assert!(doc.revisions.iter().all(|r| r.move_name.is_none()));
+}
+
 /// Two insertions by one author with one local `w:date`, told apart (or not) by `dateUtc`.
 fn two_insertions_at_one_local_time(utc: [&str; 2]) -> String {
     let ins = |id: u32, utc: &str, text: &str| {
