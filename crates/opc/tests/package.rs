@@ -944,6 +944,8 @@ fn a_package_over_4_gib_is_copied_into_a_new_file() {
     let (file, video_start, video_len) = deck_over_4_gib();
     let reads = Rc::clone(&file.reads);
     let mut source = SeekablePackage::open(file, &LIMITS, INDEX).unwrap();
+    // Opening read the video's last bytes with the end records; only the copy's reads count.
+    reads.borrow_mut().clear();
     let mut out = PackageOut::default();
     out.xml_part("ppt/slides/slide1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", SLIDE.to_vec());
     out.copy("ppt/media/media2.mp4", "video/mp4", "ppt/media/media1.mp4");
@@ -955,7 +957,7 @@ fn a_package_over_4_gib_is_copied_into_a_new_file() {
         copied += r.end.min(video.end) - r.start.max(video.start);
         largest = largest.max(r.end - r.start);
     }
-    assert!(copied >= video_len && copied < 2 * video_len, "the video was read once: {copied} bytes");
+    assert_eq!(copied, video_len, "the video was read once");
     assert!(largest < video_len / 1000, "in small reads, the largest {largest} bytes");
     assert_eq!(source.spent(), 0);
 
