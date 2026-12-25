@@ -149,6 +149,7 @@ impl<'a> PatternFillEditor<'a> {
                             .range(PatternFillOptions::SCALE)
                             .unit_kind(UnitKind::Percent)
                             .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), SCALE_DECIMALS))
+                            .whole_only(true)
                             .scrub_by_label()
                             .show(ui)
                             .edit
@@ -176,8 +177,8 @@ impl<'a> PatternFillEditor<'a> {
     }
 }
 
-/// The most decimals the Scale field shows.
-const SCALE_DECIMALS: usize = 2;
+/// The decimals the Scale field shows: it takes whole percents only.
+const SCALE_DECIMALS: usize = 0;
 
 /// The preset row of each swatch: its name, with the tile painter when the host gave one.
 fn tile_rows(swatches: &&[PatternSwatch], _: &Env) -> Vec<PresetRow<String>> {

@@ -94,9 +94,9 @@ impl StackDialog for PatternFillDialog {
         }))
     }
 
-    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` and `angle` are held to
-    /// their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`) refuse as inactive in preset mode, and
-    /// `colors` in bitmap mode.
+    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` is rounded to a whole
+    /// percent, and `scale` and `angle` are held to their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`)
+    /// refuse as inactive in preset mode, and `colors` in bitmap mode.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         let preset = self.current.colors.is_some();
@@ -111,7 +111,8 @@ impl StackDialog for PatternFillDialog {
                 options.pattern = pattern.to_owned();
             }
             "scale" => {
-                options.scale = value.as_f64().ok_or_else(rejects)?.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end())
+                let scale = value.as_f64().ok_or_else(rejects)?.round();
+                options.scale = scale.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end());
             }
             "angle" => options.angle = value.as_f64().ok_or_else(rejects)?.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()),
             "link" => options.link = value.as_bool().ok_or_else(rejects)?,
@@ -124,6 +125,19 @@ impl StackDialog for PatternFillDialog {
             _ => return Err(FieldRefusal::Unknown.message(field)),
         }
         self.changed = true;
+        Ok(())
+    }
+
+    /// Sets every field of `fields` or none: a refusal puts the values back as they were, a stored fractional
+    /// scale included (setting it back through [`set_json_field`](Self::set_json_field) would round it).
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let (before, changed) = (self.current.clone(), self.changed);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.current, self.changed) = (before, changed);
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 
