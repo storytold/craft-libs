@@ -728,6 +728,15 @@ fn a_size_typed_on_a_distorted_box_keeps_its_shape() {
         (half.w, half.h) = (now.w / 2.0, now.h / 2.0);
         let even = start.with_parts(rect, 0.0, half);
         assert!(even.quad.iter().zip(start.quad).all(|(a, b)| near(*a, start.pivot.midpoint(b))), "{even:?}");
+
+        // The same about every other reference point (storytold/photocraft#28334), also mirrored along one side.
+        for pivot in Anchor9::ALL.map(|anchor| start.point_at(anchor)) {
+            let start = BoxState::new(start.quad, pivot);
+            let even = start.with_parts(rect, 0.0, half);
+            assert!(even.quad.iter().zip(start.quad).all(|(a, b)| near(*a, pivot.midpoint(b))), "about {pivot:?}: {even:?}");
+            let (mirrored, small) = (start.scaled_about_pivot(-1.0, 1.0), start.scaled_about_pivot(-0.5, 0.5));
+            assert!(small.quad.iter().zip(mirrored.quad).all(|(a, b)| near(*a, pivot.midpoint(b))), "about {pivot:?}: {small:?}");
+        }
     }
 
     // Twice as wide, a box in perspective is as high as before and as far out on both sides.

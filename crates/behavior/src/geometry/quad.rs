@@ -1243,7 +1243,8 @@ impl BoxState {
 
     /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
     /// factor mirrors that axis; both negative is a half turn. A distorted box scales in the document
-    /// along the mean directions of its sides, and a flip of it about its centre only swaps its corners;
+    /// along the mean directions of its sides, so two factors of one size keep its shape, and a flip of it about its
+    /// centre only swaps its corners;
     /// about any other point it goes to the other side of that point.
     ///
     /// A box flat along one axis (a straight line, turned or not) takes the factor of the side that has length along
