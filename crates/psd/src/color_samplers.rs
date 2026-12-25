@@ -1,6 +1,6 @@
 //! Color Sampler points: image resource 1073 and the legacy 1038.
 //!
-//! Adapted from storytold/photocraft#10449 by Finn Newick. Both records count the points and hold
+//! Adapted from storytold/photocraft#10449 by @FinnNk. Both records count the points and hold
 //! each one's vertical, then horizontal position at the centre of its pixel, then its colour space
 //! (-1 in the files measured). Limits on the points and what lies off the canvas are app policy.
 //!
@@ -57,6 +57,11 @@ pub fn parse(data: &[u8]) -> Result<Vec<[f64; 2]>> {
     Ok(points)
 }
 
+/// A coordinate every reader accepts: a number inside the range of the record.
+fn within(c: f64, max: f64) -> f64 {
+    if c.is_nan() { 0.0 } else { c.clamp(-max, max) }
+}
+
 /// Resource [`COLOR_SAMPLERS`] (version 3) for the positions `[x, y]`.
 pub fn to_bytes(points: &[[f64; 2]]) -> Vec<u8> {
     let mut v = Vec::with_capacity(8 + usize::from(RECORD_LEN) * points.len());
@@ -64,8 +69,8 @@ pub fn to_bytes(points: &[[f64; 2]]) -> Vec<u8> {
     v.put_u32(u32::try_from(points.len()).unwrap_or(u32::MAX));
     for &[x, y] in points {
         v.put_u16(RECORD_LEN);
-        v.put_u32((y as f32).to_bits());
-        v.put_u32((x as f32).to_bits());
+        v.put_u32((within(y, f64::from(f32::MAX)) as f32).to_bits());
+        v.put_u32((within(x, f64::from(f32::MAX)) as f32).to_bits());
         v.put_i16(-1);
         v.put_u16(8);
     }
@@ -78,7 +83,7 @@ pub fn to_legacy_bytes(points: &[[f64; 2]]) -> Vec<u8> {
     v.put_u32(1);
     v.put_u32(u32::try_from(points.len()).unwrap_or(u32::MAX));
     for &[x, y] in points {
-        // `as` saturates: a position out of range can't wrap.
+        // `as` saturates and turns NaN into 0, so the reader accepts every position here too.
         v.put_i32((y * 32.0).round() as i32);
         v.put_i32((x * 32.0).round() as i32);
         v.put_i16(-1);
@@ -108,6 +113,16 @@ mod tests {
         assert_eq!(to_bytes(&points), hex(NEW));
         assert_eq!(to_legacy_bytes(&points), hex(OLD));
         assert_eq!(parse(&hex("00000002 00000001 41a40000 41280000 ffff 0008")).unwrap(), [[10.5, 20.5]], "version 2");
+    }
+
+    /// One bad position must not make the other points unreadable.
+    #[test]
+    fn every_written_position_reads_back() {
+        let points = [[f64::NAN, 1.5], [f64::INFINITY, 1e300], [10.5, 20.5]];
+        for bytes in [to_bytes(&points), to_legacy_bytes(&points)] {
+            let back = parse(&bytes).unwrap();
+            assert_eq!((back.len(), back[2]), (3, points[2]));
+        }
     }
 
     #[test]
