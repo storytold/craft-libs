@@ -401,6 +401,15 @@ SimpleCSS Authors" lines (2016 and 2019), and its LICENSE-MIT reads "Copyright (
 Evgeniy". See vendor/simplecss/README.craft.md and vendor/simplecss/SOURCE.json for provenance and
 the local patches.
 
+usvg
+
+usvg 0.48.1 (https://crates.io/crates/usvg/0.48.1, https://github.com/linebender/resvg),
+Apache-2.0 OR MIT, is stored in vendor/usvg with its upstream license files and a local patch, to
+src/lib.rs, src/parser/converter.rs and src/tree/mod.rs. Its source files carry "Copyright <year>
+the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 2017 the Resvg
+Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
+patch.
+
 Platform lifecycle source provenance
 
 The optional crates/platform services adapt the preserved local platform candidate
