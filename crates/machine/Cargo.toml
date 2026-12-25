@@ -54,8 +54,9 @@ default = []
 # via an OS-paired /dev/rfcomm*, etc.). Everything else in this crate is
 # dependency-free so dry runs and tests build anywhere.
 serial = ["dep:serialport"]
-# USB bulk transport for the Silhouette/Graphtec 0b4d (and 3844) vendor family via
-# `nusb` (MIT OR Apache-2.0, pure Rust). Off by default: dry runs need nothing.
+# USB bulk transport for the Silhouette/Graphtec 0b4d (and 3844) vendor family and
+# catalogued printer-class cutters via `nusb` (MIT OR Apache-2.0, pure Rust). Off
+# by default: dry runs need nothing.
 usb = ["dep:nusb"]
 # Foundation only: opt-in WASM builds also need --cfg=web_sys_unstable_apis.
 webusb = ["dep:nusb", "dep:futures-channel", "dep:wasm-bindgen-futures"]

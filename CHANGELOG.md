@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-machine: cut with the Secabo S60 over USB
+
+- The catalogue has the Secabo S60 (`secabo-s60`, USB `0483:5750`), driven with HP-GL and marked experimental: it has
+  not been tried on hardware. Force and speed stay on the cutter's panel.
+- `list_usb_devices` and `UsbTransport::open` find it. `0483` is STMicroelectronics' shared vendor id, so a device
+  there counts only with a catalogued vendor and product pair and a printer-class interface.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor

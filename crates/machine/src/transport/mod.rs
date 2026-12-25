@@ -306,7 +306,7 @@ impl Transport for FileTransport {
 /// A transport named by a string; see the module docs for the forms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportSpec {
-    /// USB bulk; `None` = first cutter-vendor device, else `bus-address`.
+    /// USB bulk; `None` = first cutter (cutter vendor ids first), else `bus-address`.
     Usb(Option<String>),
     Serial {
         path: String,

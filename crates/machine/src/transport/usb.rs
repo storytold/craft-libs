@@ -1,6 +1,7 @@
-//! USB bulk transport for the Silhouette/Graphtec vendor family, via `nusb`
-//! (MIT OR Apache-2.0, pure Rust). Behind the `usb` feature. Opening a device
-//! never sends anything; writes happen only when a caller explicitly runs a job.
+//! USB bulk transport for the Silhouette/Graphtec vendor family and catalogued
+//! printer-class cutters, via `nusb` (MIT OR Apache-2.0, pure Rust). Behind the
+//! `usb` feature. Opening a device never sends anything; writes happen only when
+//! a caller explicitly runs a job.
 
 use std::io::{Read as _, Write as _};
 use std::time::Duration;
@@ -11,7 +12,8 @@ use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, Direction, In, Out};
 
 use super::{DEFAULT_TIMEOUT, Transport};
-use crate::{MachineError, USB_VENDORS, UsbIds};
+use crate::registry::is_cutter_usb;
+use crate::{MachineError, UsbIds};
 
 const BUFFER: usize = 4096;
 
@@ -23,12 +25,17 @@ fn location(d: &nusb::DeviceInfo) -> String {
     format!("{}-{}", d.bus_id(), d.device_address())
 }
 
-/// Every USB device from the cutter vendor ids (catalogued or not).
+fn is_cutter(d: &nusb::DeviceInfo) -> bool {
+    is_cutter_usb(d.vendor_id(), d.product_id(), d.interfaces().map(nusb::InterfaceInfo::class))
+}
+
+/// Every USB device from the cutter vendor ids (catalogued or not), catalogued
+/// printer-class cutters under other vendor ids, and devices with a cutter brand in their name.
 pub fn list_usb_devices() -> Result<Vec<UsbIds>, MachineError> {
     let devices = nusb::list_devices().wait().map_err(err("list usb devices"))?;
     Ok(devices
         .filter(|d| {
-            USB_VENDORS.contains(&d.vendor_id())
+            is_cutter(d)
                 || d.product_string().is_some_and(|p| {
                     let name = p.to_ascii_lowercase();
                     ["cricut", "graphtec", "silhouette", "roland", "uscutter"].iter().any(|brand| name.contains(brand))
@@ -52,13 +59,16 @@ pub struct UsbTransport {
 
 impl UsbTransport {
     /// Open the device at `location` (`bus-address` from `list_usb_devices`),
-    /// or the first cutter-vendor device when `None`.
+    /// or, when `None`, the first device of a cutter vendor, else the first
+    /// cutter under another vendor id.
     pub fn open(at: Option<&str>) -> Result<Self, MachineError> {
         let info = nusb::list_devices()
             .wait()
             .map_err(err("list usb devices"))?
-            .filter(|d| USB_VENDORS.contains(&d.vendor_id()))
-            .find(|d| at.is_none_or(|l| location(d) == l))
+            .filter(is_cutter)
+            .filter(|d| at.is_none_or(|l| location(d) == l))
+            // A device under a shared vendor id must not take the jobs of a cutter vendor's device.
+            .min_by_key(|d| !crate::registry::USB_VENDORS.contains(&d.vendor_id()))
             .ok_or_else(|| {
                 MachineError::Transport(match at {
                     Some(l) => format!("no cutter at usb {l}"),

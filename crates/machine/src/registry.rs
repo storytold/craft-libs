@@ -39,6 +39,17 @@ pub struct UsbIds {
 /// USB vendor ids worth enumerating for cutters (Graphtec/Silhouette, Cameo 5 Alpha).
 pub const USB_VENDORS: &[u16] = &[0x0b4d, 0x3844];
 
+/// Whether USB discovery may treat a device as a cutter. Every device of a cutter vendor id counts.
+/// Under any other vendor id the whole `vendor:product` pair must be in the built-in table and the
+/// device must have a printer-class interface: the Secabo S60's `0483:5750` is under
+/// STMicroelectronics' shared vendor id, which unrelated devices use too.
+#[cfg(any(test, all(feature = "usb", not(any(target_arch = "wasm32", target_os = "freebsd")))))]
+pub(crate) fn is_cutter_usb(vendor_id: u16, product_id: u16, mut interface_classes: impl Iterator<Item = u8>) -> bool {
+    const PRINTER_CLASS: u8 = 7;
+    USB_VENDORS.contains(&vendor_id)
+        || (DeviceRegistry::builtin().by_usb(vendor_id, product_id).is_some() && interface_classes.any(|c| c == PRINTER_CLASS))
+}
+
 impl DeviceRegistry {
     /// The built-in table. Never panics: a table that failed to parse (caught
     /// by the test suite) reads as empty, and `builtin_error` says why.

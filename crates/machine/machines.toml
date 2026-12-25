@@ -539,6 +539,28 @@ force = { min = 0, max = 1000, unit = "S (spindle/laser power, Grbl $30=1000)" }
 speed = { min = 1, max = 60000, unit = "mm/min" }
 notes = "Grbl-style G-code over USB-CDC serial. Force maps to laser power S. Pass the work area as the media size. Pause (!), resume (~) and cancel (Ctrl-X) are Grbl real-time commands."
 
+# ------------------------------------------------------------------- Secabo
+# USB id, printer class and serial settings: an owner's report in
+# https://github.com/storytold/stencilcraft/issues/391. Widths, HP-GL and the
+# same serial settings: Secabo's manual for the CIV and S series, version 1.2,
+# https://plotcalc.com/files/Devices/manuals/559862144/BEDIENUNGSANLEITUNG_DE.pdf
+# `0483` is STMicroelectronics' shared vendor id, not a cutter vendor's.
+
+[[machine]]
+id = "secabo-s60"
+name = "Secabo S60"
+vendor = "Secabo"
+protocol = "hpgl"
+support = "experimental"
+make_connections = ["usb"]
+usb = "0483:5750"
+cut_width_mm = 630.0
+media_width_mm = 720.0
+roll_feed = true
+tool_holders = 1
+tools = ["drag-blade", "pen"]
+notes = "Not tried on hardware. Force and speed on the panel: the scale of the cutter's HP-GL FS and VS values is not published. The HP-GL axis order is not published either, so cut a small shape on scrap first. The serial port runs at 38400 8N1 with XON/XOFF; the serial transport here does not set XON/XOFF."
+
 # ------------------------------------------------------------------- Cricut
 # Driver slots only. The Cricut machine protocol is proprietary, reportedly
 # encrypted and tied to the vendor's cloud app; implementing it needs an owner

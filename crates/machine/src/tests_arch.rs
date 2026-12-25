@@ -30,6 +30,11 @@ fn builtin_registry_parses_and_covers_every_model() {
     assert!(pro.roll_feed && pro.overcut && pro.multi_pass);
     assert_eq!(r.by_firmware("CAMEO 4 PLUS V1.0").map(|c| c.id.as_str()), Some("cameo-4-plus"));
     assert_eq!(r.by_usb(0x3844, 0x0001).map(|c| c.id.as_str()), Some("cameo-5-alpha"));
+    // A shared vendor id counts only as the whole catalogued pair on a printer-class device.
+    let found = |product, class| crate::registry::is_cutter_usb(0x0483, product, [class].into_iter());
+    assert!(found(0x5750, 7));
+    assert!(!found(0x5750, 3));
+    assert!(!found(0x5740, 7));
 }
 
 #[test]
