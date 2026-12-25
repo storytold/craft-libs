@@ -1784,6 +1784,12 @@ even when the embedding binary disables defaults.
   it; Canvas Size does not.
 - The Layers panel's Opacity and Fill fields refuse a typed letter (photocraft#19862). Typed arithmetic still reads.
 
+### craft-ui-widgets: a document tab's own text in the overflow list
+
+- `DocumentTab::list_label` gives the text of the tab's entry in the overflow list, such as the document's name without
+  its zoom and colour mode. A tab without one is listed by its label, as before. `TabStrip::entry_label` is the same
+  for a strip's own keys.
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
