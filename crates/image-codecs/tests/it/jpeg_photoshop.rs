@@ -138,7 +138,8 @@ fn metadata_resources_are_left_out_when_embed_metadata_is_off() {
     let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
     let back = decode(&bytes).unwrap();
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(sampler.as_slice()));
-    assert_eq!(back.meta.dpi, None);
+    // The resolution is still written, from `meta.dpi` (#10105).
+    assert_eq!(back.meta.dpi, Some((72.0, 72.0)));
 
     // Nothing but metadata resources: no APP13 segment at all.
     img.meta.photoshop_resources = Some([resource(1028, b"IPTC"), resolution_info(300.0)].concat());

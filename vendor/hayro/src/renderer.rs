@@ -865,6 +865,9 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// Craft patch (viewport cull): this renders a soft mask, which keeps the context area of the
+    /// content that set it (see `culls_outside_view`).
+    in_soft_mask: bool,
     pub(crate) scaler: Scaler,
     /// PdfCraft patch: low-detail preview render (see `InterpreterSettings::preview`).
     pub(crate) preview: bool,
@@ -873,6 +876,64 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (27): set while this renderer draws one ink pass of a group blending
     /// in `DeviceCMYK` (see [`Renderer::draw_isolated_cmyk_group`]).
     ink: InkState,
+    /// Craft patch (hard edges): how vector edges are drawn (see [`Edges`]).
+    edges: Edges,
+}
+
+/// Craft patch (hard edges): how this renderer draws the edges of fills, strokes, glyph outlines
+/// and clips. Anti-aliased edges are composited one shape at a time, so two shapes that meet
+/// partway across a pixel each cover part of it and the backdrop shows through the join (a grey
+/// seam between two black boxes). With hard edges two shapes sharing an edge leave no seam,
+/// though a junction of three or more can leave a pixel uncovered; a caller that renders at
+/// `k`× and box-averages the result gets smooth edges with no seam along shared edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Edges {
+    /// vello_cpu's aliasing threshold: a pixel whose coverage reaches it is covered, any other
+    /// is not. `None` anti-aliases.
+    threshold: Option<u8>,
+    /// Device pixels per output pixel, so the thinnest-stroke floor stays one output pixel when
+    /// the caller reduces the render.
+    output_pixel: f32,
+}
+
+impl Edges {
+    /// As without the patch.
+    pub(crate) const ANTIALIASED: Self = Self {
+        threshold: None,
+        output_pixel: 1.0,
+    };
+
+    /// Coverage of about half a pixel or more covers it. vello_cpu rounds `255 × area` to the
+    /// nearest integer, so where two shapes share an edge and together cover a pixel, their two
+    /// coverages sum to at least 255 and one is at least 128. The cutoff is one below that, so
+    /// float error in the two areas at an exact half (both a hair under 127.5) still leaves one
+    /// side drawing the pixel; both falling below 127 would need an error near 1% of a pixel.
+    /// A shape grows by at most about half a pixel. Three or more shapes meeting inside a pixel
+    /// can each cover less than half of it and leave it uncovered; vello_cpu's coverage is an
+    /// area, so no threshold tiles every junction.
+    const HARD_THRESHOLD: u8 = 127;
+
+    /// The edges `hard` asks for, with `output_pixel` device pixels per output pixel (a value
+    /// that is not finite or below one counts as one).
+    pub(crate) fn new(hard: bool, output_pixel: f32) -> Self {
+        Self {
+            threshold: hard.then_some(Self::HARD_THRESHOLD),
+            output_pixel: if output_pixel.is_finite() && output_pixel > 1.0 {
+                output_pixel
+            } else {
+                1.0
+            },
+        }
+    }
+
+    /// The edges of a soft mask drawn for this renderer: anti-aliased, with the same
+    /// thinnest-stroke floor, so a stroke inside the mask is as wide as on the page.
+    pub(crate) fn soft_mask(self) -> Self {
+        Self {
+            threshold: None,
+            output_pixel: self.output_pixel,
+        }
+    }
 }
 
 /// PdfCraft patch (30): the cell pixmaps of coloured tiling patterns, keyed by the setting of the
@@ -1000,9 +1061,12 @@ impl Renderer {
         cache: &RenderCache<'_>,
         color_replacement: Option<ColorReplacement>,
         preview: bool,
+        edges: Edges,
     ) -> Self {
+        let mut ctx = RenderContext::new_with(width, height, settings);
+        ctx.set_aliasing_threshold(edges.threshold);
         Self {
-            ctx: RenderContext::new_with(width, height, settings),
+            ctx,
             color_replacement,
             in_annotations: false,
             knockout: Vec::new(),
@@ -1015,10 +1079,12 @@ impl Renderer {
             outline_cache: cache.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            in_soft_mask: false,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            edges,
         }
     }
 
@@ -1029,7 +1095,9 @@ impl Renderer {
         is_text: bool,
         path: &BezPath,
     ) -> f64 {
-        let threshold = if is_text { 0.25 } else { 1.0 };
+        // Craft patch (hard edges): the floor is in output pixels, so a render the caller reduces
+        // keeps its hairlines one output pixel wide.
+        let threshold = (if is_text { 0.25 } else { 1.0 }) * self.edges.output_pixel;
 
         // Best-effort attempt to ensure a line width of at least 1.0, as required by the PDF
         // specification. If we are stroking text, we reduce the threshold as it will otherwise
@@ -1122,10 +1190,14 @@ impl Renderer {
                 outline_cache: self.outline_cache.clone(),
                 cur_mask: None,
                 in_type3_glyph: false,
+                in_soft_mask: false,
                 scaler: self.scaler,
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
                 ink: InkState::default(),
+                // Craft patch (hard edges): an image's alpha mask is drawn as an image, which keeps
+                // anti-aliased edges (and draws no strokes).
+                edges: Edges::ANTIALIASED,
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1676,11 +1748,14 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             in_type3_glyph: false,
+            in_soft_mask: false,
             scaler: self.scaler,
             preview: self.preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
+            edges: self.edges,
         };
+        renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         t.interpret(&mut renderer, initial_transform, is_stroke);
         let mut pix = offscreen_pixmap(size.0, size.1, true);
         renderer.ctx.flush();
@@ -1745,6 +1820,7 @@ impl Renderer {
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            in_soft_mask: false,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -1752,11 +1828,13 @@ impl Renderer {
                 pass: Some(pass),
                 unsupported: false,
             },
+            edges: self.edges,
             knockout: Vec::new(),
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
         };
+        renderer.ctx.set_aliasing_threshold(self.edges.threshold);
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
         // that a paint covers completely without the blend mode, so the middle of a group wider
         // than about two tiles lost its blend (#3777).
@@ -2223,9 +2301,12 @@ impl Renderer {
                 // PdfCraft patch: a type 3 glyph's content stream keeps painting as line art
                 // (its internal ops reach `fill_path`/`stroke_path` with `is_text: false`), so
                 // reading colours remap it only when line-art replacement is on.
-                self.in_type3_glyph = true;
+                // A glyph can show another one, so the flag is restored rather than cleared:
+                // the rest of the outer glyph keeps glyph rules (its forms are not culled, and
+                // its strokes and images use the glyph line-width floor and resampling).
+                let in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
                 s.interpret(self, transform, glyph_transform, paint);
-                self.in_type3_glyph = false;
+                self.in_type3_glyph = in_type3_glyph;
             }
         }
     }
@@ -2280,6 +2361,19 @@ impl Renderer {
 }
 
 impl<'a> Device<'a> for Renderer {
+    // Craft patch (viewport cull): the canvas is all a page's render shows. Left out: an ink
+    // pass, which records whether the group holds anything it has no tints for, wherever it is
+    // placed; a Type 3 glyph, whose `/FontBBox` need not bound what its procedure draws; a soft
+    // mask, which keeps the area of the content that set it (so a mask a glyph sets needs this
+    // opt-out too); and a pattern cell, as a precaution: its area is its own `/BBox` in its
+    // CTM's space, so no test needs that opt-out.
+    fn culls_outside_view(&mut self) -> bool {
+        self.ink.pass.is_none()
+            && !self.inside_pattern
+            && !self.in_type3_glyph
+            && !self.in_soft_mask
+    }
+
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, mut transform: Affine) {
         // PdfCraft patch (27): an image's pixels are converted to RGB before they reach the
         // device, so an ink pass has no tints for them; the group is drawn as before.
@@ -2479,7 +2573,8 @@ impl<'a> Device<'a> for Renderer {
             }
         }
 
-        self.ctx.set_aliasing_threshold(None);
+        // Craft patch (hard edges): back to this renderer's edges.
+        self.ctx.set_aliasing_threshold(self.edges.threshold);
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
@@ -2572,6 +2667,7 @@ impl<'a> Device<'a> for Renderer {
             (opacity, mask, convert_blend_mode(blend_mode))
         };
         let settings = *self.ctx.render_settings();
+        let edges = self.edges.soft_mask();
         let force_images_may_have_transparency = mask.is_some()
             || blend_mode != BlendMode::Normal
             || self
@@ -2590,7 +2686,7 @@ impl<'a> Device<'a> for Renderer {
 
                 self.soft_mask_cache
                     .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview))
+                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges))
                     .clone()
             }),
             None,
@@ -2713,13 +2809,14 @@ impl<'a> Device<'a> for Renderer {
 
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'_>>) {
         let settings = *self.ctx.render_settings();
+        let edges = self.edges.soft_mask();
         self.cur_mask = mask.map(|m| {
             let width = self.ctx.width();
             let height = self.ctx.height();
 
             self.soft_mask_cache
                 .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview))
+                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, self.preview, edges))
                 .clone()
         });
         if let Some(mask) = self.cur_mask.clone() {
@@ -2904,7 +3001,13 @@ fn render_shading_texture(
     )
 }
 
-fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, preview: bool) -> Renderer {
+fn soft_mask_renderer(
+    settings: &RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+) -> Renderer {
     Renderer {
         ctx: RenderContext::new_with(width, height, derive_settings(settings)),
         // PdfCraft patch: a soft mask must keep its original luminance values, so its
@@ -2921,18 +3024,29 @@ fn soft_mask_renderer(settings: &RenderSettings, width: u16, height: u16, previe
         tiling_cells: TilingCells::default(),
         outline_cache: Rc::new(std::cell::RefCell::new(HashMap::new())),
         in_type3_glyph: false,
+        in_soft_mask: true,
         scaler: Scaler::new(ResamplingFunction::CatmullRom),
         preview,
         image_transparency_stack: Vec::new(),
         ink: InkState::default(),
+        // Craft patch (hard edges): a soft mask keeps anti-aliased edges, and the page's
+        // thinnest-stroke floor (see `Edges::soft_mask`).
+        edges,
     }
 }
 
-fn draw_soft_mask(mask: &SoftMask<'_>, settings: RenderSettings, width: u16, height: u16, preview: bool) -> Mask {
+fn draw_soft_mask(
+    mask: &SoftMask<'_>,
+    settings: RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+) -> Mask {
     let mut rendered_mask = if mask.mask_type() == MaskType::Luminosity && mask.is_device_cmyk() {
-        cmyk_luminosity(mask, &settings, width, height, preview)
+        cmyk_luminosity(mask, &settings, width, height, preview, edges)
     } else {
-        let mut renderer = soft_mask_renderer(&settings, width, height, preview);
+        let mut renderer = soft_mask_renderer(&settings, width, height, preview, edges);
 
         let bg_color = mask.background_color().to_rgba();
         let apply_bg = bg_color.to_rgba8() != BLACK.to_rgba8().to_u8_array();
@@ -2987,14 +3101,21 @@ fn draw_soft_mask(mask: &SoftMask<'_>, settings: RenderSettings, width: u16, hei
 /// + 0.59m + 0.11y + k)`. Taken from the colors as drawn, through the CMYK profile, K 100%
 /// would leave about a tenth of the masked object visible. So each process ink's plate of the
 /// group is drawn over the backdrop's film, and the formula is applied to the four tints.
-fn cmyk_luminosity(mask: &SoftMask<'_>, settings: &RenderSettings, width: u16, height: u16, preview: bool) -> Mask {
+fn cmyk_luminosity(
+    mask: &SoftMask<'_>,
+    settings: &RenderSettings,
+    width: u16,
+    height: u16,
+    preview: bool,
+    edges: Edges,
+) -> Mask {
     let backdrop = mask.background_color();
     let pixels = usize::from(width) * usize::from(height);
     let mut ink = vec![0.0_f32; pixels];
     for (plate_ink, weight) in hayro_interpret::color::Ink::PROCESS.into_iter().zip([0.3, 0.59, 0.11, 1.0]) {
         let plate = mask.plate(plate_ink);
         let film = 1.0 - plate.tint(&backdrop);
-        let mut renderer = soft_mask_renderer(settings, width, height, preview);
+        let mut renderer = soft_mask_renderer(settings, width, height, preview, edges);
         renderer.ctx.set_paint(AlphaColor::<Srgb>::new([film, film, film, 1.0]));
         renderer
             .ctx

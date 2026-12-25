@@ -6,12 +6,13 @@ use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Pe
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, actions, dock_states, move_actions};
+use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, actions, dock_states, move_actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::style::{tokens, with_cx};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -82,6 +83,64 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
     assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
 }
 
+/// A folded pair whose first body is split itself: the first body keeps its own divider, which a drag and the arrow
+/// keys still move, while the pair's handle has no travel.
+#[trial]
+fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() {
+    use craft_ui::contract::Bind;
+
+    let first = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), first, Node::tabs(vec![2usize], 0));
+    let start = Layout::new(Some(root), Vec::new());
+    let layout = Rc::new(RefCell::new(start.clone()));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let (bound, revision, seen) = (layout.clone(), Rc::new(Cell::new(0u128)), rects.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let limits = |_: &usize| SizeLimits::default();
+        let mut layout = bound.borrow_mut();
+        let before = layout.clone();
+        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get())
+            .fold_second(true, "Console")
+            .show(ui, |_, body| *seen.borrow_mut() = body.group_frames::<usize>());
+        if *layout != before {
+            revision.set(revision.get() + 1);
+        }
+    });
+    fixture.room(vec2(600.0, 300.0)).settle();
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let (top, bottom) = (rect_of(0).expect("the top pane is shown"), rect_of(1).expect("the bottom pane is shown"));
+    assert!(bottom.top() >= top.bottom(), "the first body keeps its own split: {top:?} {bottom:?}");
+    let inner = |fixture: &Fixture| {
+        fixture
+            .by_role(Role::SPLITTER)
+            .into_iter()
+            .find(|node| node.rect.width() > node.rect.height())
+            .expect("the first body's own divider is exposed")
+    };
+    let pair = fixture.by_role(Role::SPLITTER).into_iter().find(|node| node.rect.height() > node.rect.width()).expect("the pair's handle stays");
+
+    fixture.drag_at(pair.rect.center() + vec2(0.0, pair.rect.height() / 4.0), vec2(-100.0, 0.0)).settle();
+    assert_eq!(*layout.borrow(), start, "the folded pair's handle has no travel");
+
+    fixture.drag_at(inner(&fixture).rect.center(), vec2(0.0, 40.0)).settle();
+    let dragged = layout.borrow().clone();
+    assert_ne!(dragged, start, "a drag on the first body's divider moves it");
+    assert!(rect_of(0).expect("the top pane is shown").height() > top.height(), "the drag grows the top pane");
+    let second_kept = |layout: &Layout<usize>, from: &Layout<usize>| match (&layout.root, &from.root) {
+        (Some(Node::Split { size, second, .. }), Some(Node::Split { size: was, second: had, .. })) => size == was && second == had,
+        _ => false,
+    };
+    assert!(second_kept(&dragged, &start), "the edit stays inside the first body: {:?}", dragged.root);
+
+    let handle = inner(&fixture);
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let keyed = layout.borrow().clone();
+    assert_ne!(keyed, dragged, "the arrow keys move the first body's divider");
+    assert!(second_kept(&keyed, &start), "the key edit stays inside the first body: {:?}", keyed.root);
+}
+
 /// `SplitterRest::Clear`: the splitter between two panes paints nothing at rest, so the gap's own fill shows, and its
 /// accent line under the pointer as every splitter does. The default `Line` paints its line at rest.
 #[trial]
@@ -144,6 +203,46 @@ fn dock_panel_returns_a_floated_panel_to_its_own_split() {
     assert!(workspace.layout().floating.is_empty(), "its window closes");
 }
 
+/// A busy host can deliver the last pointer movements and button-up together. The split ends
+/// where the button went up, even if the pointer already travelled on to another part.
+#[trial]
+fn a_split_drag_uses_the_release_position_when_the_last_moves_share_its_frame() {
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::testing::pointer;
+
+    for (axis, direction, delta) in
+        [(Axis::Y, Direction::Ltr, vec2(0.0, 84.0)), (Axis::X, Direction::Ltr, vec2(84.0, 0.0)), (Axis::X, Direction::Rtl, vec2(-84.0, 0.0))]
+    {
+        let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+        let mut fixture = Fixture::new({
+            let size = size.clone();
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::default();
+                let pair = SplitArea::pair("Pair", axis, (0, 1), size.get(), FrameRules::new(&limits), 0).show(ui, |_, _| ());
+                for event in pair.output.pair_size() {
+                    if let Some(next) = event.value() {
+                        size.set(*next);
+                    }
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 500.0)).direction(direction).settle();
+        let handle = |f: &Fixture| f.by_role(Role::SPLITTER).first().expect("the pair has a divider").center();
+        let from = handle(&fixture);
+        let start = size.get();
+        fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).release_at(from + delta.normalized()).settle();
+        assert_eq!(size.get(), start, "a click within slop cannot resize the panes");
+        fixture.advance(1.0).frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+        let middle = from + delta * 0.5;
+        fixture.frame(vec![pointer::moved(middle)]).settle();
+        assert!(handle(&fixture).distance(middle) <= 1.0, "a drag is in progress");
+        let to = from + delta;
+        fixture.frame(vec![pointer::moved(from + delta * 0.75), pointer::moved(to), pointer::release(to), pointer::moved(to + delta)]).settle();
+        let landed = handle(&fixture);
+        assert!(landed.distance(to) <= 1.0, "{axis:?}: expected the release {to:?}, got {landed:?}");
+    }
+}
+
 /// A pair sized in points: a drag past a pane's limit stops at it, keeps the unit, and a double click on the divider
 /// asks for a reset without moving it.
 #[trial]
@@ -190,50 +289,188 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
 }
 
-/// A divider dragged out and back in one press gives every pane its size back: a move that pushed a far pane is
-/// measured from the press, on the layout the press found, so the pane is not left crushed when the pointer returns.
+/// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
+/// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
 #[trial]
-fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() {
-    use craft_ui::contract::Bind;
-    use craft_ui::testing::pointer;
-
-    let inner = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1usize], 0), Node::tabs(vec![2usize], 0));
-    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), inner);
-    let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+fn a_fold_hides_the_second_pane_and_a_click_or_enter_on_the_divider_asks_for_it_and_a_drag_still_resizes() {
+    let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+    let folded = Rc::new(Cell::new(false));
+    let asked = Rc::new(RefCell::new(Vec::<bool>::new()));
     let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
     let mut fixture = Fixture::new({
-        let (layout, rects, revision) = (layout.clone(), rects.clone(), Rc::new(Cell::new(0u128)));
+        let (size, folded, asked, rects) = (size.clone(), folded.clone(), asked.clone(), rects.clone());
         move |ui| {
-            let floor = Env::of(ui).tokens.size.control.md;
-            let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
-            let mut layout = layout.borrow_mut();
-            let before = layout.clone();
-            SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).show(ui, |_, body| {
+            let limits = |_: &usize| SizeLimits::default();
+            let pair = SplitArea::pair("Pair", Axis::X, (0, 1), size.get(), FrameRules::new(&limits), 0).fold_second(folded.get(), "Console");
+            let area = pair.show(ui, |_, body| {
                 *rects.borrow_mut() = body.group_frames::<usize>();
             });
-            if *layout != before {
-                revision.set(revision.get() + 1);
+            for event in area.output.pair_size() {
+                if let Some(next) = event.value() {
+                    size.set(*next);
+                }
             }
+            asked.borrow_mut().extend(area.output.fold);
         }
     });
     fixture.room(vec2(600.0, 200.0)).settle();
-    let width = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| rect.width()).expect("the pane is shown");
-    let given: Vec<f32> = (0..3).map(&width).collect();
-    let start = fixture
-        .by_role(Role::SPLITTER)
-        .iter()
-        .map(|handle| handle.rect.center())
-        .max_by(|a, b| a.x.total_cmp(&b.x))
-        .expect("the divider between the second and third panes is exposed");
-    fixture.drag_hold_at(start, vec2(-start.x, 0.0));
-    assert!(width(0) < given[0] - 1.0, "the drag pushes the first pane: {} from {}", width(0), given[0]);
-    for step in 1..=4 {
-        fixture.frame(vec![pointer::moved(start - vec2(start.x * (1.0 - step as f32 / 4.0), 0.0))]);
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let first = rect_of(0).expect("the first pane is shown");
+    let second = rect_of(1).expect("the second pane is shown");
+    let given = size.get();
+    let words = DockWords::default();
+    let hide_name = words.hide_pane.fill(&[("pane", "Console")]);
+    let show_name = words.show_pane.fill(&[("pane", "Console")]);
+
+    let hide = fixture.by_label(&hide_name).expect("the fold button is named for the pane it hides");
+    fixture.click_at(hide.rect.center()).settle();
+    assert_eq!(asked.borrow().as_slice(), [true], "a click on the fold button asks to fold");
+    assert_eq!(size.get(), given, "a click on the fold button starts no resize");
+    assert!(rect_of(1).is_some(), "the area folds nothing itself; the host hands the state back");
+
+    folded.set(true);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    assert!(rect_of(1).is_none_or(|rect| rect.area() <= 0.0), "the folded pane takes no room");
+    let widened = rect_of(0).expect("the first pane is shown");
+    assert!(widened.right() > second.center().x, "the first pane takes the room the folded one left");
+
+    assert!(fixture.by_label(&show_name).is_some(), "the fold button's name follows the state");
+    // The click left focus on the button, so the walk starts again from the divider.
+    let handle = fixture.by_role(Role::SPLITTER).into_iter().next().expect("the divider is exposed");
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    let on_fold = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.name_of(craft_ui::testing::access::focused_key(tree)) == Some(show_name.as_str())
+    };
+    assert!(!on_fold(&fixture), "focus starts on the divider");
+    for _ in 0..3 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if on_fold(&fixture) {
+            break;
+        }
     }
-    fixture.release_at(start).settle();
-    for (panel, was) in given.iter().enumerate() {
-        assert!((width(panel) - was).abs() <= 1.0, "pane {panel} gets its size back: {} from {was}", width(panel));
+    assert!(on_fold(&fixture), "the fold button is its own Tab stop");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(asked.borrow().as_slice(), [false], "Enter on the focused fold button asks to unfold");
+
+    folded.set(false);
+    asked.borrow_mut().clear();
+    fixture.settle();
+    let divider = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect;
+    let rest = divider.center() + vec2(0.0, divider.height() / 4.0);
+    fixture.drag_at(rest, vec2(-100.0, 0.0)).settle();
+    assert!(rect_of(0).expect("the first pane is shown").width() < first.width(), "a drag on the rest of the divider still resizes");
+    assert!(asked.borrow().is_empty(), "a drag asks for no fold");
+}
+
+/// Three panes side by side in a bound split area, with what the area last showed.
+struct ThreePanes {
+    fixture: Fixture,
+    rects: Rc<RefCell<Vec<(usize, Rect)>>>,
+    folded: Rc<Cell<bool>>,
+}
+
+impl ThreePanes {
+    /// Panes 0, 1 and 2, pane 0 beside a split of the other two; `fold` gives the area a fold of that split.
+    fn new(fold: bool) -> Self {
+        use craft_ui::contract::Bind;
+
+        let inner = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1usize], 0), Node::tabs(vec![2usize], 0));
+        let pane = Node::tabs(vec![0usize], 0);
+        // A fold folds the second child, so the folding area keeps the two dividers in the first.
+        let root = if fold {
+            let first = Node::split(Axis::X, SplitSize::Ratio(0.5), pane, Node::tabs(vec![1usize], 0));
+            Node::split(Axis::X, SplitSize::Ratio(0.7), first, Node::tabs(vec![2usize], 0))
+        } else {
+            Node::split(Axis::X, SplitSize::Ratio(0.5), pane, inner)
+        };
+        let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+        let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+        let revision = Rc::new(Cell::new(0u128));
+        let folded = Rc::new(Cell::new(false));
+        let mut fixture = Fixture::new({
+            let (layout, rects, folded) = (layout.clone(), rects.clone(), folded.clone());
+            move |ui| {
+                let floor = Env::of(ui).tokens.size.control.md;
+                let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+                let mut layout = layout.borrow_mut();
+                let before = layout.clone();
+                let area = SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get());
+                let area = if fold { area.fold_second(folded.get(), "Console") } else { area };
+                area.show(ui, |_, body| {
+                    *rects.borrow_mut() = body.group_frames::<usize>();
+                });
+                if *layout != before {
+                    revision.set(revision.get() + 1);
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        Self { fixture, rects, folded }
     }
+
+    fn rect(&self, panel: usize) -> Rect {
+        self.rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect).expect("the pane is shown")
+    }
+
+    /// The centre of the divider that follows pane `panel`.
+    fn divider_after(&self, panel: usize) -> Pos2 {
+        let edge = self.rect(panel).right();
+        self.fixture
+            .by_role(Role::SPLITTER)
+            .iter()
+            .map(|handle| handle.rect.center())
+            .min_by(|a, b| (a.x - edge).abs().total_cmp(&(b.x - edge).abs()))
+            .expect("the divider is exposed")
+    }
+}
+
+/// A divider dragged out and back in one press gives every pane its size back: a move that pushed a far pane is
+/// measured from the press, on the layout the press found, so the pane is not left crushed when the pointer returns.
+/// So it is when the way back and the release share a frame.
+#[trial]
+fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() {
+    use craft_ui::testing::pointer;
+
+    for release_with_the_way_back in [false, true] {
+        let mut panes = ThreePanes::new(false);
+        let given: Vec<f32> = (0..3).map(|panel| panes.rect(panel).width()).collect();
+        let start = panes.divider_after(1);
+        panes.fixture.drag_hold_at(start, vec2(-start.x, 0.0));
+        assert!(panes.rect(0).width() < given[0] - 1.0, "the drag pushes the first pane: {} from {}", panes.rect(0).width(), given[0]);
+        if release_with_the_way_back {
+            panes.fixture.frame(vec![pointer::moved(start), pointer::release(start)]).settle();
+        } else {
+            for step in 1..=4 {
+                panes.fixture.frame(vec![pointer::moved(start - vec2(start.x * (1.0 - step as f32 / 4.0), 0.0))]);
+            }
+            panes.fixture.release_at(start).settle();
+        }
+        for (panel, was) in given.iter().enumerate() {
+            let now = panes.rect(panel).width();
+            assert!((now - was).abs() <= 1.0, "pane {panel} gets its size back: {now} from {was}");
+        }
+    }
+}
+
+/// A divider stays under the pointer when the area's pair folds during its drag: the drag starts over from the divider's
+/// place beside the folded pane, not from where it was before the fold.
+#[trial]
+fn a_divider_stays_under_the_pointer_when_the_pair_folds_during_its_drag() {
+    use craft_ui::testing::pointer;
+
+    let mut panes = ThreePanes::new(true);
+    let start = panes.divider_after(0);
+    panes.fixture.drag_hold_at(start, vec2(20.0, 0.0));
+    panes.folded.set(true);
+    panes.fixture.frame(Vec::new());
+    let to = start + vec2(21.0, 0.0);
+    panes.fixture.frame(vec![pointer::moved(to)]);
+    let first = panes.rect(0).right();
+    assert!((first - to.x).abs() <= 8.0, "the divider stays under the pointer: the first pane ends at {first}, the pointer at {}", to.x);
+    panes.fixture.release_at(to).settle();
 }
 
 /// A divider stays under the pointer when the area grows during its drag: the drag starts over from the divider's place

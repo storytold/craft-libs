@@ -146,6 +146,10 @@ impl<K: NumberName> NumberValue for NamedOr<K> {
 pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// The edit response of the value.
     pub edit: EditResponse<V>,
+    /// An arrow or Page key, a step button or an assistive step ran this pass, so a one-step value in `edit` is a step
+    /// from the value and not text entered again. False for the wheel, a scrub, typed text and a value set whole, also
+    /// one set after a step of the same pass.
+    pub stepped: bool,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
     /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
@@ -204,9 +208,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RangeAlert {
-    /// The number typed.
+    /// The number typed. In [`NumberOutput::invalid_entry`] for an entry with the other decimal mark it is the number in
+    /// front of the mark, before the range held it; for text that is no number it is the number the field holds, as
+    /// `kept` is. NaN where the field holds none (blank or mixed).
     pub typed: f64,
-    /// The value kept.
+    /// The value kept. In [`NumberOutput::invalid_entry`] for text that is no number it is the number the field holds,
+    /// NaN where it holds none (blank or mixed).
     pub kept: f64,
     /// The range the field holds values to.
     pub range: RangeInclusive<f64>,

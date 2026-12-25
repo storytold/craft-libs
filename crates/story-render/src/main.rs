@@ -3,7 +3,7 @@
 //! `cargo run -p story-render --features <crate> -- --only <Name> --out <dir>` writes, into `<dir>`:
 //! `new-<Name>--<story>.png` for every story of the component, `new-<Name>.png` for the story its Overview card
 //! shows (its first), `stories.tsv` and `components.tsv`. Each story runs in a card's story body (`StoryBody`) in a
-//! fresh context, in ArtCraft Dark (`--theme`, `--mode`, `--density`, `--contrast`) at 2 pixels per point (`--scale`) with the interface fonts, and its image is cropped to the
+//! fresh context, in ArtCraft Dark (`--theme` or `--theme-file`, `--mode`, `--density`, `--contrast`) at 2 pixels per point (`--scale`) with the interface fonts, and its image is cropped to the
 //! story's surface and the layers it opened. A story runs in a test fixture (`Fixture`) in an embedded shell, over which
 //! its dialogs open; a story whose dialog the card holds behind its button is shown with the dialog open, and a story
 //! that shows an open popup (`Required::Open`) is shown after its own drive (`Drive::Custom`), which opens it.
@@ -21,17 +21,20 @@
 //! renders the story (with `--card`, the group) of that name only; `--threads N` (default: the cores, at most 8);
 //! `--width W` and `--room H` set the card's story width (with `--card`, the card's width) and the height a filling
 //! story gets, in points; `--scale S` the images' pixels per point (1 matches the old gallery's shots, so a canvas
-//! document shows at the same size on both sides); `--theme ID`, `--mode light|dark`, `--density compact|comfortable`
+//! document shows at the same size on both sides); `--theme ID` (or `--theme-file PATH`, a theme file outside the library with the sets it embeds), `--mode light|dark`, `--density compact|comfortable`
 //! and `--contrast standard|high` the theme, mode, density and contrast (ArtCraft Dark and the gallery's density and
 //! contrast without them). A value that is not one of these is refused. `stories.tsv` lists the scale of every image.
 
 use craft_behavior::ColumnWidth;
+use craft_theme::ThemeDef;
+use craft_theme::format::{self, ThemeFile};
 use craft_ui::contract::{Pad, Scroll, ShowContainer as _, Surface, Tracked};
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::runtime::commands::CommandInput;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::shell::AppShell;
+use craft_ui::style::{AppIconSets, IconPacks};
 use craft_ui::testing::snapshot::{Renderer, RgbaImage, layer_rects, modal_open};
 use craft_ui::testing::{Drive, Fixture, Required, Story, StoryOutput, StoryRegistration};
 use craft_ui_gallery::WINDOW;
@@ -72,6 +75,8 @@ struct Options {
     card: bool,
     /// The theme id and the mode the stories are shown in.
     theme: String,
+    /// A theme file outside the library, shown instead of `theme`, with the icon pack and app-icon set it embeds.
+    theme_file: Option<Arc<ThemeFile>>,
     mode: String,
     /// The density preset, `compact` or `comfortable`; empty keeps the gallery's default.
     density: String,
@@ -92,6 +97,7 @@ fn options() -> Result<Options, String> {
         scale: PIXELS_PER_POINT,
         card: false,
         theme: String::new(),
+        theme_file: None,
         mode: "dark".to_owned(),
         density: String::new(),
         contrast: String::new(),
@@ -108,6 +114,7 @@ fn options() -> Result<Options, String> {
             "--scale" => options.scale = value()?.parse().map_err(|_| "--scale takes pixels per point".to_owned())?,
             "--card" => options.card = true,
             "--theme" => options.theme = value()?,
+            "--theme-file" => options.theme_file = Some(Arc::new(read_theme_file(Path::new(&value()?))?)),
             "--mode" => options.mode = value()?,
             "--density" => options.density = value()?,
             "--contrast" => options.contrast = value()?,
@@ -121,6 +128,9 @@ fn options() -> Result<Options, String> {
     // the OS: `system` is refused for the mode and the contrast.
     if !options.theme.is_empty() && theme_named(&options.theme).is_none() {
         return Err(format!("--theme {} is not a theme id", options.theme));
+    }
+    if options.theme_file.is_some() && !options.theme.is_empty() {
+        return Err("--theme and --theme-file are alternatives".to_owned());
     }
     if options.mode == "system" || MODES.parse(&options.mode).is_none() {
         return Err("--mode takes light or dark".to_owned());
@@ -213,6 +223,12 @@ fn jobs(options: &Options) -> Vec<Job> {
     jobs
 }
 
+/// The theme file at `path`, read as the theme editor and the library's import read a file outside the library.
+fn read_theme_file(path: &Path) -> Result<ThemeFile, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    format::parse_shared(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// The root values the stories are shown under: the gallery's defaults with the theme and mode the options name (dark
 /// mode and the default theme, ArtCraft, without them).
 fn root_env(options: &Options) -> RootEnv {
@@ -229,6 +245,17 @@ fn root_env(options: &Options) -> RootEnv {
         settings.contrast.clone_from(&options.contrast);
     }
     settings.restore_env(&mut env);
+    if let Some(file) = &options.theme_file {
+        env.set_library_theme(Arc::new(ThemeDef::clone(&file.theme)));
+        if let Some(pack) = &file.embedded.icon_pack {
+            let packs = IconPacks::follow(env.loaded_icon_packs(), [&Arc::new(pack.pack.clone())]);
+            env.set_icon_packs(&packs);
+        }
+        if let Some(set) = &file.embedded.app_icons {
+            let sets = AppIconSets::follow(env.loaded_app_icon_sets(), [&Arc::new(set.set.clone())]);
+            env.set_app_icon_sets(&sets);
+        }
+    }
     env
 }
 

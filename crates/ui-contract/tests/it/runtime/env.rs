@@ -243,6 +243,28 @@ fn newly_read_geometry_cannot_replay_an_unkeyed_run() {
     }
 }
 
+/// A scope that lays words over the inherited ones may open in a measuring run, which reads the words the real run
+/// reads.
+#[trial]
+fn a_measuring_run_reads_the_words_a_scope_overlays() {
+    use craft_ui::runtime::env::{Word, WordRows, WordsOverride};
+    use craft_ui::testing::measuring_run;
+
+    const SAVE: Word = Word::plain("Save");
+    fn shown(ui: &mut egui::Ui) -> Option<String> {
+        with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(WordRows::new().row(SAVE, "Sichern"))),
+            |ui| Env::of(ui).words.translated_label(SAVE).map(|label| label.to_string()),
+        )
+    }
+    Frames::new().frame(vec![], |ui| {
+        let ctx = ui.ctx().clone();
+        assert_eq!(measuring_run(&ctx, || shown(ui)).as_deref(), Some("Sichern"));
+        assert_eq!(shown(ui).as_deref(), Some("Sichern"));
+    });
+}
+
 /// A measuring replay must pass absent reads to its new outer record too.
 #[trial]
 fn measuring_replay_retains_absent_geometry_reads() {
@@ -426,6 +448,39 @@ fn geometry_tracking_preserves_the_pre_run_props_key() {
     }
 }
 
+/// A view that stops reading a scoped value takes the read out of the record of the view around it in the same run, so
+/// the outer view's next replay adds what its real run would.
+#[trial]
+fn a_nested_view_that_stops_reading_geometry_leaves_the_outer_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::testing::{MemoRun, audit_replays, last_frame_memo_runs};
+    use egui::{Ui, Vec2};
+
+    fn inner(reads: &mut bool, ui: &mut Ui) {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *reads {
+            let _ = Env::of(ui).get::<PopupRegion>();
+        }
+    }
+
+    fn outer(reads: &mut (bool, ()), ui: &mut Ui) {
+        let _ = MemoView::new("inner", reads.0, inner).show(ui);
+    }
+
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    for reads in [true, false, true] {
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                let _ = MemoView::new("outer", (reads, ()), outer).show(ui);
+            });
+        }
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the views settled, so the audit compared them: {runs:?}");
+    }
+}
+
 #[trial]
 fn kept_measure_follows_changed_popup_bounds() {
     use craft_ui::contract::overlay::PopupRegion;
@@ -570,6 +625,32 @@ fn zoom_percent_follows_the_zoom_precision() {
         );
         assert!(fractional.contains('.') || fractional.contains(','), "the default keeps a fraction: {fractional}");
         assert!(!whole.contains('.') && !whole.contains(','), "whole has no decimal mark: {whole}");
+    });
+}
+
+#[trial]
+fn fractional_zoom_percent_agrees_with_the_codec_below_two_decimals() {
+    use craft_behavior::Codec;
+    use craft_ui::runtime::env::ZoomPrecision;
+    Frames::new().frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        let shown = units.zoom_percent(0.0004);
+        let codec = units.zoom_codec();
+        let number = codec.format(&Some(0.0004));
+        assert!(number == "0.0004" || number == "0,0004", "{number}");
+        assert!(shown.contains(&number), "{shown}");
+        let boundary = 0.00095;
+        let number = codec.format(&Some(boundary));
+        assert!(number == "0.0009" || number == "0,0009", "{number}");
+        assert!(units.zoom_percent(boundary).contains(&number), "{}", units.zoom_percent(boundary));
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(0.0004),
+        );
+        assert!(!whole.contains('.') && !whole.contains(','), "{whole}");
     });
 }
 

@@ -135,14 +135,32 @@ fn ftyp_brands_respect_prefix_and_declared_bounds() {
 }
 
 #[test]
-fn detect_ftyp_keeps_its_short_brand_scan() {
+fn detect_ftyp_checks_compatible_brands_beyond_a_short_prefix() {
     let mut prefix = [0; 68];
-    prefix[..12].copy_from_slice(b"\0\0\0\x44ftypheic");
+    prefix[..12].copy_from_slice(b"\0\0\0\x44ftypmif1");
     prefix[64..68].copy_from_slice(b"avif");
     assert!(ftyp_brands(&prefix).any(|brand| brand == b"avif"));
+    assert_eq!(detect(&prefix), Some(Format::Avif));
+    assert_eq!(detect(&prefix[..64]), Some(Format::Heif));
+
+    prefix[..4].copy_from_slice(&64u32.to_be_bytes());
     assert_eq!(detect(&prefix), Some(Format::Heif));
 
     prefix[60..64].copy_from_slice(b"avif");
+    assert_eq!(detect(&prefix), Some(Format::Avif));
+}
+
+#[test]
+fn detect_ftyp_caps_its_compatible_brand_probe() {
+    let mut prefix = [0; 4100];
+    prefix[..4].copy_from_slice(&4100u32.to_be_bytes());
+    prefix[4..12].copy_from_slice(b"ftypmif1");
+    for brand in prefix[16..].as_chunks_mut::<4>().0 {
+        brand.copy_from_slice(b"mif1");
+    }
+    prefix[4096..].copy_from_slice(b"avif");
+    assert_eq!(detect(&prefix), Some(Format::Heif));
+    prefix[4092..4096].copy_from_slice(b"avif");
     assert_eq!(detect(&prefix), Some(Format::Avif));
 }
 

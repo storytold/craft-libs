@@ -34,7 +34,7 @@ pub use frame::{
 pub use held::{HeldAnswer, HeldOk, HoldsOk};
 #[doc(hidden)]
 pub use host::dialog_probe;
-pub use host::{ChildDialog, DialogHost, DialogResult, FieldRefusal, OpenDialog, Opening, StackDialog, StartupStage};
+pub use host::{ChildDialog, DialogHost, DialogResult, DrawnColors, FieldRefusal, OpenDialog, Opening, StackDialog, StartupStage};
 pub use job_progress::{JobAnswer, JobProgress, JobProgressOutput};
 pub use modal::{ButtonPlace, Dialog, DialogStyle, TitleSlot};
 pub use prompt::{Prompt, PromptLook, PromptOutput};

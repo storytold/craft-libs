@@ -110,6 +110,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
@@ -125,6 +126,7 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
@@ -235,6 +237,22 @@ pub enum CellEdit {
     Pending,
 }
 
+/// Where the table in [`Layout::Table`] edits mouse shortcuts (click bindings, [`craft_keymap::Click`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickCells {
+    /// No column of their own: a command's clicks show among its shortcuts and are not recorded here.
+    #[default]
+    None,
+    /// A Mouse column beside the shortcut column, whose cells record a button pressed anywhere in the window with the
+    /// modifiers and one key held (at most three inputs together). A plain primary click goes on to the control under the
+    /// pointer and ends the recording, except in the row of a [`Gesture`](craft_keymap::CommandKind::Gesture), whose
+    /// clicks are its only shortcuts. Keys and clicks are edited separately: the shortcut column records keys, this one
+    /// clicks. Delete or Backspace while recording over a click removes it when it is an alternate (not the command's
+    /// first shortcut).
+    Column,
+}
+
 /// An app's own Show entry.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -245,12 +263,103 @@ pub struct Area {
     pub label: &'static str,
     /// Whether a catalog entry is listed under this area.
     pub rows: fn(&CommandDef) -> bool,
+    /// The command column's header while this entry is shown. `None`: the dialog's "Command".
+    pub heading: Option<&'static str>,
+    /// The search field's placeholder while this entry is shown. `None`: no placeholder.
+    pub search_hint: Option<&'static str>,
+    /// The entry lists its commands as their menus' tree: each top-level menu and each submenu is a row that opens and
+    /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
+    /// indented one step more, and a search opens the parents of every hit.
+    pub tree: bool,
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
+    /// catalog order. Empty: catalog order.
+    pub tree_order: &'static [&'static str],
+    /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
+    /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
+    pub tree_rank: Option<fn(&CommandDef) -> usize>,
+    /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
+    pub key_rows: bool,
+    /// Optional display rank for this area's rows. Unranked rows follow ranked rows in catalog order.
+    pub order: Option<fn(&CommandDef) -> Option<usize>>,
+    /// Whether command icons are shown beside labels in this area.
+    pub show_icons: bool,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows }
+        Area {
+            id,
+            label,
+            rows,
+            heading: None,
+            search_hint: None,
+            tree: false,
+            tree_order: &[],
+            tree_rank: None,
+            key_rows: false,
+            order: None,
+            show_icons: false,
+        }
+    }
+
+    /// Show the catalog's optional command icons beside labels in this area.
+    #[must_use]
+    pub const fn with_icons(mut self) -> Self {
+        self.show_icons = true;
+        self
+    }
+
+    /// Show this area as a flat list sorted by a display-only rank. Equal and unranked rows retain catalog order.
+    /// This does not change the keymap or other areas.
+    #[must_use]
+    pub const fn order_by(mut self, order: fn(&CommandDef) -> Option<usize>) -> Self {
+        self.order = Some(order);
+        self
+    }
+
+    /// The entry with `heading` over the command column while it is shown.
+    #[must_use]
+    pub const fn heading(mut self, heading: &'static str) -> Self {
+        self.heading = Some(heading);
+        self
+    }
+
+    /// The entry with `hint` as the search field's placeholder while it is shown.
+    #[must_use]
+    pub const fn search_hint(mut self, hint: &'static str) -> Self {
+        self.search_hint = Some(hint);
+        self
+    }
+
+    /// The entry listed as its menus' tree ([`Area::tree`]).
+    #[must_use]
+    pub const fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its top-level menus in the order `menus` gives ([`Area::tree_order`]).
+    #[must_use]
+    pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
+        self.tree = true;
+        self.tree_order = menus;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its commands in the order `rank` gives ([`Area::tree_rank`]).
+    #[must_use]
+    pub const fn tree_rank(mut self, rank: fn(&CommandDef) -> usize) -> Self {
+        self.tree = true;
+        self.tree_rank = Some(rank);
+        self
+    }
+
+    /// The entry with each shortcut after a command's first on a row of its own ([`Area::key_rows`]).
+    #[must_use]
+    pub const fn key_rows(mut self) -> Self {
+        self.key_rows = true;
+        self
     }
 }
 
@@ -382,6 +491,9 @@ pub struct Options {
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
     pub custom_set_name: Option<String>,
+    /// Display labels for built-in shortcut sets, keyed by their stored names. Unlisted built-ins and
+    /// user-created sets are displayed by name. The labels do not change profile keys or exports.
+    pub builtin_set_labels: BTreeMap<String, String>,
     /// Ask.
     pub conflicts: ConflictMode,
     /// true: Keep Both is offered.
@@ -416,7 +528,8 @@ pub struct Options {
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
-    /// in conflicts.
+    /// in conflicts. The dialog asks it, and the rules of [`areas`](Self::areas), again on each pass, so
+    /// a rule that reads the app's own state shows its new answer at once.
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
@@ -460,9 +573,18 @@ pub struct Options {
     pub cell_edit: CellEdit,
     /// With [`CellEdit::Pending`]: the app's warning for a free chord waiting in a shortcut cell.
     pub pending_note: Option<PendingNote>,
+    /// With [`CellEdit::Pending`]: the app's warning, on its own lines under the conflict message, for a chord waiting in
+    /// a shortcut cell that other commands hold; `None` (or a rule that returns `None`) adds nothing.
+    pub conflict_note: Option<PendingNote>,
     /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
     /// cell is being edited.
     pub instructions: Option<String>,
+    /// [`MAX_BINDINGS`](craft_keymap::keymap::MAX_BINDINGS): the most bindings one command may hold in the dialog; a
+    /// further one is refused by the dialog's too-many rule, and a full row offers no add button. A value over
+    /// `MAX_BINDINGS` counts as `MAX_BINDINGS`, the keymap's own limit.
+    pub bindings_per_command: usize,
+    /// [`ClickCells::None`]: whether the table edits mouse shortcuts in a column of their own.
+    pub clicks: ClickCells,
 }
 
 impl Default for Options {
@@ -472,6 +594,7 @@ impl Default for Options {
             size: None,
             editable: true,
             custom_set_name: None,
+            builtin_set_labels: BTreeMap::new(),
             conflicts: ConflictMode::Ask,
             allow_keep: true,
             double_press: false,
@@ -502,12 +625,21 @@ impl Default for Options {
             undo: UndoButtons::History,
             cell_edit: CellEdit::Immediate,
             pending_note: None,
+            conflict_note: None,
             instructions: None,
+            bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
+            clicks: ClickCells::None,
         }
     }
 }
 
 impl Options {
+    /// The most bindings one command may hold in the dialog: [`Options::bindings_per_command`], within the keymap's
+    /// own limit.
+    pub(crate) fn binding_cap(&self) -> usize {
+        self.bindings_per_command.min(craft_keymap::keymap::MAX_BINDINGS)
+    }
+
     /// `self` with `f` applied, for options built in one expression:
     /// `Options::default().with(|o| o.keyboard = true)`.
     pub fn with(mut self, f: impl FnOnce(&mut Options)) -> Options {
@@ -878,7 +1010,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

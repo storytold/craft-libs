@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// - the pointer is over it or an overlay layer it shows, or was in its last run, a press started on either, or one of
 ///   its widgets is dragged, or was;
 /// - the focus moved into, out of or within it, or, while the focus is in it, a key, text, IME, clipboard or AccessKit
-///   event came;
+///   event came or the window lost the focus;
 /// - an intent of the pass is routed to a component in it (an AccessKit request on one of its nodes);
 /// - an animation in it is not at its end, a texture it shows is still loading, something in it asked for a repaint
 ///   (`frame::request_repaint`), or a wake time it asked for came;
@@ -59,6 +59,8 @@ use std::sync::Arc;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
+/// - the widths of the shared columns its content read (a `FieldGroup`'s label column, a number field's value column):
+///   a column the pass measured at another width runs it;
 /// - the clock, read through `frame::stepped_clock`: the view runs at the next step;
 /// - commands sent to a command scope instance inside it: it runs while one waits;
 /// - whether an inspected region is open around it (`runtime::inspect`), since only a run inside a region records
@@ -84,7 +86,9 @@ use std::sync::Arc;
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
 /// room, in the row's flow region. Its leaves fit the view's room, as they fit the room of a `Stack` the view is shown
-/// in.
+/// in. The shared columns of the body around it do reach in: its labelled rows read and widen them as rows shown
+/// without the view do, and a measuring run that replays the view widens them again by what its run reported, so a
+/// column is as wide as its widest row whichever rows run.
 ///
 /// In a `Stack` or `Row` body that shares its height or width among the children that fill it, a view whose content
 /// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) holds those
@@ -181,7 +185,8 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             (env, None)
         };
         let id = lazy.id(ui, &env);
-        let (key, geometry, follows) = Self::key(&ctx, &env, id, &props, show);
+        let reads = crate::runtime::lazy::app_value_reads(&ctx, id);
+        let (key, geometry, follows) = Self::key(&ctx, &env, &reads, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let wrap_line = crate::layout::view_line(ui, &env, id);
         let cell = crate::layout::view_cell(ui, &env, id);
@@ -224,6 +229,10 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         if let Some(installed) = unbounded {
             Env::restore(&ctx, installed);
         }
+        // The run around this view depends on the geometry the view's kept runs read. A run in this pass replaced the
+        // last one, so what only that one read no longer counts.
+        let reads = if matches!(shown, Shown::Ran(_)) { crate::runtime::lazy::app_value_reads(&ctx, id) } else { reads };
+        crate::runtime::replay::note_app_values(&ctx, &reads);
         match shown {
             Shown::Ran(out) => Some(out),
             // A replay at another place moves what the run returned with its record.
@@ -236,9 +245,9 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
 
     /// The key of `props` shown through `show` in the scope `env`: the props type, the `fn`'s address, the props' inputs
     /// and what the scope hands down beyond its style inputs (`Scoped::memo_scope_key`), with a separate key for
-    /// geometry its kept runs read. Two `fn`s the compiler merged into one address differ in their props type or show
-    /// the same. Returns those two keys and whether both follow every input they hold (`MemoKey::follows`).
-    fn key(ctx: &egui::Context, env: &Env, id: egui::Id, props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, u128, bool) {
+    /// geometry its kept runs read (`reads`). Two `fn`s the compiler merged into one address differ in their props type
+    /// or show the same. Returns those two keys and whether both follow every input they hold (`MemoKey::follows`).
+    fn key(ctx: &egui::Context, env: &Env, reads: &[std::any::TypeId], props: &P, show: fn(&mut P, &mut Ui) -> R) -> (u128, u128, bool) {
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
         key.write(&(show as usize).to_le_bytes());
@@ -246,12 +255,8 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
         let (scope, scope_follows) = env.memo_scope_key(ctx);
         key.write(&scope.to_le_bytes());
-        let reads = crate::runtime::lazy::app_value_reads(ctx, id);
         let mut geometry = MemoKey::of_view(ctx);
-        if env.values.has_read_keys() {
-            env.values.read_key(&mut geometry, Some(&reads));
-        }
-        crate::runtime::replay::note_app_values(ctx, &reads);
+        env.geometry_key(&mut geometry, reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + geometry.bytes());
@@ -308,4 +313,40 @@ impl<E> fmt::Debug for Outbox<'_, E> {
 /// An outbox feeds nothing: the view only writes it.
 impl<E> MemoProps for Outbox<'_, E> {
     fn key(&self, _: &mut MemoKey) {}
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use crate::contract::MemoView;
+    use crate::runtime::lock_keys::{caps_lock, queried};
+    use crate::runtime::windows::WindowHost;
+    use crate::testing::{Frames, MemoRun, last_pass_memo_runs, trial};
+
+    #[trial]
+    fn memoized_key_readers_leave_caps_lock_unqueried() {
+        let mut frames = Frames::new();
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                MemoView::new("key reader", (), |_, ui| crate::runtime::keys::keyed(ui.ctx())).show(ui);
+            });
+        }
+        assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        assert!(!queried(&frames.ctx), "neither recording nor replaying needs the platform lock state");
+    }
+
+    #[trial]
+    fn nested_lock_readers_replay_until_the_lock_changes() {
+        let mut frames = Frames::new();
+        let host = WindowHost::of(&frames.ctx);
+        for on in [false, true, false] {
+            host.set_caps_lock(Some(on));
+            for _ in 0..3 {
+                frames.frame(vec![], |ui| {
+                    let lock = MemoView::new("outer", (), |_, ui| MemoView::new("inner", (), |_, ui| caps_lock(ui.ctx())).show(ui)).show(ui);
+                    assert_eq!(lock.flatten(), Some(on));
+                });
+            }
+            assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
+        }
+    }
 }
