@@ -21,14 +21,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
-### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
-
-- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
-  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
-  its app gives one.
-- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
-  items.
-
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
@@ -72,6 +64,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
+
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+  its app gives one.
+- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
+  items.
 
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
