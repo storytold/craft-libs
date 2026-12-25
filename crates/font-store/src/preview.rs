@@ -753,7 +753,7 @@ fn decode(woff2: &[u8]) -> Result<Vec<u8>, PreviewError> {
     if is_font(&font) { Ok(font) } else { Err(PreviewError::NotAFont) }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -769,7 +769,7 @@ mod tests {
     /// A pool that starts its threads with `spawn`, and what receives a message for each of its wakes.
     fn pool(spawn: Spawn) -> (Previews, Receiver<()>) {
         let (woken, wakes) = channel();
-        let mut previews = Previews::new(Arc::new(NoService)).on_ready(move || drop(woken.send(())));
+        let mut previews = Previews::new(Arc::new(NoService)).on_ready(move || _ = woken.send(()));
         previews.spawn = spawn;
         (previews, wakes)
     }
