@@ -49,6 +49,11 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     /// The selected preset, which the host keeps.
     #[prop]
     selected: Option<K>,
+    /// Lets a click select a group (off by default), which the panel then outlines in place of the preset. The change
+    /// comes as [`PresetEvent::Selection`] in [`BrushPick::List`]; the host's `selected` stays the preset. In the grid
+    /// the click still opens or closes the group too.
+    #[prop]
+    select_groups: bool,
     /// Where files dropped on the panel go.
     #[prop]
     drop_zone: Option<DropZone>,
@@ -112,6 +117,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             diameter,
             max_size,
             selected: None,
+            select_groups: false,
             drop_zone: None,
             import: false,
             size_available: true,
@@ -132,6 +138,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             mut diameter,
             max_size,
             selected,
+            select_groups,
             drop_zone,
             import,
             delete_keys,
@@ -175,6 +182,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .toolbar(true)
                 .group_search(true)
                 .view_selection(true)
+                .select_groups(select_groups)
+                .toggle_picked_groups(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .delete_keys(delete_keys)

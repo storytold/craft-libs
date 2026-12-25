@@ -5,14 +5,16 @@ use super::words::ShellWords;
 use crate::contract::{NoValue, Outcome, Props as _, Show as _};
 use crate::rails::{FlyoutButton, FlyoutMarks, RailTool};
 use crate::runtime::env::Env;
+use craft_behavior::IconId;
 use egui::{Response, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 /// A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a
-/// pointer Shift+click cycles backwards. A hold, a drag away or a right click lists the modes without cycling. The face is the Cycle command's icon and tooltip; disabled
-/// while Cycle is disabled.
+/// pointer Shift+click cycles backwards. A hold, a drag away or a right click lists the modes without cycling. The
+/// face shows the icon of `mode` with the Cycle command's name and tooltip, and the accessible value names `mode`;
+/// disabled while Cycle is disabled.
 #[must_use = "show the button with `show`"]
 #[derive(crate::contract::Pattern)]
 pub struct ScreenModeButton {
@@ -35,6 +37,17 @@ impl Outcome for ScreenModeButtonOutput {
     fn response(&self) -> &Response {
         &self.response
     }
+}
+
+/// The icon the button shows in `mode`, a different one for each.
+fn face_icon(mode: ScreenMode) -> IconId {
+    IconId::new(match mode {
+        ScreenMode::Standard => "app_window",
+        ScreenMode::FullScreenWithMenuBar => "screen_menu_bar",
+        ScreenMode::FullScreen => "corners_out",
+        ScreenMode::Focus => "screen_focus",
+        ScreenMode::Immersive => "screen_immersive",
+    })
 }
 
 impl ScreenModeButton {
@@ -70,6 +83,8 @@ impl ScreenModeButton {
             .hover_opens(self.hover_opens)
             .marks(self.marks)
             .click(ScreenModeCommands::Cycle)
+            .face_icon(face_icon(self.mode))
+            .current(ScreenModeCommands::of(self.mode))
             .shift_click(ScreenModeCommands::CycleBack)
             .show(ui);
         ScreenModeButtonOutput { response: out.response }

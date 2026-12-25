@@ -333,6 +333,9 @@ pub struct CollectionProps {
     /// A press on the empty space below the rows empties the selection. Off: only a key or a press on an item
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
+    /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
+    /// commands around the collection, as it does for a single selection.
+    pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
     /// What the pointer moving over the rows changes: the lead, and for some lists the selection too.
@@ -564,6 +567,7 @@ impl CollectionProps {
             activate: ActivateOn::DoubleClick,
             striped: false,
             allow_empty: false,
+            escape_clears: true,
             lead_on_open: LeadOnOpen::Selected,
             hover_lead: HoverLead::Off,
             arrows_select: true,
@@ -786,6 +790,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn allow_empty(mut self, on: bool) -> Self {
         self.allow_empty = on;
+        self
+    }
+
+    /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
+    /// commands around it.
+    #[must_use]
+    pub const fn escape_clears(mut self, on: bool) -> Self {
+        self.escape_clears = on;
         self
     }
 

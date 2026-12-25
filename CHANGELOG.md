@@ -281,6 +281,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-layers: a layer with Lock all on says why its blend mode, Opacity and Fill are greyed
+
+- When an app greys these controls (`LayerProperties::editable` false) on a layer with Lock all on, their tooltip names
+  the lock instead of the Background layer, and a click on the greyed Opacity or Fill takes no focus, as on a lone
+  Background.
+
 ### craft-ui-canvas: a widest outline for the brush cursor
 
 - `BrushCursorOptions::max_outline` sets the widest tip, in screen points, that shows its outline; a wider one shows the
@@ -1462,6 +1468,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the preview stays black and white there only if the source does not average when it reads at the reduced factor.
   Turning it on or off reads the textures again once (storytold/photocraft#9831).
 
+### craft-draw, craft-color-ui: what a Perspective Crop drag does, and an angle alone in the Info panel
+
+- `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
+  (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
+  `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
+- A Perspective Crop drag that an app undo or a change of the app's value cancels while the button is held no longer
+  commits when the button is released. A press still held on the quad when the app removes it commits nothing either,
+  whether or not it had started to drag, even when the quad comes back before the release.
+- `InfoMeasure::angle` shows an angle A with no length beside it.
+
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
 - `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
@@ -1613,6 +1629,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   they reach the clipboard (`ProcessWide::written_serial`), and `ProcessWide::holds_write` tells whether the
   clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
   the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
+
+### craft-draw, craft-ui-patterns: the Brushes panel can select a group
+
+- `BrushesPanel::select_groups` lets a click select a group: the panel outlines it and reports the change, and loads no
+  brush. Off by default.
+- `PresetBrowser::toggle_picked_groups` keeps the grid's one-click open and close of a group when `select_groups` is on.
 
 ### craft-ui-contract: a clipboard copy with the app's snapshot
 
@@ -1782,6 +1804,14 @@ even when the embedding binary disables defaults.
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
 
+### craft-draw: several paths can be selected in the Paths panel
+
+- `PathsPanel::multi_select` lets the user select several rows with Cmd/Ctrl-click and Shift-click; off by default. The
+  panel then reports `PathsEvent::SelectSeveral` for more than one row, with the row a Cmd/Ctrl-click or Space
+  added, and the footer's Delete gets every selected or dragged row.
+- New `CollectionProps::escape_clears` and the same setting on the collections, on by default as before. Off, Escape on
+  a focused multi-select collection leaves the selection alone and reaches the app; the Paths panel turns it off.
+
 ### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
 
 - The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
@@ -1822,6 +1852,12 @@ even when the embedding binary disables defaults.
 - `UnitSelect::refuse_letters(true)` turns this on for the number field. Image Size's Width, Height and Resolution use
   it; Canvas Size does not.
 - The Layers panel's Opacity and Fill fields refuse a typed letter (photocraft#19862). Typed arithmetic still reads.
+
+### craft-ui-widgets: a document tab's own text in the overflow list
+
+- `DocumentTab::list_label` gives the text of the tab's entry in the overflow list, such as the document's name without
+  its zoom and colour mode. A tab without one is listed by its label, as before. `TabStrip::entry_label` is the same
+  for a strip's own keys.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 

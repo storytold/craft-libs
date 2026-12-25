@@ -99,6 +99,37 @@ fn shift_accessibility_click_keeps_forward_cycle() {
     assert_eq!(commands(&fixture), [CommandRef::from(ScreenModeCommands::Cycle)]);
 }
 
+/// storytold/photocraft#32060: the button shows and reports the mode it is in, however the mode was chosen.
+#[trial]
+fn the_face_and_the_value_follow_the_mode() {
+    let (mut fixture, current) = rig(ScreenMode::Standard);
+    let mut icons = Vec::new();
+    for (mode, label) in [
+        (ScreenMode::Standard, "Standard Screen Mode"),
+        (ScreenMode::FullScreenWithMenuBar, "Full Screen Mode With Menu Bar"),
+        (ScreenMode::FullScreen, "Full Screen Mode"),
+    ] {
+        assert_eq!(current.get(), mode);
+        let button = fixture.by_label("Cycle Screen Mode").expect("the button keeps its name in every mode");
+        assert_eq!(fixture.tree().value_of(button.node), Some(label));
+        let icon = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if button.rect.contains_rect(rect.rect) => rect.brush.as_ref().map(|brush| (brush.fill_texture_id, brush.uv)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && button.rect.contains_rect(mesh.calc_bounds()) => {
+                Some((mesh.texture_id, egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>())))
+            }
+            _ => None,
+        });
+        let icon = icon.expect("the button draws an icon");
+        assert!(!icons.contains(&icon), "{mode:?} has an icon of its own");
+        icons.push(icon);
+        fixture.key(Key::F, Modifiers::NONE).idle(3);
+    }
+    // A bound mode may lie outside the modes the shell cycles through.
+    let (fixture, _) = rig(ScreenMode::Focus);
+    let button = fixture.by_label("Cycle Screen Mode").expect("screen mode button");
+    assert_eq!(fixture.tree().value_of(button.node), Some("Focus Screen Mode"));
+}
+
 #[trial]
 fn other_flyout_buttons_keep_their_click_command_with_shift() {
     use craft_ui::contract::Show as _;
