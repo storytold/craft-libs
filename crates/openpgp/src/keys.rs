@@ -3,9 +3,6 @@
 //! address. A key's addresses are those of the User IDs it signed itself (RFC 9580 §5.2.1,
 //! §10.1); nothing here is a web of trust: whether a key is Verified is the caller's to say.
 
-use std::borrow::Cow;
-use std::ops::Range;
-
 use pgp::composed::{Deserializable, SignedKeyDetails, SignedPublicKey, SignedPublicSubKey};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::public_key::PublicKeyAlgorithm;
@@ -311,8 +308,7 @@ impl PublicKey {
         if room == 0 || !few_packets(bytes) {
             return Vec::new();
         }
-        let bytes = without_foreign_subkeys(bytes);
-        let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(&*bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
+        let Some(Ok(keys)) = crate::guard(|| SignedPublicKey::from_bytes_many(bytes).map(|it| it.take(room).collect::<Vec<_>>())) else {
             return Vec::new();
         };
         keys.into_iter().filter_map(Result::ok).filter_map(|key| crate::guard(|| PublicKey::checked(key, total)).flatten()).collect()
@@ -612,12 +608,9 @@ fn expiry(created: u32, sig: &Signature) -> Option<u64> {
 /// partial or indeterminate length hides how many follow it, and none is in a key (partial ones
 /// are for data only, §4.2.1.4): a block with one is over the cap.
 fn few_packets(bytes: &[u8]) -> bool {
-    let (mut count, mut last) = (0usize, 0usize);
-    let end = each_packet(bytes, MAX_PACKETS.saturating_add(1), |_, packet, _| {
-        count += 1;
-        last = packet.end;
-    });
-    count <= MAX_PACKETS && last == end
+    let (tags, end) = packets(bytes, MAX_PACKETS.saturating_add(1));
+    // Under the cap, the count stops at a packet's header only for such a length.
+    tags.len() <= MAX_PACKETS && bytes.get(end).is_none_or(|b| b & 0x80 == 0)
 }
 
 /// The tags of the first `max` packets of `bytes` (RFC 9580 §4.2), read from their headers
@@ -630,64 +623,13 @@ pub(crate) fn packet_tags(bytes: &[u8], max: usize) -> Vec<u8> {
 /// there is, short of it when something follows that isn't a packet (or a packet of partial or
 /// indeterminate length, or more than `max`), past it when the last says more than is there.
 pub(crate) fn packets(bytes: &[u8], max: usize) -> (Vec<u8>, usize) {
-    let mut tags = Vec::new();
-    let end = each_packet(bytes, max, |tag, _, _| tags.push(tag));
-    (tags, end)
-}
-
-/// `bytes` without the subkeys of another version than 4 on a version 4 key, and their
-/// signatures: such a key must have none (RFC 9580 §10.1.3), and rPGP refuses it whole for one
-/// that anybody could have put there. One before the key's User IDs stays, and the key is
-/// refused: the signatures after it may be the key's own, its revocation among them.
-fn without_foreign_subkeys(bytes: &[u8]) -> Cow<'_, [u8]> {
-    const SIGNATURE: u8 = 2;
-    const KEY: u8 = 6;
-    const USER_ID: u8 = 13;
-    const SUBKEY: u8 = 14;
-    const USER_ATTRIBUTE: u8 = 17;
-    let (mut on_v4, mut past_own, mut leaving_out) = (false, false, false);
-    let mut out: Vec<Range<usize>> = Vec::new();
-    each_packet(bytes, usize::MAX, |tag, packet, version| {
-        match tag {
-            KEY => (on_v4, past_own) = (version == Some(4), false),
-            USER_ID | USER_ATTRIBUTE => past_own = true,
-            _ => {}
-        }
-        leaving_out = match tag {
-            SUBKEY => on_v4 && past_own && version.is_some_and(|v| v != 4),
-            SIGNATURE => leaving_out,
-            _ => false,
-        };
-        if leaving_out {
-            out.push(packet);
-        }
-    });
-    if out.is_empty() {
-        return Cow::Borrowed(bytes);
-    }
-    let mut kept = Vec::with_capacity(bytes.len());
-    let mut from = 0;
-    for packet in out {
-        kept.extend_from_slice(bytes.get(from..packet.start).unwrap_or_default());
-        from = packet.end;
-    }
-    kept.extend_from_slice(bytes.get(from..).unwrap_or_default());
-    Cow::Owned(kept)
-}
-
-/// Gives `found` each of the first `max` packets of `bytes`: its tag, where it is, and the first
-/// byte of its body (a key's or a signature's version), `None` when there is none. One of partial
-/// or indeterminate length is the last, given up to the end of `bytes` and with `None`. Returns
-/// the end [`packets`] tells of, which is where such a last one starts.
-fn each_packet(bytes: &[u8], max: usize, mut found: impl FnMut(u8, Range<usize>, Option<u8>)) -> usize {
     let mut at = 0usize;
-    let mut count = 0usize;
+    let mut tags = Vec::new();
     while let Some(&tag) = bytes.get(at) {
-        if tag & 0x80 == 0 || count >= max {
+        if tag & 0x80 == 0 || tags.len() >= max {
             break;
         }
-        count += 1;
-        let name = if tag & 0x40 != 0 { tag & 0x3f } else { (tag >> 2) & 0x0f };
+        tags.push(if tag & 0x40 != 0 { tag & 0x3f } else { (tag >> 2) & 0x0f });
         let len = |o: usize| bytes.get(at.saturating_add(o)).copied().map_or(0usize, usize::from);
         let (header, body) = if tag & 0x40 != 0 {
             match len(1) {
@@ -695,28 +637,19 @@ fn each_packet(bytes: &[u8], max: usize, mut found: impl FnMut(u8, Range<usize>,
                 192..=223 => (3, ((len(1) - 192) << 8) + len(2) + 192),
                 255 => (6, (len(2) << 24) | (len(3) << 16) | (len(4) << 8) | len(5)),
                 // A partial length: the rest is one stream, counted as one.
-                _ => {
-                    found(name, at..bytes.len(), None);
-                    break;
-                }
+                _ => break,
             }
         } else {
             match tag & 0x03 {
                 0 => (2, len(1)),
                 1 => (3, (len(1) << 8) | len(2)),
                 2 => (5, (len(1) << 24) | (len(2) << 16) | (len(3) << 8) | len(4)),
-                _ => {
-                    found(name, at..bytes.len(), None);
-                    break;
-                }
+                _ => break,
             }
         };
-        let start = at.saturating_add(header);
-        let end = start.saturating_add(body);
-        found(name, at..end, if body == 0 { None } else { bytes.get(start).copied() });
-        at = end;
+        at = at.saturating_add(header).saturating_add(body);
     }
-    at
+    (tags, at)
 }
 
 /// Of two revocations of one thing, the one that counts for more: a hard one (it undoes

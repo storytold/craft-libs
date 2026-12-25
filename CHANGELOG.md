@@ -8,11 +8,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
   0.10.0-rc.18. This removes the versions of `crypto-bigint`, `rsa` and `curve25519-dalek` that RUSTSEC-2026-0387,
-  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about, and `p521` 0.14.0 (RUSTSEC-2026-0662).
+  RUSTSEC-2023-0071 (CVE-2023-49092) and RUSTSEC-2026-0620 are about.
 - `secret::read` returns `Error::Unreadable` for a file with a secret part that can't be read or that no signature
   binds. Before, that part was left out, and the key could be reported as protected.
-- A Public key is read without a subkey that can't be read, and a version 4 key without a subkey of another version.
-  Before, some faults in a subkey left out the whole key, and a version 6 subkey of a version 4 key was kept.
+- A Public key is read without a subkey that can't be read. Before, some faults in a subkey left out the whole key.
+- A version 4 Public key with a subkey of another version isn't read (RFC 9580 §10.1.3). Before, a version 6 subkey was
+  kept and others were left out.
 - A block of Public keys with a packet of partial or indeterminate length in it isn't read: the limit on the number of
   packets didn't count what followed such a packet.
 - An app that pins a release candidate of `rsa` 0.10.0 needs to move to 0.10.0.
