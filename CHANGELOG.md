@@ -17,6 +17,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or needs a port nothing listens on, no longer loses the number to another program. The craft-automation and
   craft-control tests use it.
 
+### craft-draw: Shift keeps a dragged path segment straight
+
+- With Shift held, a segment dragged under `BezierOverlay` moves along the nearest axis or diagonal, as an anchor
+  does. It followed the pointer before.
+
 ### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
 
 - `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:
