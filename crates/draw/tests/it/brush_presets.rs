@@ -12,7 +12,7 @@ use craft_draw::ui::brush_presets::{
     RecentTool, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, SaveKey, Tracked, bind_tracked};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
@@ -831,31 +831,42 @@ fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
     rows
 }
 
+/// The inputs of an app's memoized view of the picker, opened at [`POINT`].
+#[derive(MemoProps)]
+struct ViewProps<'a> {
+    current: Option<u32>,
+    state: &'a mut Tracked<BrushPickerState<u32>>,
+}
+
+fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
+    let rows = PresetSource::new((), PresetFns::new(grouped_rows));
+    let values = BrushPickerValues::new(12.0, Some(1.0));
+    let mut open = true;
+    let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut props.current), &rows, bind_tracked!(props.state), values)
+        .open_at(POINT, Bind::bound(&mut open))
+        .show(ui);
+}
+
 /// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
-/// group opens and it scrolls into view once, so the user can scroll away.
+/// group opens and it scrolls into view once, so the user can scroll away. The memoized view around the picker runs it
+/// in a measuring run first, which leaves the request to the real run.
 #[trial]
 fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
     let mut state = BrushPickerState::new();
     state.browser.toggled.insert(101);
-    let host = Rc::new(RefCell::new(Host { current: Some(1), state, picks: Vec::new() }));
+    let host = Rc::new(RefCell::new((Some(1), Tracked::new(state))));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
-        let mut host = shown.borrow_mut();
-        let Host { current, state, .. } = &mut *host;
-        let rows = PresetSource::new((), PresetFns::new(grouped_rows));
-        let values = BrushPickerValues::new(12.0, Some(1.0));
-        let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values).show(ui);
+        let (current, state) = &mut *shown.borrow_mut();
+        let _ = MemoView::new("picker", ViewProps { current: *current, state }, picker_view).show(ui);
     });
-    fixture.room(Vec2::new(480.0, 720.0));
+    fixture.room(Vec2::new(640.0, 720.0));
     fixture.settle();
-    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
-    fixture.click(&field);
-    fixture.idle(3);
     let newest = format!("Brush {NEWEST}, 45 px");
     assert!(fixture.by_label(&newest).is_none(), "its group is closed");
 
-    host.borrow_mut().current = Some(NEWEST);
-    host.borrow_mut().state.reveal(NEWEST);
+    host.borrow_mut().0 = Some(NEWEST);
+    host.borrow_mut().1.reveal(NEWEST);
     fixture.idle(5);
     let popup = popover(&fixture);
     let tile = fixture.by_label(&newest).expect("the preset shows").rect;

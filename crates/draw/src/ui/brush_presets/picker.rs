@@ -619,6 +619,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             };
             let has_current = held.as_ref().is_some_and(|key| source.rows(ui.ctx(), &env).iter().any(|row| !row.is_group() && row.key == *key));
             let mut browser = before.browser.clone();
+            let measuring = ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx());
             // A request made while this picker was open; the opening pass reveals the current preset itself.
             let reveal = before.reveal.clone().filter(|_| cx.memory::<WasOpen>().0);
             if let Some(key) = &reveal {
@@ -809,8 +810,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 recent: before.recent.clone(),
                 holding: before.holding,
                 held: before.held.clone(),
-                // A closed picker leaves the request to the open one.
-                reveal: before.reveal.clone().filter(|_| !out.open),
+                // A closed picker leaves the request to the open one, and a measuring run leaves it to the real run.
+                reveal: before.reveal.clone().filter(|_| measuring || !out.open),
             };
             // The row holds its order while the pointer is on it in the open picker, then notes the preset picked.
             after.hold_recent(out.open && on_recent.get());
@@ -824,7 +825,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 state.reborrow().write(cx, &event);
                 settings = (after.settings() != before.settings()).then(|| after.settings());
             }
-            cx.memory::<WasOpen>().0 = out.open;
+            if !measuring {
+                cx.memory::<WasOpen>().0 = out.open;
+            }
             let (reverted, reverted_preset, first_pick) =
                 escape_revert(cx.memory::<Option<Opened<K>>>(), values, &held, &out, recent_picked.get(), [&diameter, &hardness], &tip);
             BrushPresetPickerOutput {
