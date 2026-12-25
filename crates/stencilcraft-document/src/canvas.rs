@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_draw::stroke::StrokeStyle;
 use serde::{Deserialize, Serialize};
 
 use crate::{Board, DocError, Document, RasterImage, Shape};
@@ -301,8 +302,8 @@ fn check_setup(setup: &PageSetup, what: &str) -> Result<(), DocError> {
 /// How deep a Combine's or Flatten's stored members may nest.
 const MAX_MEMBER_DEPTH: usize = 64;
 
-/// A shape's line width and text wrap width are in range, and so are those of the shapes a
-/// Combine or Flatten keeps inside it.
+/// A shape's line width, dash pattern and text wrap width are in range, and so are those of the
+/// shapes a Combine or Flatten keeps inside it.
 fn check_widths(shape: &crate::Shape, depth: usize) -> Result<(), DocError> {
     let bad = |message: String| Err(DocError::Model(message));
     if depth > MAX_MEMBER_DEPTH {
@@ -310,6 +311,19 @@ fn check_widths(shape: &crate::Shape, depth: usize) -> Result<(), DocError> {
     }
     if shape.production.stroke_width_mm.is_some_and(|w| !(w.is_finite() && (0.0..=MAX_STROKE_MM).contains(&w))) {
         return bad(format!("shape {}: line width must be 0-{MAX_STROKE_MM} mm", shape.id));
+    }
+    // The stroke editor's limits, read as millimetres.
+    let dashes = &shape.production.line_dash_mm;
+    let longest = f64::from(*StrokeStyle::DASH_RANGE.end());
+    let least_total = f64::from(StrokeStyle::DASH_TOTAL_MIN);
+    if !dashes.is_empty()
+        && (dashes.len() > StrokeStyle::MAX_DASHES || dashes.iter().any(|d| !(0.0..=longest).contains(d)) || dashes.iter().sum::<f64>() < least_total)
+    {
+        return bad(format!(
+            "shape {}: a dash pattern holds at most {} lengths of 0-{longest} mm that add up to at least 0.01 mm",
+            shape.id,
+            StrokeStyle::MAX_DASHES
+        ));
     }
     if shape.text.as_ref().and_then(|t| t.wrap_width_mm).is_some_and(|w| !(w.is_finite() && w > 0.0 && w <= MAX_WRAP_MM)) {
         return bad(format!("shape {}: text wrap width must be above 0 and at most {MAX_WRAP_MM} mm", shape.id));

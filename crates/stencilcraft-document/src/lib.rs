@@ -10,6 +10,8 @@ pub mod metadata;
 
 use crate::geom::{GeomError, bounds_of_shape, check_finite_mm};
 pub use canvas::{Grid, Group, GroupChild, Guide, GuideAxis, Metadata, Orientation, Page, PagePreset, PageSetup, SnapSettings};
+/// The line style types of [`ShapeProduction`], shared with the stroke editor in `craft-draw`.
+pub use craft_draw::stroke::{LineCap, LineJoin, StrokeAlign};
 use kurbo::BezPath;
 use serde::{Deserialize, Serialize};
 
@@ -1077,10 +1079,24 @@ mod tests {
     fn parity_fields_round_trip_stay_out_of_plain_files_and_are_checked() {
         let mut doc = sample();
         let plain = doc.save_json().unwrap();
-        for key in ["stroke_width_mm", "isometric", "wrap_width_mm", "underline", "original_png_base64"] {
+        for key in [
+            "stroke_width_mm",
+            "line_join",
+            "line_cap",
+            "line_position",
+            "line_dash_mm",
+            "isometric",
+            "wrap_width_mm",
+            "underline",
+            "original_png_base64",
+        ] {
             assert!(!plain.contains(key), "a plain document saves as before: {key}");
         }
         doc.shapes[0].production.stroke_width_mm = Some(0.5);
+        doc.shapes[0].production.line_join = LineJoin::Round;
+        doc.shapes[0].production.line_cap = LineCap::Square;
+        doc.shapes[0].production.line_position = StrokeAlign::Outside;
+        doc.shapes[0].production.line_dash_mm = vec![2.0, 1.0];
         doc.grid.isometric = true;
         doc.push_image(RasterImage {
             id: 0,
@@ -1104,6 +1120,11 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.shapes[0].production.stroke_width_mm = Some(-1.0);
         assert!(bad.validate().is_err());
+        for dashes in [vec![-1.0, 2.0], vec![f64::NAN], vec![0.0, 0.0]] {
+            let mut bad = doc.clone();
+            bad.shapes[0].production.line_dash_mm = dashes;
+            assert!(bad.validate().is_err());
+        }
         // A bad width inside a Combine's kept members is caught too.
         let mut nested = doc.clone();
         let mut member = nested.shapes[0].clone();

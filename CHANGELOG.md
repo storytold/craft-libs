@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-stencilcraft-document: a line style for each shape
+
+- `ShapeProduction` has the new fields `line_join`, `line_cap`, `line_position` and `line_dash_mm`. The first three
+  use the `craft_draw::stroke` types, re-exported as `LineJoin`, `LineCap` and `StrokeAlign`, so the crate now
+  depends on `craft-draw` (without its `ui` feature).
+- The defaults (miter, butt, centred, solid) are not written, so a document without a line style saves as before.
+  The format version does not change: an older build ignores the fields and drops them when it saves.
+- A `ShapeProduction` literal without `..Default::default()` has to name the new fields.
+
 ### craft-artcraft-account: making a picture from a description
 
 - The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
