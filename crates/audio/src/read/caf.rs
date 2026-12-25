@@ -5,9 +5,11 @@ use crate::pcm::{be_u16, be_u32, be_u64};
 use crate::{AudioError, Result};
 
 /// Refuse the CAF stream at `at` if its magic cookie, packet table or packets claim more bytes
-/// than the file holds.
-pub(crate) fn check(b: &[u8], at: usize) -> Result<()> {
-    if be_u16(b, at + 4) == Some(1) { chunks(b, at + 8) } else { Ok(()) }
+/// than the file holds. Returns where its last chunk ends if the bytes after it are too few for
+/// another one: symphonia's reader takes them for a chunk and refuses the file. libsndfile leaves
+/// some, such as a pad byte after an odd number of audio bytes.
+pub(crate) fn check(b: &[u8], at: usize) -> Result<Option<usize>> {
+    if be_u16(b, at + 4) == Some(1) { chunks(b, at + 8) } else { Ok(None) }
 }
 
 fn malformed(what: &str) -> AudioError {
@@ -16,9 +18,11 @@ fn malformed(what: &str) -> AudioError {
 
 /// Walk the chunks the way the CAF reader reads them: it advances by the bytes it parses, not by
 /// the declared size, and after a `data` chunk of unknown size it reads on into the audio.
-fn chunks(b: &[u8], mut pos: usize) -> Result<()> {
+fn chunks(b: &[u8], mut pos: usize) -> Result<Option<usize>> {
     // Whether the packet table lists each packet's size and frame count (variable per packet).
     let (mut lists_sizes, mut lists_frames, mut described) = (false, false, false);
+    // Whether the audio had a stated size, so that `pos` is past it and not inside it.
+    let mut sized = false;
     while let (Some(kind), Some(size)) = (b.get(pos..pos + 4), be_u64(b, pos + 4)) {
         let body = pos + 12;
         let used = match kind {
@@ -28,7 +32,10 @@ fn chunks(b: &[u8], mut pos: usize) -> Result<()> {
                 described = true;
                 Some(32)
             }
-            b"data" if size == u64::MAX => Some(4),
+            b"data" => {
+                sized = size != u64::MAX;
+                Some(if sized { size } else { 4 })
+            }
             b"chan" if size >= 12 => be_u32(b, body + 8).map(|n| 12 + u64::from(n) * 20),
             b"pakt" if size >= 24 && described => packet_table(b, body, lists_sizes, lists_frames)?,
             b"kuki" if size > b.len().saturating_sub(body) as u64 => return Err(malformed("magic cookie")),
@@ -37,10 +44,10 @@ fn chunks(b: &[u8], mut pos: usize) -> Result<()> {
         };
         match used.filter(|_| described).and_then(|n| usize::try_from(n).ok()).and_then(|n| body.checked_add(n)) {
             Some(next) if next < b.len() => pos = next,
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
     }
-    Ok(())
+    Ok(sized.then_some(pos))
 }
 
 /// Check a packet table's count and packet sizes; returns the bytes symphonia reads for it, or

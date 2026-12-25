@@ -258,6 +258,21 @@ fn the_last_sample_entry_decides_whether_the_timing_bound_applies() {
     assert!(matches!(decode(&f, None), Err(AudioError::Malformed(m)) if m.contains("timing table")));
 }
 
+/// soundcraft #1792: libsndfile pads an odd number of audio bytes, and older versions leave four
+/// bytes. Too few for a chunk, they are not one.
+#[test]
+fn a_caf_with_a_few_bytes_after_its_last_chunk_decodes() {
+    // the edit count, then five 24-bit frames: an odd number of bytes
+    let data = [&[0; 4][..], &[0x40, 0, 0].repeat(5)].concat();
+    let whole = caf(&[caf_desc(b"lpcm", 3, 1, 1, 24), (b"data", data.len() as i64, data)]);
+    let (_, expected) = decode(&whole, None).unwrap();
+    assert_eq!(expected.frames(), 5);
+    for extra in [1, 4, 11] {
+        let (_, got) = decode(&[&whole[..], &vec![0; extra]].concat(), None).unwrap();
+        assert_eq!(got.channels, expected.channels, "{extra} bytes after the audio");
+    }
+}
+
 /// soundcraft #1332: frames per packet times channels sizes the decoder's output buffer, and the
 /// frames bound alone left many channels free to multiply it.
 #[test]
