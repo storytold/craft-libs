@@ -12,7 +12,8 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
 use craft_text::ui::editor::{
-    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
+    AltDeleteKeys, CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost,
+    TextSelection,
 };
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
@@ -63,6 +64,8 @@ struct Host {
     keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
+    /// The Alt deletes the host was given, `true` for Alt+Delete.
+    alt_deletes: Vec<bool>,
 }
 
 /// The chars of one line.
@@ -229,6 +232,10 @@ impl TextEditorHost for Host {
         if self.own_keys { Some(self) } else { None }
     }
 
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        if self.own_keys { Some(self) } else { None }
+    }
+
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
         if !self.own_keys {
             return None;
@@ -254,6 +261,17 @@ impl TextEditorHost for Host {
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         let range = selection.range();
         self.own_keys.then(|| format!("<b>{}</b>", self.text.chars().skip(range.start).take(range.len()).collect::<String>()))
+    }
+}
+
+impl AltDeleteKeys for Host {
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        self.alt_deletes.push(forward);
+        // Alt+Delete is left untaken.
+        (!forward).then(|| {
+            self.text = self.text.chars().skip(selection.caret).collect();
+            TextSelection::caret_at(0)
+        })
     }
 }
 
@@ -960,6 +978,26 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
     editor.fixture.key(Key::A, ctrl).settle();
     editor.fixture.frame(vec![Event::Copy]);
     assert_eq!(editor.fixture.copied().to_vec(), ["ab.cd ef\t\n".to_owned()], "Copy offers the plain text beside the host's HTML");
+}
+
+/// Off the Mac, Alt+Backspace and Alt+Delete go to a host that has them, in the order pressed; without one they do
+/// nothing (storytold/photocraft#28594).
+#[trial]
+fn a_host_takes_alt_backspace_and_alt_delete() {
+    for own_keys in [true, false] {
+        let host = Host { text: "ab cd".to_owned(), own_keys, ..Host::default() };
+        let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+        editor.fixture.os(craft_host::target::Os::Linux);
+        editor.focus();
+        *editor.selection.borrow_mut() = TextSelection::caret_at(3);
+        editor.fixture.settle();
+        let updates = editor.updates.get();
+        editor.fixture.key(Key::Delete, Modifiers::ALT).key(Key::Backspace, Modifiers::ALT).settle();
+        assert_eq!(editor.host.borrow().alt_deletes, if own_keys { vec![true, false] } else { vec![] });
+        assert_eq!(editor.text(), if own_keys { "cd" } else { "ab cd" });
+        assert_eq!(editor.selection.borrow().caret, if own_keys { 0 } else { 3 });
+        assert_eq!(editor.updates.get() - updates, u32::from(own_keys), "only the edit is reported");
+    }
 }
 
 /// A masked editor puts nothing on the clipboard for Copy or Cut, and a Cut keeps the text; the same editor

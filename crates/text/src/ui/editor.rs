@@ -57,6 +57,8 @@ const ESCAPE: Chord = Chord::plain(Key::Escape);
 const ENTER: Chord = Chord::plain(Key::Enter);
 const TAB: Chord = Chord::plain(Key::Tab);
 const SHIFT_TAB: Chord = Chord::new(Mods::SHIFT, Key::Tab);
+const ALT_BACKSPACE: Chord = Chord::new(Mods::ALT, Key::Backspace);
+const ALT_DELETE: Chord = Chord::new(Mods::ALT, Key::Delete);
 
 /// The keys that end a one-line field's session: Enter keeps the text, Tab and Shift+Tab keep it and move on.
 const FIELD_LINE_ENDS: [(Chord, EditorEnd); 3] = [(ENTER, EditorEnd::Commit), (TAB, EditorEnd::Next), (SHIFT_TAB, EditorEnd::Previous)];
@@ -393,6 +395,12 @@ pub trait TextEditorHost {
         None
     }
 
+    /// The host's own Alt+Backspace and Alt+Delete in the canvas editor. `None` (the default): on the Mac they delete by
+    /// word, elsewhere they do nothing.
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        None
+    }
+
     /// Whether unmodified Page Up/Down move the caret to the text boundaries (the default).
     /// A host may opt out while keeping the selection, text and composition unchanged. Modified
     /// Page keys and command-driven navigation retain their existing behavior.
@@ -433,6 +441,13 @@ pub trait TabKeys {
     /// next table cell), and return the selection after it. `None`: Tab types a tab character and Shift+Tab does
     /// nothing.
     fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection>;
+}
+
+/// A host's own Alt+Backspace and Alt+Delete in the canvas editor ([`TextEditorHost::alt_delete_keys`]).
+pub trait AltDeleteKeys {
+    /// Take Alt+Backspace, or Alt+Delete with `forward`, and return the selection after it. `None`: the key does
+    /// nothing.
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection>;
 }
 
 /// A unit a caret move goes by ([`TextEditorHost::caret_stop`]).
@@ -595,7 +610,9 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when the host asks for it
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it), and Alt+Backspace and Alt+Delete
+///   a meaning off the Mac too. Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when
+///   the host asks for it
 ///   ([`keypad_enter_commits`](Self::keypad_enter_commits)); Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
@@ -646,6 +663,8 @@ pub struct TextEditor<'a> {
     ended: Option<EditorEnd>,
     /// The host has its own Tab keys ([`TextEditorHost::tab_keys`]).
     host_tabs: bool,
+    /// The host has its own Alt+Backspace and Alt+Delete ([`TextEditorHost::alt_delete_keys`]).
+    host_alt_deletes: bool,
 }
 
 impl<'a> TextEditor<'a> {
@@ -654,6 +673,7 @@ impl<'a> TextEditor<'a> {
         TextEditor {
             common: Common::new(),
             host_tabs: host.tab_keys().is_some(),
+            host_alt_deletes: host.alt_delete_keys().is_some(),
             host,
             selection,
             smart_quotes: None,
@@ -1013,6 +1033,15 @@ impl Component for TextEditor<'_> {
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
                 edits.host_tab(true);
+            }
+        }
+        if mode == EditorMode::Canvas && self.host_alt_deletes {
+            cx.claim(ALT_BACKSPACE);
+            cx.claim(ALT_DELETE);
+            while let Some(chord) = cx.take_first_claimed(&[ALT_BACKSPACE, ALT_DELETE]) {
+                if edits.session.preedit.is_none() {
+                    edits.host_alt_delete(chord == ALT_DELETE);
+                }
             }
         }
 
