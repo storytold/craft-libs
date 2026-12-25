@@ -1112,7 +1112,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
     /// the request is recorded after `update`.
     fn finish(self, cx: Cx<'_, Self>) -> IconicColumnOutput<P> {
-        // The value took the clear and the run came to its end: a value that names the panel from now on is a new one.
+        // The value took the clear and the run came to its end: a value that names the panel from now on is a new one. A
+        // clear that the binding's check refused left the value naming the panel, so the record stays.
         let named = cx.value().and_then(Option::as_ref).map(PanelKey::of);
         let kept = FlyoutRecords::read(&cx.core.ctx, cx.core.id);
         if kept.ended.is_some() && kept.ended != named {

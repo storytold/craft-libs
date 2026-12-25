@@ -946,6 +946,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column cannot clear the value: the flyout stays closed until the value names another panel or none, or the user clicks
   its icon in the read-only column, and the column clears the value once it takes edits. The flyout also stays closed
   after another panic in the column, and when the column is hidden and shows again while it still takes no edits.
+- The flyout of a `DockArea` that `overlay::end_popups` closes stays closed while the check of the binding the host gives
+  with `flyout` refuses the clear. A change of the open flyout that the check refuses, a click on another tab of the
+  flyout too, reports no `DockEvent::FlyoutChanged`; the area used to report it although the value stayed.
 - When the panel of the closed flyout leaves the column and the value names the panel that takes its place, that panel's
   flyout opens. The closed flyout stays closed when its own panel moves to another place in the column.
 - A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`

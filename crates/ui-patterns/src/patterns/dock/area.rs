@@ -5,8 +5,9 @@ use super::hide::{self, PruneKey};
 use crate::contract::Revision;
 use crate::contract::overlay::{Dismiss, Outside, PlacementChange, PlacementKind};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Entry, Gap, MemoKey, MemoProps, MemoView, Mount, NoValue, Outbox,
-    Outcome, Overlay, Pad, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, SizeLimits, Sizing, Tracked, WindowKeys, WordSetCx as _,
+    Bind, BindCheck, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Entry, Gap, MemoKey, MemoProps, MemoView, Mount, NoValue,
+    Outbox, Outcome, Overlay, Pad, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, SizeLimits, Sizing, Tracked, Validity, WindowKeys,
+    WordSetCx as _,
 };
 use crate::docking::SplitFramesCx as _;
 use crate::docking::stack::{StackSection, StackSections, section_heights};
@@ -232,7 +233,8 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// The panel open in an iconic column's flyout, owned by the host. Without it the area keeps the value. A host
     /// that opens a panel whose column is collapsed to icons ([`Layout::opens_in_flyout`]), from its Window menu
     /// ([`WindowMenuRowsOutput::flyout`](crate::docking::WindowMenuRowsOutput::flyout)) or a command, writes this
-    /// binding: the panel shows in its flyout, and the layout does not change.
+    /// binding: the panel shows in its flyout, and the layout does not change. A change the binding's check
+    /// refuses leaves the value as it was and reports no event.
     #[prop]
     flyout: Option<Bind<'a, Option<P>>>,
     /// The floating window holding the panel takes over the held primary press in this pass, with the pointer at the
@@ -744,6 +746,9 @@ struct Scene<'s, P> {
     /// Where the layout keeps its floating windows' rects from the area's layer space.
     origin: FloatOrigin,
     auto_collapse: bool,
+    /// The check of the host's flyout binding (`DockArea::flyout`): a column learns in its own run that the host refuses
+    /// a change of the open flyout.
+    flyout_check: Option<BindCheck<'s, Option<P>>>,
     /// The panel whose window takes over the held press, with its grab point (`DockArea::continue_move`).
     continue_move: Option<(&'s P, Vec2)>,
     /// The panel whose group takes key focus in this pass (`DockArea::focus`).
@@ -830,6 +835,11 @@ enum HostPart {
 }
 
 impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
+    /// [`Scene::flyout_check`] as props of the views whose columns ask it.
+    fn flyout_check_props(&self) -> Option<&dyn MemoProps> {
+        self.flyout_check.as_ref().map(|check| -> &dyn MemoProps { check })
+    }
+
     /// Runs `run`, which shows host code of `panel` as its `part`, on `ui`. Where the panel's body is the app's own egui
     /// code (`PanelSpec::host_body`), it runs with the style of the `Ui` the area was shown in, and only in the pass's
     /// real run: a measuring run takes what its last real run took (`HostStyle::show`).
@@ -961,6 +971,8 @@ struct TreeView<'v, 's, P> {
     key: u128,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     rail_footer: Option<P>,
+    /// [`Scene::flyout_check`], fed as props: a check input may ask for a run in every pass.
+    check: Option<&'s dyn MemoProps>,
     #[memo_props(
         covered_by = "key",
         reason = "the key holds the arrangement, the specs, the requests and the versions of every panel the tree shows"
@@ -988,6 +1000,8 @@ struct ColumnView<'v, 's, P> {
     key: u128,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     first: P,
+    /// [`Scene::flyout_check`], as [`TreeView`] holds it.
+    check: Option<&'s dyn MemoProps>,
     #[memo_props(
         covered_by = "key",
         reason = "the key holds the arrangement, the specs, the requests and the versions of the panels the column shows"
@@ -1604,6 +1618,8 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let layout: &Layout<P> = &view.layout;
     let space = float_space(ctx, bounds, &sizes, config, specs);
     let last_focused = memory.focused.clone();
+    let open = open_of(&mut flyout, body, &memory);
+    let flyout_bind = flyout.as_mut().map(|bind| bind.reborrow());
     let scene = Scene {
         dock: id,
         view: MemoKey::of(&prune),
@@ -1619,6 +1635,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         bounds,
         origin,
         auto_collapse,
+        flyout_check: flyout_bind.as_ref().map(BindMut::check_of),
         continue_move,
         focus,
         raise,
@@ -1631,7 +1648,6 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         host_style,
         column_runs: memory.column_runs,
     };
-    let open = open_of(&mut flyout, body, &memory);
     let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
     let mut pass = Pass {
         scene: &scene,
@@ -1807,19 +1823,28 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     let mut shown = open;
     for event in report.flyout.drain(..) {
+        let mut value = event.value().cloned();
         match flyout.as_mut() {
             Some(bind) => {
-                bind.reborrow().write(body, &event);
+                let mut bind = bind.reborrow();
+                // A change the host's check refuses is not written, so no event tells of it; a value it fixes is written
+                // and told as fixed.
+                match value.as_ref().map(|value| bind.validity(value)) {
+                    Some(Validity::Refuse(_)) => continue,
+                    Some(Validity::Fix(fixed)) => value = Some(fixed),
+                    _ => {}
+                }
+                bind.write(body, &event);
             }
             None => {
-                if let Some(value) = event.value() {
-                    memory.open = value.clone();
+                if let Some(value) = &value {
+                    memory.open.clone_from(value);
                 }
             }
         }
-        if let Some(value) = event.value().filter(|value| **value != shown) {
+        if let Some(value) = value.filter(|value| *value != shown) {
             report.events.push(DockEvent::FlyoutChanged { panel: value.clone() });
-            shown = value.clone();
+            shown = value;
         }
     }
     memory.in_flyout = shown.filter(|panel| current.layout().opens_in_flyout(panel));
@@ -2882,7 +2907,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             return;
         };
         let cell = at.cell;
-        let view = ColumnView { id, key, first, pass: &mut *self, column, at, name: name.clone() };
+        let check = self.scene.flyout_check_props();
+        let view = ColumnView { id, key, first, check, pass: &mut *self, column, at, name: name.clone() };
         // The view's room is the column's cell, so the pointer over the cell, and nowhere else, runs it.
         let drawn = ui.scope_builder(UiBuilder::new().max_rect(cell), |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
         if let Some(drawn) = drawn {
@@ -2906,7 +2932,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let id = self.dock.with("docked tree");
         let rail_footer = self.scene.rail_footer.cloned();
-        let view = TreeView { key, rail_footer, pass: &mut *self, at };
+        let check = self.scene.flyout_check_props();
+        let view = TreeView { key, rail_footer, check, pass: &mut *self, at };
         if let Some(drawn) = MemoView::new(id, view, tree_view::<P>).show(ui) {
             self.add_drawn(ui, drawn);
         }
@@ -3597,7 +3624,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
             let draw = |ui: &mut Ui, rect: Rect, open: Option<P>| {
-                let shown = IconicColumn::new(name.clone(), dock, column, Bind::given(open), &spec)
+                let open = Bind::given(open);
+                // A rail opens no flyout, so it asks nothing of the host's check.
+                let flyout_check = scene.flyout_check.as_ref().filter(|_| column.iconic && mode == IconicMode::Flyouts);
+                let open = match flyout_check {
+                    // The area's own write takes a fix, once.
+                    Some(check) => open.check_with(check, |check, open| match check.validity(open) {
+                        Validity::Fix(_) => Validity::Ok,
+                        verdict => verdict,
+                    }),
+                    None => open,
+                };
+                let shown = IconicColumn::new(name.clone(), dock, column, open, &spec)
                     .id(placement_id.with("iconic column"))
                     .edge(edge)
                     .opens(opens)
