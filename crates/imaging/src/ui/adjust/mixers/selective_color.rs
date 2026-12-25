@@ -130,7 +130,8 @@ impl<'a> SelectiveColorEditor<'a> {
             let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(i, name)| Entry::new(i, (*name).clone())).collect();
             let fields: Vec<AdjustField> = [("cyan", &words.cyan), ("magenta", &words.magenta), ("yellow", &words.yellow), ("black", &words.black)]
                 .into_iter()
-                .map(|(key, name)| AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).unit_kind(UnitKind::Percent))
+                // Signed, as the reference application shows a shift: "+24%", "-53%", "0%" (storytold/photocraft#26553).
+                .map(|(key, name)| AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).unit_kind(UnitKind::Percent).signed())
                 .collect();
             let mut run = Run::start(&mut value, context, now, memory.began);
             let tables = Tables { name: words.colors.clone(), entries: &entries, picked: range, fields: &fields, values: &now.ranges[range] };
