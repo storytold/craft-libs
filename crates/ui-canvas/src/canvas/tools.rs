@@ -711,12 +711,13 @@ impl HandTool {
     fn limit_glide(&mut self, from: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
         let stepped = view.center;
         self.limit_pan(from, view, cx);
-        if view.center == stepped {
-            return;
-        }
+        // The limit is measured in the part of the view the chrome leaves, and the way there and back can round the
+        // center: only a move past that rounding is the limit's.
+        let limited = |at: f64, stepped: f64| (at - stepped).abs() > 1e-6;
+        let (x, y) = (limited(view.center.x, stepped.x), limited(view.center.y, stepped.y));
         if from.rotation.abs() < 1e-8 {
-            self.flick.stop_axes(view.center.x != stepped.x, view.center.y != stepped.y);
-        } else {
+            self.flick.stop_axes(x, y);
+        } else if x || y {
             self.flick.stop();
         }
     }

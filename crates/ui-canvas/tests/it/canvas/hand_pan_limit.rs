@@ -544,6 +544,34 @@ fn a_glide_stops_at_the_limit_of_one_axis_and_runs_on_along_the_other() {
     assert!(last.y < past_end(Axis::Y, DOCUMENT, 1.0) - SHOWN, "and ends inside its own limit: {last:?}");
 }
 
+/// A glide inside the limits runs as far in a window whose scroll bars cover two edges as without them. The center
+/// passes zero at a fractional zoom, where measuring the limit in the uncovered part rounds it (photocraft#32944).
+#[trial]
+fn a_glide_inside_the_limits_runs_as_far_beside_covered_edges() {
+    let navigation = options(|o| o.overscroll = true);
+    let glided = |covered: CoveredEdges, rotation: f64| {
+        let target = ViewTarget::new(DOCUMENT).covered(covered);
+        let mut rig = Rig::with_target(HandTool::new(navigation), navigation, None, target, 1.3);
+        let mut start = rig.view();
+        (start.center.x, start.rotation) = (60.0, rotation);
+        rig.view.set(start);
+        let (from, to) = (Pos2::new(620.0, 400.0), Pos2::new(700.0, 400.0));
+        rig.press(from);
+        rig.drag_to(from, to, 8, FRAME);
+        rig.tick(FRAME, vec![pointer::release(to)]);
+        let released = rig.view().center;
+        for _ in 0..90 {
+            rig.tick(FRAME, Vec::new());
+        }
+        (rig.view().center - released).hypot()
+    };
+    for rotation in [0.0, 30.0] {
+        let (open, beside_bars) = (glided(CoveredEdges::default(), rotation), glided(CoveredEdges::new(0.0, 0.0, 16.0, 16.0), rotation));
+        assert!(open > 50.0, "turned {rotation}: the flick glides: {open}");
+        assert!((beside_bars - open).abs() < SHOWN, "turned {rotation}: {beside_bars} beside the bars, {open} without them");
+    }
+}
+
 /// With Overscroll on the wheel stops at the scroll bars' range, the same limit as the Hand drag (craft-libs#4702).
 #[trial]
 fn a_wheel_scroll_with_overscroll_on_stops_at_the_scroll_bar_range() {
