@@ -1208,6 +1208,81 @@ fn a_small_tip_cut_by_its_region_paints_only_its_ring_there() {
     assert_eq!(small, outline, "the small tip paints its ring and nothing more on the region");
 }
 
+/// With `BrushTipMarks::WithRing` a tip the window cannot take whole gives it no marks: ring and centre cross are painted
+/// in one frame and the system pointer is hidden. A tip that fits stays one window image.
+#[trial]
+fn the_marks_of_a_tip_the_window_cannot_take_are_painted_with_its_ring() {
+    use craft_ui::runtime::cursor::BrushTipMarks;
+    let tip = |radius: f32| PaintedCursor::circle(radius).marked(true, None);
+    let mut frames = frames(linux(), 1.0);
+    let mut root = RootEnv::new();
+    root.values.set(BrushTipMarks::WithRing);
+    frames.root(root);
+    let fits = painted(&mut frames, tip(20.0));
+    assert!(fits.image.is_some() && fits.shapes == 0, "a tip that fits is one image");
+
+    let bare = painted(&mut frames, PaintedCursor::circle(300.0));
+    let large = painted(&mut frames, tip(300.0));
+    assert!(large.image.is_none() && large.icon == egui::CursorIcon::None, "the window shows no part of a tip too large for an image");
+    assert!(bare.shapes > 0 && large.shapes > bare.shapes, "the centre cross is painted with the ring");
+
+    // The region's edge runs under the ring.
+    let edge = Rect::from_min_max(Pos2::new(AT.x - 10.0, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let mut cut = |cursor: PaintedCursor| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            let region = cursor::CursorRegion::new(egui::LayerId::background(), edge);
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, region);
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_none(), "{cursor:?}: the window takes no marks");
+        assert_eq!(frames.cursor_icon(), egui::CursorIcon::None, "{cursor:?}: the painted tip is the only pointer");
+        let ring = |clipped: &&egui::epaint::ClippedShape| matches!(&clipped.shape, egui::Shape::Circle(circle) if circle.radius > 10.0);
+        let rings: Vec<Rect> = paint.shapes.iter().filter(ring).map(|clipped| clipped.clip_rect).collect();
+        assert!(!rings.is_empty() && rings.iter().all(|clip| edge.contains_rect(*clip)), "{cursor:?}: the ring is cut at the region: {rings:?}");
+        paint.shapes.iter().any(|clipped| {
+            let bounds = clipped.shape.visual_bounding_rect();
+            bounds.is_positive() && bounds.width() < 10.0 && bounds.contains(AT)
+        })
+    };
+    assert!(cut(tip(20.0)), "the centre cross is painted at the pointer in the ring's frame");
+    assert!(!cut(PaintedCursor::circle(20.0)), "a tip without a centre mark gets none at the region's edge");
+
+    // A drag that has left the region: its clip would hide the marks, so the window has them.
+    let left = Rect::from_min_max(Pos2::new(AT.x + 10.0, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+        let region = cursor::CursorRegion::new(egui::LayerId::background(), left);
+        cursor::request_within(ui.ctx(), Cursor::Painted(tip(20.0)), CursorPriority::Tool, region);
+    });
+    frames.take_paint().expect("the frames record their paint").textures_delta.clear();
+    let marks = frames.cursor_image().expect("the pointer still shows its centre mark");
+    assert!(marks.size[0] < 20, "the marks without their ring: {:?}", marks.size);
+}
+
+/// A black-on-white brush ring is a black core in an opaque white halo in every theme and drawing cursor look, its centre
+/// mark included.
+#[trial]
+fn a_black_on_white_brush_ring_keeps_its_opaque_halo_in_every_look() {
+    use craft_ui::primitives::DrawingCursorLook;
+    for look in [DrawingCursorLook::Themed, DrawingCursorLook::Monochrome] {
+        let mut frames = frames(linux(), 1.0);
+        let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+        root.values.set(look);
+        frames.root(root);
+        let image = painted(&mut frames, PaintedCursor::circle(20.0).marked(true, None).toned(RingTone::BlackOnWhite)).image.unwrap();
+        let hot = image.hotspot.map(i32::from);
+        for (x, y) in [(hot[0] + 20, hot[1]), (hot[0] + 2, hot[1])] {
+            let p = pixel(&image, x, y);
+            assert!(p[3] > 200 && p[..3].iter().all(|c| *c <= 96), "{look:?}: core at ({x}, {y}) is {p:?}");
+        }
+        // A pixel either side of the ring's line.
+        for x in [hot[0] + 19, hot[0] + 21] {
+            let p = pixel(&image, x, hot[1]);
+            assert!(p[3] > 128 && p[..3].iter().all(|c| *c >= 200), "{look:?}: halo at {x} is {p:?}");
+        }
+    }
+}
+
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
 /// pointers following the zoom or not (`RootEnv::cursor_follows_zoom`).
 fn zoomed(shell: ShellInfo, native: f32, zoom: f32, follows: bool) -> Frames {

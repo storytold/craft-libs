@@ -241,8 +241,21 @@ fn builder_from_gaps_impl(
     let filled = if has_open || bridged {
         None
     } else {
-        // Where an outline crosses itself its edges run through filled areas too.
-        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).or_else(|| filled_faces(&inputs, precision))
+        // Where an outline crosses itself its edges run through filled areas too, and where
+        // outlines touch inside another shape only the map parts the areas on either side.
+        let parted = |regions: &[Region]| {
+            let mut spare: HashMap<&[usize], isize> = HashMap::new();
+            for r in regions {
+                *spare.entry(&r.sources).or_default() += 1;
+            }
+            for f in faces.iter().filter(|f| !f.sources.is_empty()) {
+                *spare.entry(&f.sources).or_default() -= 1;
+            }
+            spare.values().any(|&n| n < 0)
+        };
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
+            .filter(|r| !parted(r))
+            .or_else(|| filled_faces(&inputs, precision))
     };
     let regions = match filled {
         // The filled areas, then the gaps.
