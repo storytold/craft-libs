@@ -590,6 +590,13 @@ impl Overlay {
         self
     }
 
+    /// The corner grips show a mark ([`Resize::corner_marks`]). Call it after [`Self::resizable`] or
+    /// [`Self::resize_edges`], which set the grips afresh.
+    pub fn resize_corner_marks(mut self) -> Overlay {
+        self.resize.corner_marks = true;
+        self
+    }
+
     /// The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
     pub fn sized_by_caller(mut self) -> Overlay {
         self.resize.by_caller = true;

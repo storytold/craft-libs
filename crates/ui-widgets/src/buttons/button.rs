@@ -57,28 +57,36 @@ pub struct ButtonStyle {
     overlay: Stateful<StyleColor>,
     /// Whether a tinted face shows without its tint while disabled.
     loses_tint: bool,
+    /// Whether the tint and its overlay stay inside the face's edge, so neither covers it (`face::tinted_look`).
+    tint_inside: bool,
 }
 
 impl ButtonStyle {
     /// The style of a push button in `cx`; the split button shares it.
     pub(super) fn of(cx: &StyleCx<'_>) -> ButtonStyle {
         let (text, icon) = face::ink(cx);
+        let parts = face::off_parts(cx);
         ButtonStyle {
-            surface: face::surface(cx, &cx.variant_look()),
-            metrics: face::metrics(cx, &cx.variant_look()),
+            surface: face::surface(cx, &parts),
+            metrics: face::metrics(cx, &parts),
             focus: face::focus(cx),
             text,
             icon,
             face: FaceLook::of(cx),
             overlay: cx.state_layer(),
             loses_tint: false,
+            tint_inside: false,
         }
     }
 
     /// The style of a button whose face is filled with `tint`: the label and icons read on it. At high contrast a
-    /// disabled one has the plain button's disabled fill and ink in place of the tint, as other filled buttons do.
+    /// disabled one has the plain button's disabled fill and ink in place of the tint, as other filled buttons do, and a
+    /// tint that does not show on the panel lies inside an edge.
     fn tinted(cx: &StyleCx<'_>, tint: Rgba) -> ButtonStyle {
         let mut style = ButtonStyle::of(cx);
+        let (parts, inside) = face::tinted_look(cx, Arrangement::Inline, tint);
+        style.surface = face::surface(cx, &parts);
+        style.tint_inside = inside;
         let ink = cx.ink_on(DataColor::new(cx.color(tint).egui()));
         style.loses_tint = cx.contrast() == Contrast::High;
         let disabled = if style.loses_tint { cx.color(cx.tokens.color.text.disabled) } else { ink };
@@ -474,13 +482,16 @@ impl Component for Button<'_> {
         // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
         // other than its default marks that it is set. A tinted face keeps its tint.
         if key.popup.is_some() && key.tint.is_none() {
-            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            let (off, on) = (face::off_parts(cx), face::on_parts(cx));
             style.surface = face::on_surface(cx, &off, &on);
             style.icon.color = style.icon.color.on(on.text.off);
             style.text.color = style.text.color.on(on.text.off);
         }
         if key.arrangement == Arrangement::Stacked {
-            let parts = face::arranged_look(cx, key.arrangement);
+            let parts = match key.tint {
+                Some(tint) => face::tinted_look(cx, key.arrangement, tint).0,
+                None => face::arranged_look(cx, key.arrangement),
+            };
             style.surface = face::surface(cx, &parts);
             style.metrics = face::stacked_metrics(cx, &parts);
         }
@@ -699,8 +710,10 @@ impl Component for Button<'_> {
         if let Some(tint) = self.tint {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
             if !(cx.style.loses_tint && cx.state().is_disabled()) {
-                ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
-                ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+                let surface = &cx.style.surface;
+                let face = if cx.style.tint_inside { face::inside_edge(ui, cx, surface, (cx.rect, surface.radius)) } else { shape.clone() };
+                ui.draw().data_fill(&face, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
+                ui.draw().fill(&face, cx.resolve(&cx.style.overlay));
             }
             if let Some(stripe) = self.stripe {
                 let draw = ui.draw();

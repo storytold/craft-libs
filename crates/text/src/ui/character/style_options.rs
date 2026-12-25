@@ -230,9 +230,13 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
-/// The columns of a row that shares its line or stands on the page of a dialog ([`TextStyleOptions::page`]): the include
-/// check only as wide as it is, then the field.
-const CHECK_AND_FIELD: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
+/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): the check has a column of its own
+/// width and the field takes the rest of the row, instead of half the row each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+struct OnPage(bool);
+
+/// The columns of a row on the page of a dialog, or of one that shares its line: the include check only as wide as it is.
+const NARROW_CHECK: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
 
 /// The columns of a line of three rows.
 const THREE_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
@@ -389,7 +393,7 @@ impl<'a> TextStyleOptions<'a> {
             // A row that shares its line has room for a mark in its field only, as in the Character controls.
             let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
-                let columns: &'static [ColumnWidth] = if shares || page.is_some() { &CHECK_AND_FIELD } else { &TWO_COLUMNS };
+                let columns: &'static [ColumnWidth] = if shares || Env::of(ui).get::<OnPage>().0 { &NARROW_CHECK } else { &TWO_COLUMNS };
                 match attribute {
                     StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
@@ -621,6 +625,7 @@ impl<'a> TextStyleOptions<'a> {
                     ui,
                     |env| {
                         env.values.set(enter);
+                        env.values.set(OnPage(true));
                     },
                     &mut body,
                 );

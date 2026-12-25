@@ -655,8 +655,11 @@ fn a_disabled_tinted_button_loses_its_tint_at_high_contrast() {
         let (fixture, shapes, rect) = frame(Mode::Dark, contrast, NAME, move |ui| {
             let _ = Button::new(NAME).tint(tint).enabled(enabled).show(ui);
         });
-        let tinted = fills(&shapes, rect).into_iter().any(|fill| Rgba::from(fill) == tint);
-        let panel = Env::of_root(fixture.ctx()).tokens.color.surface.panel;
+        let tokens = &Env::of_root(fixture.ctx()).tokens;
+        // The tint is close to the panel, so at high contrast it lies inside the button's edge.
+        let face = if contrast == Contrast::High { rect.shrink(tokens.stroke.thin) } else { rect };
+        let tinted = fills(&shapes, face).into_iter().any(|fill| Rgba::from(fill) == tint);
+        let panel = tokens.color.surface.panel;
         let reads = contrast_ratio(Rgba::from(text_color(&shapes, NAME)), if tinted { tint } else { panel }) >= READS;
         (tinted, reads, !dashes(&shapes, rect).is_empty())
     };

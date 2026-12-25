@@ -343,6 +343,8 @@ pub(super) struct Drags<K> {
     pub(super) command: Option<K>,
     /// The origin of a secondary click that has not moved beyond click slop.
     pub(super) secondary_origin: Option<Pos2>,
+    /// The row and column the latest secondary press landed on: a release on the same ones is a click on them.
+    pub(super) secondary_target: Option<(K, Option<ColumnKey>)>,
     /// The marquee a press on empty space started.
     pub(super) marquee: Option<MarqueeDrag<K>>,
     /// A plain press on the only selected item of a `slow_click_rename` collection, waiting to become a rename.
@@ -397,6 +399,7 @@ impl<K> Default for Drags<K> {
             activate: None,
             command: None,
             secondary_origin: None,
+            secondary_target: None,
             marquee: None,
             slow: None,
             label_rename: None,
@@ -552,10 +555,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// exclusive column, turning a cell on turns the column's other cells off. A cell that is not open to toggling
     /// does nothing and starts no sweep.
     pub(super) fn begin_toggle(&mut self, cx: &mut Cx<'_, C>, at: usize, (column, toggle, cell): (ColumnKey, ToggleColumn, Rect)) {
+        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
         if toggle.sweepable
             && let Some(start) = cx.core.press.phase.start()
         {
-            let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
             self.drags.sweep = Some(Sweep {
                 column: column.clone(),
                 on: false,
@@ -566,7 +569,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 open: Vec::new(),
             });
         }
-        match self.flip_toggle(cx, at, column, toggle) {
+        match self.flip_toggle(cx, at, column, toggle, mods) {
             Some(on) => {
                 if let Some(sweep) = &mut self.drags.sweep {
                     sweep.on = on;
@@ -576,14 +579,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Flips the toggle cell of row `at` in `column` and returns its new value. On an exclusive column, turning a
-    /// cell on turns the column's other cells off. `None` when the cell is not open to toggling.
-    pub(super) fn flip_toggle(&mut self, cx: &mut Cx<'_, C>, at: usize, column: ColumnKey, toggle: ToggleColumn) -> Option<bool> {
+    /// Flips the toggle cell of row `at` in `column`, by a press with `mods` held, and returns its new value. On an
+    /// exclusive column, turning a cell on turns the column's other cells off. `None` when the cell is not open to toggling.
+    pub(super) fn flip_toggle(
+        &mut self,
+        cx: &mut Cx<'_, C>,
+        at: usize,
+        column: ColumnKey,
+        toggle: ToggleColumn,
+        mods: craft_keymap::Mods,
+    ) -> Option<bool> {
         if !self.toggle_open(at, &column) {
             return None;
         }
         let on = !self.source.toggled(at, &column);
-        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
         self.emit_toggle(cx, at, &column, on, mods);
         if toggle.exclusive && on {
             // Collected first: emitting needs `self` mutably while the source is read through it.

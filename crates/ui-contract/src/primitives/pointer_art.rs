@@ -730,16 +730,21 @@ pub(crate) fn tool(pen: &Pen, icon: Option<SvgIcon>, hotspot: Vec2, badge: Optio
     }
 }
 
-/// `icon` in `rect` in the mark colour, over copies of it a hairline off in each of eight directions in the halo.
+/// `icon` in `rect` in the mark colour, over copies of it a hairline off in each of eight directions in the halo. The
+/// white parts of an icon that has them (a page behind its lines) take the halo's color.
 fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
+    let marks = icon.marks();
+    // The halo may be translucent, so a fill would show through the white parts.
+    let icon = if marks.is_some() { icon.unfilled() } else { icon };
     for dx in [-1.0, 0.0, 1.0] {
         for dy in [-1.0, 0.0, 1.0] {
-            if dx != 0.0 || dy != 0.0 {
+            // The copy in place is under the marks: the others leave out the middle of a white part finer than the hairline.
+            if dx != 0.0 || dy != 0.0 || marks.is_some() {
                 pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon.clone(), pen.halo));
             }
         }
     }
-    pen.push(Mark::Icon(rect, icon, pen.fill));
+    pen.push(Mark::Icon(rect, marks.unwrap_or(icon), pen.fill));
 }
 
 /// The I-beam centred on the pointer: its stem, two serifs and the short tick across the stem that marks the baseline
