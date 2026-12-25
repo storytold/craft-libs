@@ -87,6 +87,9 @@ struct Ctx<'a, 'b> {
     bitmap_chunks: HashMap<u32, &'b [u8]>,
     /// Bitmaps by image id, decoded on first use.
     bitmaps: HashMap<u32, Result<Arc<Raster>, Fault>>,
+    /// What [`bitmap::mono_shown`] says of the 1-bit bitmaps of `bitmaps`, by raster, each looked
+    /// through once however many objects show it.
+    mono_shown: HashMap<*const Raster, (bool, bool)>,
     /// The `bmpf` chunks not yet looked at, in file order, those looked at by pattern id, and the
     /// pictures decoded (R90). As with `bmp ` chunks, none is looked at past the last one a fill
     /// names.
@@ -262,6 +265,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         bitmap_next: 0,
         bitmap_chunks: HashMap::new(),
         bitmaps: HashMap::new(),
+        mono_shown: HashMap::new(),
         pattern_list: std::mem::take(&mut found.patterns).into_iter(),
         pattern_chunks: HashMap::new(),
         patterns: HashMap::new(),
@@ -473,23 +477,6 @@ fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> 
         }
     }
     (false, guidelines)
-}
-
-/// Whether `objects` draw nothing: none at all, or only text without characters, 1-bit bitmaps
-/// whose pixels are all clear, and groups of these.
-fn draw_nothing(objects: &[Object]) -> bool {
-    let mut stack = vec![objects];
-    while let Some(objects) = stack.pop() {
-        for o in objects {
-            match o {
-                Object::Text(t) if t.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.text.is_empty()) => {}
-                Object::Image(i) if matches!(i.mono, Some(Mono { foreground: None, background: None })) => {}
-                Object::Group { objects, .. } => stack.push(objects),
-                _ => return false,
-            }
-        }
-    }
-    true
 }
 
 /// Whether a layer, group or object list is hidden (bit 0x01 of byte 1) or locked (bit 0x10 of
@@ -1285,6 +1272,37 @@ impl<'a, 'b> Ctx<'a, 'b> {
         None
     }
 
+    /// Whether `objects` draw nothing: none at all, or only text without characters, 1-bit bitmaps
+    /// whose pixels are all clear, and groups of these.
+    fn draw_nothing(&mut self, objects: &[Object]) -> bool {
+        let mut stack = vec![objects];
+        while let Some(objects) = stack.pop() {
+            for o in objects {
+                match o {
+                    Object::Text(t) if t.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.text.is_empty()) => {}
+                    Object::Image(i) if self.all_clear(i) => {}
+                    Object::Group { objects, .. } => stack.push(objects),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether `image` is a 1-bit bitmap whose pixels are all clear: each is of a color the object
+    /// has none of, or its mask leaves it clear.
+    fn all_clear(&mut self, image: &Image) -> bool {
+        let Some(mono) = &image.mono else { return false };
+        // These need no look at the pixels.
+        match (&mono.foreground, &mono.background) {
+            (None, None) => return true,
+            (Some(_), Some(_)) if image.raster.alpha.is_none() => return false,
+            _ => {}
+        }
+        let (black, white) = *self.mono_shown.entry(Arc::as_ptr(&image.raster)).or_insert_with(|| bitmap::mono_shown(&image.raster));
+        (!black || mono.foreground.is_none()) && (!white || mono.background.is_none())
+    }
+
     /// `container` and the objects of the clipped group `id`, which keep their own transforms.
     /// A group that isn't there is damage; one already being read, past the depth limit or past
     /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
@@ -1292,7 +1310,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
     /// past the depth limit among them, whose unread contents count as left out, as do the objects
     /// lost while the file was indexed. A container left with only objects that draw nothing
-    /// ([`draw_nothing`]) counts too when others were left out, and keeps them. The objects of a
+    /// ([`Ctx::draw_nothing`]) counts too when others were left out, and keeps them. The objects of a
     /// group left out at a limit count only with that container.
     fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Around) -> Object {
         let Some(&group) = self.clips.get(&id) else {
@@ -1323,7 +1341,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if ix.lost_objects(group) {
             self.dropped += 1;
         }
-        if self.dropped > dropped && draw_nothing(&objects) {
+        if self.dropped > dropped && self.draw_nothing(&objects) {
             self.left_out.emptied_clips += 1;
         }
         if objects.is_empty() {
@@ -2050,6 +2068,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2121,6 +2140,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2190,6 +2210,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2255,6 +2276,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2354,6 +2376,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2408,6 +2431,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2475,6 +2499,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2528,6 +2553,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2597,6 +2623,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2659,6 +2686,7 @@ mod tests {
             font_chunks: Vec::new(),
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2722,6 +2750,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
@@ -2869,6 +2898,7 @@ mod tests {
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
             bitmaps: HashMap::new(),
+            mono_shown: HashMap::new(),
             pattern_list: Vec::new().into_iter(),
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),

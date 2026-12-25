@@ -573,7 +573,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list that does not inflate. Such a container read as a plain shape and was not counted. A bitmap or text object that
   names such a group counts too, with the unsupported-objects warning.
 - A container that lost objects is counted as well when all it keeps is text without characters or 1-bit bitmaps whose
-  pixels are all clear. It still reads as an `Object::Clip`.
+  pixels are all clear: of a color the object has none of, or left clear by the bitmap's mask. It still reads as an
+  `Object::Clip`.
 
 ### craft-print: a page that fails to print on Windows is named in the error
 
