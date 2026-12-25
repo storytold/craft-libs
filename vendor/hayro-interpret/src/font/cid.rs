@@ -74,6 +74,10 @@ pub(crate) struct Type0Font {
     /// PdfCraft patch (107): whether the embedded CID-keyed CFF program's charset gives glyph
     /// `n` CID `n`, so its CIDs are glyph ids; worked out once, on the first facts asked for.
     cff_cids_are_glyph_ids: OnceLock<bool>,
+    /// PdfCraft patch (107): whether `/Encoding` names the predefined `Identity-H` or
+    /// `Identity-V` CMap. An embedded CMap may call itself either and still map codes to other
+    /// CIDs, so its own name says nothing.
+    identity_encoding: bool,
 }
 
 impl Type0Font {
@@ -85,6 +89,7 @@ impl Type0Font {
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Self> {
         let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
+        let identity_encoding = names_identity_cmap(dict);
 
         let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
 
@@ -231,6 +236,7 @@ impl Type0Font {
             dict_facts,
             substitute_italic,
             cff_cids_are_glyph_ids: OnceLock::new(),
+            identity_encoding,
         })
     }
 
@@ -603,14 +609,10 @@ impl Type0Font {
         matches!(self.cid_to_gid_map, CidToGIdMap::Identity) && self.identity_encoding()
     }
 
-    /// PdfCraft patch (107): whether the encoding CMap is `Identity-H` or `Identity-V` (codes
-    /// are CIDs), whatever the `/CIDToGIDMap`.
+    /// PdfCraft patch (107): whether the encoding CMap is the predefined `Identity-H` or
+    /// `Identity-V` (codes are CIDs), whatever the `/CIDToGIDMap`.
     pub(crate) fn identity_encoding(&self) -> bool {
-        self.encoding
-            .metadata()
-            .name
-            .as_deref()
-            .is_some_and(|n| matches!(n, b"Identity-H" | b"Identity-V"))
+        self.identity_encoding
     }
 
     /// PdfCraft patch (107): how many glyphs the embedded program has (`maxp` of a TrueType or
@@ -1175,13 +1177,61 @@ impl SurveyProgram {
     }
 }
 
+/// PdfCraft patch (107): whether font dictionary `dict` is a Type 0 font, as the page's font
+/// dispatch reads `/Subtype`.
+fn is_type0(dict: &Dict<'_>) -> bool {
+    dict.get::<Name<'_>>(SUBTYPE)
+        .is_some_and(|s| s.as_ref() == b"Type0")
+}
+
+/// PdfCraft patch (107): whether `dict`'s `/Encoding` names the predefined `Identity-H` or
+/// `Identity-V` CMap (ISO 32000-2 §9.7.5.2), not an embedded CMap that calls itself so.
+fn names_identity_cmap(dict: &Dict<'_>) -> bool {
+    dict.get::<Name<'_>>(ENCODING)
+        .is_some_and(|n| matches!(n.as_ref(), b"Identity-H" | b"Identity-V"))
+}
+
 /// PdfCraft patch (107): the programs and `/CIDToGIDMap` streams [`CidFontProbe::read`] has
 /// read, by object: a document's font objects often share a descendant font, and so its
 /// program, which is then decoded once rather than once per font object. Keep one per document.
 #[derive(Default)]
 pub struct CidProbeCache {
     programs: HashMap<ObjectIdentifier, Option<SurveyProgram>>,
-    maps: HashMap<ObjectIdentifier, Option<Arc<[u8]>>>,
+    maps: HashMap<ObjectIdentifier, Option<ProbeMap>>,
+}
+
+/// PdfCraft patch (107): a decoded `/CIDToGIDMap` stream as [`CidFontProbe::number`] reads it:
+/// how many two-byte entries the stream holds, and the glyph id of each CID below 65,536 that
+/// has one. Like the font's own map, a stream of more than 65,536 entries numbers them modulo
+/// 65,536 and the last one with a number wins, so only those entries are kept, at most 128 KiB
+/// whatever the stream's length.
+#[derive(Clone, Debug)]
+struct ProbeMap {
+    entries: usize,
+    /// Big-endian glyph ids, CID `n` at bytes `2n` and `2n + 1`.
+    glyphs: Arc<[u8]>,
+}
+
+impl ProbeMap {
+    fn new(data: &[u8]) -> Self {
+        let entries = data.len() / 2;
+        let kept = entries.min(65_536);
+        let mut glyphs = Vec::with_capacity(kept.saturating_mul(2));
+        for cid in 0..kept {
+            // The last entry numbered `cid` modulo 65,536.
+            let last = (entries.saturating_sub(1).saturating_sub(cid) / 65_536)
+                .checked_mul(65_536)
+                .and_then(|wraps| cid.checked_add(wraps));
+            let pair = last
+                .and_then(|i| i.checked_mul(2))
+                .and_then(|at| data.get(at..at.checked_add(2)?));
+            glyphs.extend_from_slice(pair.unwrap_or(&[0, 0]));
+        }
+        Self {
+            entries,
+            glyphs: Arc::from(glyphs),
+        }
+    }
 }
 
 impl CidProbeCache {
@@ -1214,7 +1264,7 @@ pub struct CidFontProbe {
     /// [`FontFacts::program_glyphs`].
     glyphs: Option<u32>,
     /// A TrueType font's `/CIDToGIDMap` stream, decoded (`None`: the identity map).
-    map: Option<Arc<[u8]>>,
+    map: Option<ProbeMap>,
 }
 
 impl CidFontProbe {
@@ -1226,8 +1276,7 @@ impl CidFontProbe {
     /// substitute's included. Reads the program (it decodes it and checks it as the font would)
     /// and the map once per object, through `seen`, and nothing else of them.
     pub fn read(dict: &Dict<'_>, seen: &mut CidProbeCache) -> Option<Self> {
-        let encoding = dict.get::<Name<'_>>(ENCODING)?;
-        if !matches!(encoding.as_ref(), b"Identity-H" | b"Identity-V") {
+        if !is_type0(dict) || !names_identity_cmap(dict) {
             return None;
         }
         let descendant = dict
@@ -1253,7 +1302,7 @@ impl CidFontProbe {
             .and_then(|s| {
                 seen.maps
                     .entry(s.obj_id())
-                    .or_insert_with(|| s.decoded().ok().map(|d| Arc::from(d.as_ref())))
+                    .or_insert_with(|| s.decoded().ok().map(|d| ProbeMap::new(d.as_ref())))
                     .clone()
             });
         match program? {
@@ -1290,14 +1339,12 @@ impl CidFontProbe {
         let Some(map) = self.map.as_ref() else {
             return Some(u32::from(code));
         };
-        let entries = map.len() / 2;
         let cid = usize::from(code);
-        if cid >= entries {
+        if cid >= map.entries {
             return None;
         }
-        let last = cid.checked_add((entries.saturating_sub(1).saturating_sub(cid) / 65_536).checked_mul(65_536)?)?;
-        let at = last.checked_mul(2)?;
-        let bytes = map.get(at..at.checked_add(2)?)?;
+        let at = cid.checked_mul(2)?;
+        let bytes = map.glyphs.get(at..at.checked_add(2)?)?;
         let (Some(&hi), Some(&lo)) = (bytes.first(), bytes.get(1)) else {
             return None;
         };
@@ -1316,6 +1363,10 @@ pub fn built_cid_font_numbers(
     settings: &crate::InterpreterSettings,
     codes: impl IntoIterator<Item = u16>,
 ) -> Option<(FontKind, Option<u32>, Vec<Option<u32>>)> {
+    // A page draws only a `/Type0` dictionary as a Type 0 font.
+    if !is_type0(dict) {
+        return None;
+    }
     let font = Type0Font::new(dict, &settings.font_resolver, &settings.cmap_resolver)?;
     let kind = font.font_kind();
     (font.identity_encoding()
