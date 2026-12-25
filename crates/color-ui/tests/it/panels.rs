@@ -2941,6 +2941,34 @@ fn the_info_panel_has_no_idx_row_without_a_palette_index() {
     assert!(fixture.by_label("Idx").is_none(), "no Idx field");
 }
 
+/// A sampler on a fully transparent pixel shows its number and position and no colour rows, not black
+/// (photocraft#33282).
+#[trial]
+fn the_info_panel_shows_no_colour_for_a_sampler_on_a_transparent_pixel() {
+    use craft_color_ui::ui::{InfoPanel, InfoReadings, SamplerReadout};
+
+    let runs = |readout: SamplerReadout| {
+        let mut fixture = Fixture::new(move |ui| {
+            let samplers = [(readout, [Label::from("150"), Label::from("50")])];
+            let _ = InfoPanel::new("Info", &InfoReadings::new().document(Some([640, 480])).samplers(&samplers)).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        fixture.texts().iter().map(|run| run.text.trim_end_matches(':').to_owned()).collect::<Vec<_>>()
+    };
+    let count = |runs: &[String], text: &str| runs.iter().filter(|run| *run == text).count();
+
+    let black = runs(SamplerReadout::from_values(2, [150, 50], [0; 3], [0; 4]));
+    let clear = runs(SamplerReadout::transparent(2, [150, 50]));
+    for kept in ["#2", "150", "50"] {
+        assert_eq!(count(&clear, kept), 1, "{kept} shows: {clear:?}");
+    }
+    // The pointer's own readout above keeps its names, so the sampler's are the second ones.
+    for name in ["R", "G", "B", "C", "M", "K"] {
+        assert_eq!((count(&black, name), count(&clear, name)), (2, 1), "{name}: {clear:?}");
+    }
+    assert!(!clear.iter().any(|run| run == "0" || run == "0%"), "no values: {clear:?}");
+}
+
 /// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
 /// no values; without it the colour values come back.
 #[trial]

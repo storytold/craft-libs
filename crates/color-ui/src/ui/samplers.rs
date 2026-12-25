@@ -586,13 +586,20 @@ pub struct SamplerReadout {
     /// The colour in Lab (L 0 to 100, a and b -128 to 127), rounded, when the host fills it: the RAW samplers while
     /// Show Lab Color Readouts is on. `None` by default.
     pub lab: Option<[i16; 3]>,
+    /// The pixel is fully transparent, so there is no colour to show: a panel leaves the colour rows out.
+    pub transparent: bool,
 }
 
 impl SamplerReadout {
     /// The readout of point number `number` at `position` with the given 8-bit `rgb` and CMYK percent: how a host whose
     /// colours come from its own engine fills the rows.
     pub fn from_values(number: usize, position: [i64; 2], rgb: [u8; 3], cmyk: [u8; 4]) -> SamplerReadout {
-        SamplerReadout { number, position, rgb, cmyk, lab: None }
+        SamplerReadout { number, position, rgb, cmyk, lab: None, transparent: false }
+    }
+
+    /// The readout of point number `number` at `position` on a fully transparent pixel, which has no colour.
+    pub fn transparent(number: usize, position: [i64; 2]) -> SamplerReadout {
+        SamplerReadout { transparent: true, ..SamplerReadout::from_values(number, position, [0; 3], [0; 4]) }
     }
 
     /// The readout of point `index` at `position` with `color`, CMYK through `cmyk`. A channel that is not finite
