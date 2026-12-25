@@ -861,6 +861,12 @@ fn may_paint_rect(rect: Rect, transform: Affine, width: u16, height: u16) -> boo
     paints_canvas(device, width, height)
 }
 
+/// PdfCraft patch (35): how far along the matrix's largest stretch, in device pixels, the
+/// one-pixel stroke minimum may reach and still be kept after the cap on very wide strokes (see
+/// `set_stroke_properties`): a 1,000,000 : 1 matrix keeps it, one that all but collapses an axis
+/// keeps the cap.
+const MAX_MINIMUM_REACH: f32 = 4_194_304.0;
+
 /// PdfCraft patch (36): how far, in device pixels, a clip rectangle's edge may stray from a
 /// pixel boundary, or its sides from the device axes, and still count as on it: a 256th of a
 /// pixel, less than one step of 8-bit coverage, so treating it as on the boundary changes no
@@ -1354,6 +1360,18 @@ impl Renderer {
         let widest = 4.0 * (f32::from(self.ctx.width()) + f32::from(self.ctx.height()));
         if min_factor.is_finite() && min_factor > 0.0 && line_width * min_factor > widest {
             line_width = widest / min_factor;
+        }
+        // PdfCraft patch (35): the cap is taken along the largest stretch, so under a matrix far
+        // more stretched one way than the other it could leave a line thinner than a pixel
+        // across the other way; the device minimum still applies there, as long as the width it
+        // gives reaches at most `MAX_MINIMUM_REACH` device pixels along the largest stretch, so
+        // a matrix that all but collapses one axis can't bring back the geometry the cap bounds.
+        if device_minimum
+            && line_width < thinnest
+            && min_factor.is_finite()
+            && thinnest * min_factor <= MAX_MINIMUM_REACH
+        {
+            line_width = thinnest;
         }
 
         let stroke = kurbo::Stroke {
@@ -2310,7 +2328,14 @@ impl Renderer {
         let (inside_pattern, color_replacement) = (self.inside_pattern, self.color_replacement);
         let blend = self.ctx.blend_mode();
         let layered = blend != peniko::BlendMode::default() || outer_mask.is_some();
-        self.push_clip_path_inner(&clip, clip_rule);
+        // The shape bounds the tiles with its anti-aliased edge, as the fill or stroke would
+        // have painted it: `push_clip_path_inner` widens a rectangle to whole pixels, which is
+        // right for a clipping path (patch 36) and not for the painted shape.
+        let shape_transform = *self.ctx.transform();
+        self.ctx.set_fill_rule(convert_fill_rule(clip_rule));
+        self.ctx.set_transform(Affine::IDENTITY);
+        self.ctx.push_clip_path(&clip);
+        self.ctx.set_transform(shape_transform);
         if layered {
             self.ctx.push_layer(None, Some(blend), None, outer_mask.clone(), None);
             self.ctx.reset_mask();

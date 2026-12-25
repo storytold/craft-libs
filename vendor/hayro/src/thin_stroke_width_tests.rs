@@ -161,6 +161,7 @@ fn degenerate_matrices_and_widths_render() {
         format!("q {huge} 0 0 {huge} 0 0 cm 0 w 0 0 m 1 1 l S Q"),
         "q 400 0 0 400 0 0 cm -1 w 0.01 0.05 m 0.09 0.05 l S Q".to_string(),
         format!("q 400 0 0 400 0 0 cm {huge} w 0.01 0.05 m 0.09 0.05 l S Q"),
+        format!("q 1 0 0 {tiny} 0 0 cm 1 J 1 j 0 w 4 0 m 36 0 l 36 1 l S Q"),
     ] {
         let (_, ink) = ink_page(&content);
         assert!(ink.iter().all(|v| v.is_finite()), "{content}");
@@ -169,4 +170,19 @@ fn degenerate_matrices_and_widths_render() {
     assert!(near(got, 1.0), "after them a zero-width line is {got} px thick");
     let got = thickness_across("q 400 0 0 400 0 0 cm -1 w 0.01 0.05 m 0.09 0.05 l S Q", 20);
     assert!(near(got, 1.0), "a negative width is drawn as 0: {got} px thick");
+}
+
+/// Under a matrix that stretches one axis far more than the canvas is wide, the cap on very wide
+/// strokes keeps a zero-width line at least one device pixel thick across the axis that isn't
+/// stretched. The cap (four canvas sizes over the largest stretch, 320 / 1,000,000 here) drew it
+/// 0.0003 px thick.
+#[test]
+fn the_width_cap_keeps_the_one_pixel_minimum() {
+    let got = thickness_across("q 1000000 0 0 1 0 0 cm 0 w 0.000004 20 m 0.000036 20 l S Q", 20);
+    assert!(near(got, 1.0), "a zero-width line under a 1,000,000 : 1 matrix is {got} px thick");
+    // A width the cap does bring down still is: 1 user unit is 1,000,000 px along x, but a
+    // vertical line's thickness is capped at four canvas sizes, not left a million pixels wide.
+    let (width, ink) = ink_page("q 1000000 0 0 1 0 0 cm 1 w 0.00002 4 m 0.00002 36 l S Q");
+    let row: f32 = ink.iter().skip(20 * width).take(width).sum();
+    assert!(row <= 40.5, "the capped vertical line stays on the page: {row}");
 }

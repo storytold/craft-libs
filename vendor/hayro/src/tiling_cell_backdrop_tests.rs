@@ -249,3 +249,34 @@ fn an_uncoloured_cells_group_blends_with_the_page() {
     assert!(near(page.at(50, 100), DARK), "left half: {:?}", page.at(50, 100));
     assert!(near(page.at(150, 100), LIGHT), "right half: {:?}", page.at(150, 100));
 }
+
+/// In an uncoloured cell, a group composited under `/BM /Multiply` whose shapes overlap is
+/// multiplied with the page once, as a whole (ISO 32000-2 §11.4.2): two Normal rectangles in the
+/// pattern's dark red cover the overlap once inside the group, and the group then multiplies.
+/// Each shape multiplied on its own darkened the overlap twice. A single shape's case is
+/// [`an_uncoloured_cells_group_blends_with_the_page`].
+#[test]
+fn an_uncoloured_cells_group_with_overlapping_shapes_blends_once() {
+    let content = format!("{BACKDROP} /CP cs 0.5 0 0 /P1 scn 20 20 160 160 re f");
+    let form = "0 0 120 200 re f 80 0 120 200 re f";
+    let page = render(page_pdf_with(&content, 2, 200, "/GM gs /G1 Do", "", form));
+    // 0.5 red multiplied with grey 0.2 and 0.6: in the overlap (page x 100 to 140) and outside it.
+    let (dark, light) = ([26, 0, 0], [77, 0, 0]);
+    assert!(near(page.at(90, 100), dark), "left half, in the overlap: {:?}", page.at(90, 100));
+    assert!(near(page.at(110, 100), light), "right half, in the overlap: {:?}", page.at(110, 100));
+    assert!(near(page.at(160, 100), light), "right half, outside the overlap: {:?}", page.at(160, 100));
+}
+
+/// A fill whose edge falls partway across a pixel keeps that pixel's coverage when its tiles are
+/// drawn over the backdrop: the shape bounds the tiles with its anti-aliased edge, as the fill
+/// would have. A whole-pixel clip, which is right for a clipping path (ISO 32000-2 §10.7.4),
+/// painted the edge pixel in full.
+#[test]
+fn a_blending_cell_keeps_the_fills_partial_edge_pixel() {
+    let content = format!("{BACKDROP} /CP cs 1 0 0 /P1 scn 20.5 20 160 160 re f");
+    let page = render(page_pdf(&content, 2, 200, "/GM gs 0 0 200 200 re f"));
+    // Half of pixel 20 is covered: half the backdrop's grey 0.2, half red multiplied with it.
+    let edge = page.at(20, 100);
+    assert!(near(edge, [51, 26, 26]), "the edge pixel: {edge:?}");
+    assert!(near(page.at(21, 100), DARK), "inside: {:?}", page.at(21, 100));
+}
