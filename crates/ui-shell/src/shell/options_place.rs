@@ -56,7 +56,7 @@ pub struct OptionsBarDrag {
     /// The bar's size.
     pub size: Vec2,
     /// The layer the grip shows on: a floating bar's own, which takes the drop where the bar itself is under the pointer.
-    pub(super) layer: egui::LayerId,
+    pub(super) layer: crate::runtime::egui::LayerId,
 }
 
 /// Where a drop of an options bar drag lands the bar: the place it writes and the rect the bar takes there.
