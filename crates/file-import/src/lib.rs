@@ -269,7 +269,13 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Psd | F::Ase | F::Pdn | F::Tiff | F::OpenExr | F::Affinity => true,
         _ => false,
     };
-    if stitch.is_some() && detected.is_none_or(short_signature) {
+    // An EMF or a placeable WMF has a long signature, unlike a plain WMF, so it keeps its reader.
+    let long_metafile_signature = || match craft_metafile::sniff(bytes) {
+        Some(craft_metafile::Kind::Emf) => true,
+        Some(craft_metafile::Kind::Wmf) => bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]),
+        None => false,
+    };
+    if stitch.is_some() && detected.is_none_or(short_signature) && !long_metafile_signature() {
         return Some(ImportFormat::Embroidery);
     }
     // Metafiles have no entry in the shared detector either; they are known by their headers.
@@ -652,7 +658,12 @@ fn is_text_box(item: &Item, next: Option<&Item>) -> bool {
     let (Item::Path { segs, fill: Some(fill), stroke: None, .. }, Some(Item::Text(text))) = (item, next) else {
         return false;
     };
-    text.background == Some(*fill) && matches!(segs.as_slice(), [Seg::Move(..), Seg::Line(..), Seg::Line(..), Seg::Line(..), Seg::Close])
+    let &[Seg::Move(ax, ay), Seg::Line(bx, by), Seg::Line(cx, cy), Seg::Line(dx, dy), Seg::Close] = segs.as_slice() else {
+        return false;
+    };
+    // A rectangle stays a parallelogram under the file's transforms: its diagonals share a middle.
+    let slack = 1e-3 * (1.0 + (cx - ax).abs() + (cy - ay).abs());
+    text.background == Some(*fill) && (ax + cx - bx - dx).abs() <= slack && (ay + cy - by - dy).abs() <= slack
 }
 
 /// What the reader itself reports as left out of a metafile.
@@ -908,6 +919,9 @@ mod format_tests {
         let plain = wmf[22..].to_vec();
         for (bytes, sized) in [(emf, true), (wmf, true), (plain, false)] {
             assert_eq!(format_for("drawing.bin", &bytes), Some(ImportFormat::Metafile));
+            // A stitch extension only takes the plain WMF, whose header is too short to tell.
+            let named_as_stitches = if sized { ImportFormat::Metafile } else { ImportFormat::Embroidery };
+            assert_eq!(format_for("drawing.exp", &bytes), Some(named_as_stitches));
             let Imported::Vector(scene) = import("drawing.bin", &bytes, Limits::default()).unwrap() else { panic!("a vector scene") };
             assert!((scene.width_mm - 25.4).abs() < 0.1 && (scene.height_mm - 12.7).abs() < 0.1, "{} {}", scene.width_mm, scene.height_mm);
             assert_eq!(scene.shapes.len(), 2, "each fill and its outline are one shape");
