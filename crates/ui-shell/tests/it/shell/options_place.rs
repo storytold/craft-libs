@@ -261,10 +261,11 @@ fn a_dock_band_docks_at_the_edge_only_and_marks_it_with_a_line() {
 }
 
 /// Drags the grip to 4, 13 and 30 points in from `edge` (`sign` points into the window) and checks that a thin band docks
-/// only the first: a line shows along the edge while a release docks, and a floating drop moves the bar off the edge.
-fn drops_from_the_edge(window: &mut Window, edge: f32, sign: f32, bottom: bool, at: [f32; 2], label: &str) {
+/// only the first: a line shows along the edge while a release docks, and a floating drop moves the bar off the edge. Each
+/// drag starts from the bar as it is: `floating` or docked.
+fn drops_from_the_edge(window: &mut Window, edge: f32, sign: f32, bottom: bool, floating: bool, at: [f32; 2], label: &str) {
     for (inside, docks) in [(4.0, true), (13.0, false), (30.0, false)] {
-        window.place = OptionsBarPlace::new(bottom, false, Some(at));
+        window.place = OptionsBarPlace::new(bottom, floating, Some(at));
         let to = pos2(320.0, edge + sign * inside);
         window.hold(to);
         window.pass(Vec::new());
@@ -294,13 +295,13 @@ fn a_dock_band_at_the_bottom_edge_counts_from_the_window_edge_while_the_bar_is_d
         assert!(bar.top() >= docked.body.bottom() - 0.5, "docked at the bottom, the bar is below the body");
         assert!(bar.height() > 13.0, "the bar is taller than the drops tried");
         let label = format!("fixed floating {fixed_float}, docked at the bottom");
-        drops_from_the_edge(&mut window, bar.bottom(), -1.0, true, [80.0, 120.0], &label);
+        drops_from_the_edge(&mut window, bar.bottom(), -1.0, true, false, [80.0, 120.0], &label);
 
         // Once the bar floats, the body reaches the same edge and the band is in the same place.
         window.place = OptionsBarPlace::new(true, true, Some([80.0, 120.0]));
         let edge = window.settle().body.bottom();
         assert!((edge - bar.bottom()).abs() < 0.5, "the body reaches the window's edge once the bar floats");
-        drops_from_the_edge(&mut window, edge, -1.0, true, [80.0, 120.0], &format!("fixed floating {fixed_float}, floating at the bottom"));
+        drops_from_the_edge(&mut window, edge, -1.0, true, true, [80.0, 120.0], &format!("fixed floating {fixed_float}, floating at the bottom"));
     }
 }
 
@@ -313,7 +314,28 @@ fn a_dock_band_reaches_into_the_slot_of_the_docked_bar_when_the_bar_is_not_fixed
     let docked = window.settle();
     let bar = docked.options.expect("the bar starts in the top slot");
     assert!(bar.height() > 13.0, "the bar is taller than the drops tried");
-    drops_from_the_edge(&mut window, bar.top(), 1.0, false, [80.0, 120.0], "docked at the top, not fixed");
+    drops_from_the_edge(&mut window, bar.top(), 1.0, false, false, [80.0, 120.0], "docked at the top, not fixed");
+}
+
+/// A room that holds two bands and a bar floats a drop between the bands, when the band is taller than the bar: the
+/// room is shorter than three bands, but it is not shorter than two bands and a bar.
+#[trial]
+fn a_dock_band_taller_than_the_bar_floats_a_middle_drop_in_a_room_that_holds_two_bands_and_a_bar() {
+    let mut window = Window { bottom_dock: true, ..Window::new() };
+    let tall = window.settle();
+    let bar = tall.options.expect("the bar shows in the top slot").height();
+    let band = (2.0 * bar).ceil();
+    window.dock_band = band as u16;
+    // A body of four and a half bars, so the room it has once the bar floats is five and a half bars tall.
+    window.frames.window(vec2(800.0, 600.0 - tall.body.height() + 4.5 * bar));
+    let short = window.settle();
+    let room = short.body.height() + bar;
+    assert!(room >= 2.0 * band + bar && room < 3.0 * band, "the room holds two bands and a bar and is shorter than three bands: {room}");
+
+    let middle = pos2(short.body.center().x, short.body.bottom() - room / 2.0);
+    window.hold(middle);
+    window.drop_at(middle);
+    assert!(window.place.floating, "a release between the bands floats the bar");
 }
 
 /// A target of an app's own that takes every drop of an options bar drag.
@@ -380,6 +402,101 @@ fn an_apps_own_grip_in_a_floating_panel_drops_on_the_apps_own_target() {
     }
     assert!(taken.get() > 0, "the app's own target takes the drop on the panel's layer");
     assert_eq!(place, OptionsBarPlace::default(), "the shell's place stays as it is");
+}
+
+/// A grip in a panel opened from the floating options bar shows on the panel's layer, not the bar's, so the shell does
+/// not take a release over the panel: the bar stays where it is.
+#[trial]
+fn a_grip_in_a_panel_opened_from_the_floating_bar_leaves_the_bar_where_it_is() {
+    let (grip, text) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let held = OptionsBarPlace::new(false, true, Some([40.0, 60.0]));
+    let mut place = held;
+    let mut frames = Frames::new();
+    frames.window(vec2(640.0, 400.0));
+    let mut pass = |events: Vec<Event>| {
+        frames.frame(events, |ui| {
+            AppShell::new(WindowKey::main())
+                .options_place(Bind::bound(&mut place))
+                .options_bar(
+                    true,
+                    |_| None,
+                    |ui, _, _: &mut ()| {
+                        Text::new("Options").show(ui);
+                        let overlay = Overlay::floating().placed_at(pos2(300.0, 250.0));
+                        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+                        Slab::new(props).id_salt("panel").show(ui, |ui, _| {
+                            grip.set(BarGrip::new().show(ui).rect);
+                            text.set(Text::new("A panel opened from the options bar").show(ui).rect);
+                        });
+                    },
+                )
+                .body(|_, _, _| {})
+                .show(ui, &mut ());
+        });
+    };
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    let from = grip.get().center();
+    let to = text.get().center();
+    pass(vec![moved(from)]);
+    pass(vec![press(from)]);
+    pass(vec![moved(from + vec2(0.0, 12.0))]);
+    pass(vec![moved(to)]);
+    pass(vec![release(to)]);
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    assert_eq!(place, held, "a release over the panel leaves the bar where it was");
+}
+
+/// A grip that is not in the shell's options bar (the app's own, in the body) is not taken by the shell in the room a thin
+/// band adds around the body, the slot of the docked bar.
+#[trial]
+fn a_dock_band_leaves_a_drag_from_another_grip_over_the_slot_of_the_docked_bar() {
+    let (grip, bar) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let mut place = OptionsBarPlace::default();
+    let mut frames = Frames::new();
+    frames.window(vec2(640.0, 400.0));
+    let mut pass = |events: Vec<Event>| {
+        frames.frame(events, |ui| {
+            let out = AppShell::new(WindowKey::main())
+                .options_place(Bind::bound(&mut place))
+                .options_bottom_dock(false)
+                .options_dock_band(12)
+                .options_bar(
+                    true,
+                    |_| None,
+                    |ui, _, _: &mut ()| {
+                        Text::new("Options").show(ui);
+                    },
+                )
+                .body(|ui, _, _| {
+                    grip.set(BarGrip::new().show(ui).rect);
+                })
+                .show(ui, &mut ());
+            if let Some((_, rect)) = out.regions.slots.iter().find(|(key, _)| *key == "options") {
+                bar.set(*rect);
+            }
+        });
+    };
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    let bar = bar.get();
+    assert!(bar.height() > 13.0, "the slot is taller than the band");
+    let from = grip.get().center();
+    // Below the band, where a drop from the bar's own grip floats the bar.
+    let to = pos2(bar.center().x, bar.bottom() - 1.0);
+    pass(vec![moved(from)]);
+    pass(vec![press(from)]);
+    pass(vec![moved(from + vec2(0.0, 12.0))]);
+    pass(vec![moved(to)]);
+    pass(vec![release(to)]);
+    for _ in 0..3 {
+        pass(Vec::new());
+    }
+    assert_eq!(place, OptionsBarPlace::default(), "the shell does not take another grip's drop over the bar's slot");
 }
 
 /// storytold/photocraft#32017

@@ -8,7 +8,7 @@ pub(crate) mod stories;
 
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
-use super::options_place::{FloatingBar, FloatingBarGrip, FloatingBarOwner, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
+use super::options_place::{BarOwner, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
@@ -124,12 +124,13 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = ui.max_rect();
             let strip = FloatingBarGrip(Some((body, strip_width * (body.width() / rect.width()))));
+            let bar_owner = BarOwner(Some((owner, ui.layer_id())));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
             with_env(
                 ui,
                 |overrides| {
                     overrides.values.set(strip);
-                    overrides.values.set(FloatingBarOwner(Some(owner)));
+                    overrides.values.set(bar_owner);
                 },
                 |ui| add(ui, bcx, app),
             );
@@ -139,10 +140,11 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     if let Some(corner) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
         let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| {
+            let bar_owner = BarOwner(Some((owner, ui.layer_id())));
             with_env(
                 ui,
                 |overrides| {
-                    overrides.values.set(FloatingBarOwner(Some(owner)));
+                    overrides.values.set(bar_owner);
                 },
                 |ui| add(ui, bcx, app),
             );
@@ -171,9 +173,11 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     if let Some(popups) = popups {
         region = region.popups(popups);
     }
+    // The options bar's drags name this shell, so it takes them in the room a thin band adds around its body.
+    let bar_owner = (key == keys::OPTIONS).then(|| BarOwner(Some((owner, ui.layer_id()))));
     if !by_content {
         region.props = region.props.fixed_extent();
-        let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
+        let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| with_bar_owner(ui, bar_owner, |ui| add(ui, bcx, app))));
         return (shown.output.response.rect, !ui.is_sizing_pass());
     }
     // A top or bottom slot's content fills its width and is as tall as it is; a rail's is as wide as it is. Only the
@@ -182,10 +186,24 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let along_x = matches!(edge, PaneEdge::Start | PaneEdge::End);
     let shown = region.show(ui, |ui, bcx| {
         let stack = if along_x { Stack::new() } else { Stack::new().fill_width() };
-        stack.show(ui, |ui, _| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
+        stack.show(ui, |ui, _| in_lights_flow(ui, mirrored, |ui| with_bar_owner(ui, bar_owner, |ui| add(ui, bcx, app))));
         !ui.is_sizing_pass()
     });
     (shown.output.response.rect, shown.inner == Some(true))
+}
+
+/// Runs `body` with `owner` set as the options bar's owner when there is one, else as it is.
+fn with_bar_owner<R>(ui: &mut Ui, owner: Option<BarOwner>, body: impl FnOnce(&mut Ui) -> R) -> R {
+    match owner {
+        Some(owner) => with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(owner);
+            },
+            body,
+        ),
+        None => body(ui),
+    }
 }
 
 /// Shows a slot at `place`, held to its room: as a memoized view while the host's `version` is given, else run in
@@ -710,9 +728,9 @@ pub struct AppShell<'a, S> {
     #[prop(name = "options_bottom_dock")]
     bottom_dock: bool,
     /// How many points in from an edge a drop still docks the options bar; a thin line along the edge marks it. An edge
-    /// counts from where the body reaches once the bar floats: the top from where the body starts, the bottom from the
-    /// window's edge, not from the top of a bar docked there. Unset or zero, the band is as high as the bar and the mark
-    /// is the area the docked bar takes.
+    /// counts from where the body reaches once the bar floats: the top from where the body starts, the bottom from where
+    /// it ends (the window's edge, or the top of a status bar), not from the top of a bar docked there. Unset or zero,
+    /// the band is as high as the bar and the mark is the area the docked bar takes.
     #[prop(name = "options_dock_band")]
     dock_band: u16,
     floating_options: Option<[u16; 3]>,
@@ -1348,7 +1366,7 @@ impl<'a, S> AppShell<'a, S> {
                     } else {
                         ctx.layer_transform_from_global(layer).unwrap_or_default() * ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default()
                     };
-                    let target = PlaceTarget { body: regions.body, bar, held, freed, freed_bottom, bottom_dock, dock_band, floating, to_zone };
+                    let target = PlaceTarget { body: regions.body, bar, held, freed, freed_bottom, bottom_dock, dock_band, floating, to_zone, owner };
                     let zone = DropZone::new(layer, to_zone * floating.map_or_else(|| target.zone(), |(_, window)| window));
                     landed = zone_target::<OptionsBarDrag, _>(ui, owner, zone, &target);
                 }

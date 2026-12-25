@@ -57,8 +57,9 @@ pub struct OptionsBarDrag {
     pub size: Vec2,
     /// The layer the grip shows on: a floating bar's own, which takes the drop where the bar itself is under the pointer.
     pub(super) layer: crate::runtime::egui::LayerId,
-    /// The drop zone owner of the shell whose floating options bar the grip sits in; `None` for any other grip, such as
-    /// an app's own on its toolbar, whose drop the shell does not take over.
+    /// The drop zone owner of the shell whose own options bar the grip sits in, on the bar's own layer; `None` for any
+    /// other grip, such as an app's own on its toolbar or in a panel opened from the bar, whose drop the shell does not
+    /// take over.
     pub(super) owner: Option<egui::Id>,
 }
 
@@ -99,10 +100,12 @@ impl FloatingOptionsBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 
-/// Set inside a shell's floating options bar: the owner of that shell's options drop zone. A [`BarGrip`] in it records
-/// the owner in its drag, so only that shell takes the drop on the bar's layer.
+/// Set inside a shell's options bar, docked or floating: the owner of that shell's options drop zone and the layer the
+/// bar shows on. It reaches a panel opened from the bar too, which shows on a layer of its own. A [`BarGrip`] on the
+/// bar's own layer records the owner in its drag, so only that shell takes the drop on the bar's layer, or in the room a
+/// thin band adds around its body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
-pub(super) struct FloatingBarOwner(pub(super) Option<egui::Id>);
+pub(super) struct BarOwner(pub(super) Option<(egui::Id, crate::runtime::egui::LayerId)>);
 
 /// The drop target over the body while an options bar is dragged: an edge band docks the bar there, a short room docks
 /// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
@@ -124,6 +127,9 @@ pub(super) struct PlaceTarget {
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
     /// From the shell's space to the space of the zone's layer.
     pub(super) to_zone: TSTransform,
+    /// This shell's drop zone owner: with a thin band, only a drag from its own options bar is taken in the room beyond
+    /// the body.
+    pub(super) owner: egui::Id,
 }
 
 impl PlaceTarget {
@@ -137,8 +143,8 @@ impl PlaceTarget {
         if self.dock_band.is_some() { self.floated_body().top() } else { self.body.top() }
     }
 
-    /// The bottom edge that docks the bar: with a thin band the window's edge the body reaches once the bar floats, not
-    /// the top of a bar docked there.
+    /// The bottom edge that docks the bar: with a thin band the edge the body reaches once the bar floats (the window's
+    /// edge, or the top of a status bar), not the top of a bar docked there.
     fn dock_bottom(&self) -> f32 {
         if self.dock_band.is_some() { self.floated_body().bottom() } else { self.body.bottom() }
     }
@@ -157,8 +163,13 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held, bottom_dock, dock_band, floating, to_zone, .. } = self;
+        let PlaceTarget { body, bar, held, bottom_dock, dock_band, floating, to_zone, owner, .. } = self;
         let at = to_zone.inverse() * at;
+        // The room a thin band adds beyond the body is the slot of this shell's own options bar: another shell's drag, or
+        // an app's own grip, over it is not this shell's to take.
+        if dock_band.is_some() && floating.is_none() && !body.contains(at) && drag.owner != Some(*owner) {
+            return None;
+        }
         // The room whose edges dock the bar. A thin band lies at the edges the body has once the bar floats, so it is in
         // the same place whether the bar is dragged out of its slot or floats already.
         let room = Rect::from_min_max(pos2(body.left(), self.dock_top()), pos2(body.right(), self.dock_bottom()));
@@ -169,7 +180,7 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
             Landing { place: OptionsBarPlace::new(bottom, false, held.at), rect: Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar)) }
         };
         // Two bands and a bar between them do not fit a shorter room: the bar docks at the nearer half.
-        if in_dock_area && *bottom_dock && room.height() < 3.0 * band {
+        if in_dock_area && *bottom_dock && room.height() < 2.0 * band + *bar {
             return Some(docked(at.y > room.center().y));
         }
         // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band stops at
@@ -274,7 +285,7 @@ impl Component for BarGrip {
             return;
         }
         let Some(start) = cx.press().phase.start() else { return };
-        let owner = cx.env.get::<FloatingBarOwner>().0;
+        let owner = cx.env.get::<BarOwner>().0.filter(|(_, layer)| *layer == cx.response.layer_id).map(|(owner, _)| owner);
         if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
             cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), layer: cx.response.layer_id, owner }, DragPreview::None);
             return;
