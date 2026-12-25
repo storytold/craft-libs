@@ -972,3 +972,93 @@ fn a_rack_long_list_lays_out_the_rows_in_view_and_its_keys_reach_every_entry() {
     assert!(!list_open(&mut fixture), "Enter picks and closes the list");
     assert_eq!(value(&mut fixture), RACK - 1, "the entry Enter picked is the value");
 }
+
+/// Folders three levels deep: each name with its depth.
+const FOLDERS: [(&str, usize); 3] = [("Clients", 0), ("Northern Lakes and Rivers", 1), ("Sketches of the Shore", 2)];
+
+/// The optional text at the end of every option of a nesting trial.
+const NOTE: &str = "Shared";
+
+/// The picker whose open list a nesting trial reads.
+#[derive(Clone, Copy, Debug)]
+enum Picker {
+    Select,
+    ComboBox,
+}
+
+/// The open list of `picker` over "All" and `folders`, each at its depth, in a window `width` wide.
+fn nested_list(picker: Picker, folders: &'static [(&'static str, usize)], width: f32, direction: craft_i18n::Direction) -> Fixture {
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::pickers::ComboBox;
+    let depth = |name: &str| folders.iter().find(|(folder, _)| *folder == name).map_or(0, |(_, depth)| *depth);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = "All".to_owned();
+        let names = std::iter::once("All").chain(folders.iter().map(|(name, _)| *name));
+        let entries: Vec<Entry<String>> = names.map(|name| Entry::new(name.to_owned(), name)).collect();
+        match picker {
+            Picker::Select => {
+                let select = Select::new("Show", Bind::given(held), &entries).sizing(Sizing::FillWidth);
+                let _ = select.decorate(|name, row| row.depth(depth(name)).optional(NOTE)).show(ui);
+            }
+            Picker::ComboBox => {
+                let combo = ComboBox::new("Show", Bind::bound(&mut held), &entries).sizing(Sizing::FillWidth);
+                let _ = combo.decorate(|name, row| row.depth(depth(name)).optional(NOTE)).show(ui);
+            }
+        }
+    });
+    fixture.direction(direction).window(Vec2::new(width, 480.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list of the {picker:?}");
+    fixture
+}
+
+/// How far each folder of [`FOLDERS`] starts past the one above it in the open list, in reading order, and whether a
+/// name is cut.
+fn level_steps(picker: Picker, width: f32, direction: craft_i18n::Direction) -> ([f32; 2], bool) {
+    let fixture = nested_list(picker, &FOLDERS, width, direction);
+    let label = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its name");
+    let start = |name: &str| if direction.is_rtl() { -label(name).rect.right() } else { label(name).rect.left() };
+    let [top, middle, deep] = FOLDERS.map(|(name, _)| start(name));
+    ([middle - top, deep - middle], FOLDERS.iter().any(|(name, _)| label(name).elided))
+}
+
+/// Nested options step in by the same amount at every level, in a list with room for every name and in one that cuts
+/// the names, in both reading directions.
+#[trial]
+fn nested_options_step_in_evenly_in_a_wide_and_a_narrow_list() {
+    use craft_i18n::Direction;
+    for picker in [Picker::Select, Picker::ComboBox] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let (wide, cut) = level_steps(picker, 900.0, direction);
+            assert!(!cut, "{picker:?} {direction:?}: the wide list has room for every name");
+            assert!(wide[0] > 0.0 && (wide[0] - wide[1]).abs() < 0.5, "{picker:?} {direction:?}: uneven steps in a wide list: {wide:?}");
+            let (narrow, cut) = level_steps(picker, 260.0, direction);
+            assert!(cut, "{picker:?} {direction:?}: the narrow list cuts a name");
+            assert!((narrow[0] - narrow[1]).abs() < 0.5, "{picker:?} {direction:?}: uneven steps in a narrow list: {narrow:?}");
+            assert!((narrow[0] - wide[0]).abs() < 0.5, "{picker:?} {direction:?}: a narrow list keeps the step: {narrow:?}, {wide:?}");
+        }
+    }
+}
+
+/// The indent a nested option keeps comes off its name alone: the optional text at its end still drops out where the
+/// name would get narrower than its least width, as it does on the options that are not nested.
+#[trial]
+fn a_nested_option_drops_its_optional_text_before_its_name_is_cut_short() {
+    let notes = |width: f32| {
+        let fixture = nested_list(Picker::Select, &FOLDERS, width, craft_i18n::Direction::Ltr);
+        fixture.texts().iter().filter(|text| text.text == NOTE).count()
+    };
+    assert_eq!(notes(900.0), FOLDERS.len() + 1, "a wide list shows the text of every option");
+    assert_eq!(notes(260.0), 0, "a narrow list keeps the room for the names");
+}
+
+/// An option nested deeper than the list has room for keeps the start of its name inside its row.
+#[trial]
+fn an_option_nested_past_the_lists_width_stays_in_its_row() {
+    const DEEP: [(&str, usize); 2] = [("Clients", 0), ("Shore", 40)];
+    let fixture = nested_list(Picker::Select, &DEEP, 260.0, craft_i18n::Direction::Ltr);
+    let row = fixture.by_label("Shore").expect("the deep row").rect;
+    let label = fixture.texts().iter().find(|text| text.text == "Shore").expect("the deep row paints its name").rect;
+    assert!(label.width() > 0.0 && row.expand(0.5).contains_rect(label), "the name {label:?} is inside its row {row:?}");
+}
