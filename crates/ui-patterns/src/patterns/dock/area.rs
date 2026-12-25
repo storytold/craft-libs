@@ -2815,14 +2815,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
         let id = self.dock.with(("column", place));
+        // The scope's id is the column's own, not its parent's: a dock that moves over the canvas shows from another
+        // `Ui`, and its controls keep their focus and take the activation queued for them.
+        let scope = UiBuilder::new().max_rect(at.cell).scope_id(id.with("scope"));
         let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
-            self.column(ui, name, column, at, id);
+            ui.scope_builder(scope, |ui| self.column(ui, name, column, at, id));
             return;
         };
-        let cell = at.cell;
         let view = ColumnView { id, key, first, pass: &mut *self, column, at, name: name.clone() };
         // The view's room is the column's cell, so the pointer over the cell, and nowhere else, runs it.
-        let drawn = ui.scope_builder(UiBuilder::new().max_rect(cell), |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
+        let drawn = ui.scope_builder(scope, |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
         if let Some(drawn) = drawn {
             self.add_drawn(ui, drawn);
         }

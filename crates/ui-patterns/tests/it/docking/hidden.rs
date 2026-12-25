@@ -9,6 +9,7 @@ use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDrag, PanelKey,
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -306,6 +307,35 @@ fn docks_over_the_canvas_leave_it_the_whole_room_and_take_the_pointer() {
     over.set(false);
     fixture.settle();
     assert_eq!((rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action")), beside, "and back beside it");
+}
+
+/// A dock that moves over the canvas keeps its controls: focus stays on the focused one, and an activation from
+/// assistive technology that arrives in the same pass as the move reaches its control.
+#[trial]
+fn a_dock_that_moves_over_the_canvas_keeps_focus_and_the_queued_activation() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let over = Rc::new(Cell::new(false));
+    let lies_over = Rc::clone(&over);
+    let workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = ClickPanels(Rc::clone(&seen));
+        let config = DockConfig::default().docks_over_canvas(lies_over.get());
+        DockArea::new("Docks move", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(780.0, 400.0)).settle();
+    let action = fixture.by_label("Revealed action").expect("the panel shows");
+    fixture.access(AccessActionKind::Focus, &action).settle();
+    let focused = fixture.focused();
+    assert!(focused.is_some(), "the panel's button has focus");
+    for lies_over in [true, false] {
+        clicks.borrow_mut().clear();
+        over.set(lies_over);
+        fixture.access(AccessActionKind::Click, &action).settle();
+        assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "over the canvas {lies_over}: the activation reaches the button");
+        assert_eq!(fixture.focused(), focused, "over the canvas {lies_over}: focus stays");
+    }
 }
 
 /// The shell and the config of an end dock that covers the canvas: revealed at its edge after Shift+Tab, or over it in

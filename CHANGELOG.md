@@ -258,6 +258,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the dock.
 - The wheel, a pinch included, over a dock that lies over the canvas, in body-only mode too, no longer moves the canvas
   under the dock (`WheelTaker::covers`, which `runtime::pointer::hold_ground` registers).
+- The controls in a dock keep their ids, and with them the focus, while the dock moves over the canvas or back.
 
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
