@@ -260,9 +260,10 @@ pub enum TimelineLook {
     /// row, a grey work-area bar with brighter ends, ruler labels eight label heights apart that shade In and Out
     /// under their line, a ruler drag that snaps within a hit target, a fit that leaves 6% past the end, a docked zoom
     /// bar in its own row under the panes, a marching-ants marquee, a snap line ended by a triangle at each edge of the
-    /// panes, a selected clip outlined thick in `text.on_picture` with its name in a band at its top, a locked track
-    /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
-    /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
+    /// panes, a selected clip outlined thick in `text.on_picture` with its name in a band at its top, each track ruled
+    /// along its bottom across header and lane, a locked track striped over its whole lane, the video pane's rows against
+    /// the divider with a track's room above them, and the panel's timecode as inline text in a padded column with the
+    /// marker and wrench toolbar glyphs.
     Video,
     /// A music arrangement uses the standard controls, with track dividers and label-coloured title bands above
     /// tinted note or waveform previews. A compact clip without room for a separate band shows its preview alone.

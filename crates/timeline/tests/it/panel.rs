@@ -407,15 +407,16 @@ fn a_video_look_rules_every_track_across_its_lane() {
 #[trial]
 fn a_video_look_rules_a_track_over_its_selected_gap() {
     let mut panel = panel();
+    // V2, not V1: the rule between the video and audio panes runs along V1's bottom and would stand in for the track's.
     panel.set(|sequence| {
-        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(8.0, 12.0))];
-        sequence.gap = Some((V1, span(6.0, 8.0)));
+        sequence.clips = vec![(ClipId(1), V2, span(2.0, 6.0)), (ClipId(3), V2, span(8.0, 12.0))];
+        sequence.gap = Some((V2, span(6.0, 8.0)));
     });
     panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
     panel.fixture.settle();
     let shapes = panel.fixture.frame_shapes();
-    let row = panel.sequence.borrow().rows.iter().find(|row| row.track == V1).cloned().expect("V1 is shown");
-    let (gap_left, gap_right) = (panel.at(V1, 6.0).x, panel.at(V1, 8.0).x);
+    let row = panel.sequence.borrow().rows.iter().find(|row| row.track == V2).cloned().expect("V2 is shown");
+    let (gap_left, gap_right) = (panel.at(V2, 6.0).x, panel.at(V2, 8.0).x);
     let fill = shapes
         .iter()
         .position(|shape| {
@@ -435,8 +436,8 @@ fn a_video_look_rules_a_track_over_its_selected_gap() {
                 && line.right() >= row.rect.right() - 1.0
                 && (line.bottom() - row.rect.bottom()).abs() <= 2.0
         })
-        .expect("V1 is ruled across its lane");
-    assert!(rule > fill, "the gap's fill ({fill}) covers V1's rule ({rule})");
+        .expect("V2 is ruled across its lane");
+    assert!(rule > fill, "the gap's fill ({fill}) covers V2's rule ({rule})");
 }
 
 /// The key that names one node on screen, as its target.
