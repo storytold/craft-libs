@@ -322,6 +322,28 @@ fn typing_a_ratio_in_several_steps_fits_from_the_frame_the_edit_began_with() {
     assert_eq!(frame.rect.center(), base.rect.center());
 }
 
+/// photocraft#32932: a ratio keeps the width of a drawn frame. The canvas is 400 x 300.
+#[trial]
+fn a_ratio_keeps_the_width_of_a_drawn_frame() {
+    let rig = Rig::new(square());
+    let mut host = rig.host.borrow_mut();
+    let Host { tool, settings, document, .. } = &mut *host;
+    for (drawn, expected) in [
+        (upright(100.0, 100.0, 300.0, 200.0), upright(100.0, 50.0, 300.0, 250.0)),
+        (upright(100.0, 50.0, 200.0, 250.0), upright(100.0, 100.0, 200.0, 200.0)),
+        // The new height would pass the top edge: the frame moves down and keeps its size.
+        (upright(100.0, 30.0, 300.0, 130.0), upright(100.0, 0.0, 300.0, 200.0)),
+        // Higher than the canvas: the frame shrinks to it, here from the whole canvas.
+        (upright(0.0, 0.0, 400.0, 300.0), upright(50.0, 0.0, 350.0, 300.0)),
+        // Past the canvas already: nothing holds the frame to it.
+        (upright(-50.0, 0.0, 450.0, 300.0), upright(-50.0, -100.0, 450.0, 400.0)),
+    ] {
+        tool.crop_to(drawn);
+        tool.refit(settings, document, &units(), false);
+        assert_eq!(tool.frame(), Some(expected), "from {drawn:?}");
+    }
+}
+
 #[trial]
 fn the_pens_eraser_end_standing_in_for_the_tool_keeps_the_frame_pending_until_the_tip_returns() {
     let mut rig = Rig::new(classic());
