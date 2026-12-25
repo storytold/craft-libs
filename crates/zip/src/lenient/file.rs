@@ -91,6 +91,7 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
     // declared-then-adjacent candidates, as before.
     let locator_ok = Reader::new(&locator).u32_le(4) == Some(0) && Reader::new(&locator).u32_le(16) == Some(1);
     let mut zip64 = None;
+    let mut validated = None;
     if let (Some(at), true) = (locator_at, locator.starts_with(b"PK\x06\x07")) {
         let offset = Reader::new(&locator).u64_le(8).ok_or(ZipError::Truncated("zip64 locator"))?;
         if saturated {
@@ -107,8 +108,12 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
                 let z_offset = rr.u64_le(48).ok_or(ZipError::Truncated("zip64 record"))?;
                 zip64 = Some((record_at, z_size, z_offset, Some((record, locator))));
             }
-        } else if locator_ok && let Some(record_at) = unsaturated_zip64_record(file, at, offset, classic, max_directory_bytes) {
-            zip64 = Some((record_at, u64::from(size), u64::from(classic_offset), None));
+        } else if locator_ok {
+            let (record_at, directory) = unsaturated_zip64_record(file, at, offset, classic, max_directory_bytes);
+            validated = directory;
+            if let Some(record_at) = record_at {
+                zip64 = Some((record_at, u64::from(size), u64::from(classic_offset), None));
+            }
         }
     }
     let (directory_end, size, offset, zip64) = match zip64 {
@@ -124,7 +129,12 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
     let prefix = start.checked_sub(offset).ok_or(ZipError::Corrupt("directory sits before its stated offset".into()))?;
     // The directory and its end records alone, their offsets rewritten for that buffer. The
     // ZIP64 records go along only when the classic fields need them, as `zip::parse` reads them.
-    let mut directory = read_at(file, start, size)?;
+    // The bytes already read to validate the chosen interpretation are the directory;
+    // a bounded source is not charged for reading them again.
+    let mut directory = match validated {
+        Some(bytes) if bytes.len() as u64 == size => bytes,
+        _ => read_at(file, start, size)?,
+    };
     if let Some((mut record, mut locator)) = zip64 {
         put(&mut record, 4, &(ZIP64_RECORD - 12).to_le_bytes())?;
         put(&mut record, 48, &0u64.to_le_bytes())?;
@@ -171,16 +181,19 @@ struct ClassicEnd {
 /// order and no candidate costs a seek. The walks run in memory over that union with each
 /// distinct record position stepped from once, however many candidates imply overlapping
 /// directories. If the union read fails where a candidate's own directory would not, each
-/// agreeing directory is retried alone.
+/// agreeing directory is retried alone. The directory bytes read for the chosen
+/// interpretation (the classic one when it wins or no candidate is adopted, the adopted
+/// candidate's otherwise) are returned with the record offset, so the caller does not
+/// read the same directory again.
 fn unsaturated_zip64_record(
     file: &mut (impl Read + Seek),
     locator_at: u64,
     declared: u64,
     classic: ClassicEnd,
     max_directory_bytes: u64,
-) -> Option<u64> {
+) -> (Option<u64>, Option<Vec<u8>>) {
     if locator_at < ZIP64_RECORD {
-        return None;
+        return (None, None);
     }
     let first = locator_at.saturating_sub(zip::ZIP64_RECOVERY_SEARCH as u64);
     let window = read_at(file, first, locator_at - first).ok();
@@ -246,42 +259,47 @@ fn unsaturated_zip64_record(
         }
     }
     if classic.total == 0 {
-        return agreeing.first().copied();
+        return (agreeing.first().copied(), None);
     }
     if agreeing.is_empty() {
-        return None;
+        return (None, None);
     }
     let size = u64::from(classic.size);
     if size > max_directory_bytes {
-        return None;
+        return (None, None);
     }
     let total = u64::from(classic.total);
     let mut walker = zip::DirectoryWalker::new(locator_at.saturating_add(20));
     // A readable classic directory wins over every candidate, as in `zip::parse`; a
     // classic directory that cannot be read does not block a genuine record.
-    if let Some(start) = (locator_at + 20).checked_sub(size)
-        && let Ok(bytes) = read_at(file, start, size)
-        && walker.walks_with_trailing(&bytes, start, start, locator_at.saturating_add(20), total)
+    let classic_bytes = (locator_at + 20).checked_sub(size).and_then(|start| read_at(file, start, size).ok().map(|bytes| (start, bytes)));
+    if let Some((start, bytes)) = &classic_bytes
+        && walker.walks_with_trailing(bytes, *start, *start, locator_at.saturating_add(20), total)
     {
-        return None;
+        return (None, classic_bytes.map(|(_, bytes)| bytes));
     }
     // The union of the agreeing window candidates' directories, read once when first needed.
     let mut union: Option<Option<(u64, Vec<u8>)>> = None;
     for record_at in agreeing.iter().copied() {
         let Some(start) = record_at.checked_sub(size) else { continue };
-        let walks = if in_window(record_at) {
+        let directory = if in_window(record_at) {
             let union = union.get_or_insert_with(|| {
                 let starts = agreeing.iter().filter(|&&at| in_window(at)).filter_map(|&at| at.checked_sub(size));
                 let union_start = starts.min()?;
                 let union_end = agreeing.iter().filter(|&&at| in_window(at)).max().copied()?;
                 read_at(file, union_start, union_end - union_start).ok().map(|bytes| (union_start, bytes))
             });
-            union.as_ref().is_some_and(|(union_start, bytes)| walker.walks_to_end(bytes, *union_start, start, record_at, total))
+            union.as_ref().and_then(|(union_start, bytes)| {
+                let at = usize::try_from(start.checked_sub(*union_start)?).ok()?;
+                bytes.get(at..at.checked_add(usize::try_from(size).ok()?)?).map(<[u8]>::to_vec)
+            })
         } else {
-            read_at(file, start, size).is_ok_and(|directory| walker.walks_to_end(&directory, start, start, record_at, total))
+            read_at(file, start, size).ok()
         };
-        if walks {
-            return Some(record_at);
+        if let Some(directory) = directory
+            && walker.walks_to_end(&directory, start, start, record_at, total)
+        {
+            return (Some(record_at), Some(directory));
         }
     }
     // The union widened into a range the source cannot read; a candidate's own directory
@@ -289,13 +307,14 @@ fn unsaturated_zip64_record(
     if matches!(union, Some(None)) {
         for record_at in agreeing.iter().copied().filter(|&at| in_window(at)) {
             let Some(start) = record_at.checked_sub(size) else { continue };
-            let walks = read_at(file, start, size).is_ok_and(|directory| walker.walks_to_end(&directory, start, start, record_at, total));
-            if walks {
-                return Some(record_at);
+            if let Ok(directory) = read_at(file, start, size)
+                && walker.walks_to_end(&directory, start, start, record_at, total)
+            {
+                return (Some(record_at), Some(directory));
             }
         }
     }
-    None
+    (None, classic_bytes.map(|(_, bytes)| bytes))
 }
 
 /// Overwrite `bytes` at `at` in a record read from the file.
@@ -1065,6 +1084,23 @@ mod tests {
         assert_eq!(parsed.entries[0].name, "classic.bin");
         assert_eq!(zip::read_entry(&bytes, &parsed.entries[0], 1 << 20).unwrap(), b"classic data");
         assert_eq!(read(&bytes, "classic.bin").unwrap().as_deref(), Some(b"classic data".as_slice()));
+    }
+
+    /// The directory validated while choosing between the classic and ZIP64 records is
+    /// the directory handed back: a bounded source whose allowance covers the tail,
+    /// recovery window and both directory interpretations is not charged a third
+    /// directory read for the same bytes.
+    #[test]
+    fn a_validated_directory_is_not_read_again() {
+        let names: Vec<String> = (0..2000).map(|i| format!("f{i:04}")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let archive = crate::lenient::testkit::zip_stored(&files);
+        let size = u64::from(Reader::new(&archive).u32_le(archive.len() - 22 + 12).unwrap());
+        let zip64 = as_zip64(&archive, &[]);
+        let (mut bounded, _indexing) = crate::MetadataReader::new(Cursor::new(zip64), size + 70_000).unwrap();
+        let records = directory_record_names(&mut bounded, MAX_DIRECTORY, 2000).unwrap();
+        assert_eq!(records.len(), 2000);
+        assert_eq!(records[0].name, b"f0000");
     }
 
     /// Absolute walk positions past 4 GiB stay distinct, as on a 32-bit target where
