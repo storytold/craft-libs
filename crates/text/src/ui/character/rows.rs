@@ -14,14 +14,14 @@ use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
+use craft_ui::text::{NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
 use super::{
-    AUTO_LEADING, AUTO_ROW, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, KerningName, LEADING_RANGE, Leading,
-    PRESET_DECIMALS, SIZE_PRESETS, TRACKING_RANGE,
+    AUTO_LEADING, AUTO_ROW, CharacterChange, CharacterValues, CharacterWords, FontHeightReference, LEADING_RANGE, Leading, PRESET_DECIMALS,
+    SIZE_PRESETS, TRACKING_RANGE,
 };
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::FontPicker;
@@ -641,7 +641,7 @@ pub(crate) fn style_leading_row(
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let look = RowLook { auto, blank: true, ..RowLook::default() };
     let Some(out) = lengths.row_output(ui, row, None, None, RowMode::Panel, look) else { return Vec::new() };
-    let passed = leading.is_none() && out.edit.text_lost_focus && ui.input(|input| input.key_pressed(egui::Key::Tab));
+    let passed = leading.is_none() && out.edit.left_by_tab.is_some();
     let mut edits = leading_events(ui, out.edit.events, leading, |value| Some(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32))));
     let decided = edits.iter().any(|edit| matches!(edit, EditEvent::Commit { .. } | EditEvent::Set { .. }));
     if out.preset == Some(NumberPick::Choice(AUTO_ROW)) || (passed && !decided) {

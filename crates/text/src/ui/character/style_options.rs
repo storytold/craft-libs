@@ -324,6 +324,10 @@ impl<'a> TextStyleOptions<'a> {
         let c = &shown_character;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
+        #[cfg(feature = "font-picker")]
+        let picks_font = picker.is_some();
+        #[cfg(not(feature = "font-picker"))]
+        let picks_font = false;
         let env = Env::of(ui);
         let words = env.words::<TextStyleOptionsWords>();
         let cw = env.words::<CharacterWords>();
@@ -409,7 +413,7 @@ impl<'a> TextStyleOptions<'a> {
                 };
                 // A field without a check beside it has its name in front of it.
                 let named = |label: &Label| if blank { text_side(label) } else { hidden_side() };
-                let mut length = |ui: &mut Ui, row| {
+                let length = |ui: &mut Ui, row| {
                     let look = RowLook { blank, ..RowLook::default() };
                     lengths.row_output(ui, row, None, None, RowMode::Panel, look).map(|out| out.edit.events).unwrap_or_default()
                 };
@@ -433,10 +437,22 @@ impl<'a> TextStyleOptions<'a> {
                             let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth));
                             found.extend(character(family.edits));
                         };
-                        if blank {
+                        if !blank {
+                            family(ui);
+                        } else if picks_font {
                             Field::new(cw.family.clone()).side(text_side(&cw.family)).show(ui, |ui, _| family(ui));
                         } else {
-                            family(ui);
+                            let family_entries = string_entries(families.iter().map(|name| (name.clone(), name.clone())));
+                            let (side, value) = (text_side(&cw.family), mixed(c.family.clone()));
+                            found.extend(character(dressed_select_row(
+                                ui,
+                                &cw.family,
+                                side,
+                                value,
+                                &family_entries,
+                                CharacterChange::Family,
+                                |select| select.sizing(Sizing::FillWidth).mixed_label(""),
+                            )));
                         }
                         let style = mixed(c.style.clone());
                         found.extend(character(dressed_select_row(
