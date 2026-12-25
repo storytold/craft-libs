@@ -2,10 +2,10 @@
 //! on Windows 10 1809 and later: the per-user font registry (`HKCU\Software\Microsoft\Windows
 //! NT\CurrentVersion\Fonts`), `AddFontResourceW` and `RemoveFontResourceW` for the running
 //! session, and the `WM_FONTCHANGE` broadcast. It also lists the files of the fonts GDI has
-//! loaded ([`gdi_font_files`]).
+//! loaded ([`gdi_font_files`]), and gives a file's change time ([`change_time`]).
 //!
-//! This is the one crate in `crates/` that may use `unsafe` (AGENTS.md): the session calls and
-//! the DirectWrite (COM) and GDI calls exist only as unsafe functions. Each one is a small function of its own with `allow(unsafe_code)`.
+//! This is the one crate in `crates/` that may use `unsafe` (AGENTS.md): the session calls, the
+//! change time and the DirectWrite (COM) and GDI calls exist only as unsafe functions. Each one is a small function of its own with `allow(unsafe_code)`.
 //! On other systems the calls report that they are unsupported, or do nothing.
 
 use std::io;
@@ -68,6 +68,14 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
     }
 }
 
+/// When the data or the attributes of the file at `path` last changed, in steps of 100 ns since
+/// 1601. Unlike the modification time, a program that copies or unpacks a file doesn't set it.
+/// The file is opened for its attributes only. `None` when it can't be, when its file system
+/// keeps no such time (FAT), and on other systems.
+pub fn change_time(path: &Path) -> Option<i64> {
+    imp::change_time(path)
+}
+
 #[cfg(windows)]
 mod gdi;
 
@@ -79,11 +87,14 @@ pub use gdi::PrivateFont;
 mod imp {
     use std::io;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
 
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
     use windows_sys::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
     use windows_sys::Win32::Graphics::Gdi::{AddFontResourceW, RemoveFontResourceW};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx};
     use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
     use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_FONTCHANGE};
 
@@ -173,6 +184,42 @@ mod imp {
         // outlives the call, which only writes it.
         unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut result) };
     }
+
+    #[allow(unsafe_code)]
+    pub fn change_time(path: &Path) -> Option<i64> {
+        let file = std::fs::File::options().access_mode(FILE_READ_ATTRIBUTES).open(path).ok()?;
+        let mut info = FILE_BASIC_INFO::default();
+        let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).ok()?;
+        // SAFETY: the handle is open while `file` is, and the call writes at most `size` bytes, the
+        // size of `info`, which outlives it. `FileBasicInfo` is the class that fills a `FILE_BASIC_INFO`.
+        let filled = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, (&raw mut info).cast(), size) };
+        (filled != 0 && info.ChangeTime != 0).then_some(info.ChangeTime)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::change_time;
+
+        /// The change time tells a rewrite whose modification time was put back.
+        #[test]
+        fn a_rewrite_that_keeps_the_modification_time_has_a_new_change_time() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Draft.ttf");
+            std::fs::write(&path, b"one").unwrap();
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let before = change_time(&path).unwrap();
+            // The clock behind file times goes in steps, so write until it has moved on.
+            let after = std::iter::repeat_with(|| {
+                std::fs::write(&path, b"two").unwrap();
+                std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+                change_time(&path).unwrap()
+            })
+            .find(|after| *after != before);
+            assert!(after > Some(before));
+            assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
+            assert_eq!(change_time(&dir.path().join("missing.ttf")), None);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -199,4 +246,8 @@ mod imp {
     }
 
     pub fn broadcast_font_change() {}
+
+    pub fn change_time(_path: &Path) -> Option<i64> {
+        None
+    }
 }

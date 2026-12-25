@@ -185,8 +185,8 @@ pub enum ItemKeys {
     Owner,
     /// A cursor of the collection's own (a timeline stack's cell cursor): the arrows, with every modifier, reach the
     /// collection's `update` as moves (`Intent::Move`) and move no lead; the arrow moves it leaves stay untaken, so an
-    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys stay with the collection, as
-    /// under [`Owner`](Self::Owner).
+    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys reach `update` first too, and
+    /// the ones it leaves move the lead.
     Cursor,
 }
 
@@ -285,6 +285,20 @@ impl RowHeight {
     }
 }
 
+/// What Tab and Shift+Tab in an open rename do at an item (`Collection::rename_tab`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameTab {
+    /// They pass the item.
+    Skip,
+    /// They select the item and open its rename field.
+    Rename,
+    /// They select the item and open no field: the walk ends there. Shift+Tab with no item to stop at above goes to the
+    /// last such item (a layer stack's Background). Where the selection is a pick beside the current item
+    /// ([`CollectionProps::picks_beside_current`]), they move the current item and leave the picks as they are.
+    Select,
+}
+
 /// What a collection reads from the app: plain data. A new builder's name is added to the forwarder list in
 /// `crates/ui-macros/src/props.rs`, so the components that embed these props forward it.
 #[derive(Clone, Debug)]
@@ -317,6 +331,12 @@ pub struct CollectionProps {
     /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
     /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
     pub rename_on_name_only: bool,
+    /// The plain Down arrow does nothing in the rename editor, which stays open with the typed text; off, it moves the lead to
+    /// the next item, which commits the name.
+    pub rename_ignores_down: bool,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor, which stays open with the typed text; off, they
+    /// commit the name.
+    pub rename_plain_enter: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -330,6 +350,9 @@ pub struct CollectionProps {
     /// A press on the empty space below the rows empties the selection. Off: only a key or a press on an item
     /// changes it, so a history list keeps its mark.
     pub allow_empty: bool,
+    /// Escape on a focused collection that selects several items empties the selection. Off: the key stays with the
+    /// commands around the collection, as it does for a single selection.
+    pub escape_clears: bool,
     /// Where the lead starts.
     pub lead_on_open: LeadOnOpen,
     /// What the pointer moving over the rows changes: the lead, and for some lists the selection too.
@@ -416,7 +439,8 @@ pub struct CollectionProps {
     pub current: Option<Arc<dyn Any + Send + Sync>>,
     /// The selection is a pick kept beside the current item (Acrobat's Pages panel): a plain click on an item moves
     /// the lead there and empties the selection, and Cmd/Ctrl- and Shift-clicks pick without moving the lead, counting
-    /// the current item as picked while nothing is. Off, a plain click selects the item it lands on.
+    /// the current item as picked while nothing is. Tab in a rename (`Collection::rename_tab`) moves the lead without
+    /// emptying the picks. Off, a plain click selects the item it lands on.
     pub picks_beside_current: bool,
     /// What an item drag shows by the pointer, with [`RowPreview::Item`]. `None` shows the name chip.
     pub drag_picture: Option<DragPicture>,
@@ -554,12 +578,15 @@ impl CollectionProps {
             rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
+            rename_ignores_down: false,
+            rename_plain_enter: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
             activate: ActivateOn::DoubleClick,
             striped: false,
             allow_empty: false,
+            escape_clears: true,
             lead_on_open: LeadOnOpen::Selected,
             hover_lead: HoverLead::Off,
             arrows_select: true,
@@ -742,6 +769,21 @@ impl CollectionProps {
         self
     }
 
+    /// The plain Down arrow does nothing in the rename editor instead of committing the name and moving the lead.
+    #[must_use]
+    pub const fn rename_ignores_down(mut self, on: bool) -> Self {
+        self.rename_ignores_down = on;
+        self
+    }
+
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor instead of committing the name; Enter and
+    /// Alt+Enter still commit it.
+    #[must_use]
+    pub const fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
+        self
+    }
+
     /// The columns.
     #[must_use]
     pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self {
@@ -774,6 +816,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn allow_empty(mut self, on: bool) -> Self {
         self.allow_empty = on;
+        self
+    }
+
+    /// Escape on a focused collection that selects several items empties the selection; off, the key stays with the
+    /// commands around it.
+    #[must_use]
+    pub const fn escape_clears(mut self, on: bool) -> Self {
+        self.escape_clears = on;
         self
     }
 

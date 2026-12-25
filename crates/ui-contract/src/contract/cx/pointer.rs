@@ -251,7 +251,8 @@ impl Pointer for CxCore<'_> {
             return None;
         }
         // A target under the pointer in another window takes the drop of a drag that left this one.
-        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
+        let payload = drag::active::<P>(&self.ctx)
+            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
@@ -283,10 +284,10 @@ impl CxCore<'_> {
         crate::runtime::egui::input::field_turns(&self.ctx, page_lines)
     }
 
-    /// Whether the held press that opened this component's popup is over the visible part of the component.
+    /// Whether the held press that opened the popup this component is in, dragged since, is over the component, enabled
+    /// or not, and nothing covers it there (a submenu over its parent menu's rows).
     pub fn opening_drag_over(&self) -> bool {
-        let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;
-        crate::contract::steps::takes_activation(self.resolved) && crate::runtime::overlay::opening_drag_inside(&self.ctx, screen)
+        crate::runtime::overlay::opening_drag(&self.ctx) && crate::runtime::pointer::hovers_under_press(&self.ctx, self.id)
     }
 
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
@@ -406,14 +407,16 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
-    /// The value a primary-button sweep sets on this toggle. Only siblings in the same layout
-    /// participate. A control that uses this must sense both clicks and drags.
+    /// The value a primary-button sweep sets on this toggle. Only the toggles of its group participate: those in the
+    /// same layout, where a labeled row counts as the toggle it shows, or all those under a container with
+    /// `ContainerProps::toggle_sweep`. A control that uses this must sense both clicks and drags.
     ///
     /// A drag that starts on this toggle sets it only once it is a sweep: the pointer has crossed another
-    /// toggle of the layout, or the button goes up over this one. A drag that does neither is a press released
+    /// toggle of the group, or the button goes up over this one. A drag that does neither is a press released
     /// outside the control and leaves the value as it was.
     pub fn swept_toggle(&self, on: Option<bool>) -> Option<bool> {
         let group = self.pointer_group?;
+        crate::runtime::replay::note_sweep_group(&self.ctx, group);
         let target = crate::runtime::toggle_sweep::ToggleTarget {
             id: self.id,
             layer: self.response.layer_id,

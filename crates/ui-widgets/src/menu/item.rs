@@ -119,7 +119,8 @@ impl RowInput {
         let moving = crate::runtime::pointer::position_changed(&cx.core.ctx);
         // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
         // the pass's resolution of what lies under the pointer answers for it.
-        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
+        // While the press that opened the menu is held only its opener hovers: the row under the drag stands in for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id) || cx.opening_drag_over();
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
         let by_key = cx.activation().is_some_and(|activation| activation.by_key);
@@ -358,6 +359,36 @@ pub enum MenuIcons {
 impl crate::runtime::env::EnvValue for MenuIcons {
     fn root() -> Self {
         MenuIcons::Shown
+    }
+}
+
+/// The side of the icons and marks in menu rows as a percentage of the control's icon: 100 (the default) keeps the
+/// control's. Larger icons make the rows higher by as much. A tool rail sets it for its slots' flyouts, so their rows
+/// show the tools at the rail's own size (`RailDensity::scaled`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct MenuIconScale(u16);
+
+impl Default for MenuIconScale {
+    fn default() -> Self {
+        MenuIconScale(100)
+    }
+}
+
+impl MenuIconScale {
+    /// Icons at `percent` of the control's icon, from 100 to 300; one outside them becomes the nearer end.
+    pub const fn new(percent: u16) -> Self {
+        MenuIconScale(match percent {
+            0..=99 => 100,
+            100..=300 => percent,
+            _ => 300,
+        })
+    }
+
+    /// The side of a row's icon where the control's is `side`; a scaled side is in whole points, and no less than
+    /// `side`.
+    fn side(self, side: f32) -> f32 {
+        if self.0 == 100 { side } else { (side * f32::from(self.0) / 100.0).round().max(side.ceil()) }
     }
 }
 
@@ -733,7 +764,7 @@ impl<'a> MenuItem<'a> {
 
     /// The row's columns, for a label line `line` high.
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
-        let side = cx.icon();
+        let side = cx.style.icon.side;
         let command = cx.command();
         let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
@@ -861,12 +892,16 @@ impl Component for MenuItem<'_> {
                 .when(Flags::SELECTED, c(chosen_ink))
         };
         let control = cx.control();
+        let side = cx.env::<MenuIconScale>().side(control.icon);
+        // A larger icon keeps the margin above and below it that the control's icon has.
+        let mut metrics = row_metrics(cx, key.compact);
+        metrics.min_size.y += (side - control.icon).max(0.0);
         MenuItemStyle {
             surface,
             focus: cx.focus_look(),
-            metrics: row_metrics(cx, key.compact),
+            metrics,
             text: TextLook::new(TypeRole::Body, ink(normal)),
-            icon: IconLook::new(control.icon, ink(normal)),
+            icon: IconLook::new(side, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
@@ -889,7 +924,7 @@ impl Component for MenuItem<'_> {
         let padding = metrics.padding;
         // The label line paint finds (`label_line`): the row is at least its least height, and the sample is as high
         // as that line.
-        let line = label.y.max(cx.icon()).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
+        let line = label.y.max(cx.style.icon.side).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
         let columns = self.columns(cx, &level, line);
         let gap = cx.gap();
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
@@ -983,7 +1018,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
+        self.active_highlight = enabled && (active_highlight || cx.opening_drag_over());
         // A crossed row waits for the rest to end: one pass when it does.
         if heading
             && let Some(rested) = rested

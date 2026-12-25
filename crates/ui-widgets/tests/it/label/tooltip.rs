@@ -4,9 +4,9 @@
 //! text as its tooltip. An info mark at a label's start shows its own tip beside the label's.
 
 use super::kit::PlainStyle;
-use craft_behavior::Sense;
+use craft_behavior::{MotionMode, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::tooltip::{DELAY, GRACE};
 use craft_ui::contract::{
     CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
 };
@@ -486,7 +486,7 @@ fn a_pressed_cut_face_stays_dismissed_after_its_select_closes() {
 struct Spots {
     #[common]
     common: Common,
-    spot: Rect,
+    spots: Vec<Rect>,
     at: craft_ui::contract::TooltipAt,
 }
 
@@ -504,9 +504,16 @@ impl Component for Spots {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
-        let tip = craft_ui::contract::TooltipSpec::new(craft_ui::runtime::env::Label::from("Alpha\nUnchecked comment")).at(self.at);
-        let _ =
-            cx.part(SPOT, self.spot).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG).tooltip(tip).pointer_only("a panel reaches the spots");
+        for (index, spot) in (0..).zip(&self.spots) {
+            let text = match index {
+                0 => "Alpha\nUnchecked comment",
+                1 => "Beta\nA comment nobody has checked yet",
+                _ => "Gamma",
+            };
+            let tip = craft_ui::contract::TooltipSpec::new(craft_ui::runtime::env::Label::from(text)).at(self.at);
+            let part = cx.part(SPOT.at(index), *spot).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG);
+            let _ = part.tooltip(tip).pointer_only("a panel reaches the spots");
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -522,10 +529,107 @@ fn a_part_tip_shows_on_a_rest_on_the_part() {
     for at in [TooltipAt::Pointer, TooltipAt::Control] {
         let spot = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::splat(30.0));
         let added = texts_added_by_hover(move |ui| {
-            Spots { common: Common::new(), spot, at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
+            Spots { common: Common::new(), spots: vec![spot], at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
             spot
         });
         assert!(added.iter().any(|text| text.contains("Alpha")), "the spot's tip shows ({at:?}): {added:?}");
+    }
+}
+
+/// The tip of the part the pointer goes to is placed by its own size and side from the first frame: the first part's
+/// shorter tip opened above its part at the window's bottom, and the second one, at the window's end, opens below its
+/// part and whole inside the window.
+#[trial]
+fn a_part_tip_takes_no_place_from_another_parts_tip() {
+    use craft_ui::contract::TooltipAt;
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let first = Rect::from_min_size(Pos2::new(20.0, 265.0), Vec2::splat(30.0));
+    let second = Rect::from_min_size(Pos2::new(265.0, 60.0), Vec2::splat(30.0));
+    for at in [TooltipAt::Pointer, TooltipAt::Control] {
+        let mut fixture = Fixture::new(move |ui| {
+            Spots { common: Common::new(), spots: vec![first, second], at }.show_at(ui, window);
+        });
+        fixture.window(window.size()).settle();
+        let tip = |fixture: &Fixture| fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect);
+        fixture.frame(vec![moved(first.center())]);
+        fixture.advance(DELAY).settle();
+        let above = tip(&fixture).expect("premise: a rest shows the first tip");
+        assert!(above.bottom() <= first.center().y, "premise: the first tip opens above ({at:?}): {above:?}");
+        fixture.frame(vec![moved(second.center())]);
+        let shown = tip(&fixture).expect("the second tip shows at once");
+        assert!(shown.top() >= second.center().y, "the second tip opens below ({at:?}): {shown:?}");
+        assert!(window.contains_rect(shown), "the second tip is whole inside the window ({at:?}): {shown:?}");
+        assert!(fixture.texts().iter().any(|run| run.text.contains("Beta")), "the second part's text shows ({at:?})");
+
+        let mut fresh = Fixture::new(move |ui| {
+            Spots { common: Common::new(), spots: vec![first, second], at }.show_at(ui, window);
+        });
+        fresh.window(window.size()).settle();
+        fresh.frame(vec![moved(second.center())]);
+        fresh.advance(DELAY).settle();
+        assert_eq!(Some(shown), tip(&fresh), "the second tip shows where it does with no tip before it ({at:?})");
+    }
+}
+
+/// A part that moves under a resting pointer, as a scrolled row does, shows its tip only after the delay, also when the
+/// pointer had just gone from one part's tip to another's.
+#[trial]
+fn a_part_that_moves_under_a_resting_pointer_waits_for_its_tip() {
+    let first = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(30.0));
+    let step = Vec2::new(0.0, 40.0);
+    for (went_on, next) in [(false, "Beta"), (true, "Gamma")] {
+        let scrolled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let by = scrolled.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let top = if by.get() { first.translate(-step) } else { first };
+            let spots = vec![top, top.translate(step), top.translate(step * 2.0)];
+            let at = craft_ui::contract::TooltipAt::Control;
+            Spots { common: Common::new(), spots, at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)));
+        });
+        fixture.settle();
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text.contains(text));
+        fixture.frame(vec![moved(first.center())]);
+        fixture.advance(DELAY).settle();
+        assert!(shows(&fixture, "Alpha"), "premise: a rest shows the first tip");
+        if went_on {
+            fixture.frame(vec![moved(first.center() + step)]);
+            assert!(shows(&fixture, "Beta"), "premise: the next tip shows at once");
+        }
+        scrolled.set(true);
+        for frame in 0..4 {
+            fixture.idle(1);
+            assert!(!shows(&fixture, next), "{next} waits, frame {frame}");
+        }
+        fixture.advance(DELAY - 0.1).idle(1);
+        assert!(!shows(&fixture, next), "{next} waits for the whole delay");
+        fixture.advance(0.1).settle();
+        assert!(shows(&fixture, next), "{next} shows after its delay");
+    }
+}
+
+/// The tooltip of a control shows at once when the pointer comes from a neighbor whose tooltip was up, also when the
+/// control ran before the neighbor in the pass, and with motion off, where no fade runs another frame. It stays while
+/// the pointer rests, also between the end of the grace and the end of its own delay.
+#[trial]
+fn a_neighbors_tooltip_shows_at_once_and_stays() {
+    for motion in [MotionMode::Full, MotionMode::Off] {
+        let first = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(30.0));
+        let second = first.translate(Vec2::new(60.0, 0.0));
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("One").tooltip("First hint").show_at(ui, first);
+            Button::new("Two").tooltip("Second hint").show_at(ui, second);
+        });
+        fixture.motion(motion).settle();
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+        fixture.frame(vec![moved(second.center())]);
+        fixture.advance(DELAY).settle();
+        assert!(shows(&fixture, "Second hint"), "premise: a rest shows the tooltip ({motion:?})");
+        fixture.frame(vec![moved(first.center())]);
+        assert!(fixture.next_frame_asked(), "the frame that hides a tooltip asks for the next ({motion:?})");
+        fixture.idle(1);
+        assert!(shows(&fixture, "First hint"), "the neighbor's tooltip shows at once ({motion:?})");
+        fixture.advance((GRACE + DELAY) / 2.0).idle(1);
+        assert!(shows(&fixture, "First hint"), "it stays when the grace ends ({motion:?})");
     }
 }
 

@@ -210,7 +210,7 @@ fn beside_column(
 }
 
 /// Decides where the label and the control of `input` sit, from `input.control_min`, `input.room` and the group's
-/// label column. Shows and records nothing.
+/// label column. Shows nothing. It reports the row's own width to that column, the same each time it is asked in a pass.
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
@@ -388,10 +388,28 @@ pub(crate) fn label_gap(env: &Env) -> f32 {
 /// measuring run calls it after the body ran, with the control minimum that run recorded.
 pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
     let ctx = ui.ctx().clone();
+    control_in(&ctx, env, input, |builder| alloc::child(ui, builder.scope_id(sub(input.scope, "label_ui"))))
+}
+
+/// Where `run` puts the control, asked in `ui` before the body step runs it. The label is measured apart from `ui`, and
+/// no transcript around keeps the question: the label step reads the same facts again.
+pub(crate) fn control_ahead(ui: &Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
+    let ctx = ui.ctx().clone();
+    crate::runtime::layout_memory::boundary(&ctx, true, || {
+        control_in(&ctx, env, input, |builder| {
+            let builder = builder.layer_id(ui.layer_id()).sizing_pass().invisible();
+            Ui::new(ctx.clone(), sub(input.scope, "label_ahead"), builder)
+        })
+    })
+}
+
+/// The label step's decision without the label: `open` opens the `Ui` the label is measured in, for a label that shows
+/// a leaf.
+fn control_in(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, open: impl FnOnce(UiBuilder) -> Ui) -> Placed {
     let flow = Flow::new(input.row, env.direction.is_rtl());
     let content = input.trailing.x > 0.0;
     if input.side.shows_no_leaf(content) {
-        let (control, column) = hidden_control(&ctx, env, input, flow, label_gap(env));
+        let (control, column) = hidden_control(ctx, env, input, flow, label_gap(env));
         return Placed {
             label: Rect::NOTHING,
             control,
@@ -400,7 +418,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
             caption: 0.0,
         };
     }
-    let reset = scope::last_reset(&ctx, input.scope);
+    let reset = scope::last_reset(ctx, input.scope);
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
     leaf.resettable = reset.is_some();
@@ -416,10 +434,9 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
         }
     }
     let glyph = leaf.glyph.is_some();
-    let builder = UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()).scope_id(sub(input.scope, "label_ui"));
-    let kids = alloc::child(ui, builder);
+    let kids = open(UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()));
     let installed = Env::install_for(&kids, crate::contract::cx::child_env(env, &crate::contract::cx::Under::new(input.enabled, input.size)));
-    let placed = decide(&ctx, env, input, &kids, &mut leaf, glyph, flow);
-    Env::restore(&ctx, installed);
+    let placed = decide(ctx, env, input, &kids, &mut leaf, glyph, flow);
+    Env::restore(ctx, installed);
     placed
 }
