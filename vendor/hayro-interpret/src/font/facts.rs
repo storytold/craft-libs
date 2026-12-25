@@ -92,8 +92,9 @@ pub struct FontFacts<'a> {
     /// looked up by one would be another glyph's.
     pub id_width: Option<&'a dyn Fn(u32) -> Option<f32>>,
     /// For a Type 0 font whose codes are CIDs and CIDs glyph ids (an `Identity-H` or
-    /// `Identity-V` CMap and an identity `/CIDToGIDMap`): the strict text of the code that
-    /// draws glyph id `id`.
+    /// `Identity-V` CMap and an identity `/CIDToGIDMap`, and for a CID-keyed CFF program a
+    /// charset that gives glyph `n` CID `n`): the strict text of the code that draws glyph id
+    /// `id`.
     pub id_text: Option<&'a dyn Fn(u32) -> Option<BfString>>,
     /// Type 0 fonts: whether the encoding CMap is `Identity-H` or `Identity-V`, whatever the
     /// `/CIDToGIDMap` (ISO 32000-2 §9.7.5.2: two-byte codes that are CIDs).

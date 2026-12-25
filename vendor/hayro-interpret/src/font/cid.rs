@@ -71,6 +71,9 @@ pub(crate) struct Type0Font {
     dict_facts: DictFacts,
     /// Whether a non-embedded stand-in chosen from the font name or descriptor is italic/oblique.
     substitute_italic: bool,
+    /// PdfCraft patch (107): whether the embedded CID-keyed CFF program's charset gives glyph
+    /// `n` CID `n`, so its CIDs are glyph ids; worked out once, on the first facts asked for.
+    cff_cids_are_glyph_ids: OnceLock<bool>,
 }
 
 impl Type0Font {
@@ -227,6 +230,7 @@ impl Type0Font {
             mac_glyph_order,
             dict_facts,
             substitute_italic,
+            cff_cids_are_glyph_ids: OnceLock::new(),
         })
     }
 
@@ -697,12 +701,21 @@ impl Type0Font {
         let kind = Self::kind_of(program.is_some(), cid_cff.is_some());
         let ids = || cid_cff.map(|c| c.charset_cids()).unwrap_or_default();
         let id_width = |cid: u32| self.widths.get(&cid).copied();
-        let id_text = |gid: u32| {
-            self.identity_codes()
-                .then(|| self.char_code_to_unicode(gid))
-                .flatten()
-        };
-        let identity = self.identity_codes();
+        // Codes are CIDs, and CIDs glyph ids: an identity `/CIDToGIDMap` says so of a TrueType
+        // program, and a CFF program's charset must say so of a CFF one (with charset
+        // `[0 34 66]`, CID 34 draws glyph 1).
+        let identity = self.identity_codes()
+            && cid_cff.is_none_or(|c| {
+                *self.cff_cids_are_glyph_ids.get_or_init(|| {
+                    let cids = c.charset_cids();
+                    !cids.is_empty()
+                        && cids
+                            .iter()
+                            .enumerate()
+                            .all(|(gid, &cid)| u32::try_from(gid).is_ok_and(|gid| gid == cid))
+                })
+            });
+        let id_text = |gid: u32| identity.then(|| self.char_code_to_unicode(gid)).flatten();
         let font = FontFacts {
             // A font of an Adobe character collection names its characters by CID, through the
             // collection's UCS2 CMap (patch 84) even where that map lacks a CID.

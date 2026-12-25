@@ -717,6 +717,45 @@ fn a_simple_cff_fonts_facts_give_its_glyph_count() {
     assert_eq!(a.program_glyphs, Some(count));
 }
 
+/// A Type 0 font over a CID-keyed CFF program with an identity CMap and a `/ToUnicode`: its
+/// codes are CIDs, but its CIDs are glyph ids only where the charset says so. With charset
+/// `[0 34 66]` glyph 1 is CID 34, so no text is given by glyph id and the `/ToUnicode` can't be
+/// checked against one; with charset `[0 1 2]` both are. Widths stay by CID either way.
+#[test]
+fn a_cid_cff_fonts_text_by_glyph_id_needs_an_identity_charset() {
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap         1 begincodespacerange <0000> <FFFF> endcodespacerange         4 beginbfchar <0001> <0041> <0002> <0042> <0022> <0043> <0042> <0044> endbfchar endcmap end end";
+    let facts = |cids: &[u16], content: &str| {
+        let pdf = document(
+            "/F1 5 0 R",
+            content,
+            &[
+                b"<< /Type /Font /Subtype /Type0 /BaseFont /Synthetic /Encoding /Identity-H                    /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>"
+                    .to_vec(),
+                b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Synthetic                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>                    /W [1 [700 800] 34 [667] 66 [556]] /FontDescriptor 7 0 R >>"
+                    .to_vec(),
+                b"<< /Type /FontDescriptor /Flags 4 /FontFile3 8 0 R >>".to_vec(),
+                stream(&cid_keyed_cff(cids), "/Subtype /CIDFontType0C"),
+                stream(to_unicode, ""),
+            ],
+        );
+        let seen = glyphs(&pdf);
+        assert!(!seen.is_empty());
+        seen.into_iter().next().unwrap().facts
+    };
+    let apart = facts(&[34, 66], "BT /F1 10 Tf <0022> Tj ET");
+    assert_eq!(apart.kind, FontKind::CidCff);
+    assert!(apart.has_to_unicode && !apart.to_unicode_checkable, "CIDs 34 and 66 are not glyph ids");
+    assert_eq!(apart.id_text, None);
+    assert_eq!(apart.id, Some(34));
+    let same = facts(&[1, 2], "BT /F1 10 Tf <0001> Tj ET");
+    assert!(same.to_unicode_checkable, "charset [0 1 2]: CIDs are glyph ids");
+    assert_eq!(
+        same.id_text,
+        Some(vec![None, Some(BfString::Char('A')), Some(BfString::Char('B')), None])
+    );
+    assert_eq!(same.id_width.as_ref().and_then(|w| w.get(1).copied()), Some(Some(700.0)));
+}
+
 /// A Type 0 font over a CID-keyed CFF program: the facts give its charset's CIDs, in glyph
 /// order, and each glyph's CID.
 #[test]
