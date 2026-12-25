@@ -53,7 +53,7 @@ const ARG_PAGE_SIZE: u32 = 19130;
 /// Where a bitmap object's image id lies in its argument 30: after four coordinates and 32 bytes
 /// (R79).
 const BITMAP_ID_AT: usize = 48;
-/// From version 9 (R100), the bitmap's outline point count follows its id and 20 bytes.
+/// From version 9 (R102), the bitmap's outline point count follows its id and 20 bytes.
 const BITMAP_PATH_AT: usize = BITMAP_ID_AT + 4 + 20;
 
 /// The colors of a 1-bit bitmap that nothing colors (R79).
@@ -1093,7 +1093,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
     /// graded transparency from versions 13 to 15 is read only when the caller opted into fountains
     /// and `allow_mask` is set; its referenced grayscale fountain becomes an [`OpacityMask`]
-    /// (R103). A lens, a transparency made of another kind of fill (R69), and one of an earlier
+    /// (R105). A lens, a transparency made of another kind of fill (R69), and one of an earlier
     /// version, is not applied: the object shows opaque.
     fn see_through(&mut self, loda: &Loda, allow_mask: bool) -> (f32, Blend, Option<Arc<OpacityMask>>) {
         let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal, None) };
@@ -1489,7 +1489,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (w > 0.0 && h > 0.0).then_some((w, h))
     }
 
-    /// A tagged paragraph's looks include its default and the overrides (R99), so there is no
+    /// A tagged paragraph's looks include its default and the overrides (R101), so there is no
     /// legacy style table lookup. Keep the object paint where the text does not name a fill.
     fn tagged_paragraph(&mut self, p: &text::TaggedParagraph, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
         let looks: Vec<_> = p
@@ -1520,7 +1520,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Paragraph { align: p.align, runs }
     }
 
-    /// A character in its style's character set (R83, R85, R98).
+    /// A character in its style's character set (R83, R85, R100).
     fn append_text_unit(&mut self, units: &mut Vec<u16>, unit: text::Unit, charset: u16) {
         match unit {
             text::Unit::Byte(b'\r') | text::Unit::Wide(0x0d) => units.push(u16::from(b'\n')),
@@ -1925,7 +1925,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 }
 
-/// An object's linear ramp endpoints (R101); the consumer checks them against its shape.
+/// An object's linear ramp endpoints (R103); the consumer checks them against its shape.
 fn linear_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
     if p.short || bytes.len() != 24 {
         return None;
@@ -1940,7 +1940,7 @@ fn linear_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
     (a != b).then_some([a, b])
 }
 
-/// The bitmap's object-local outline, separate from the rectangle that places its pixels (R100).
+/// The bitmap's object-local outline, separate from the rectangle that places its pixels (R102).
 /// A missing outline or a redundant full-box contour needs no clip.
 fn bitmap_clip(
     coords: &[u8],

@@ -941,7 +941,7 @@ pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64
     }
 }
 
-/// A single tagged paragraph and frame in versions 16 and 17 (R98). `styles[0]` is the default;
+/// A single tagged paragraph and frame in versions 16 and 17 (R100). `styles[0]` is the default;
 /// the other styles override it. Each character carries its style number and a UTF-16 code unit.
 pub fn tagged_text_object(v: V, artistic: bool, styles: &[&str], chars: &[(u8, u16)], matrix: Option<[f64; 6]>) -> Node {
     let mut txsm = vec![u8::from(artistic), 0, 0, 0];
@@ -1127,7 +1127,7 @@ pub fn bitmap_object_with(v: V, id: u32, top_left: (f64, f64), bottom_right: (f6
     object(v, 5, &args, matrix)
 }
 
-/// A bitmap with an explicit object-local crop path (R100), separate from its pixel rectangle.
+/// A bitmap with an explicit object-local crop path (R102), separate from its pixel rectangle.
 pub fn cropped_bitmap(v: V, id: u32, top_left: (f64, f64), bottom_right: (f64, f64), matrix: Option<[f64; 6]>, outline: &[(f64, f64, u8)]) -> Node {
     let mut arg = bitmap_coordinates(v, id, top_left, bottom_right);
     arg.extend(v.points(outline));

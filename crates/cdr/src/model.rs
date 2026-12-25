@@ -145,7 +145,7 @@ pub enum Blend {
     Luminosity,
 }
 
-/// The two fountain geometries decoded from a CDR fill record (R96).
+/// The two fountain geometries decoded from a CDR fill record (R98).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FountainKind {
@@ -158,11 +158,11 @@ pub struct FountainStop {
     /// Position from 0 to 1 in the file's direction: along a linear fill, or edge to center for a radial fill.
     pub offset: f64,
     pub color: Color,
-    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R102).
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R104).
     pub opacity: f32,
 }
 
-/// A shape's fountain fill before it is placed on the shape's geometry (R96, R97).
+/// A shape's fountain fill before it is placed on the shape's geometry (R98, R99).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FountainFill {
@@ -174,7 +174,7 @@ pub struct FountainFill {
     /// Width and height multipliers along the fill's axes.
     pub scale: [f64; 2],
     /// For a tagged linear fountain, the run axis and the direction of its bands, as the two
-    /// columns of a matrix in units of the object's width and height (R101).
+    /// columns of a matrix in units of the object's width and height (R103).
     pub linear_frame: Option<Matrix>,
     /// The stored midpoint in percent, not applied to the stop positions.
     pub midpoint: u8,
@@ -184,7 +184,7 @@ pub struct FountainFill {
     pub stops: Box<[FountainStop]>,
 }
 
-/// A graded object transparency: a grayscale fountain mask in the object's own space (R103).
+/// A graded object transparency: a grayscale fountain mask in the object's own space (R105).
 /// The mask's luminance sets the object's opacity; it is not the alpha of a fill's stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpacityMask {
@@ -204,9 +204,9 @@ pub struct Shape {
     /// The fountain paint in place of a uniform fill, from an opt-in CDR read. Shapes sharing a
     /// fill record share its stops.
     pub fountain: Option<Arc<FountainFill>>,
-    /// The first and last colors' points in the object's own space, when its linear fill records them (R101).
+    /// The first and last colors' points in the object's own space, when its linear fill records them (R103).
     pub linear_fountain_ends: Option<[Pt; 2]>,
-    /// A graded object transparency from an opt-in CDR read (R103), separate from `fountain`.
+    /// A graded object transparency from an opt-in CDR read (R105), separate from `fountain`.
     pub opacity_mask: Option<Arc<OpacityMask>>,
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
@@ -354,7 +354,7 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
-    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R100).
+    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R102).
     /// Its pixel data and matrix stay unchanged outside this outline.
     pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around

@@ -1,4 +1,4 @@
-//! Synthetic X6/X7 text records (R98–R99), read through complete packages.
+//! Synthetic X6/X7 text records (R100–R101), read through complete packages.
 
 use craft_cdr::model::{Align, Color, Object, Text};
 use craft_cdr::synth::{self, Node, V};

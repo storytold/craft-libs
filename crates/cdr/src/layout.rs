@@ -14,8 +14,8 @@ pub(crate) struct Profile {
     pub(crate) matrix_skip: usize,
     /// Fill and outline records start with tagged records (R11, R12).
     pub(crate) tagged: bool,
-    /// Tagged fountain fills are read: the 45-byte stop layout from version 15 (R96), and the
-    /// 24-byte stop layout of version 13 (R104).
+    /// Tagged fountain fills are read: the 45-byte stop layout from version 15 (R98), and the
+    /// 24-byte stop layout of version 13 (R106).
     pub(crate) fountain: bool,
     /// Outline: bytes after the join, after the stretch, after the nib angle and after the color
     /// (R12).
@@ -51,7 +51,7 @@ pub(crate) struct Profile {
     pub(crate) bmp_head: Option<usize>,
     /// How a transparency is laid out (R47); `None` before version 7, where no source says.
     pub(crate) transparency: Option<TransparencyLayout>,
-    /// Graded object transparency records are read (versions 13 to 15, R103).
+    /// Graded object transparency records are read (versions 13 to 15, R105).
     pub(crate) graded_mask: bool,
 }
 
