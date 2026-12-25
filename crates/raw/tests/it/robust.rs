@@ -141,21 +141,27 @@ fn every_single_byte_mutation_of_the_header_is_safe() {
 }
 
 #[test]
-fn hostile_dimensions_are_rejected_quickly() {
-    // a DNG claiming a 60000 × 60000 16-bit image with 10 bytes of data
+fn hostile_dimensions_are_rejected_from_the_header() {
+    // a DNG claiming a `side` × `side` 16-bit image in one tile of 4 bytes of data
     use craft_tiff::tags as t;
     use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
-    let mut ifd = IfdBuilder::new();
-    ifd.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
-    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![60000]));
-    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![60000]));
-    ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
-    ifd.set(t::PHOTOMETRIC, Value::Short(vec![32803]));
-    ifd.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
-    ifd.set(t::COMPRESSION, Value::Short(vec![7]));
-    ifd.set_image(ImageData::Tiles { tile_width: 60000, tile_height: 60000, tiles: vec![vec![0xff, 0xd8, 0xff, 0xd9]] });
-    let bytes = TiffWriter::default().write(&[ifd]).unwrap();
-    let t0 = std::time::Instant::now();
-    assert!(craft_raw::decode(&bytes).is_err());
-    assert!(t0.elapsed().as_secs_f64() < 2.0);
+    let dng = |side: u32| {
+        let mut ifd = IfdBuilder::new();
+        ifd.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
+        ifd.set(t::IMAGE_WIDTH, Value::Long(vec![side]));
+        ifd.set(t::IMAGE_LENGTH, Value::Long(vec![side]));
+        ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        ifd.set(t::PHOTOMETRIC, Value::Short(vec![32803]));
+        ifd.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        ifd.set(t::COMPRESSION, Value::Short(vec![7]));
+        ifd.set_image(ImageData::Tiles { tile_width: side, tile_height: side, tiles: vec![vec![0xff, 0xd8, 0xff, 0xd9]] });
+        TiffWriter::default().write(&[ifd]).unwrap()
+    };
+    // 3.6 billion samples, more than `MAX_SAMPLES`: refused by the size check that runs before any tile is
+    // decoded or the picture is allocated
+    let r = craft_raw::decode(&dng(60000));
+    assert_eq!(r.err(), Some(craft_raw::RawError::Limit("image too large")));
+    // the same file at a size within the limit gets past that check and fails on its tile instead
+    let r = craft_raw::decode(&dng(600));
+    assert!(r.as_ref().is_err_and(|e| *e != craft_raw::RawError::Limit("image too large")), "{r:?}");
 }

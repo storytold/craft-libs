@@ -5,7 +5,10 @@
 //!
 //! Shutdown. [`Server::shutdown`] and drop set the stop flag, then join the accept thread and every
 //! connection thread. A connection thread leaves its loop within one read poll (250 ms) of the
-//! flag. Calls into app code differ in what they can delay that:
+//! flag. On a socket or TCP connection, a reply, event or frame that is being written stops before
+//! its next 64 KiB chunk, so a peer that reads slowly holds a thread up for one chunk's send at
+//! most. A Windows pipe write ends within the pipe's own write limit. Calls into app code differ in
+//! what they can delay that:
 //!
 //! - [`ControlSink`], [`Assets`] and [`Activate`] calls never delay it for longer than a stop poll
 //!   (at most 200 ms). The server waits for a sink reply, or for an `Assets` or `Activate` answer, in

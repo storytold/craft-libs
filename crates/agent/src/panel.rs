@@ -1,0 +1,1154 @@
+//! The chat panel: the conversation with the agent, the agent and model pickers, the approval
+//! cards and the composer.
+//!
+//! The app keeps an [`AgentPanelState`] beside its window (it owns the agent thread and the bridge),
+//! calls [`AgentPanelState::serve`] every frame with its [`AgentTools`] and the agent folders, and
+//! shows the panel with [`AgentPanel`] where it docks it:
+//!
+//! ```ignore
+//! state.serve(ui.ctx(), &mut tools, &roots);
+//! let out = AgentPanel::new(&mut state).show(ui, &mut tools);
+//! for card in out.cards {
+//!     app.show_card(card); // what a tool result asked to show (`Shown::App`)
+//! }
+//! ```
+//!
+//! Every word goes through [`AgentWords`]; colours, sizes and type come from the components'
+//! theme tokens. Tab reaches the pickers, New chat, the answers (as selectable text), the approval
+//! cards' Allow and Deny, the composer and Send or Stop. The end of a turn, an error and an
+//! approval request are announced through the live region.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Button;
+use craft_ui::choice::Checkbox;
+use craft_ui::contract::{Bind, Entry as Choice, FieldLayout, NoValue, Outcome, Pattern, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::{Shade, Spinner, Text};
+use craft_ui::form::Field;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::pickers::Select;
+use craft_ui::primitives::SubmitKey;
+use craft_ui::runtime::access::{Politeness, announce};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::TypeRole;
+use craft_ui::text::{SelectableText, TextField};
+use egui::{Response, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::bridge::{self, Bridge};
+use crate::tools::{AgentContext, AgentTools, Shown};
+use crate::{ChatEvent, CliKind, Connection, Permission, Roots, Status, Usage, Worker};
+
+craft_ui::words! {
+    /// The agent panel's words, English by default. `{program}` is a command-line agent's name
+    /// (Claude Code, Codex, OpenCode), `{command}` a command to type in a terminal, `{title}` a tool
+    /// card's title, `{tool}` a tool's name, `{reason}` why it asks and `{error}` what went wrong.
+    #[non_exhaustive]
+    pub struct AgentWords {
+        title: "agent.title" = "Agent";
+        program: "agent.program" = "Agent program";
+        model: "agent.model" = "Model";
+        default_model: "agent.defaultModel" = "Default model";
+        new_chat: "agent.newChat" = "New chat";
+        ask_first: "agent.askFirst" = "Ask before actions outside the document";
+        message: "agent.message" = "Message to the agent";
+        placeholder: "agent.placeholder" = "Ask the agent to work on this document";
+        send: "agent.send" = "Send";
+        stop: "agent.stop" = "Stop";
+        you: "agent.you" = "You";
+        answer: "agent.answer" = "Agent answer";
+        code: "agent.code" = "Code";
+        working: "agent.working" = "Working…";
+        finished: "agent.finished" = "The agent finished.";
+        stopped: "agent.stopped" = "Stopped.";
+        failed: template "agent.failed" = "The agent stopped with an error: {error}";
+        allow: "agent.allow" = "Allow";
+        deny: "agent.deny" = "Deny";
+        asks: template "agent.asks" = "The agent asks to run {tool}: it {reason}.";
+        tool_running: template "agent.toolRunning" = "{title}: running";
+        tool_done: template "agent.toolDone" = "{title}: done";
+        tool_failed: template "agent.toolFailed" = "{title}: failed";
+        checking: "agent.checking" = "Looking for the agent programs on this computer…";
+        missing: template "agent.missing" = "{program} is not installed on this computer. Install it in a terminal with: {command}";
+        signed_out: template "agent.signedOut" = "{program} is not signed in. Sign in in a terminal with: {command}";
+        unsupported: "agent.unsupported" = "Agent programs run only in the desktop app.";
+        empty: template "agent.empty" = "Ask the agent to work on the open document. It runs {program} with your own sign-in.";
+        read_only: "agent.readOnly" = "The agent only reads now: it does not change the document.";
+        try_again: "agent.tryAgain" = "Try again";
+        clear_failed: template "agent.clearFailed" = "The chat could not be cleared: {error}";
+        thread_ended: "agent.threadEnded" = "The agent stopped unexpectedly. Start a new chat to go on.";
+        usage: template "agent.usage" = "{input} tokens in, {output} out";
+    }
+}
+
+/// How a tool card's call went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ToolState {
+    Running,
+    Ok,
+    Failed,
+}
+
+/// One line of the conversation, as it is saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Entry {
+    /// What the person sent.
+    User(String),
+    /// The agent's answer, streamed.
+    Assistant(String),
+    /// A tool call: its title, a one-line summary of its result and how it went.
+    Tool { title: String, summary: String, state: ToolState },
+    /// A remark of the panel's own ("Stopped.").
+    Note(String),
+    /// A turn that failed: the program is missing or signed out, or it reported an error.
+    Error(String),
+    /// Code a tool result showed whole.
+    Code { language: String, code: String },
+}
+
+/// A call waiting for the person's Allow.
+struct Approval {
+    /// The call's id, which its expiry names.
+    id: String,
+    name: String,
+    reason: String,
+    detail: String,
+    reply: Sender<bool>,
+}
+
+/// The saved transcript of one conversation.
+#[derive(Serialize, Deserialize)]
+struct TranscriptFile {
+    version: u32,
+    entries: Vec<Entry>,
+    #[serde(default)]
+    connection: Connection,
+}
+
+/// The installed programs, as last checked.
+type StatusCheck = Receiver<Vec<(CliKind, Status)>>;
+
+/// The models a program offers, as it is asked (off the UI thread).
+type ModelCheck = (CliKind, Receiver<Vec<String>>);
+
+/// The panel's state, kept by the app beside its window between frames.
+pub struct AgentPanelState {
+    context: Arc<dyn AgentContext>,
+    connection: Connection,
+    permission: Permission,
+    entries: Vec<Entry>,
+    draft: String,
+    running: bool,
+    approvals: Vec<Approval>,
+    statuses: HashMap<CliKind, Status>,
+    checking: Option<StatusCheck>,
+    models: Vec<String>,
+    /// The chosen program's own model list, while it is asked.
+    asking_models: Option<ModelCheck>,
+    /// The window, so a look that ends off the UI thread can ask it for a frame.
+    repaint: Option<egui::Context>,
+    /// The words the panel was last shown in, for what events say between frames.
+    words: Arc<AgentWords>,
+    /// The turns the person left (a new chat, another document) that still end on the agent thread:
+    /// their events up to their ends belong to conversations that are gone.
+    discarding: usize,
+    worker: Option<Worker>,
+    bridge: Option<Bridge>,
+    /// The folder the conversation is saved in (`transcript.json` and `session.json`), or none.
+    folder: Option<PathBuf>,
+    read_only: bool,
+    usage: Usage,
+    /// What tool results asked the app to show, until it takes them.
+    cards: Vec<Value>,
+    /// What the live region says next, set while events are applied (outside drawing).
+    say: Vec<(String, Politeness)>,
+    /// The agent thread ended on its own (a panic): said once.
+    thread_ended: bool,
+    /// Why the last New chat could not clear the saved chat: shown under the conversation until
+    /// the next request or chat, without the Try again of a failed request.
+    clear_failed: Option<String>,
+}
+
+impl AgentPanelState {
+    /// The panel of an app described by `context`, running Claude Code with its default model until
+    /// the person picks another.
+    pub fn new(context: Arc<dyn AgentContext>) -> Self {
+        Self {
+            context,
+            connection: Connection::default(),
+            permission: Permission::Ask,
+            entries: Vec::new(),
+            draft: String::new(),
+            running: false,
+            approvals: Vec::new(),
+            statuses: HashMap::new(),
+            checking: None,
+            models: CliKind::ClaudeCode.models().iter().map(|m| (*m).to_string()).collect(),
+            asking_models: None,
+            repaint: None,
+            words: Arc::new(AgentWords::default()),
+            discarding: 0,
+            worker: None,
+            bridge: None,
+            folder: None,
+            read_only: false,
+            usage: Usage::default(),
+            cards: Vec::new(),
+            say: Vec::new(),
+            thread_ended: false,
+            clear_failed: None,
+        }
+    }
+
+    /// The conversation so far.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Whether a turn is running.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The program and model the next turn runs.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// How many calls wait for the person's Allow.
+    pub fn waiting_approvals(&self) -> usize {
+        self.approvals.len()
+    }
+
+    /// Run `connection` from the next turn on; another program starts a new conversation there.
+    pub fn set_connection(&mut self, connection: Connection) {
+        if connection.kind != self.connection.kind {
+            self.ask_models(connection.kind);
+            self.check_programs();
+        }
+        if let Some(w) = &self.worker {
+            let _ = w.set_connection(connection.clone());
+        }
+        self.connection = connection;
+    }
+
+    /// Ask before what the app names, or run everything at once (still inside the agent folders).
+    pub fn set_permission(&mut self, permission: Permission) {
+        self.permission = permission;
+        if let Some(w) = &self.worker {
+            w.set_permission(permission);
+        }
+    }
+
+    pub fn permission(&self) -> Permission {
+        self.permission
+    }
+
+    /// The app's read-only mode on or off: the next turn gets the read-only tool set.
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+        if let Some(w) = &self.worker {
+            w.set_read_only(on);
+        }
+    }
+
+    /// Save the conversation in `folder` from now on (the document's chat), reading back the one
+    /// saved there with the program and model it ran; `None` keeps it in memory only. A running
+    /// turn is stopped.
+    pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        self.leave_turn();
+        self.save();
+        self.folder = folder;
+        self.entries.clear();
+        self.clear_failed = None;
+        self.usage = Usage::default();
+        let mut connection = None;
+        if let Some(path) = self.transcript_path()
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            match serde_json::from_slice::<TranscriptFile>(&bytes) {
+                Ok(file) if file.version == 1 => {
+                    self.entries = file.entries;
+                    connection = Some(file.connection);
+                }
+                Ok(_) => log::warn!("the saved chat was written by another version"),
+                Err(e) => log::warn!("the saved chat is damaged: {e}"),
+            }
+        }
+        if let Some(w) = &self.worker {
+            let _ = w.set_history(self.session_path());
+            // An empty chat resumes nothing, even if an older program session was left on disk
+            // (a new chat whose reset of the session file did not get there).
+            if self.entries.is_empty() {
+                let _ = w.clear();
+            }
+        }
+        // After the history: the program's conversation read back belongs to this connection.
+        if let Some(connection) = connection {
+            self.set_connection(connection);
+        }
+    }
+
+    fn transcript_path(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.join("transcript.json"))
+    }
+
+    fn session_path(&self) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.join("session.json"))
+    }
+
+    /// Save the transcript, when the conversation has a folder.
+    pub fn save(&self) {
+        if let Err(e) = self.write_transcript() {
+            log::warn!("{e}");
+        }
+    }
+
+    fn write_transcript(&self) -> Result<(), String> {
+        let Some(path) = self.transcript_path() else { return Ok(()) };
+        let file = TranscriptFile { version: 1, entries: self.entries.clone(), connection: self.connection.clone() };
+        let bytes = serde_json::to_vec(&file).map_err(|e| format!("can't encode the chat: {e}"))?;
+        crate::write_private(&path, &bytes)
+    }
+
+    /// Look for the programs again (off the UI thread); the panel shows what it finds.
+    pub fn check_programs(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.repaint.clone();
+        let spawned = std::thread::Builder::new().name("craft-agent-check".into()).spawn(move || {
+            let found: Vec<(CliKind, Status)> = CliKind::ALL.iter().map(|k| (*k, crate::status(*k))).collect();
+            let _ = tx.send(found);
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        if spawned.is_ok() {
+            self.checking = Some(rx);
+        }
+    }
+
+    /// Offer `kind`'s preset models now and its own list once it answered (off the UI thread: it
+    /// runs the program).
+    fn ask_models(&mut self, kind: CliKind) {
+        self.models = kind.models().iter().map(|m| (*m).to_string()).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = self.repaint.clone();
+        let spawned = std::thread::Builder::new().name("craft-agent-models".into()).spawn(move || {
+            let _ = tx.send(crate::models(kind));
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        self.asking_models = spawned.is_ok().then_some((kind, rx));
+    }
+
+    /// What the panel knows of `kind`'s program; `None` while it was not looked for.
+    pub fn status(&self, kind: CliKind) -> Option<&Status> {
+        self.statuses.get(&kind)
+    }
+
+    /// Run the agent's waiting tool calls with `tools`, each confined to `roots` (the agent
+    /// folders), and take in what the agent reported. Call it every frame, the panel shown or not.
+    pub fn serve(&mut self, ctx: &egui::Context, tools: &mut dyn AgentTools, roots: &Roots) {
+        self.repaint = Some(ctx.clone());
+        if let Some((kind, rx)) = &self.asking_models {
+            match rx.try_recv() {
+                Ok(models) => {
+                    // Only the program still chosen: a list that comes after a switch is no use.
+                    if *kind == self.connection.kind {
+                        self.models = models;
+                    }
+                    self.asking_models = None;
+                }
+                Err(TryRecvError::Disconnected) => self.asking_models = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.checking {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.statuses = found.into_iter().collect();
+                    self.checking = None;
+                }
+                Err(TryRecvError::Disconnected) => self.checking = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(bridge) = &self.bridge {
+            bridge.serve(tools, roots);
+        }
+        let mut events = Vec::new();
+        if let Some(w) = &self.worker {
+            while let Ok(e) = w.events.try_recv() {
+                events.push(e);
+            }
+        }
+        for e in events {
+            self.take(e);
+        }
+        if let Some(w) = &self.worker
+            && !w.alive()
+            && !self.thread_ended
+        {
+            self.thread_ended = true;
+            self.running = false;
+            self.discarding = 0;
+            self.deny_all();
+        }
+        for (text, politeness) in self.say.drain(..) {
+            announce(ctx, text, politeness);
+        }
+    }
+
+    /// Take one event from the agent thread: the ones of the turns the person left are dropped (an
+    /// Allow they ask for is refused) up to their ends.
+    fn take(&mut self, event: ChatEvent) {
+        if self.discarding == 0 {
+            self.apply(event);
+            return;
+        }
+        match event {
+            ChatEvent::Permission { reply, .. } => {
+                let _ = reply.send(false);
+            }
+            ChatEvent::Done { .. } => self.discarding -= 1,
+            _ => {}
+        }
+    }
+
+    /// Apply one event from the agent thread.
+    fn apply(&mut self, event: ChatEvent) {
+        let words = self.words.clone();
+        match event {
+            ChatEvent::Text(t) => {
+                if let Some(Entry::Assistant(text)) = self.entries.last_mut() {
+                    text.push_str(&t);
+                } else {
+                    self.entries.push(Entry::Assistant(t));
+                }
+            }
+            ChatEvent::ToolStart { name, args, .. } => {
+                self.drop_empty_answer();
+                let title = self.context.tool_title(&name, &args);
+                self.entries.push(Entry::Tool { title, summary: String::new(), state: ToolState::Running });
+            }
+            ChatEvent::ToolEnd { ok, title, text, .. } => {
+                let state = if ok { ToolState::Ok } else { ToolState::Failed };
+                let running = self.entries.iter().rposition(|e| matches!(e, Entry::Tool { state: ToolState::Running, .. }));
+                match running.and_then(|i| self.entries.get_mut(i)) {
+                    Some(Entry::Tool { state: s, summary, title: t, .. }) => {
+                        *s = state;
+                        *summary = text;
+                        if !title.is_empty() {
+                            *t = title;
+                        }
+                    }
+                    _ => self.entries.push(Entry::Tool { title, summary: text, state }),
+                }
+            }
+            // A call that asks after its turn ended can't be answered from the panel any more.
+            ChatEvent::Permission { reply, .. } if !self.running => {
+                let _ = reply.send(false);
+            }
+            ChatEvent::Permission { id, name, args, reason, reply } => {
+                self.say.push((words.asks.fill(&[("tool", &name), ("reason", &reason)]), Politeness::Assertive));
+                self.approvals.push(Approval { id, name, reason, detail: crate::approval_detail(&args), reply });
+            }
+            ChatEvent::PermissionExpired { id } => {
+                if let Some(i) = self.approvals.iter().position(|a| a.id == id) {
+                    self.approvals.remove(i);
+                }
+            }
+            ChatEvent::Shown(Shown::Code { language, code }) => self.entries.push(Entry::Code { language, code }),
+            ChatEvent::Shown(Shown::App(card)) => self.cards.push(card),
+            ChatEvent::Usage(u) => self.usage = u,
+            ChatEvent::Error(e) => {
+                self.drop_empty_answer();
+                self.say.push((words.failed.fill(&[("error", &e)]), Politeness::Assertive));
+                self.entries.push(Entry::Error(e));
+            }
+            ChatEvent::Done { stopped } => {
+                let failed = matches!(self.entries.last(), Some(Entry::Error(_)));
+                self.running = false;
+                self.drop_empty_answer();
+                // A tool still running when the turn ended did not finish.
+                unfinished_tools_failed(&mut self.entries);
+                // Calls still waiting can't be answered any more.
+                self.deny_all();
+                if stopped {
+                    self.entries.push(Entry::Note(words.stopped.as_str().to_owned()));
+                    self.say.push((words.stopped.as_str().to_owned(), Politeness::Polite));
+                } else if !failed {
+                    self.say.push((words.finished.as_str().to_owned(), Politeness::Polite));
+                }
+                self.save();
+            }
+        }
+    }
+
+    fn drop_empty_answer(&mut self) {
+        if matches!(self.entries.last(), Some(Entry::Assistant(t)) if t.trim().is_empty()) {
+            self.entries.pop();
+        }
+    }
+
+    /// Send `text` as the next request, with the app's document summary `context` before it. Starts
+    /// the agent thread on the first request. Refused while a turn runs or for empty text.
+    pub fn send(&mut self, ctx: &egui::Context, text: &str, context: Option<String>) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("there is nothing to send".into());
+        }
+        if self.running {
+            return Err("the agent is still working on the last request".into());
+        }
+        if self.worker.as_ref().is_none_or(|w| !w.alive()) {
+            self.start(ctx);
+        }
+        let worker = self.worker.as_ref().ok_or_else(|| "the agent could not start".to_string())?;
+        worker.send_turn(text.to_string(), context, Vec::new(), self.read_only)?;
+        self.entries.push(Entry::User(text.to_string()));
+        self.running = true;
+        self.thread_ended = false;
+        self.clear_failed = None;
+        Ok(())
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let wake: Arc<dyn Fn() + Send + Sync> = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (bridge, remote) = bridge::pair(wake.clone());
+        let worker = Worker::spawn(self.connection.clone(), self.context.clone(), remote, wake);
+        worker.set_permission(self.permission);
+        worker.set_read_only(self.read_only);
+        let _ = worker.set_history(self.session_path());
+        // An empty chat resumes nothing, even if an older program session was left on disk (a new
+        // chat made before the worker ran).
+        if self.entries.is_empty() {
+            let _ = worker.clear();
+        }
+        self.bridge = Some(bridge);
+        self.worker = Some(worker);
+        // A new event stream: nothing of the turns left on the old worker comes through it.
+        self.discarding = 0;
+    }
+
+    /// Stop the running turn (the program is ended) and deny what waits for an Allow.
+    pub fn stop(&mut self) {
+        if let Some(w) = &self.worker {
+            w.stop();
+        }
+        self.deny_all();
+    }
+
+    /// Stop the running turn and drop what it still reports: the person left its conversation.
+    fn leave_turn(&mut self) {
+        self.stop();
+        if self.running {
+            self.running = false;
+            self.discarding += 1;
+        }
+    }
+
+    /// Start a new conversation: the transcript and the program's conversation are forgotten. When
+    /// the saved transcript can't be cleared, the old one stays on screen with the error under it.
+    pub fn new_chat(&mut self) {
+        self.leave_turn();
+        self.usage = Usage::default();
+        if let Some(w) = &self.worker {
+            let _ = w.clear();
+        }
+        let old = std::mem::take(&mut self.entries);
+        self.clear_failed = None;
+        if let Err(e) = self.write_transcript() {
+            self.entries = old;
+            // The left turn's end is dropped, so its cards are closed here.
+            unfinished_tools_failed(&mut self.entries);
+            let line = self.words.clear_failed.fill(&[("error", &e)]);
+            self.say.push((line.clone(), Politeness::Assertive));
+            self.clear_failed = Some(line);
+        }
+    }
+
+    /// Answer the call waiting at `index`: run it (`allow`) or refuse it.
+    pub fn answer(&mut self, index: usize, allow: bool) {
+        if index < self.approvals.len() {
+            let a = self.approvals.remove(index);
+            let _ = a.reply.send(allow);
+        }
+    }
+
+    fn deny_all(&mut self) {
+        for a in self.approvals.drain(..) {
+            let _ = a.reply.send(false);
+        }
+    }
+
+    /// The bridge of the agent thread started last, taken out, for an app whose tools wait for its
+    /// window themselves (they post work to the UI thread and wait for its answer): it answers the
+    /// bridge from a thread of its own with [`Bridge::serve_wait`], as [`serve`](Self::serve) on the UI
+    /// thread would wait for itself. Once it is taken, `serve` answers no calls; each new agent thread
+    /// (the first request, a new one after the last ended) brings a new bridge to take. After the
+    /// agent thread it served is gone, the serving thread's `serve_wait` answers `None` once the MCP
+    /// connections of its last turn have closed too: at once when the program closed them, else when
+    /// they time out idle (up to 15 minutes). Until then it answers `Some(0)` at each timeout.
+    pub fn take_bridge(&mut self) -> Option<Bridge> {
+        self.bridge.take()
+    }
+
+    /// The cards tool results asked the app to show ([`Shown::App`]), taken out.
+    pub fn take_cards(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.cards)
+    }
+}
+
+impl Drop for AgentPanelState {
+    fn drop(&mut self) {
+        self.deny_all();
+        self.save();
+    }
+}
+
+/// What the panel did this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+#[must_use]
+pub struct AgentPanelOutput {
+    /// The panel's response.
+    pub response: Response,
+    /// The cards tool results asked the app to show since the last pass ([`Shown::App`]).
+    pub cards: Vec<Value>,
+    /// A request was sent this pass.
+    pub sent: bool,
+}
+
+impl Outcome for AgentPanelOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// The agent panel over an [`AgentPanelState`]: from the top, the agent program and model pickers,
+/// New chat and the Ask-first switch; the conversation (scrolling, kept at its end as it grows):
+/// the person's requests, the agent's answers as selectable text, a card per tool call whose state
+/// reads in words ("…: done"), code blocks, errors with Try again, the approval cards with Allow and
+/// Deny, and Working… while a turn runs; then the composer (Enter sends, Shift+Enter breaks the
+/// line) with Send, or Stop while a turn runs.
+#[derive(Pattern)]
+pub struct AgentPanel<'a> {
+    label: Label,
+    state: &'a mut AgentPanelState,
+}
+
+impl<'a> AgentPanel<'a> {
+    pub fn new(state: &'a mut AgentPanelState) -> Self {
+        AgentPanel { label: Label::Empty, state }
+    }
+
+    /// Shows the panel; `tools` gives the document summary a request carries.
+    pub fn show(self, ui: &mut Ui, tools: &mut dyn AgentTools) -> AgentPanelOutput {
+        let AgentPanel { label, state } = self;
+        let words = Env::of(ui).words::<AgentWords>();
+        state.words = words.clone();
+        state.repaint = Some(ui.ctx().clone());
+        let label = if matches!(label, Label::Empty) { words.title.clone() } else { label };
+        if state.statuses.is_empty() && state.checking.is_none() {
+            state.check_programs();
+        }
+        let mut sent = false;
+        let shown = Stack::new().label(label).fill().show(ui, |ui, _| {
+            header(ui, state, &words);
+            Stack::new().label(words.title.clone()).fill().scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
+                conversation(ui, state, &words);
+            });
+            sent = composer(ui, state, &words, tools);
+        });
+        AgentPanelOutput { response: shown.output, cards: state.take_cards(), sent }
+    }
+}
+
+/// The pickers, New chat and the Ask-first switch.
+fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
+    let programs: Vec<Choice<CliKind>> = CliKind::ALL.iter().map(|k| Choice::new(*k, Label::from(k.label().to_string()))).collect();
+    let mut models: Vec<Choice<String>> = vec![Choice::new(String::new(), words.default_model.clone())];
+    models.extend(state.models.iter().map(|m| Choice::new(m.clone(), Label::from(m.clone()))));
+    let kind = state.connection.kind;
+    let model = state.connection.model.clone();
+    let mut picked_kind = None;
+    let mut picked_model = None;
+    let mut new_chat = false;
+    Row::new().show(ui, |ui, _| {
+        picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).value().copied();
+        if models.len() > 1 {
+            picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).value().cloned();
+        }
+        new_chat = Button::new(words.new_chat.clone()).enabled(!state.entries.is_empty()).show(ui).clicked();
+    });
+    let ask = state.permission == Permission::Ask;
+    let mut toggled = None;
+    Field::new(words.ask_first.clone()).id_salt("ask").layout(FieldLayout::After).show(ui, |ui, _| {
+        toggled = Checkbox::new(Bind::given(ask)).show(ui).events.landed().copied();
+    });
+    if let Some(kind) = picked_kind.filter(|k| *k != state.connection.kind) {
+        state.set_connection(Connection::new(kind, ""));
+    } else if let Some(model) = picked_model.filter(|m| *m != state.connection.model) {
+        state.set_connection(Connection::new(state.connection.kind, model));
+    }
+    if let Some(ask) = toggled.filter(|a| *a != (state.permission == Permission::Ask)) {
+        state.set_permission(if ask { Permission::Ask } else { Permission::Auto });
+    }
+    if new_chat {
+        state.new_chat();
+    }
+    if state.read_only {
+        Notice::new(Tone::Neutral, words.read_only.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+}
+
+/// The conversation, the approval cards and Working….
+fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
+    program_notice(ui, state, words);
+    if state.entries.is_empty() && !state.running {
+        Text::new(words.empty.fill(&[("program", state.connection.kind.label())])).shade(Shade::Muted).show(ui);
+    }
+    let agent = state.context.agent_name();
+    let last_error = state.entries.iter().rposition(|e| matches!(e, Entry::Error(_)));
+    // The request the error answered, for its Try again.
+    let mut retry = None;
+    for (i, entry) in state.entries.iter().enumerate() {
+        match entry {
+            Entry::User(text) => {
+                Text::new(words.you.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                SelectableText::new(words.you.clone(), text).multiline().show(ui);
+            }
+            Entry::Assistant(text) => {
+                if !text.trim().is_empty() {
+                    Text::new(Label::from(agent.clone())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    SelectableText::new(words.answer.clone(), text).multiline().show(ui);
+                }
+            }
+            Entry::Tool { title, summary, state: s } => {
+                let line = match s {
+                    ToolState::Running => words.tool_running.fill(&[("title", title)]),
+                    ToolState::Ok => words.tool_done.fill(&[("title", title)]),
+                    ToolState::Failed => words.tool_failed.fill(&[("title", title)]),
+                };
+                let mut text = Text::new(Label::from(line)).role(TypeRole::Caption);
+                if *s == ToolState::Failed {
+                    text = text.tone(Tone::Bad);
+                }
+                text.show(ui);
+                if !summary.is_empty() {
+                    Text::new(Label::from(summary.clone())).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                }
+            }
+            Entry::Note(text) => {
+                Text::new(Label::from(text.clone())).shade(Shade::Faint).show(ui);
+            }
+            Entry::Code { code, .. } => {
+                SelectableText::new(words.code.clone(), code).multiline().mono().show(ui);
+            }
+            Entry::Error(text) => {
+                let mut notice = Notice::new(Tone::Bad, Label::from(text.clone())).layout(NoticeLayout::Inline);
+                let request = (Some(i) == last_error && !state.running).then(|| last_request(&state.entries[..i])).flatten();
+                if request.is_some() {
+                    notice = notice.action(NoticeAction::new(words.try_again.clone()));
+                }
+                if notice.show(ui).action == Some(0)
+                    && let Some(request) = request
+                {
+                    retry = Some(request.to_string());
+                }
+            }
+        }
+    }
+    let mut answered = None;
+    for (i, a) in state.approvals.iter().enumerate() {
+        let message = words.asks.fill(&[("tool", &a.name), ("reason", &a.reason)]);
+        let mut notice = Notice::new(Tone::Warn, Label::from(message))
+            .layout(NoticeLayout::Inline)
+            .action(NoticeAction::new(words.allow.clone()))
+            .action(NoticeAction::new(words.deny.clone()));
+        if !a.detail.is_empty() {
+            notice = notice.lines([Label::from(a.detail.clone())]);
+        }
+        match notice.show(ui).action {
+            Some(0) => answered = Some((i, true)),
+            Some(1) => answered = Some((i, false)),
+            _ => {}
+        }
+    }
+    if state.running {
+        Row::new().show(ui, |ui, _| {
+            Spinner::new().show(ui);
+            Text::new(words.working.clone()).shade(Shade::Muted).show(ui);
+        });
+    }
+    if state.thread_ended {
+        Notice::new(Tone::Bad, words.thread_ended.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+    if let Some(line) = &state.clear_failed {
+        Notice::new(Tone::Bad, Label::from(line.clone())).layout(NoticeLayout::Inline).show(ui);
+    }
+    if state.usage != Usage::default() {
+        let line = words.usage.fill(&[("input", &state.usage.input.to_string()), ("output", &state.usage.output.to_string())]);
+        Text::new(Label::from(line)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    }
+    if let Some((i, allow)) = answered {
+        state.answer(i, allow);
+    }
+    if let Some(text) = retry {
+        state.draft = text;
+    }
+}
+
+/// Mark the tool cards still running as failed: their turn ended without finishing them.
+fn unfinished_tools_failed(entries: &mut [Entry]) {
+    for e in entries {
+        if let Entry::Tool { state: s @ ToolState::Running, .. } = e {
+            *s = ToolState::Failed;
+        }
+    }
+}
+
+/// What the person sent last in `entries`, for Try again.
+fn last_request(entries: &[Entry]) -> Option<&str> {
+    entries.iter().rev().find_map(|e| if let Entry::User(t) = e { Some(t.as_str()) } else { None })
+}
+
+/// Where the chosen program stands, when it can't run a turn now.
+fn program_notice(ui: &mut Ui, state: &AgentPanelState, words: &AgentWords) {
+    let kind = state.connection.kind;
+    let (tone, text) = match state.statuses.get(&kind) {
+        None if state.checking.is_some() => (Tone::Neutral, words.checking.as_str().to_owned()),
+        Some(Status::Missing) => (Tone::Warn, words.missing.fill(&[("program", kind.label()), ("command", kind.install_command(cfg!(windows)))])),
+        Some(Status::SignedOut(_)) => (Tone::Warn, words.signed_out.fill(&[("program", kind.label()), ("command", kind.login_command())])),
+        Some(Status::Unsupported) => (Tone::Warn, words.unsupported.as_str().to_owned()),
+        _ => return,
+    };
+    Notice::new(tone, Label::from(text)).layout(NoticeLayout::Inline).show(ui);
+}
+
+/// The composer and Send or Stop; whether a request was sent.
+fn composer(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords, tools: &mut dyn AgentTools) -> bool {
+    let running = state.running;
+    let field = TextField::new(words.message.clone(), Bind::bound(&mut state.draft))
+        .placeholder(words.placeholder.clone())
+        .lines(2)
+        .max_lines(8)
+        .wraps()
+        .submits()
+        .submit_key(SubmitKey::Enter)
+        .sizing(Sizing::FillWidth)
+        .show(ui);
+    let submitted = field.submitted;
+    let mut send = false;
+    let mut stop = false;
+    Row::new().show(ui, |ui, _| {
+        if running {
+            stop = Button::new(words.stop.clone()).show(ui).clicked();
+        } else {
+            send = Button::new(words.send.clone()).enabled(!state.draft.trim().is_empty()).show(ui).clicked();
+        }
+    });
+    if stop {
+        state.stop();
+        return false;
+    }
+    if (send || submitted) && !running && !state.draft.trim().is_empty() {
+        let text = std::mem::take(&mut state.draft);
+        let context = tools.context();
+        if let Err(e) = state.send(ui.ctx(), &text, context) {
+            state.draft = text;
+            state.entries.push(Entry::Error(e));
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct App;
+
+    impl AgentContext for App {
+        fn app_id(&self) -> &str {
+            "sample"
+        }
+        fn app_name(&self) -> &str {
+            "Sample"
+        }
+        fn instructions(&self) -> String {
+            "rules".into()
+        }
+        fn approval(&self, _tool: &str, _args: &Value) -> Option<String> {
+            None
+        }
+        fn tool_title(&self, tool: &str, _args: &Value) -> String {
+            format!("Run {tool}")
+        }
+    }
+
+    fn state() -> AgentPanelState {
+        AgentPanelState::new(Arc::new(App))
+    }
+
+    #[test]
+    fn a_turn_reads_as_answer_cards_and_an_end() {
+        let mut s = state();
+        s.entries.push(Entry::User("make it blue".into()));
+        s.running = true;
+        s.apply(ChatEvent::Text("On it.".into()));
+        s.apply(ChatEvent::Text(" Done soon.".into()));
+        s.apply(ChatEvent::ToolStart { id: "1".into(), name: "fill".into(), args: json!({}) });
+        s.apply(ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "filled".into() });
+        s.apply(ChatEvent::ToolStart { id: "2".into(), name: "save".into(), args: json!({}) });
+        s.apply(ChatEvent::Done { stopped: false });
+        assert!(!s.running());
+        assert_eq!(s.entries()[1], Entry::Assistant("On it. Done soon.".into()), "streamed text joins one answer");
+        assert!(matches!(&s.entries()[2], Entry::Tool { title, state: ToolState::Ok, summary } if title == "Run fill" && summary == "filled"));
+        assert!(matches!(&s.entries()[3], Entry::Tool { state: ToolState::Failed, .. }), "a call the turn's end cut off did not finish");
+        assert!(s.say.iter().any(|(t, _)| t.contains("finished")), "the end is announced");
+    }
+
+    #[test]
+    fn stop_denies_what_waits_and_an_error_is_announced() {
+        let mut s = state();
+        s.running = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission {
+            id: "1".into(),
+            name: "save_file".into(),
+            args: json!({"path": "a.png"}),
+            reason: "writes a file".into(),
+            reply: tx,
+        });
+        assert_eq!(s.waiting_approvals(), 1);
+        assert!(s.say.iter().any(|(t, p)| t.contains("save_file") && *p == Politeness::Assertive), "an approval request is announced at once");
+        s.stop();
+        assert_eq!(rx.recv().ok(), Some(false), "a stopped turn's call is denied, not left waiting");
+        assert_eq!(s.waiting_approvals(), 0);
+        s.apply(ChatEvent::Error("Codex is not installed".into()));
+        s.apply(ChatEvent::Done { stopped: false });
+        assert!(matches!(s.entries().last(), Some(Entry::Error(_))));
+        assert!(!s.say.iter().any(|(t, _)| t.contains("finished")), "a failed turn is not announced as finished");
+    }
+
+    #[test]
+    fn an_allowed_call_is_answered_once_and_the_transcript_round_trips() {
+        let mut s = state();
+        s.running = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "1".into(), name: "open".into(), args: json!({}), reason: "reads a file".into(), reply: tx });
+        s.answer(0, true);
+        s.answer(0, true);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![true]);
+        let dir = std::env::temp_dir().join(format!("craft-agent-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.set_folder(Some(dir.clone()));
+        s.entries.push(Entry::User("hello".into()));
+        s.connection = Connection::new(CliKind::Codex, "");
+        s.save();
+        let mut t = state();
+        t.set_folder(Some(dir.clone()));
+        assert_eq!(t.entries(), s.entries());
+        assert_eq!(t.connection().kind, CliKind::Codex);
+        assert_ne!(t.models, state().models, "the models offered are the restored program's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_that_asks_after_its_turn_ended_is_denied_and_an_expired_one_goes() {
+        let mut s = state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "1".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx });
+        assert_eq!(rx.try_recv().ok(), Some(false), "no turn runs: refused at once");
+        assert_eq!(s.waiting_approvals(), 0);
+        s.running = true;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.apply(ChatEvent::Permission { id: "2".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx });
+        assert_eq!(s.waiting_approvals(), 1);
+        s.apply(ChatEvent::PermissionExpired { id: "2".into() });
+        assert_eq!(s.waiting_approvals(), 0, "the card of a call that stopped waiting is gone");
+    }
+
+    #[test]
+    fn a_new_chat_drops_what_the_left_turn_still_reports() {
+        let mut s = state();
+        s.entries.push(Entry::User("old request".into()));
+        s.running = true;
+        s.new_chat();
+        assert!(!s.running(), "a new request can be sent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        for e in [
+            ChatEvent::Text("old answer".into()),
+            ChatEvent::Permission { id: "1".into(), name: "save_file".into(), args: json!({}), reason: "writes".into(), reply: tx },
+            ChatEvent::Done { stopped: true },
+        ] {
+            s.take(e);
+        }
+        assert!(s.entries().is_empty(), "{:?}", s.entries());
+        assert_eq!(rx.try_recv().ok(), Some(false));
+        s.entries.push(Entry::User("new request".into()));
+        s.running = true;
+        s.take(ChatEvent::Text("new answer".into()));
+        assert_eq!(s.entries().last(), Some(&Entry::Assistant("new answer".into())), "the next turn's events count again");
+    }
+
+    #[test]
+    fn a_new_chat_that_cant_clear_the_saved_one_keeps_it_on_screen() {
+        let mut s = state();
+        // A folder path that is a file: nothing can be written in it.
+        let blocked = std::env::temp_dir().join(format!("craft-agent-blocked-{}", std::process::id()));
+        std::fs::write(&blocked, b"").expect("file");
+        s.folder = Some(blocked.clone());
+        s.entries.push(Entry::User("old request".into()));
+        s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
+        s.running = true;
+        s.new_chat();
+        assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
+        assert!(s.clear_failed.is_some(), "the failure is shown");
+        // Not as a failed request: its Try again would offer the old request again.
+        assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
+        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
+        s.set_folder(None);
+        assert!(s.clear_failed.is_none(), "the old chat's error shows under another one");
+        let _ = std::fs::remove_file(&blocked);
+    }
+
+    #[test]
+    fn two_left_turns_are_both_dropped_to_their_ends() {
+        let mut s = state();
+        s.running = true;
+        s.new_chat();
+        s.running = true;
+        s.new_chat();
+        s.entries.push(Entry::User("third request".into()));
+        s.running = true;
+        for e in
+            [ChatEvent::Text("first".into()), ChatEvent::Done { stopped: true }, ChatEvent::Text("second".into()), ChatEvent::Done { stopped: true }]
+        {
+            s.take(e);
+        }
+        assert_eq!(s.entries(), &[Entry::User("third request".into())], "the second left turn changed the new chat");
+        assert!(s.running(), "the second left turn's end ended the running one");
+        s.take(ChatEvent::Text("third".into()));
+        assert_eq!(s.entries().last(), Some(&Entry::Assistant("third".into())));
+    }
+
+    #[test]
+    fn try_again_refills_the_request_the_error_answered() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.entries = vec![Entry::User("first".into()), Entry::Error("failed".into()), Entry::User("second".into()), Entry::Assistant("done".into())];
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(420.0, 900.0)).settle();
+        let again = fixture.by_label("Try again").expect("Try again");
+        fixture.click(&again).settle();
+        assert_eq!(shared.borrow().draft, "first");
+    }
+
+    struct NoTools;
+
+    impl AgentTools for NoTools {
+        fn tools(&mut self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
+            crate::ToolResult::error("no tools here")
+        }
+    }
+
+    #[test]
+    fn a_taken_bridge_answers_elsewhere_until_its_agent_thread_is_gone() {
+        let mut s = state();
+        let ctx = egui::Context::default();
+        assert!(s.take_bridge().is_none(), "no agent thread yet");
+        s.start(&ctx);
+        let bridge = s.take_bridge().expect("the started agent thread's bridge");
+        assert!(s.take_bridge().is_none(), "taken once");
+        let server = std::thread::spawn(move || {
+            struct Nothing;
+            impl AgentTools for Nothing {
+                fn tools(&mut self) -> Vec<Value> {
+                    Vec::new()
+                }
+                fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
+                    crate::ToolResult::text("")
+                }
+            }
+            let mut tools = Nothing;
+            let roots = Roots::default();
+            while bridge.serve_wait(&mut tools, &roots, std::time::Duration::from_millis(20)).is_some() {}
+        });
+        // The panel goes, with its agent thread: the serving thread learns it and ends.
+        drop(s);
+        server.join().expect("the serving thread ended");
+    }
+
+    #[test]
+    fn the_panel_names_its_controls_and_a_deny_click_answers_the_agent() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        // Found already: the test starts no program.
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.entries = vec![
+            Entry::User("make the title bigger".into()),
+            Entry::Assistant("Done: the title is 48 points now.".into()),
+            Entry::Tool { title: "Set text size".into(), summary: "1 layer".into(), state: ToolState::Ok },
+            Entry::Code { language: "json".into(), code: "{}".into() },
+            Entry::Error("Codex: usage limit reached".into()),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        // A call waiting for its Allow, as a running turn leaves it.
+        s.approvals.push(Approval { id: "1".into(), name: "save_file".into(), reason: "writes a file".into(), detail: "a.png".into(), reply: tx });
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(420.0, 900.0)).settle();
+        for name in ["Agent program", "New chat", "Allow", "Deny", "Message to the agent", "Send", "Try again"] {
+            assert!(fixture.by_label(name).is_some(), "{name} is in the accessibility tree");
+        }
+        assert!(fixture.tree().is_disabled_key(fixture.by_label("Send").map(|t| t.node).expect("Send")), "nothing typed: Send is off");
+        let deny = fixture.by_label("Deny").expect("Deny");
+        fixture.click(&deny).settle();
+        assert_eq!(rx.try_recv().ok(), Some(false), "Deny refused the call");
+        assert_eq!(shared.borrow().waiting_approvals(), 0);
+        assert!(fixture.by_label("Allow").is_none(), "the answered card is gone");
+    }
+
+    #[test]
+    fn an_empty_request_and_one_during_a_turn_are_refused() {
+        let ctx = egui::Context::default();
+        let mut s = state();
+        assert!(s.send(&ctx, "   ", None).is_err());
+        s.running = true;
+        assert!(s.send(&ctx, "again", None).is_err());
+        assert!(s.entries().is_empty(), "nothing was sent");
+    }
+}
