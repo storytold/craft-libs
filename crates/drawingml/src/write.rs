@@ -106,11 +106,14 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
     // A vector picture carries a raster fallback in `r:embed` and the vector in the extension,
     // which the package layer writes; `pf.svg` is an explicit vector of a picture fill.
     let (rid, blip_svg) = out.blip_rels(pf.media).unwrap_or_else(|| (out.placeholder_rel(), None));
+    // A picture whose only vector is the media itself writes no extension: its `r:embed` is the
+    // vector. A distinct vector in `pf.svg` still rides in the extension, as does one the
+    // package layer derived for a rasterized SVG (`blip_svg`).
+    let has_svg = pf.svg.is_some_and(|id| id != pf.media) || blip_svg.is_some();
     w.tag(tag).attr("rotWithShape", if pf.upright { "0" } else { "1" }).open();
     let adj = &pf.adjust;
     let has_kids = pf.alpha.is_some()
-        || pf.svg.is_some()
-        || blip_svg.is_some()
+        || has_svg
         || adj.brightness != 0.0
         || adj.contrast != 0.0
         || adj.grayscale
@@ -153,31 +156,31 @@ pub fn blip_fill(w: &mut Writer, out: &mut dyn Sink, tag: &str, pf: &PictureFill
         if adj.brightness != 0.0 || adj.contrast != 0.0 {
             w.tag("a:lum").attr("bright", pct(adj.brightness.clamp(-1.0, 1.0))).attr("contrast", pct(adj.contrast.clamp(-1.0, 1.0))).empty();
         }
-        // Artistic effect: the blip is the processed picture; the original rides in an
-        // `a14:imgLayer` with the effect's name, as PowerPoint writes it.
-        if let Some(art) = &pf.artistic
-            && art.effect.starts_with("artistic")
-            && art.effect.chars().all(|c| c.is_ascii_alphanumeric())
-            && let Some(orig) = out.media_rel(art.original, "image")
-        {
-            w.open("a:extLst", &[]);
-            w.tag("a:ext").attr("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}").open();
-            w.tag("a14:imgProps").attr("xmlns:a14", crate::ns::NS_A14).open();
-            w.tag("a14:imgLayer").attr("r:embed", &orig).open();
-            w.open("a14:imgEffect", &[]);
-            w.empty(&format!("a14:{}", art.effect), &[]);
-            w.close();
-            w.close();
-            w.close();
-            w.close();
-            w.close();
-        }
         // The fill's own vector wins over the one the package layer derived from the media.
-        if let Some(svg) = pf.svg.and_then(|id| out.media_rel(id, "image")).or(blip_svg) {
+        let svg = pf.svg.filter(|&id| id != pf.media).and_then(|id| out.media_rel(id, "image")).or(blip_svg);
+        // Artistic effect: the blip is the processed picture; the original rides in an
+        // `a14:imgLayer` with the effect's name, as PowerPoint writes it. The SVG extension
+        // shares the one `a:extLst`: Schema allows one per blip, and a reader looks there.
+        let artistic = pf.artistic.as_ref().filter(|art| art.effect.starts_with("artistic") && art.effect.chars().all(|c| c.is_ascii_alphanumeric()));
+        let orig = artistic.and_then(|art| out.media_rel(art.original, "image").map(|orig| (art, orig)));
+        if orig.is_some() || svg.is_some() {
             w.open("a:extLst", &[]);
-            w.tag("a:ext").attr("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}").open();
-            w.tag("asvg:svgBlip").attr("xmlns:asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main").attr("r:embed", &svg).empty();
-            w.close();
+            if let Some((art, orig)) = &orig {
+                w.tag("a:ext").attr("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}").open();
+                w.tag("a14:imgProps").attr("xmlns:a14", crate::ns::NS_A14).open();
+                w.tag("a14:imgLayer").attr("r:embed", orig).open();
+                w.open("a14:imgEffect", &[]);
+                w.empty(&format!("a14:{}", art.effect), &[]);
+                w.close();
+                w.close();
+                w.close();
+                w.close();
+            }
+            if let Some(svg) = &svg {
+                w.tag("a:ext").attr("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}").open();
+                w.tag("asvg:svgBlip").attr("xmlns:asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main").attr("r:embed", svg).empty();
+                w.close();
+            }
             w.close();
         }
         w.close();

@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{bytes_of, deck, export, import, part, rewrite};
-use craft_pptx::style::PictureFill;
+use craft_pptx::style::{Artistic, PictureFill};
 use craft_pptx::{Fill, MediaId, MediaItem, Plain, Presentation, Shape, ShapeId, ShapeKind, Xfrm};
 
 const SVG: &[u8] =
@@ -216,4 +216,67 @@ fn a_picture_with_only_a_vector_is_still_a_picture() {
     assert_eq!(media.content_type, "image/svg+xml");
     assert_eq!(media.data.as_slice(), SVG);
     assert_eq!(fill.svg, Some(fill.media));
+}
+
+#[test]
+fn an_svg_only_picture_reimported_writes_no_svg_extension_without_a_rasterizer() {
+    let mut p = deck();
+    let png = add_media(&mut p, "a.png", "image/png", PNG);
+    add_picture(&mut p, png);
+    let bytes = export(&p);
+    let slide = part(&bytes, SLIDE);
+    let at = slide.find("<a:blip").expect("a blip");
+    let end = slide[at..].find("/>").map(|i| at + i).expect("self-closing blip");
+    let vector_only = format!(
+        "{}<a:blip><a:extLst><a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\">\
+         <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rIdSvg\"/>\
+         </a:ext></a:extLst></a:blip>{}",
+        &slide[..at],
+        &slide[end + 2..]
+    );
+    let rels = part(&bytes, RELS).replacen(
+        "</Relationships>",
+        &format!("<Relationship Id=\"rIdSvg\" Type=\"{IMAGE_REL}\" Target=\"../media/a.svg\"/></Relationships>"),
+        1,
+    );
+    let package = rewrite(
+        &bytes,
+        |name, data| match name {
+            SLIDE => Some(vector_only.clone().into_bytes()),
+            RELS => Some(rels.clone().into_bytes()),
+            "ppt/media/image1.png" => None,
+            _ => Some(data.to_vec()),
+        },
+        &[("ppt/media/a.svg", &String::from_utf8_lossy(SVG))],
+    );
+
+    let back = import(&package);
+    assert_eq!(picture(&back).svg, Some(picture(&back).media), "the import reports the vector");
+    // Writing it back without a rasterizer keeps the vector as r:embed, with no redundant extension.
+    let again = export(&back);
+    let again_slide = part(&again, SLIDE);
+    assert!(!again_slide.contains("asvg:svgBlip"), "no extension when the media itself is the vector");
+    let (embed, _) = blip_rels(&again_slide);
+    assert!(target(&part(&again, RELS), &embed).ends_with(".svg"));
+}
+
+#[test]
+fn an_artistic_effect_and_an_svg_share_one_extension_list() {
+    let mut p = svg_deck();
+    let orig = add_media(&mut p, "orig.png", "image/png", PNG);
+    if let ShapeKind::Picture { fill } = &mut Arc::make_mut(p.slides.first_mut().expect("slide")).shapes[0].kind {
+        fill.artistic = Some(Artistic { effect: "artisticBlur".into(), original: orig });
+    }
+    let bytes = craft_pptx::export_with(&p, &Plain, &|_m| Some(PNG.to_vec())).expect("export");
+    let slide = part(&bytes, SLIDE);
+    assert_eq!(slide.matches("<a:extLst>").count(), 1, "one extension list on the blip: {slide}");
+    let start = slide.find("<a:extLst>").expect("an extension list");
+    let end = slide.find("</a:extLst>").expect("closed list");
+    let list = &slide[start..end];
+    assert!(list.contains("asvg:svgBlip"), "the vector is in the list");
+    assert!(list.contains("a14:imgLayer"), "the artistic original is in the list");
+    let back = import(&bytes);
+    let fill = picture(&back);
+    assert!(fill.svg.is_some(), "the vector survives reimport");
+    assert_eq!(fill.artistic.as_ref().map(|a| a.effect.as_str()), Some("artisticBlur"), "the effect survives reimport");
 }
