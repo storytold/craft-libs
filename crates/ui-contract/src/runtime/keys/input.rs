@@ -161,14 +161,7 @@ impl Strip<'_> {
         if !right_alt || self.typing || self.os != Os::Windows {
             return None;
         }
-        let Event::Key { pressed: true, modifiers, .. } = event else { return None };
-        if modifiers.alt || modifiers.ctrl || modifiers.command {
-            return None;
-        }
-        let mut chord = event.clone();
-        if let Event::Key { modifiers, .. } = &mut chord {
-            *modifiers = egui::Modifiers { alt: true, ctrl: true, command: true, ..*modifiers };
-        }
+        let chord = raw_input::with_ctrl_alt(event)?;
         let KeyEvent::Press { key, input, .. } = raw_input::key_event(&chord, self.os, latin, Mods::NONE) else { return None };
         let typed_symbol = key.is_symbol() && input.physical.is_some_and(|physical| physical != key);
         let taken = || {

@@ -405,6 +405,17 @@ pub(crate) fn leftover(event: &Event) -> Leftover {
     }
 }
 
+/// The key press `event` with Ctrl and Alt held, `None` for a press that reports either already and for any other event.
+pub(crate) fn with_ctrl_alt(event: &Event) -> Option<Event> {
+    let mut chord = event.clone();
+    let Event::Key { pressed: true, modifiers, .. } = &mut chord else { return None };
+    if modifiers.alt || modifiers.ctrl || modifiers.command {
+        return None;
+    }
+    *modifiers = Modifiers { alt: true, ctrl: true, command: true, ..*modifiers };
+    Some(chord)
+}
+
 /// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers
 /// held at the event, which a clipboard event carries.
 pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held: Mods) -> KeyEvent {
