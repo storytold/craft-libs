@@ -23,6 +23,7 @@ pub(crate) mod scheme;
 pub(crate) mod scrub_drags;
 pub(crate) mod short;
 pub(crate) mod stacked;
+pub(crate) mod tip_pointer;
 pub(crate) mod tooltip;
 pub(crate) mod wrap;
 

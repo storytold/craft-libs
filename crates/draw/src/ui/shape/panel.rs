@@ -194,6 +194,24 @@ pub(super) struct NumberCell {
     bar: bool,
     /// Typing and the step keys change only the text until it commits ([`NumberField::applies_on_commit`]).
     on_commit: bool,
+    /// Text that cannot be read is an invalid entry ([`NumberCell::invalid_entries`]).
+    invalid_entries: bool,
+    /// The typing rules of the Polygon bar's Sides ([`NumberCell::whole_typing`]).
+    whole_typing: bool,
+}
+
+/// What a [`NumberCell`] of an options bar reports ([`NumberCell::show_in_bar`]).
+#[derive(Default)]
+pub(super) struct BarCellOutput {
+    pub events: EditEvents<f64>,
+    /// A typed value that was clamped.
+    pub out_of_range: Option<RangeAlert>,
+    /// Text that could not be read, from a cell with [`NumberCell::invalid_entries`].
+    pub invalid_entry: Option<RangeAlert>,
+    /// Emptied text committed over a number; the events keep the number.
+    pub emptied: Option<RangeAlert>,
+    /// The unit picked from the menu, or named by the typed text when the menu lists it, when it is not the shown one.
+    pub unit: Option<UnitKind>,
 }
 
 /// The units of an options bar length cell's units menu, in the menu's order (the Crop bar's, without Columns).
@@ -216,6 +234,19 @@ impl NumberCell {
         range: RangeInclusive<f64>,
     ) -> Self {
         Self::length(units, pixels_per_inch, PIXEL_DECIMALS, key, caption, value.into(), range)
+    }
+
+    /// A length in pixels with up to three decimals, in a document of `pixels_per_inch`: the options bar's Radius of a
+    /// rectangle and Weight of a line.
+    pub fn fine_pixels(
+        units: &Units,
+        pixels_per_inch: f64,
+        key: &'static str,
+        caption: &Label,
+        value: impl Into<Option<f64>>,
+        range: RangeInclusive<f64>,
+    ) -> Self {
+        Self::length(units, pixels_per_inch, FINE_PIXEL_DECIMALS, key, caption, value.into(), range)
     }
 
     /// A length in whole pixels, in a document of `pixels_per_inch`.
@@ -250,6 +281,8 @@ impl NumberCell {
             keeps_decimals: false,
             bar: false,
             on_commit: false,
+            invalid_entries: false,
+            whole_typing: false,
         }
     }
 
@@ -273,6 +306,8 @@ impl NumberCell {
             keeps_decimals: false,
             bar: false,
             on_commit: false,
+            invalid_entries: false,
+            whole_typing: false,
         }
     }
 
@@ -326,6 +361,22 @@ impl NumberCell {
         self
     }
 
+    /// Text the cell cannot read is an invalid entry: only the locale's decimal mark reads, the number the text begins
+    /// with is kept (the value from before the edit when it begins with none), and [`BarCellOutput::invalid_entry`]
+    /// reports it when the text commits.
+    pub fn invalid_entries(mut self) -> Self {
+        self.invalid_entries = true;
+        self
+    }
+
+    /// A whole number typed as the reference bar's Sides takes it: letters (but `x` and `X`, which multiply) and the
+    /// decimal separator the locale does not write never reach the text, and a typed fraction waits for the commit, which
+    /// rounds it with the range alert.
+    pub fn whole_typing(mut self) -> Self {
+        self.whole_typing = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -333,9 +384,15 @@ impl NumberCell {
             Some(lengths) => NumberField::length(self.caption.clone(), value, lengths),
             None => NumberField::new(self.caption.clone(), value),
         };
-        let field = field.range(self.range.clone()).codec(self.codec.clone());
+        let field = field.range(self.range.clone());
+        let field = if self.invalid_entries {
+            field.codec(self.codec.clone().keeps_leading_number()).strict_decimal().invalid_entries()
+        } else {
+            field.codec(self.codec.clone())
+        };
         let field = if self.keeps_decimals { field.step_keeps_decimals() } else { field };
         let field = if self.bar { field.label_scrub_only() } else { field };
+        let field = if self.whole_typing { field.whole_only(true).refuse_typed_letters(true).commit_fractions(true) } else { field };
         if self.on_commit { field.applies_on_commit() } else { field }
     }
 
@@ -354,18 +411,24 @@ impl NumberCell {
         (events.map(|value| value.unwrap_or(kept)), alert)
     }
 
-    /// [`show`](Self::show) with `menu` on a right click instead of the field's edit menu, the shown unit checked:
-    /// also the unit picked from the menu, or named by the typed text when the menu lists it, when it is not the shown
-    /// one. The value stays in pixels; the host shows the cell in the reported unit from then on.
-    pub fn show_with_units(&self, ui: &mut Ui, menu: &[Entry<UnitKind>]) -> (EditEvents<f64>, Option<RangeAlert>, Option<UnitKind>) {
+    /// [`show`](Self::show) in an options bar, with what the text's commit reports. With a `menu`, a right click opens it
+    /// instead of the field's edit menu, the shown unit checked. The value stays in pixels; the host shows the cell in
+    /// the reported unit from then on.
+    pub fn show_in_bar(&self, ui: &mut Ui, menu: Option<&[Entry<UnitKind>]>) -> BarCellOutput {
         let kept = self.value.unwrap_or(*self.range.start());
+        let Some(menu) = menu else {
+            let out = self.field().scrub_by_label().show(ui);
+            let events = out.edit.events.map(|value| value.unwrap_or(kept));
+            return BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: None };
+        };
         let shown = self.shown_unit();
         let out = self.field().scrub_by_label().own_context_menu().show(ui);
         let listed = |unit: &UnitKind| *unit != shown && menu.iter().any(|entry| entry.value() == Some(unit));
         let typed = out.typed_unit.filter(listed);
         let entries: Vec<Entry<UnitKind>> = menu.iter().map(|entry| entry.clone().checked(entry.value() == Some(&shown))).collect();
         let picked = Menu::context(self.caption.clone(), &out.edit.response).values().pick(ui, &entries).picked.filter(listed);
-        (out.edit.events.map(|value| value.unwrap_or(kept)), out.out_of_range, picked.or(typed))
+        let events = out.edit.events.map(|value| value.unwrap_or(kept));
+        BarCellOutput { events, out_of_range: out.out_of_range, invalid_entry: out.invalid_entry, emptied: out.emptied, unit: picked.or(typed) }
     }
 
     /// The field in a row under its caption, which scrubs it: the edit of the field and its range alert.
@@ -377,6 +440,8 @@ impl NumberCell {
 
 /// The most decimals a length in pixels shows.
 const PIXEL_DECIMALS: usize = 2;
+/// The most decimals the options bar's Radius of a rectangle and Weight of a line show in pixels.
+const FINE_PIXEL_DECIMALS: usize = 3;
 /// The most decimals a percentage shows.
 const PERCENT_DECIMALS: usize = 1;
 

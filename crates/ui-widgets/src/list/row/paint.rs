@@ -10,7 +10,7 @@ use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Show, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
-use crate::display::lamp::lamp_face_unlit;
+use crate::display::lamp::{LampInks, lamp_face_unlit};
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -50,7 +50,7 @@ impl ListRow<'_> {
     /// one, so there they look as on the panel.
     pub(super) fn on_fill_ink(&self, cx: &Cx<'_, Self>) -> Option<Stateful<StyleColor>> {
         cx.resolve(&cx.style.fill_ink).filter(|_| self.status_tone.is_none()).map(|ink| {
-            let disabled = cx.style.part_text.off.disabled.unwrap_or(ink);
+            let disabled = cx.resolve(&cx.style.part_on_fill);
             Stateful::new(ink).off(States::new(ink, ink, ink, disabled))
         })
     }
@@ -113,8 +113,22 @@ impl ListRow<'_> {
                         }
                         TrailingFace::Strong(text) => {
                             let part = StateSet::new(if *enabled { State::Rest } else { State::Disabled }, Flags::empty(), StateMix::REST);
-                            let ink = part.resolve(&cx.style.part_text).unwrap_or_else(|| cx.resolve(&cx.style.cell_muted.color));
-                            ui.draw().text(*slot, &trailing_run(text, true).color(ink));
+                            let own = part.resolve(&cx.style.part_text);
+                            let on_fill = on_fill.map(|ink| part.resolve(ink)).filter(|_| own.is_some());
+                            let ink = on_fill.or(own).unwrap_or_else(|| cx.resolve(&cx.style.cell_muted.color));
+                            let draw = ui.draw();
+                            draw.text(*slot, &trailing_run(text, true).color(ink));
+                            // The parts of a disabled row lie inside the row's own outline.
+                            if cx.resolved.enabled
+                                && let Some(pressed) = cx.part_if_declared(key)
+                            {
+                                // The part is as wide as its text, so the outline stands a little off the letters.
+                                let around = pressed.rect.expand2(Vec2::new(draw.width(StrokeWidth::Thick), 0.0));
+                                match on_fill {
+                                    Some(ink) => draw.disabled_outline_in(around, CornerRadius::ZERO, &part, ink),
+                                    None => draw.disabled_outline(around, CornerRadius::ZERO, &part),
+                                };
+                            }
                         }
                         TrailingFace::Toggle { icon, on_icon, on } => {
                             let mut button = ToggleButton::new(name.clone(), Bind::given(*on)).icon(icon.clone()).icon_only().enabled(*enabled);
@@ -146,7 +160,10 @@ impl ListRow<'_> {
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
-                ToggleFace::Lamp => toggle_lamp(&ui.draw(), cx, part, Rect::from_center_size(cell.center(), Vec2::splat(icon)), toggle.state),
+                ToggleFace::Lamp => {
+                    let face = Rect::from_center_size(cell.center(), Vec2::splat(icon));
+                    toggle_lamp(&ui.draw(), cx, part, face, toggle.state, self.on_fill_ink(cx).as_ref());
+                }
                 ToggleFace::Icons { on, off } => {
                     if toggle.outlined_off && toggle.state == ToggleState::Off {
                         let ink = if self.toggle_closed(toggle) {
@@ -657,8 +674,8 @@ fn glyph_ink(cx: &Cx<'_, ListRow<'_>>, part: PartRef, on: bool) -> StyleColor {
 }
 
 /// A lamp toggle cell's face in `face`: lit while on, half lit while mixed, unlit while off, in the accent, with the
-/// hover and press of its own part as the other faces have them.
-fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState) {
+/// hover and press of its own part as the other faces have them, and its disabled ink from `on_fill` (`on_fill_ink`).
+fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState, on_fill: Option<&Stateful<StyleColor>>) {
     let level = match state {
         ToggleState::On => 1.0,
         ToggleState::Mixed => 0.5,
@@ -666,7 +683,8 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
     };
     let cell = cx.part_state(part);
     let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
-    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, cell.t, mark);
+    let inks = LampInks { mark, disabled: on_fill.map_or_else(|| draw.disabled_ink(), |ink| ink.off.disabled) };
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, &cell, inks);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.

@@ -13,7 +13,7 @@ use craft_behavior::{
     NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasSpace, GestureSnap, Snap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, GestureSnap, RulerText, Snap, canvas_snap, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -243,6 +243,19 @@ pub enum BoxHandles {
     /// of that, and the reference point a ring of `size.handle.sm` radius crossed by arms that end at the ring. The
     /// corner pins of a `TransformMode::Distort` box keep the standard side.
     Fine,
+}
+
+/// How a [`TransformBox`]'s readout beside the pointer writes a drag, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); every box reads it. The box itself is never rounded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum BoxReadout {
+    /// Pixels with tenths, a move as signed ΔX and ΔY, the angle labelled.
+    #[default]
+    Labelled,
+    /// Whole pixels in pixel rulers (other units keep their digits), a move as an arrow and a distance along each
+    /// axis, the angle alone (PhotoCraft's).
+    Compact,
 }
 
 /// Where the box's handles stand relative to the view.
@@ -973,8 +986,9 @@ impl<'a> TransformBox<'a> {
     /// - A corner that scales with linked proportions snaps where the proportions put it, not where the pointer is: it
     ///   goes along its diagonal onto the nearer line in reach and reports only the lines it then lies on.
     /// - A drag from inside snaps the bounds of the moved box (its edges and centre).
-    /// - The reference point snaps to the nine points of the box at the press (corners, edge midpoints, centre) and
-    ///   to nothing else, with or without the canvas's snap, the Control key held or not.
+    /// - A drag of the reference point keeps the press's offset from it. It snaps the point, not the pointer, to the
+    ///   nine points of the box at the press (corners, edge midpoints, centre) and to nothing else, with or without the
+    ///   canvas's snap, the Control key held or not.
     /// - In [`TransformMode::Distort`] only the corners snap, and to guides only. The outside (rotating) never snaps.
     /// - The canvas's suspend key (Control by default) suspends the snapping unless the drag reads it
     ///   ([`reads_suspend_key`](Self::reads_suspend_key)). The snap reads the keys as held; the drag acts on them as
@@ -996,9 +1010,12 @@ impl<'a> TransformBox<'a> {
         };
         let (to, mut lines) = match (grip.part, snap, grabbed) {
             _ if linked.is_some() => (pointer, Vec::new()),
-            (BoxPart::Pivot, _, Some(grabbed)) if !distort_mode => {
-                let off = grip.from - grabbed;
-                (box_point_pull(&grip.start, pointer - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
+            // The reference point's drag places the point itself, so the press's offset comes off the pointer and is
+            // not added back: a pulled point stands on its place.
+            (BoxPart::Pivot, _, Some(grabbed)) => {
+                let at = pointer - (grip.from - grabbed);
+                let reach = space.view.doc_len(SNAP_PX as f32);
+                (if distort_mode { at } else { box_point_pull(&grip.start, at, reach) }, Vec::new())
             }
             (BoxPart::Corner(_), Some(snap), Some(grabbed)) | (BoxPart::Edge(_), Some(snap), Some(grabbed))
                 if !distort_mode || matches!(grip.part, BoxPart::Corner(_)) =>
@@ -1154,12 +1171,22 @@ impl<'a> TransformBox<'a> {
         let words = cx.words::<TransformBoxWords>();
         let units = cx.env.units();
         let row = |label: &Label, value: String| (label.clone(), value);
+        let compact = cx.env.get::<BoxReadout>() == BoxReadout::Compact;
+        let length = |ruler: &RulerText, value: f64| {
+            if compact && ruler.kind == UnitKind::Pixels {
+                // Scale to the ruler's pixels first and round once, so a ruler that is not 1:1 does not round twice.
+                units.text(ruler.kind, fixed(ruler.units.distance(value, 0.0), 0), 0..=0)
+            } else {
+                ruler.format_value(&units, fixed(value, 4), 0.0)
+            }
+        };
         let rotating = part == BoxPart::Outside
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
             // The Angle field's reading, which a distorted box takes from its longer side.
             let angle = now.parts(self.start, self.skew_v).angle;
-            return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+            let label = if compact { Label::default() } else { words.readout_angle.clone() };
+            return vec![(label, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1167,10 +1194,16 @@ impl<'a> TransformBox<'a> {
                 let rulers = space.rulers();
                 let (across_x, _) = rulers.across(Axis::Y);
                 let (across_y, _) = rulers.across(Axis::X);
-                vec![
-                    row(&words.readout_dx, across_x.format_value(&units, fixed(moved.x, 4), 0.0)),
-                    row(&words.readout_dy, across_y.format_value(&units, fixed(moved.y, 4), 0.0)),
-                ]
+                if compact {
+                    // The arrow follows the distance shown: one that reads as zero points right or down.
+                    let arrow = |ruler: &RulerText, by: f64, back: &'static str, on: &'static str| {
+                        let distance = length(ruler, by.abs());
+                        let backwards = by < 0.0 && distance != length(ruler, 0.0);
+                        (Label::from(if backwards { back } else { on }), distance)
+                    };
+                    return vec![arrow(&across_x, moved.x, "←", "→"), arrow(&across_y, moved.y, "↑", "↓")];
+                }
+                vec![row(&words.readout_dx, length(&across_x, moved.x)), row(&words.readout_dy, length(&across_y, moved.y))]
             }
             BoxPart::Corner(_) | BoxPart::Edge(_) if now.is_parallelogram() => {
                 let parts = now.parts(self.start, self.skew_v);
@@ -1179,16 +1212,8 @@ impl<'a> TransformBox<'a> {
                 let rulers = space.rulers();
                 let (across_w, _) = rulers.across(Axis::Y);
                 let (across_h, _) = rulers.across(Axis::X);
-                let width = if across_w.kind == UnitKind::Percent {
-                    percent(parts.w)
-                } else {
-                    across_w.format_value(&units, fixed(parts.w * self.start.width(), 4), 0.0)
-                };
-                let height = if across_h.kind == UnitKind::Percent {
-                    percent(parts.h)
-                } else {
-                    across_h.format_value(&units, fixed(parts.h * self.start.height(), 4), 0.0)
-                };
+                let width = if across_w.kind == UnitKind::Percent { percent(parts.w) } else { length(&across_w, parts.w * self.start.width()) };
+                let height = if across_h.kind == UnitKind::Percent { percent(parts.h) } else { length(&across_h, parts.h * self.start.height()) };
                 vec![row(&words.readout_width, width), row(&words.readout_height, height)]
             }
             _ => Vec::new(),
@@ -1935,7 +1960,8 @@ impl Component for TransformBox<'_> {
     /// strips where declared, and the outside. A handle, a corner's stretch, the reference point and the centre rank
     /// alike, so the nearest wins where they overlap on a small box;
     /// they rank above a side, which ranks above the inside, which ranks above the outside. Every part takes a press's
-    /// click with its drag, so a press on the box is the box's alone, not split with what lies under it (8.3). A live
+    /// click with its drag, so a press on the box is the box's alone, not split with what lies under it (8.3); a middle
+    /// press passes the box, so the canvas under it pans. A live
     /// line's controls declare its two ends only; free ends as points of their own. In [`RotateZone::Handle`] the
     /// rotate handle ranks with the handles and is the only outside part.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1947,7 +1973,7 @@ impl Component for TransformBox<'_> {
         let context = if self.own_context_menu { Sense::CONTEXT_CLICK } else { Sense::empty() };
         let mut any = false;
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
-            let sense = Sense::DRAG | Sense::CLICK | context | part.map_or(Sense::empty(), slop_sense);
+            let sense = Sense::DRAG | Sense::CLICK | Sense::PASSES_MIDDLE | context | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
             // Explicit measured bands must not grow into adjacent resize/rotate zones.
             let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };
@@ -2746,7 +2772,7 @@ fn band_rings(screen: &BoxState, style: &TransformBoxStyle) -> [Vec<Pos2>; 4] {
 }
 
 /// `state` with its corners on whole units, when it is an upright rectangle of at least one unit each way;
-/// otherwise as it is. The reference point stays where it is.
+/// otherwise as it is. A reference point on one of the box's nine points stays on it; any other stays where it is.
 fn on_pixel_grid(state: BoxState) -> BoxState {
     let q = state.quad;
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
@@ -2755,7 +2781,11 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     let ok = rounded.iter().all(|p| p.x.is_finite() && p.y.is_finite())
         && (rounded[1].x - rounded[0].x).abs() >= 1.0
         && (rounded[3].y - rounded[0].y).abs() >= 1.0;
-    if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
+    if !(upright && ok) {
+        return state;
+    }
+    let snapped = BoxState::new(rounded, state.pivot);
+    state.anchor_of_pivot().map_or(snapped, |anchor| BoxState::new(rounded, snapped.point_at(anchor)))
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").

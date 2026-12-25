@@ -6,6 +6,7 @@ mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;
 mod content;
+mod disabled_outline;
 mod draw;
 mod face;
 mod faces;
@@ -70,7 +71,7 @@ pub use state_layer::{StateLayer, StateLayerKind};
 pub(crate) use surface::surface_limit;
 pub(crate) use surface::{Frames as SurfaceFrames, Limits as SurfaceLimits, SurfaceSlot, fit_to_frame, limit_surfaces};
 pub use surface::{Surface, frame_surfaces};
-pub use surround::paint_surround;
+pub use surround::{SurroundTile, paint_surround, surround_tessellator};
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]
@@ -93,6 +94,7 @@ pub use textures::{
     texture_side, thumb_image,
 };
 
+pub(crate) use disabled_outline::DisabledOutline;
 pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
