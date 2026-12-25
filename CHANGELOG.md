@@ -878,6 +878,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
   Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
 
+### craft-pathops: one anchor where two paths cross
+
+- The boolean and Pathfinder operations, `regions` and `FaceMerger` leave one anchor where two outlines cross. They could
+  leave two, up to 0.0006 apart, so an app that rounds corners found an edge there with no room for a corner. The faces
+  around a crossing get the same anchor, so no gap opens between them.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
