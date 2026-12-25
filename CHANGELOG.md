@@ -719,6 +719,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
 
+### craft-image-codecs: a PNG band that memory runs out for is an error, not the end of the process
+
+- The parallel PNG encoder no longer calls `shrink_to_fit` on a finished band, which ends the process when the smaller
+  buffer can't be had. A worker thread that can't start leaves its bands to the others instead of panicking, and the
+  list of finished bands grows with `try_reserve`.
+
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and

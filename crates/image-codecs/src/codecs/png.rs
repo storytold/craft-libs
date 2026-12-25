@@ -1798,17 +1798,22 @@ fn deflate_rows(
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut parts: Vec<(usize, Deflated)> = std::thread::scope(|sc| {
         let workers: Vec<_> = (0..threads.min(bands.len()))
-            .map(|_| {
-                sc.spawn(|| {
+            .filter_map(|_| {
+                // A thread that can't start (no memory for its stack) leaves its bands to the others.
+                let work = || {
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(b) = bands.get(i) else { break };
                         let Some(d) = band(b) else { return Vec::new() };
+                        if out.try_reserve(1).is_err() {
+                            return Vec::new();
+                        }
                         out.push((i, d));
                     }
                     out
-                })
+                };
+                std::thread::Builder::new().spawn_scoped(sc, work).ok()
             })
             .collect();
         workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
@@ -1826,7 +1831,8 @@ fn deflate_rows(
 /// backend) can return before compressing the last lookahead bytes, and the next call only
 /// drains the pending output, so a resumed flush silently drops data. `None` (the caller then
 /// uses the serial encoder) if the single call did not finish. The returned bytes keep no
-/// spare capacity, because the caller holds every band until it joins them into one stream.
+/// spare capacity (when memory allows), because the caller holds every band until it joins them into
+/// one stream.
 fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option<Vec<u8>> {
     let mut c = flate2::Compress::new(lvl, false);
     // Stored blocks cost 5 bytes per 64 KiB, the flush an empty stored block: 1/8 is ample.
@@ -1836,8 +1842,13 @@ fn deflate_band(filtered: &[u8], lvl: flate2::Compression, last: bool) -> Option
     let status = c.compress_vec(filtered, &mut z, flush).ok()?;
     let done = if last { status == flate2::Status::StreamEnd } else { c.total_in() as usize == filtered.len() && z.len() < z.capacity() };
     done.then(|| {
-        z.shrink_to_fit();
-        z
+        // `shrink_to_fit` ends the process when the smaller buffer can't be had.
+        let mut exact = Vec::new();
+        if exact.try_reserve_exact(z.len()).is_err() {
+            return z;
+        }
+        exact.extend_from_slice(&z);
+        exact
     })
 }
 
