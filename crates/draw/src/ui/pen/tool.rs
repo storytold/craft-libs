@@ -391,6 +391,9 @@ impl PenTool {
 
     /// The Pen or the Curvature Pen; [`PenMode::Pen`] by default.
     pub fn mode(&mut self, mode: PenMode) -> &mut Self {
+        if self.mode != mode {
+            self.picked = None;
+        }
         self.mode = mode;
         self
     }
@@ -443,7 +446,7 @@ impl PenTool {
         true
     }
 
-    /// Whether Backspace, Delete and the host's Undo remove the draft's last anchor now.
+    /// Whether Backspace and Delete (the selected anchor) and the host's Undo (the last one) remove an anchor now.
     fn takes_back(&self) -> bool {
         !self.foreign && !self.shown.knots.is_empty() && self.drag.is_none()
     }
@@ -1090,7 +1093,7 @@ impl CanvasTool for PenTool {
             bounds = bounds.union_pt(knot.anchor);
             let at = knot.anchor;
             let value = format!("{}, {}", rulers.x.format_value(&units, at.x, rulers.zero.x), rulers.y.format_value(&units, at.y, rulers.zero.y));
-            let selected = self.mode == PenMode::Curvature && i == self.selected_anchor();
+            let selected = self.mode == PenMode::Curvature && !self.foreign && i == self.selected_anchor();
             let value = if selected { words.selected.fill(&[("at", &value)]) } else { value };
             access = access.anchor(ToolAnchor::new(Self::knot_name(&words, i + 1, n), at).description(value));
         }

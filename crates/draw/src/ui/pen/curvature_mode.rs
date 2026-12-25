@@ -49,7 +49,7 @@ impl PenTool {
     /// - Alt alone toggles an existing anchor or puts a corner at the new or inserted anchor.
     ///
     /// The anchor a press grabbed or added is the selected one ([`picked`](PenTool::picked)) past the release: it shows
-    /// filled, and Backspace and Delete remove it.
+    /// filled, and Backspace and Delete remove it. An anchor of a carried path is never the selected one.
     pub(super) fn press_curve(&mut self, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> ToolAction {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
