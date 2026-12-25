@@ -140,7 +140,7 @@ pub struct TaskBar<'a> {
     edge: BarEdge,
     /// The whole bar's opacity, its surface and shadow with its members, from 0 (invisible) to 1 (the default): a
     /// selection bar that fades as the pointer moves away from it.
-    #[prop]
+    #[prop(quantity = "opacity")]
     opacity: f32,
 }
 
