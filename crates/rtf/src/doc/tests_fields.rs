@@ -1,6 +1,7 @@
 //! Page fields read from RTF (#6222): a page-dependent field whose result is plain text in one
-//! paragraph comes in as a field, so the layout works out its number; other fields stay their
-//! result's text. Written by hand from the RTF specification's `\field`, `\fldinst`, `\fldrslt`,
+//! paragraph comes in as a field, so the layout works out its number; a `SEQ` field comes in as
+//! a field too, keeping its code (storytold/wordcraft#7115); other fields stay their result's
+//! text. Written by hand from the RTF specification's `\field`, `\fldinst`, `\fldrslt`,
 //! `\fldlock` and `\chpgn`.
 
 use super::*;
@@ -76,6 +77,26 @@ fn other_fields_stay_the_text_of_their_result() {
     let cf = fields_of(&cell.blocks);
     assert_eq!((cf[0].0.as_str(), cf[0].1.len()), ("Presidente della Rete (Rossi Mario)", 0), "{cf:?}");
     assert!(f.last().is_some_and(|(t, fl)| t == "x" && fl.is_empty()), "{f:?}");
+}
+
+#[test]
+fn a_sequence_field_keeps_its_code_beside_its_stored_number() {
+    // storytold/wordcraft#7115: the number came in as the text "7", with no code left to update.
+    // The first line is the issue's file, which has no `\pard` or `\par`.
+    let d = import(br"{\rtf1\ansi Figure {\field{\*\fldinst SEQ Probe \\r 7}{\fldrslt 7}}}").unwrap();
+    let f = fields_of(&d.body);
+    assert_eq!(f[0].1, [("SEQ Probe \\r 7".to_string(), "7".to_string(), false)], "{f:?}");
+    assert!(f[0].0.starts_with("Figure "), "{f:?}");
+    // The code and the result in runs of their own, a lower-case name, and a lock.
+    let rtf = br"{\rtf1\ansi
+\pard Table {\field\fldlock{\*\fldinst {\fs20  seq Table \\* ARABIC }}{\fldrslt {\fs20 3}}}: totals\par
+\pard {\field{\*\fldinst SEQUENCE}{\fldrslt 4}}\par}";
+    let d = import(rtf).unwrap();
+    let f = fields_of(&d.body);
+    assert_eq!(f[0].1, [("seq Table \\* ARABIC".to_string(), "3".to_string(), true)], "{f:?}");
+    assert!(f[0].0.starts_with("Table ") && f[0].0.ends_with(": totals"), "{f:?}");
+    // Only the field named SEQ: a longer name is another field, and stays its text.
+    assert_eq!((f[1].0.as_str(), f[1].1.len()), ("4", 0), "{f:?}");
 }
 
 #[test]
