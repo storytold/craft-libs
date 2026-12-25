@@ -17,7 +17,6 @@
 
 /// Byte-oriented HP-GL/2 lexer, including PCL/PJL framing and encoded polylines.
 pub mod lex;
-/// HP-GL import: VectorCraft's reader, without its document types.
 pub mod read;
 
 use crate::{Command, Error, Framing, Job, MAX_POINTS, Operation, Path, Prepared, Program, clip_band, units, y_up};
