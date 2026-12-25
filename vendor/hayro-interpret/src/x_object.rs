@@ -1142,15 +1142,19 @@ fn decode_context<'a>(
         target_dimension,
         width: obj.width,
         height: obj.height,
-        reduce_past_full_size: reduced,
     };
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
-    let decoded = obj
-        .stream
-        .decoded_image(&decode_params)
+    // PdfCraft patch (113): taken reduced past the full-size bound when `reduced` says so
+    // (`Stream::decoded_image_reduced`).
+    let decoded = if reduced {
+        obj.stream.decoded_image_reduced(&decode_params)
+    } else {
+        obj.stream.decoded_image(&decode_params)
+    };
+    let decoded = decoded
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a JBIG2

@@ -387,8 +387,8 @@ fn a_reduced_jbig2_image_averages_each_block_of_pixels() {
     let pdf = image_page(width, height, &format!("{RASTER} /Filter /JBIG2Decode"), &stream, DRAW_IN_THE_MIDDLE, &[]);
     let parsed = craft_pdf::syntax::Pdf::new(pdf.clone()).expect("parses");
     let image = parsed.objects().into_iter().filter_map(|object| object.into_stream()).find(|stream| !stream.filters().is_empty()).unwrap();
-    let params = ImageDecodeParams { width, height, reduce_past_full_size: true, ..ImageDecodeParams::default() };
-    let decoded = image.decoded_image(&params).expect("decodes reduced");
+    let params = ImageDecodeParams { width, height, ..ImageDecodeParams::default() };
+    let decoded = image.decoded_image_reduced(&params).expect("decodes reduced");
     let data = decoded.image_data.unwrap();
     assert_eq!((data.width, data.height, data.bits_per_component), (1367, 21845, 8));
     assert_eq!(decoded.data.len(), 1367 * 21845);
@@ -398,7 +398,7 @@ fn a_reduced_jbig2_image_averages_each_block_of_pixels() {
         assert_eq!(samples[682], 170, "row {row}: the block across the edge, two of its three columns white");
         assert!(samples[683..].iter().all(|&s| s == 0), "row {row}: black right of it, the narrow last column included");
     }
-    assert!(image.decoded_image(&ImageDecodeParams { reduce_past_full_size: false, ..params }).is_err(), "refused at full size");
+    assert!(image.decoded_image(&params).is_err(), "refused at full size");
 
     // Drawn, it is the same: white on the left of its area, black on the right.
     let (page, warnings) = render(pdf);

@@ -16,9 +16,11 @@ use core::iter;
 pub const MAX_PAGE_JBIG2_WORK: u64 = 1 << 30;
 
 /// PdfCraft patch (53): the most pixels a JBIG2 image may have when its caller takes it at a
-/// reduced size (`ImageDecodeParams::reduce_past_full_size`), 2^29: hayro-jbig2 then holds the
-/// page bitmap to this (`hayro_jbig2::Limits::with_max_page_pixels`), and every other bitmap to the
-/// document's pixel limit. A 1,200 dpi scan of a newspaper page, 19,467 × 25,517, has 497 million.
+/// reduced size
+/// ([`Stream::decoded_image_reduced`](crate::object::Stream::decoded_image_reduced)), 2^29:
+/// hayro-jbig2 then holds the page bitmap to this (`hayro_jbig2::Limits::with_max_page_pixels`),
+/// and every other bitmap to the document's pixel limit. A 1,200 dpi scan of a newspaper page,
+/// 19,467 × 25,517, has 497 million.
 pub const MAX_REDUCED_JBIG2_PIXELS: u64 = 1 << 29;
 
 /// PdfCraft patch (53): the most pixels a JBIG2 image past the document's pixel limit is reduced
@@ -178,6 +180,7 @@ pub(crate) fn decode(
     data: &[u8],
     params: &Dict<'_>,
     image_params: &ImageDecodeParams,
+    reduce_past_full_size: bool,
     limit: usize,
     max_pixels: u64,
 ) -> Option<FilterResult<'static>> {
@@ -205,7 +208,7 @@ pub(crate) fn decode(
     // `max_pixels`, up to `MAX_REDUCED_JBIG2_PIXELS`; every other bitmap keeps `max_pixels`. The
     // palette of an indexed image needs its pixels' own values, which an average isn't, so such an
     // image is held to the full size.
-    let reduce = image_params.reduce_past_full_size && !image_params.is_indexed;
+    let reduce = reduce_past_full_size && !image_params.is_indexed;
     let limits = hayro_jbig2::Limits::with_max_pixels(max_pixels);
     let limits = if reduce { limits.with_max_page_pixels(MAX_REDUCED_JBIG2_PIXELS) } else { limits };
     let image = hayro_jbig2::Image::new_embedded_with_limits(data, globals.as_deref(), limits)
@@ -348,9 +351,9 @@ fn decode_reduced(image: &hayro_jbig2::Image<'_>, limit: usize) -> Option<Filter
 }
 
 /// PdfCraft patch (53): the size a JBIG2 image of `width` × `height` past the document's pixel
-/// limit is decoded at when its caller takes it reduced (`ImageDecodeParams::reduce_past_full_size`):
-/// each side divided by [`reduction_factor`], rounded up, as the decode reports it. `None` past any
-/// factor.
+/// limit is decoded at when its caller takes it reduced
+/// ([`Stream::decoded_image_reduced`](crate::object::Stream::decoded_image_reduced)): each side
+/// divided by [`reduction_factor`], rounded up, as the decode reports it. `None` past any factor.
 pub fn reduced_jbig2_size(width: u32, height: u32) -> Option<(u32, u32)> {
     let factor = reduction_factor(width, height)?;
     Some((width.div_ceil(factor), height.div_ceil(factor)))
@@ -490,7 +493,7 @@ mod tests {
         let data = page_information(65_535, 65_535);
         for is_indexed in [false, true] {
             let params = ImageDecodeParams { is_indexed, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 1, height: 1, ..Default::default() };
-            assert!(decode(&data, &Dict::empty(), &params, usize::MAX, DEFAULT_PIXELS).is_none());
+            assert!(decode(&data, &Dict::empty(), &params, false, usize::MAX, DEFAULT_PIXELS).is_none());
         }
     }
 
@@ -502,7 +505,7 @@ mod tests {
     fn the_pixel_limit_given_is_the_one_applied() {
         let data = page_information(64, 64);
         let sized = ImageDecodeParams { is_indexed: true, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64, ..Default::default() };
-        let decoded = |max_pixels| decode(&data, &Dict::empty(), &sized, 1 << 20, max_pixels).map(|r| r.data.len());
+        let decoded = |max_pixels| decode(&data, &Dict::empty(), &sized, false, 1 << 20, max_pixels).map(|r| r.data.len());
         assert_eq!(decoded(4096), Some(64 / 8 * 64));
         assert_eq!(decoded(4095), None);
         let large = page_information(32_768, 16_384);
@@ -517,20 +520,20 @@ mod tests {
     fn a_page_past_the_limit_is_refused() {
         let data = page_information(16_384, 16_384);
         let untyped = ImageDecodeParams::default();
-        assert!(decode(&data, &Dict::empty(), &untyped, 16 << 20, DEFAULT_PIXELS).is_none());
+        assert!(decode(&data, &Dict::empty(), &untyped, false, 16 << 20, DEFAULT_PIXELS).is_none());
         let sized = ImageDecodeParams { is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 16_384, height: 16_384, ..Default::default() };
-        assert!(decode(&data, &Dict::empty(), &sized, (16_384 / 8 * 16_384) - 1, DEFAULT_PIXELS).is_none());
+        assert!(decode(&data, &Dict::empty(), &sized, false, (16_384 / 8 * 16_384) - 1, DEFAULT_PIXELS).is_none());
     }
 
     #[test]
     fn a_page_within_the_limit_decodes() {
         let data = page_information(64, 64);
         let untyped = ImageDecodeParams::default();
-        let out = decode(&data, &Dict::empty(), &untyped, 64 * 64, DEFAULT_PIXELS).expect("64 x 64 page");
+        let out = decode(&data, &Dict::empty(), &untyped, false, 64 * 64, DEFAULT_PIXELS).expect("64 x 64 page");
         assert_eq!(out.data.len(), 64 * 64);
-        assert!(decode(&data, &Dict::empty(), &untyped, 64 * 64 - 1, DEFAULT_PIXELS).is_none());
+        assert!(decode(&data, &Dict::empty(), &untyped, false, 64 * 64 - 1, DEFAULT_PIXELS).is_none());
         let sized = ImageDecodeParams { is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64, ..Default::default() };
-        assert_eq!(decode(&data, &Dict::empty(), &sized, 2 * 64 / 8 * 64, DEFAULT_PIXELS).expect("sized page").data.len(), 64 * 64);
+        assert_eq!(decode(&data, &Dict::empty(), &sized, false, 2 * 64 / 8 * 64, DEFAULT_PIXELS).expect("sized page").data.len(), 64 * 64);
     }
 
     /// PdfCraft patch (53): the smallest whole factor that brings an image within 2^25 pixels, the
@@ -584,17 +587,16 @@ mod tests {
     /// before otherwise, when indexed (its palette needs its pixels' own values) and past 2^29.
     #[test]
     fn a_jbig2_image_past_the_pixel_limit_is_decoded_reduced_when_asked() {
-        let params = |width, height, reduce, is_indexed| ImageDecodeParams {
+        let params = |width, height, is_indexed| ImageDecodeParams {
             is_indexed,
             bpc: Some(1),
             num_components: Some(1),
             width,
             height,
-            reduce_past_full_size: reduce,
             ..Default::default()
         };
         let decode_page = |width, height, reduce, is_indexed| {
-            decode(&black_page_information(width, height), &Dict::empty(), &params(width, height, reduce, is_indexed), usize::MAX, DEFAULT_PIXELS)
+            decode(&black_page_information(width, height), &Dict::empty(), &params(width, height, is_indexed), reduce, usize::MAX, DEFAULT_PIXELS)
         };
         let reduced = decode_page(16_385, 16_384, true, false).expect("decodes reduced");
         let data = reduced.image_data.as_ref().unwrap();
@@ -607,7 +609,7 @@ mod tests {
         assert_eq!(decode_page(64, 64, true, false).map(|r| r.data.len()), Some(64 * 64), "within the limit, at full size");
         // The reduced samples are held to the stream's limit too.
         clear_jbig2_limited();
-        let small = decode(&black_page_information(16_385, 16_384), &Dict::empty(), &params(16_385, 16_384, true, false), 5462 * 5462 - 1, DEFAULT_PIXELS);
+        let small = decode(&black_page_information(16_385, 16_384), &Dict::empty(), &params(16_385, 16_384, false), true, 5462 * 5462 - 1, DEFAULT_PIXELS);
         assert!(small.is_none());
         // Refused at a limit of its own, which refuses it again whenever it is decoded: content
         // left out, not a failed image (hayro-interpret's `decode_context`).
