@@ -533,3 +533,88 @@ fn filtered_active_reveals_once_when_its_tile_returns() {
     assert_eq!(w.selected(), vec![63]);
     assert_eq!(w.session().exposure, 1.25);
 }
+
+#[trial]
+fn dragging_the_horizontal_filmstrip_divider_raises_the_strip_and_scales_its_pictures() {
+    let (host, mut fixture) = opened();
+    fixture.room(egui::Vec2::new(1400.0, 1000.0)).idle(8);
+    set(&host, &mut fixture, "browse", json!({"orientation": "horizontal"}));
+    let tile = |fixture: &Fixture| fixture.by_label("b.CR3").expect("a tile").rect;
+    let canvas = |fixture: &Fixture| fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview").rect;
+    let height = |host: &Rc<RefCell<DialogHost>>| fields(host)["browse"]["stripHeight"].as_f64().expect("a height");
+    let (tile_before, canvas_before, height_before) = (tile(&fixture), canvas(&fixture), height(&host));
+    let width_before = fields(&host)["browse"]["stripWidth"].clone();
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider").rect;
+    assert!(
+        canvas_before.max.y <= divider.center().y && divider.center().y <= tile_before.min.y,
+        "the divider lies between the preview and the strip"
+    );
+    assert!(tile_before.max.y <= divider.center().y + height_before as f32 + 1.0, "a tile fits the strip's height: {tile_before:?}");
+    let row = |fixture: &Fixture| fixture.by_role(Role::LIST_BOX).into_iter().next().expect("the strip").rect;
+    assert_eq!(row(&fixture).height(), height_before as f32, "the strip is as high as the height kept");
+
+    fixture.drag_at(divider.center(), egui::Vec2::new(0.0, -60.0)).idle(6);
+    let (tile_after, height_after) = (tile(&fixture), height(&host));
+    assert!(height_after > height_before, "a drag up raises the strip");
+    assert!(tile_after.height() > tile_before.height() && tile_after.width() > tile_before.width(), "and its pictures grow with it");
+    assert!(canvas(&fixture).height() < canvas_before.height(), "the preview gives the room");
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider").rect;
+    assert!(tile_after.max.y <= divider.center().y + height_after as f32 + 1.0, "a tile still fits the strip's height: {tile_after:?}");
+    assert_eq!(fields(&host)["browse"]["stripWidth"], width_before, "the vertical strip's width is kept apart");
+
+    let cancel = fixture.by_label("Cancel").expect("Cancel");
+    fixture.click(&cancel).idle(4);
+    assert!(host.borrow_mut().take::<Hosted>().is_some());
+    open_three(&host);
+    fixture.idle(10);
+    assert_eq!(height(&host), height_after, "kept for the next opening");
+    assert_eq!(tile(&fixture).height(), tile_after.height());
+
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(0.0, -700.0)).idle(6);
+    let at_most = height(&host);
+    assert!(at_most > height_after, "a long drag stops at the highest");
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(0.0, -100.0)).idle(6);
+    assert_eq!(height(&host), at_most, "a further drag asks for no more");
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(0.0, 900.0)).idle(6);
+    assert!(height(&host) < height_before, "a long drag down stops at the lowest");
+    // The lowest is a height the strip does take: the row of its smallest tiles fills it.
+    let lowest = height(&host) as f32;
+    let row = row(&fixture);
+    assert_eq!(lowest, 104.0);
+    assert_eq!(row.height(), lowest, "the strip is as high as the height kept");
+    assert!(tile(&fixture).max.y <= row.max.y && tile(&fixture).min.y >= row.min.y, "and holds its tiles");
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.drag_at(divider.rect.center(), egui::Vec2::new(0.0, 100.0)).idle(6);
+    assert_eq!(height(&host) as f32, lowest, "a further drag down asks for no less");
+    assert!(tile(&fixture).height() < tile_before.height(), "with smaller pictures");
+
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.click(&divider).idle(2);
+    fixture.click(&divider).idle(6);
+    assert_eq!(height(&host), height_before, "a double click sets the starting height back");
+    let divider = fixture.by_label("Resize Filmstrip").expect("the divider");
+    fixture.access(AccessActionKind::Focus, &divider).idle(4);
+    fixture.key(Key::ArrowUp, Modifiers::NONE).idle(6);
+    assert!(height(&host) > height_before, "an arrow key on the focused divider raises the strip");
+
+    // The field keeps the height in the divider's range and refuses what is no number.
+    set(&host, &mut fixture, "browse", json!({"stripHeight": 20.0}));
+    assert_eq!(height(&host) as f32, lowest, "a height under the lowest is the lowest");
+    set(&host, &mut fixture, "browse", json!({"stripHeight": 5000.0}));
+    assert_eq!(height(&host), at_most, "a height over the highest is the highest");
+    let ctx = fixture.ctx().clone();
+    for bad in [json!({"stripHeight": 1e39}), json!({"stripHeight": -1e39})] {
+        let refused = host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", bad.clone());
+        assert!(refused.is_err(), "{bad} is no height");
+    }
+    assert_eq!(height(&host), at_most, "a refused height changes nothing");
+
+    // Without the names the pictures take their room.
+    set(&host, &mut fixture, "browse", json!({"stripHeight": 200.0}));
+    let named = tile(&fixture);
+    set(&host, &mut fixture, "browse", json!({"showNames": false}));
+    assert!(tile(&fixture).width() > named.width(), "a tile without its name has a larger picture in the same strip");
+}

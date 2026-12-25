@@ -337,3 +337,44 @@ fn strips(fixture: &Fixture) -> Vec<Rect> {
         .map(|list| list.rect)
         .collect()
 }
+
+#[trial]
+fn a_filmstrip_of_1000_and_of_3000_photos_under_the_preview_shows_and_scrolls_at_every_height() {
+    let at = 700;
+    for count in [1000, 3000] {
+        let (host, mut fixture) = photos(count, at, true);
+        fixture.room(WIDE_ROOM).idle(10);
+        assert!(strip_shows(&fixture).contains(&at), "the photo opened on is in view ({count} photos): {:?}", strip_shows(&fixture));
+        let mut lower = 0.0;
+        for height in [104.0, 136.0, 200.0, 260.0] {
+            let case = format!("{count} photos, {height} high");
+            show(&host, at);
+            set(&host, &mut fixture, json!({"stripHeight": height}));
+            fixture.idle(6);
+            assert!(strip_shows(&fixture).contains(&at), "the photo shown stays in view ({case}): {:?}", strip_shows(&fixture));
+            assert_one_row(&fixture, &case);
+            let tile = in_view(&fixture, STRIP)[0].1;
+            assert!(tile.height() > lower, "a higher strip has higher tiles ({case}): {tile:?}");
+            lower = tile.height();
+            let window = Rect::from_min_size(egui::Pos2::ZERO, WIDE_ROOM);
+            assert!(window.expand(0.5).contains_rect(list(&fixture, STRIP)), "the strip stands inside the window ({case})");
+            let (track, _) = scroll_bar(&mut fixture).unwrap_or_else(|| panic!("the strip has a scroll bar ({case})"));
+            assert!(tile.bottom() <= track.top() + 0.5, "the tiles stand over the bar ({case}): {tile:?}, {track:?}");
+
+            // The wheel, a click, End and Home reach every part of the row.
+            let from = strip_shows(&fixture)[0];
+            for _ in 0..4 {
+                fixture.frame(vec![pointer::moved(tile.center())]).frame(vec![pointer::wheel(-600.0)]).idle(6);
+            }
+            let (later, under) = in_view(&fixture, STRIP)[0];
+            assert!(later > from, "the wheel moves along the row ({case}): from {from} to {later}");
+            fixture.click_at(under.center()).idle(4);
+            assert_eq!(shown(&host, &mut fixture), Some(later), "the click shows the photo under it ({case})");
+            fixture.key(Key::End, Modifiers::NONE).idle(6);
+            assert_eq!(strip_shows(&fixture).last(), Some(&(count - 1)), "End brings the last tile into view ({case})");
+            fixture.key(Key::Home, Modifiers::NONE).idle(6);
+            assert_eq!(strip_shows(&fixture).first(), Some(&0), "Home brings the first tile into view ({case})");
+            assert_one_row(&fixture, &case);
+        }
+    }
+}

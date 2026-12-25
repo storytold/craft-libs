@@ -332,9 +332,15 @@ pub(crate) const STRIP_WIDTH: f32 = 176.0;
 pub(crate) const STRIP_WIDTHS: (f32, f32) = (128.0, 360.0);
 /// The narrowest preview column beside a vertical filmstrip; a window too narrow for both hides the strip.
 pub(crate) const PREVIEW_MIN_WIDTH: f32 = 240.0;
+/// The horizontal filmstrip's height in points at the start, which a double click on its divider sets back.
+pub(crate) const STRIP_HEIGHT: f32 = 136.0;
+/// The lowest and the highest the divider makes the horizontal filmstrip.
+pub(crate) const STRIP_HEIGHTS: (f32, f32) = (104.0, 260.0);
+/// The lowest preview column over a horizontal filmstrip; a window too low for both hides the strip.
+pub(crate) const PREVIEW_MIN_HEIGHT: f32 = 300.0;
 
-/// How the raws are browsed: the grid view and its tile size, the sort, whether the filmstrip shows, its orientation
-/// and what its tiles show are kept between openings; the filter starts empty each time.
+/// How the raws are browsed: the grid view and its tile size, the sort, whether the filmstrip shows, its orientation,
+/// its size and what its tiles show are kept between openings; the filter starts empty each time.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
@@ -353,6 +359,8 @@ pub struct RawBrowse {
     pub orientation: StripOrientation,
     /// The vertical filmstrip's width in points, as its divider left it.
     pub strip_width: f32,
+    /// The horizontal filmstrip's height in points, as its divider left it.
+    pub strip_height: f32,
     /// Tiles show the raws' names.
     pub show_names: bool,
     /// Tiles show the stars and the colour label.
@@ -375,6 +383,7 @@ impl Default for RawBrowse {
             show_strip: true,
             orientation: StripOrientation::Vertical,
             strip_width: STRIP_WIDTH,
+            strip_height: STRIP_HEIGHT,
             show_names: true,
             show_marks: true,
             filter_bar: false,
@@ -388,6 +397,12 @@ impl RawBrowse {
     /// at the start.
     pub(crate) fn strip_width_in_range(&self) -> f32 {
         if self.strip_width.is_finite() { self.strip_width.clamp(STRIP_WIDTHS.0, STRIP_WIDTHS.1) } else { STRIP_WIDTH }
+    }
+
+    /// [`strip_height`](Self::strip_height) within the divider's range; a value that is not a number reads as the
+    /// height at the start.
+    pub(crate) fn strip_height_in_range(&self) -> f32 {
+        if self.strip_height.is_finite() { self.strip_height.clamp(STRIP_HEIGHTS.0, STRIP_HEIGHTS.1) } else { STRIP_HEIGHT }
     }
 
     /// The indexes of `items` the filter shows, in the sort's order (ties keep the order they were opened in).

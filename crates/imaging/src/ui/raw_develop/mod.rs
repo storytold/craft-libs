@@ -609,8 +609,9 @@ impl RawDevelopWorkspace {
     fn open_browse(&mut self, ctx: &Context) {
         if self.browse.is_none() {
             let mut saved: RawBrowse = saved_value(ctx, &BROWSE_KEY);
-            // A width out of the divider's range, or not a number, was not written by the divider: it is not kept.
+            // A size out of the divider's range, or not a number, was not written by the divider: it is not kept.
             saved.strip_width = saved.strip_width_in_range();
+            saved.strip_height = saved.strip_height_in_range();
             self.browse = Some(saved.clone());
             self.browse_written = Some(saved);
         }
@@ -1184,7 +1185,7 @@ fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
 }
 
-/// How the filmstrip is drawn: its orientation and, where its tiles take their size from it, its size across them.
+/// How the filmstrip is drawn: its orientation and its size across the tiles, which take theirs from it.
 type StripDrawn = (StripOrientation, f32);
 
 /// The filmstrip tile to scroll into view, now or once it can be: the one asked for, `asked`, or `current`, the
@@ -1201,15 +1202,26 @@ fn due_reveal(pending: Option<usize>, drawn: bool, order: &[usize]) -> Option<us
     pending.filter(|key| drawn && order.contains(key))
 }
 
-/// The vertical filmstrip `width` wide beside the preview, with the divider that resizes it: `body` draws pane 0, the
-/// strip, and pane 1, the preview. The width a drag, the arrow keys or a double click on the divider asks for.
-fn strip_split(ui: &mut Ui, words: &RawDevelopWords, width: f32, mut body: impl FnMut(&mut Ui, usize)) -> Option<f32> {
-    let limits = |pane: &usize| match *pane {
-        0 => SizeLimits::new(Vec2::X * grid::STRIP_WIDTHS.0, Vec2::new(grid::STRIP_WIDTHS.1, SizeLimits::BOUND)),
-        _ => SizeLimits::at_least(Vec2::X * grid::PREVIEW_MIN_WIDTH),
+/// The filmstrip and the preview with the divider that resizes the strip: `body` draws pane 0, the strip, and pane 1,
+/// the preview. Along `Axis::X` the strip is `size` wide at the start edge, beside the preview; along `Axis::Y` it is
+/// `size` high under the preview. The size a drag, the arrow keys or a double click on the divider asks for.
+fn strip_split(ui: &mut Ui, words: &RawDevelopWords, axis: Axis, size: f32, mut body: impl FnMut(&mut Ui, usize)) -> Option<f32> {
+    let across = axis == Axis::X;
+    let limits = |pane: &usize| match (*pane, across) {
+        (0, true) => SizeLimits::new(Vec2::X * grid::STRIP_WIDTHS.0, Vec2::new(grid::STRIP_WIDTHS.1, SizeLimits::BOUND)),
+        // The pair holds a pane higher than a least height given here, so the lowest strip is left to the range the
+        // height asked for is kept in: the strip is then as high as the height kept.
+        (0, false) => SizeLimits::new(Vec2::ZERO, Vec2::new(SizeLimits::BOUND, grid::STRIP_HEIGHTS.1)),
+        (_, true) => SizeLimits::at_least(Vec2::X * grid::PREVIEW_MIN_WIDTH),
+        (_, false) => SizeLimits::at_least(Vec2::Y * grid::PREVIEW_MIN_HEIGHT),
     };
-    // The limits are constants, so their revision never moves.
-    let split = SplitArea::pair(words.filmstrip.clone(), Axis::X, (0usize, 1usize), SplitSize::FixedFirst(width), FrameRules::new(&limits), 0)
+    let (bodies, size, start) = if across {
+        ((0usize, 1usize), SplitSize::FixedFirst(size), grid::STRIP_WIDTH)
+    } else {
+        ((1usize, 0usize), SplitSize::FixedSecond(size), grid::STRIP_HEIGHT)
+    };
+    // The limits are constants for an axis, which is a part of the pair's own key, so their revision never moves.
+    let split = SplitArea::pair(words.filmstrip.clone(), axis, bodies, size, FrameRules::new(&limits), 0)
         .divider_label(words.resize_filmstrip.clone())
         .show(ui, |ui, frames| {
             for (pane, rect) in frames.group_frames::<usize>() {
@@ -1218,11 +1230,11 @@ fn strip_split(ui: &mut Ui, words: &RawDevelopWords, width: f32, mut body: impl 
         });
     let mut asked = None;
     for event in split.output.pair_size() {
-        if let Some(SplitSize::FixedFirst(points)) = event.value() {
+        if let Some(SplitSize::FixedFirst(points) | SplitSize::FixedSecond(points)) = event.value() {
             asked = Some(*points);
         }
     }
-    if split.output.reset.is_some() { Some(grid::STRIP_WIDTH) } else { asked }
+    if split.output.reset.is_some() { Some(start) } else { asked }
 }
 
 impl FullWindowWorkspace for RawDevelopWorkspace {
@@ -1492,6 +1504,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .natural_height(false)
                         .reveal(reveal.get())
                         .fill()
+                        .fit_height()
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {
@@ -1506,8 +1519,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                     }
                     Row::new().fill().show(ui, |ui, _| {
-                        // The preview's column, with `beside` under it: the strip while it is horizontal.
-                        let mut preview = |ui: &mut Ui, beside: &mut dyn FnMut(&mut Ui)| {
+                        // The preview's column.
+                        let mut preview = |ui: &mut Ui| {
                             let mut body = Stack::new().fill();
                             if marks_on || show_strip {
                                 body = body.footer(|ui, _| {
@@ -1527,9 +1540,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                                 star_mark.set(Some(mark));
                                             }
                                         });
-                                    }
-                                    if strip_on && !vertical {
-                                        beside(ui);
                                     }
                                 });
                             }
@@ -1615,34 +1625,38 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 hover = out.hover.map(|point| [point.x, point.y]);
                             });
                         };
-                        // Without room for the narrowest strip beside the preview, the preview takes it all.
-                        let room = ui.available_width() - grid::PREVIEW_MIN_WIDTH;
-                        let beside_room = room >= grid::STRIP_WIDTHS.0;
-                        let strip_shows = strip_on && (!vertical || beside_room);
-                        let width = browse.borrow().strip_width_in_range();
-                        drawn.set(
-                            strip_shows
-                                .then(|| if vertical { (StripOrientation::Vertical, width.min(room)) } else { (StripOrientation::Horizontal, 0.0) }),
-                        );
+                        // Without room for the smallest strip and the preview, the preview takes it all.
+                        let (axis, size, room, least) = {
+                            let held = browse.borrow();
+                            if vertical {
+                                (Axis::X, held.strip_width_in_range(), ui.available_width() - grid::PREVIEW_MIN_WIDTH, grid::STRIP_WIDTHS.0)
+                            } else {
+                                (Axis::Y, held.strip_height_in_range(), ui.available_height() - grid::PREVIEW_MIN_HEIGHT, grid::STRIP_HEIGHTS.0)
+                            }
+                        };
+                        let strip_shows = strip_on && room >= least;
+                        let orientation = if vertical { StripOrientation::Vertical } else { StripOrientation::Horizontal };
+                        drawn.set(strip_shows.then_some((orientation, size.min(room))));
                         reveal.set(due_reveal(pending(drawn.get()), strip_shows, &order));
                         let tiles_show = grid_on || strip_shows;
                         unseen.set(Some(selected_count).filter(|count| *count > 1 && show_strip && !tiles_show));
-                        if strip_on && vertical && beside_room {
-                            let asked = strip_split(ui, &words, width, |ui, pane| match pane {
+                        if strip_shows {
+                            let asked = strip_split(ui, &words, axis, size, |ui, pane| match pane {
                                 0 => strip(ui),
-                                _ => preview(ui, &mut |_| {}),
+                                _ => preview(ui),
                             });
                             if let Some(asked) = asked {
                                 let mut held = browse.borrow_mut();
-                                held.strip_width = asked;
-                                held.strip_width = held.strip_width_in_range();
+                                if vertical {
+                                    held.strip_width = asked;
+                                    held.strip_width = held.strip_width_in_range();
+                                } else {
+                                    held.strip_height = asked;
+                                    held.strip_height = held.strip_height_in_range();
+                                }
                             }
                         } else {
-                            preview(ui, &mut |ui| {
-                                if !vertical {
-                                    strip(ui);
-                                }
-                            });
+                            preview(ui);
                         }
                     });
                 });
@@ -1973,10 +1987,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 next.filter = held.filter;
                 next.filter_bar = held.filter_bar;
                 // A number past what the size holds reads as infinite: refused, like any size that is not a number.
-                if !next.grid_size.is_finite() || !next.strip_width.is_finite() {
+                if !next.grid_size.is_finite() || !next.strip_width.is_finite() || !next.strip_height.is_finite() {
                     return Err(FieldRefusal::Rejects(&value).message(field));
                 }
                 next.strip_width = next.strip_width_in_range();
+                next.strip_height = next.strip_height_in_range();
                 next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
                 if let Some(filter) = value.get("filter") {
                     next.filter = serde_json::from_value(filter.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
