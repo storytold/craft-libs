@@ -1170,7 +1170,8 @@ impl<'a> TransformBox<'a> {
         let compact = cx.env.get::<BoxReadout>() == BoxReadout::Compact;
         let length = |ruler: &RulerText, value: f64| {
             if compact && ruler.kind == UnitKind::Pixels {
-                ruler.format(&units, fixed(value, 0), 0.0, 0..=0)
+                // Scale to the ruler's pixels first and round once, so a ruler that is not 1:1 does not round twice.
+                units.text(ruler.kind, fixed(ruler.units.distance(value, 0.0), 0), 0..=0)
             } else {
                 ruler.format_value(&units, fixed(value, 4), 0.0)
             }
