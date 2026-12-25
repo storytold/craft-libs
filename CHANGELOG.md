@@ -4,11 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
-
-- `TextEditorHost::alt_delete_keys` returns the host's `AltDeleteKeys`, which gets both keys with the selection. A host
-  without them keeps today's keys: a word delete on the Mac and nothing elsewhere.
-
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -132,6 +127,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
+
+### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
+
+- `TextEditorHost::alt_delete_keys` returns the host's `AltDeleteKeys`, which gets both keys with the selection. A host
+  without them keeps today's keys: a word delete on the Mac and nothing elsewhere.
 
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
