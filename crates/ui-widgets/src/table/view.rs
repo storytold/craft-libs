@@ -279,8 +279,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
         if self.tree { layout.tree() } else { layout }
     }
 
-    fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        let row = row.rows(self.items.row_height).thumb_scale(self.thumb_zoom);
+    fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
+        let row = row.rows(self.items.row_height).thumb_scale(self.thumb_zoom).ruled_between(state);
         match () {
             _ if self.label_chip_strip => row.chip_strip(),
             _ if self.label_chip_column.is_some() => row.chip_column(),

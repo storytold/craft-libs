@@ -719,7 +719,7 @@ impl Component for ListRow<'_> {
         }
         let show_icon = self.shows_icon(sizes);
         self.paint_toggles(ui, cx, &placed);
-        if !self.layer && !self.option && self.divider_below && cx.env.get::<RowRules>() == RowRules::All {
+        if !self.layer && !self.option && self.divider_below && self.ruled_below && cx.env.get::<RowRules>() == RowRules::All {
             // After the toggles, so a filled toggle cell does not cover the rule.
             ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
         }

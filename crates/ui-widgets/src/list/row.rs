@@ -490,6 +490,9 @@ pub struct ListRow<'a> {
     /// The divider under the row: off where the next row is a sub-row that continues it (`RowState::continued`) and
     /// under a collection's last row (`RowState::last`), since dividers fall between rows.
     pub(super) divider_below: bool,
+    /// The same place for `RowRules::All`, where a collection's dress sets it through `ruled_between`. A field of its own,
+    /// so that the layer form in a table or a log keeps the lines it draws by default.
+    pub(super) ruled_below: bool,
     /// The label in italics.
     #[prop]
     pub(super) italic: bool,
@@ -821,6 +824,7 @@ impl<'a> ListRow<'a> {
             sub_steps: 0,
             label_least: LabelLeast::Standard,
             divider_below: true,
+            ruled_below: true,
             italic: false,
             underline: LabelUnderline::None,
             elide_middle: false,
@@ -975,6 +979,14 @@ impl<'a> ListRow<'a> {
         self.sub_row = row.sub_row.is_some();
         self.sub_steps = row.sub_row.unwrap_or(0);
         self.divider_below = !row.continued && !row.last;
+        self
+    }
+
+    /// Keeps the rule of `RowRules::All` between rows, from the collection's row state: none under the last row or above
+    /// a sub-row. For a collection that does not take the sub-row form (`sub_row`).
+    #[must_use]
+    pub(crate) fn ruled_between(mut self, row: &RowState) -> Self {
+        self.ruled_below = !row.continued && !row.last;
         self
     }
 

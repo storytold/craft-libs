@@ -5680,6 +5680,85 @@ fn ruled_rows_draw_a_line_between_rows() {
     }
 }
 
+/// The other collections of list rows rule between their rows too, with none under the last.
+#[trial]
+fn ruled_rows_of_a_table_and_the_other_lists_have_no_line_under_the_last() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::list::{EventList, FindingsList, UndoList};
+    use craft_ui::table::Table;
+    type Build = fn(&mut egui::Ui);
+    let collections: [(&str, Build); 4] = [
+        ("table", |ui| {
+            let keys = [0_usize, 1, 2];
+            let columns = vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0))];
+            let _ = Table::new("Files", columns)
+                .show_items(ui, &keyed(&keys, |key: &usize| *key), &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()));
+        }),
+        ("event list", |ui| {
+            let keys = [0_u64, 1, 2];
+            let _ = EventList::new("Events").show_items(ui, &keyed(&keys, |key: &u64| *key), &mut |key, _| ListRow::new(NAMES[*key as usize]));
+        }),
+        ("findings list", |ui| {
+            let keys = [0_u64, 1, 2];
+            let _ = FindingsList::new("Findings").show_items(ui, &keyed(&keys, |key: &u64| *key), &mut |key, _| ListRow::new(NAMES[*key as usize]));
+        }),
+        ("undo list", |ui| {
+            let keys = [0_usize, 1, 2];
+            let _ = UndoList::new("Undo").show_items(ui, &keyed(&keys, |key: &usize| *key), &mut |key, _| ListRow::new(NAMES[*key]));
+        }),
+    ];
+    for (collection, build) in collections {
+        let mut fixture = Fixture::new(build);
+        fixture.root_value(craft_ui::list::RowRules::All);
+        fixture.room(Vec2::new(320.0, 200.0));
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        for (at, name) in NAMES[..3].iter().enumerate() {
+            let row = fixture.by_label(name).expect("the row is exposed").rect;
+            assert_eq!(ruled_under(&shapes, row), at < 2, "a line between rows only, in the {collection} at {name}");
+        }
+    }
+}
+
+/// A table's row takes no line from the sub-row that continues it.
+#[trial]
+fn ruled_rows_of_a_table_have_no_line_between_a_row_and_its_sub_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::table::Table;
+    /// Three rows, the second a sub-row of the first.
+    struct Continued;
+    impl DisplayOrder<usize> for Continued {
+        fn len(&self) -> usize {
+            3
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn index_of(&self, key: &usize) -> Option<usize> {
+            Some(*key)
+        }
+    }
+    impl ItemSource<usize> for Continued {
+        fn sub_row(&self, at: usize) -> Option<usize> {
+            (at == 1).then_some(0)
+        }
+    }
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0))];
+        let _ = Table::new("Files", columns).show_items(ui, &Continued, &mut |key, icx| ListRow::new(NAMES[*key]).cells(icx.cells()));
+    });
+    fixture.root_value(craft_ui::list::RowRules::All);
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    for (at, name) in NAMES[..3].iter().enumerate() {
+        let row = fixture.by_label(name).expect("the row is exposed").rect;
+        assert_eq!(ruled_under(&shapes, row), at == 1, "no line into the sub-row nor under the last, at {name}");
+    }
+}
+
 /// The options of a pick list take no line from an app that rules every row.
 #[trial]
 fn ruled_rows_leave_the_options_of_a_pick_list_unruled() {
