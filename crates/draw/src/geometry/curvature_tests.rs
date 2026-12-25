@@ -1,7 +1,7 @@
 //! Tests of the Curvature Pen's handles.
 
 use craft_ui::testing::trial;
-use kurbo::Point;
+use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, Point};
 
 use super::curvature::{carried_handles, curvature_handles};
 
@@ -9,21 +9,59 @@ fn p(x: f64, y: f64) -> Point {
     Point::new(x, y)
 }
 
-// An inner anchor's handles are collinear, parallel to the neighbours' chord, and a third of the
-// distance to each neighbour long (uneven spacing).
+// Anchors on a circle give that circle, open or closed; the old rule drew a pointed arch (photocraft#12698).
 #[trial]
-fn curvature_handles_are_collinear_and_one_third_of_the_neighbour_distance() {
-    let a = [p(0.0, 0.0), p(30.0, 40.0), p(120.0, 40.0), p(150.0, 0.0)];
-    let h = curvature_handles(&a, &[], false);
-    assert_eq!(h.len(), 4);
-    let (i, o) = h[1];
-    let chord = a[2] - a[0];
-    let cross = |u: kurbo::Vec2, v: kurbo::Vec2| u.x * v.y - u.y * v.x;
-    assert!(cross(o - a[1], chord).abs() < 1e-9);
-    assert!(cross(i - a[1], chord).abs() < 1e-9);
-    assert!((a[1].distance(i) - a[1].distance(a[0]) / 3.0).abs() < 1e-9);
-    assert!((a[1].distance(o) - a[1].distance(a[2]) / 3.0).abs() < 1e-9);
-    assert!((a[1] - i).dot(o - a[1]) > 0.0);
+fn anchors_on_a_circle_give_its_arc() {
+    let circle = [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0), p(0.0, 100.0)];
+    for (anchors, closed) in [(&circle[..3], false), (&circle[..], false), (&circle[..], true)] {
+        let h = curvature_handles(anchors, &[], closed);
+        for i in 0..if closed { anchors.len() } else { anchors.len() - 1 } {
+            let j = (i + 1) % anchors.len();
+            let segment = CubicBez::new(anchors[i], h[i].1, h[j].0, anchors[j]);
+            for t in [0.2, 0.5, 0.8] {
+                let radius = segment.eval(t).distance(p(50.0, 50.0));
+                assert!((radius - 50.0 * 2f64.sqrt()).abs() < 0.5, "segment {i} at {t}: {radius}");
+            }
+        }
+    }
+}
+
+// A path that turns back and forth: smooth at every anchor, bent more tightly there than between them, and a new
+// anchor changes only the handles of the anchors near it (photocraft#12698).
+#[trial]
+fn a_zigzag_is_smooth_and_a_new_anchor_changes_only_the_ones_near_it() {
+    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0), p(260.0, 90.0)];
+    let four = curvature_handles(&anchors[..4], &[], false);
+    let five = curvature_handles(&anchors, &[], false);
+    assert_eq!(four[..2], five[..2], "the first two anchors keep their handles");
+    assert_ne!(four[2], five[2]);
+    for i in 1..4 {
+        let (before, after) = (anchors[i] - five[i].0, five[i].1 - anchors[i]);
+        assert!(before.cross(after).abs() < 1e-6 && before.dot(after) > 0.0, "anchor {i} is smooth");
+    }
+    let segment = CubicBez::new(anchors[1], five[1].1, five[2].0, anchors[2]);
+    let bend = |t: f64| {
+        segment.deriv().eval(t).to_vec2().cross(segment.deriv().deriv().eval(t).to_vec2()).abs() / segment.deriv().eval(t).to_vec2().hypot().powi(3)
+    };
+    assert!(bend(0.0) > bend(0.25) && bend(1.0) > bend(0.75), "the bend is at the anchors");
+}
+
+// Coincident, collinear and doubled-back anchors give finite handles no longer than their segment.
+#[trial]
+fn degenerate_anchors_give_finite_handles() {
+    let (a, b, c) = (p(0.0, 0.0), p(50.0, 0.0), p(100.0, 0.0));
+    let runs: [&[Point]; 7] =
+        [&[a, a, a], &[a, a, b, c], &[a, b, c], &[a, b, a, b], &[a, b, b, p(50.0, 80.0)], &[a, c, b, c, a], &[a, b, c, p(150.0, 90.0)]];
+    for run in runs {
+        for closed in [false, true] {
+            let h = curvature_handles(run, &[], closed);
+            for i in 0..run.len() {
+                let (next, before) = ((i + 1) % run.len(), (i + run.len() - 1) % run.len());
+                let (into, out) = (h[i].0.distance(run[i]), h[i].1.distance(run[i]));
+                assert!(into <= run[before].distance(run[i]) + 1e-9 && out <= run[next].distance(run[i]) + 1e-9, "{run:?} {closed}: {h:?}");
+            }
+        }
+    }
 }
 
 // A path carried on keeps its kept knots: extended and open, the run restarts at the last kept knot, whose out handle
