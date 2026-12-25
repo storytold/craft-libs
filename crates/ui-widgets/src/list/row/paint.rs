@@ -687,11 +687,12 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
     lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, &cell, inks);
 }
 
-/// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.
-pub(super) fn draw_clip_arrow(draw: &Draw<'_>, slot: Rect, rtl: bool, ink: StyleColor) {
+/// The clipping mark: a short arm at the top on the thumbnail's side, then a stem down to an arrowhead that points at
+/// the layer below, the clipping base. The arm reaches right, or left when `mirrored`.
+pub(super) fn draw_clip_arrow(draw: &Draw<'_>, slot: Rect, mirrored: bool, ink: StyleColor) {
     let side = slot.width().min(slot.height());
     let square = Rect::from_center_size(slot.center(), Vec2::splat(side));
-    let at = |x: f32, y: f32| Pos2::new(if rtl { square.right() - x * side } else { square.left() + x * side }, square.top() + y * side);
-    draw.stroke(&PaintShape::Path(vec![at(0.2, 0.2), at(0.2, 0.7), at(0.8, 0.7)]), StrokeWidth::Medium, ink);
-    draw.stroke(&PaintShape::Path(vec![at(0.6, 0.45), at(0.85, 0.7), at(0.6, 0.95)]), StrokeWidth::Medium, ink);
+    let at = |x: f32, y: f32| Pos2::new(if mirrored { square.right() - x * side } else { square.left() + x * side }, square.top() + y * side);
+    draw.stroke(&PaintShape::Path(vec![at(0.75, 0.2), at(0.45, 0.2), at(0.45, 0.8)]), StrokeWidth::Medium, ink);
+    draw.stroke(&PaintShape::Path(vec![at(0.2, 0.55), at(0.45, 0.8), at(0.7, 0.55)]), StrokeWidth::Medium, ink);
 }
