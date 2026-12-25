@@ -1,11 +1,11 @@
 //! Where a drop puts the panels it moves: the layout after the drop, pruned as the dock area shows it and laid out by
 //! the functions the dock draws with, so a drop's mark is the rect the moved panels take once dropped.
 
-use super::frame::maximize;
+use super::frame::{maximize, split_below};
 use super::tree::{self, FrameRules};
 use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, group_rects, stacked_height};
 use craft_behavior::Flow;
-use craft_behavior::dock::{Column, Layout, Node};
+use craft_behavior::dock::{Column, Layout, Node, SplitSize, node_at, tree_panels};
 use egui::Rect;
 use std::hash::Hash;
 
@@ -97,6 +97,50 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
         }
     }
     rects.into_iter().reduce(Rect::union)
+}
+
+/// The room a dock laid its panels out in and how it lays them out: what [`split_keeping_row_below`] measures with.
+#[derive(Clone, Copy)]
+pub(super) struct Laid<'a, P> {
+    pub room: Rect,
+    pub placing: &'a Placing<'a, P>,
+    pub rtl: bool,
+}
+
+/// The size of the split between the frame of `canvas` and the rows under it in `rest`, `layout` without the panels a
+/// drop moves, with which those rows together stay as high as `layout` shows them: what the moved panels leave goes to
+/// the canvas's side. The split keeps its own unit, and its own size where no frame closes, no height changes or
+/// nothing is laid out: a tab that leaves its group may have held the group higher than its size, which ends with it.
+/// `None` without a row under the canvas.
+pub(super) fn split_keeping_row_below<P: Clone + Eq + Hash>(
+    layout: &Layout<P>,
+    rest: &Layout<P>,
+    canvas: &P,
+    laid: Option<Laid<'_, P>>,
+) -> Option<SplitSize> {
+    let split = split_below(rest, canvas)?;
+    let root = rest.root.as_ref()?;
+    let Some(Node::Split { first, second, .. }) = node_at(root, &split.path) else { return None };
+    if layout.root.as_ref().is_some_and(|before| frame_count(before) == frame_count(root)) {
+        return Some(split.size);
+    }
+    let sized = laid.and_then(|Laid { room, placing, rtl }| {
+        let height = |layout: &Layout<P>, node: &Node<P>| {
+            let panels: Vec<P> = tree_panels(node).into_iter().cloned().collect();
+            placed_rect(layout, &panels, room, placing, rtl).map(|rect| rect.height())
+        };
+        let (kept, above, grown) = (height(layout, second)?, height(rest, first)?, height(rest, second)?);
+        let available = above + grown;
+        if (grown - kept).abs() < 0.5 { None } else { tree::resized(split.size, available - kept, available) }
+    });
+    Some(sized.unwrap_or(split.size))
+}
+
+fn frame_count<P>(node: &Node<P>) -> usize {
+    match node {
+        Node::Split { first, second, .. } => frame_count(first) + frame_count(second),
+        _ => 1,
+    }
 }
 
 /// Adds the rects the moved panels take in `column` at `cell` to `rects`: the cell when they make up the column, else
