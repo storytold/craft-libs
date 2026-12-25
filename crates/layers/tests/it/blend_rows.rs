@@ -328,6 +328,30 @@ fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
     }
 }
 
+/// photocraft#32061: a type layer takes no pixel locks, so those buttons are greyed and a click asks for nothing; the
+/// other locks stay live.
+#[trial]
+fn only_the_locks_that_do_not_apply_to_the_layer_are_greyed() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.locks_not_applicable.transparency = true;
+    properties.locks_not_applicable.pixels = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        edits.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    for (name, live) in [("Lock transparent pixels", false), ("Lock image pixels", false), ("Lock position", true), ("Lock all", true)] {
+        let button = fixture.by_label(name).expect("the lock button");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !live, "{name}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        assert_eq!(!seen.borrow().is_empty(), live, "a click on {name}: {:?}", seen.borrow());
+    }
+}
+
 /// photocraft#19862: a letter typed into Opacity or Fill never reaches the text, as in the reference application; the
 /// digits around it still type, and typed arithmetic still reads.
 #[trial]

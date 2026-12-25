@@ -304,8 +304,9 @@ pub struct LayerToggle<Id> {
     /// Which column.
     pub column: LayerColumn,
     /// The new state of every row. The events of one sweep are `Update`s of one gesture, which arrive as the pointer
-    /// crosses more rows, closed by a `Commit` on release; a plain press is a `Set`. Escape during the sweep reports
-    /// the rows it crossed as a `Cancel` of that gesture that carries the state they had before.
+    /// crosses more rows, closed by a `Commit` on release; a plain press is a `Set`, and so is a column's key, with every
+    /// row it flipped. Escape during the sweep reports the rows it crossed as a `Cancel` of that gesture that carries
+    /// the state they had before.
     pub edit: EditEvent<bool>,
 }
 

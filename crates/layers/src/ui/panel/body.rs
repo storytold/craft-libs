@@ -67,7 +67,8 @@ pub(super) fn show_body<T: LayerTree>(
     let eye = cx.visibility_key.map_or(ToggleColumn::sweepable(), |key| ToggleColumn::sweepable().key(key));
     let mut columns = vec![ColumnSpec::toggle(EYE, Label::Empty, eye).icon(IconId::new("eye"))];
     if cx.lock_column {
-        columns.push(ColumnSpec::toggle(LOCK, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("lock")));
+        let lock = cx.lock_key.map_or(ToggleColumn::sweepable(), |key| ToggleColumn::sweepable().key(key));
+        columns.push(ColumnSpec::toggle(LOCK, Label::Empty, lock).icon(IconId::new("lock")));
     }
     columns.push(ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)));
     let parent_of = |id: &T::Id| tree.parent(id);
@@ -94,6 +95,7 @@ pub(super) fn show_body<T: LayerTree>(
         .rename(true)
         .rename_column(NAME)
         .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
+        .rename_plain_enter(cx.rename_plain_enter)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| match key {

@@ -1,5 +1,6 @@
 //! The transform box: corner, edge, turn and distort drags.
 
+use craft_behavior::Anchor9;
 use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
@@ -539,4 +540,26 @@ fn a_scale_about_the_reference_point_keeps_it_still() {
     assert!(near(edge.pivot, start.pivot));
     assert!((edge.quad[0].y - (start.pivot.y + (start.quad[0].y - start.pivot.y) * factor)).abs() < 1e-6);
     assert!((edge.quad[3].y - (start.pivot.y + (start.quad[3].y - start.pivot.y) * factor)).abs() < 1e-6);
+}
+
+#[test]
+fn a_reference_point_on_a_tiny_box_is_on_the_nearest_of_its_places() {
+    let tiny = BoxState::from_rect(Rect::new(200.49, 150.49, 200.51, 150.51));
+    for anchor in Anchor9::ALL {
+        assert_eq!(BoxState::new(tiny.quad, tiny.point_at(anchor)).anchor_of_pivot(), Some(anchor));
+    }
+}
+
+/// The canvas snaps a dragged reference point to the middles between the corners, the drags carry it through the box's
+/// perspective. Both are that place of the box.
+#[test]
+fn a_distorted_boxs_reference_point_is_on_a_place_between_the_corners_or_in_its_perspective() {
+    let quad = [p(20.0, 0.0), p(80.0, 0.0), p(100.0, 80.0), p(0.0, 80.0)];
+    let on = |at: Point| BoxState::new(quad, at).anchor_of_pivot();
+    let through = BoxState::new(quad, p(0.0, 0.0)).point_at(Anchor9::Centre);
+    assert!(!near(through, p(50.0, 40.0)));
+    assert_eq!(on(through), Some(Anchor9::Centre));
+    assert_eq!(on(p(50.0, 40.0)), Some(Anchor9::Centre));
+    assert_eq!(on(quad[1].midpoint(quad[2])), Some(Anchor9::Right));
+    assert_eq!(on(p(50.0, 35.0)), None);
 }
