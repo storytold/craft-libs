@@ -220,8 +220,8 @@ fn charcoals_pressed_accent_stands_out_from_the_resting_one() {
     }
 }
 
-/// Charcoal's dark panels are too dark for the plain status red on a pressed or selected row, and its focus ring is
-/// stroked just inside a control, so on an accent control it is on the fill itself. In every app's palette the focus
+/// The plain status red reads on Charcoal's panels but not on its lighter pressed and selected rows, and the focus ring
+/// is stroked just inside a control, so on an accent control it is on the fill itself. In every app's palette the focus
 /// line and error text read on the greys below, and the focus line on the accent fills too. High contrast leaves out
 /// the indicator fills, which may be light there. Status-coloured fills (a lit Mute, a red button) are not covered.
 #[test]
@@ -277,6 +277,17 @@ fn charcoals_accent_text_reads_on_its_panel_greys() {
                 assert!(ratio >= min, "{:?} {a:?}: accent.text on {} is {ratio:.2}, needs {min}", app.map(|a| a.as_str()), bg.path());
             }
         }
+    }
+}
+
+/// A find mark is painted over what it marks, a page picture included, so an app without its own section keeps the
+/// found word in sight: Charcoal's base palette leaves `state.match` see-through.
+#[test]
+fn charcoals_find_mark_lets_the_marked_word_show_through() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
+    for a in appearances() {
+        let found = resolve(def, a, None).tokens.color.state.r#match;
+        assert!(found.a() < Rgba::WHITE.a(), "{a:?}: state.match {found:?} hides what it marks");
     }
 }
 

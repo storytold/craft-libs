@@ -52,7 +52,6 @@
     "text.muted": "#c6c6c6",
     "text.normal": "#e8e8e8",
     "line.focus": "#94c4ff",
-    "state.match": "#292929",
     "state.stripe": "#202020",
     "text.on_accent_fill": "#ffffff",
     "text.on_accent_indicator": "#ffffff",
