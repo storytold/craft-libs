@@ -1,10 +1,10 @@
 //! Keys over time: revocations that are never lost, expiry of the primary key and of
 //! self-signatures, and the cost of reading keys.
 
-use pgp::composed::{SignedPublicKey, SignedSecretKey};
+use pgp::composed::{SignedPublicKey, SignedPublicSubKey, SignedSecretKey};
 use pgp::packet::{RevocationCode, SignatureType, SubpacketData};
 use pgp::ser::Serialize;
-use pgp::types::{ExpirationDuration, Password, Tag};
+use pgp::types::{ExpirationDuration, PacketHeaderVersion, Password, SignedUser, Tag};
 
 use crate::fixtures::*;
 use crate::keys::{Budget, max_checks, with_max_checks};
@@ -398,6 +398,106 @@ fn a_user_id_certified_again_after_its_revocation_is_the_keys_again() {
     assert!(ring_of(&tie).keys()[0].addresses().is_empty(), "same second");
     recertified(&alice, &mut key, 0, t + 20, vec![]);
     assert_eq!(ring_of(&key).keys()[0].addresses(), ["alice@example.org".to_string()]);
+}
+
+/// One key with the same User ID in it twice, its header written in either way: what the
+/// signatures on both copies say holds for it.
+#[test]
+fn a_revocation_on_either_copy_of_a_user_id_counts() {
+    let alice = secret(ALICE, Make::default());
+    let t = made(&alice);
+    let key = SignedPublicKey::from(alice.clone());
+    let good = key.details.users[0].clone();
+    let revocation = config(&alice.primary_key, SignatureType::CertRevocation, t + 10, vec![])
+        .sign_certification(&alice.primary_key, &key.primary_key, &Password::empty(), Tag::UserId, &good.id)
+        .unwrap();
+    let mut both = good.clone();
+    both.signatures.push(revocation.clone());
+    let with = |copies: &[&SignedUser]| {
+        let mut key = key.clone();
+        key.details.users = copies.iter().map(|&u| u.clone()).collect();
+        ring_of(&key)
+    };
+    let old_header = pgp::packet::UserId::from_str(PacketHeaderVersion::Old, ALICE).unwrap();
+    for id in [good.id.clone(), old_header] {
+        let only = SignedUser::new(id.clone(), vec![revocation.clone()]);
+        let both = SignedUser::new(id, both.signatures.clone());
+        for copies in [[&good, &both], [&both, &good], [&good, &only], [&only, &good]] {
+            let keys = with(&copies);
+            assert!(keys.keys()[0].addresses().is_empty());
+            assert_eq!(keys.for_address(ALICE).count(), 0);
+            assert_eq!(keys.keys()[0].inner().details.users.len(), 1, "kept once");
+            // Kept, read back and joined with a copy that lacks the revocation, it stays revoked.
+            let mut again: KeyRing = PublicKey::parse(&keys.keys()[0].to_bytes()).unwrap().into_iter().collect();
+            again.insert(public(&alice));
+            assert!(again.keys()[0].addresses().is_empty());
+        }
+    }
+    // Certified again on one copy after the revocation on the other.
+    let mut later = key.clone();
+    recertified(&alice, &mut later, 0, t + 20, vec![]);
+    let later = later.details.users.remove(0);
+    for copies in [[&later, &both], [&both, &later]] {
+        assert_eq!(with(&copies).keys()[0].addresses(), ["alice@example.org".to_string()]);
+    }
+}
+
+/// A subkey's signature back to the primary key may be in the unhashed area, where anybody can
+/// take it away: a copy without it doesn't stop the subkey.
+#[test]
+fn a_copy_of_a_subkey_without_its_back_signature_never_stops_it() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let message = signed_at(&alice, made(&alice) + 10);
+    let key = SignedPublicKey::from(alice.clone());
+    let sub = &key.public_subkeys[0];
+    let back = sub.signatures[0].embedded_signature().unwrap().clone();
+    let mut flags = pgp::packet::KeyFlags::default();
+    flags.set_sign(true);
+    let without = config(&alice.primary_key, SignatureType::SubkeyBinding, made(&alice), vec![SubpacketData::KeyFlags(flags)])
+        .sign_subkey_binding(&alice.primary_key, &key.primary_key, &Password::empty(), &sub.key)
+        .unwrap();
+    let mut with = without.clone();
+    with.unhashed_subpacket_push(pgp::packet::Subpacket::regular(SubpacketData::EmbeddedSignature(Box::new(back))).unwrap()).unwrap();
+    let copy = |sig| SignedPublicSubKey::new(sub.key.clone(), vec![sig]);
+    let of = |copies: Vec<SignedPublicSubKey>| SignedPublicKey { public_subkeys: copies, ..key.clone() };
+    let (good, bad) = (copy(with), copy(without));
+    assert!(matches!(outcome(&message, ALICE, &ring_of(&of(vec![good.clone()]))), Outcome::Verified(_)));
+    assert!(!matches!(outcome(&message, ALICE, &ring_of(&of(vec![bad.clone()]))), Outcome::Verified(_)));
+    for [first, second] in [[good.clone(), bad.clone()], [bad, good]] {
+        // Both in one key, then one after the other in the ring.
+        assert!(matches!(outcome(&message, ALICE, &ring_of(&of(vec![first.clone(), second.clone()]))), Outcome::Verified(_)));
+        let mut keys = ring_of(&of(vec![first]));
+        offer(&mut keys, &of(vec![second]).to_bytes().unwrap());
+        assert!(matches!(outcome(&message, ALICE, &keys), Outcome::Verified(_)));
+    }
+}
+
+/// Copies of a User ID or a subkey take no room in the ring from the parts a later copy of the key
+/// brings.
+#[test]
+fn repeated_parts_leave_room_for_new_ones() {
+    let alice = secret(ALICE, Make { subkey: true, alias: true, ..Make::default() });
+    let mut whole = SignedPublicKey::from(alice.clone());
+    // A second subkey, which doesn't sign.
+    let bob = secret("Bob <bob@example.org>", Make { seed: 2, subkey: true, ..Make::default() });
+    let other = SignedPublicKey::from(bob).public_subkeys.remove(0).key;
+    let binding = config(&alice.primary_key, SignatureType::SubkeyBinding, made(&alice), vec![])
+        .sign_subkey_binding(&alice.primary_key, &whole.primary_key, &Password::empty(), &other)
+        .unwrap();
+    whole.public_subkeys.push(SignedPublicSubKey::new(other, vec![binding]));
+    let mut full = whole.clone();
+    full.details.users.retain(|u| !u.id.id().starts_with(b"Alias"));
+    full.details.users = vec![full.details.users[0].clone(); 64];
+    full.public_subkeys = vec![full.public_subkeys[0].clone(); 32];
+    let mut keys = ring_of(&full);
+    assert_eq!(keys.keys()[0].addresses(), ["alice@example.org".to_string()]);
+    assert_eq!(keys.keys()[0].inner().details.users.len(), 1);
+    assert_eq!(keys.keys()[0].inner().public_subkeys.len(), 1);
+    assert!(keys.insert(PublicKey::parse(&whole.to_bytes().unwrap()).unwrap().remove(0)));
+    let key = &keys.keys()[0];
+    assert!(key.has_address("alias@example.org"), "the new User ID");
+    assert_eq!(key.inner().public_subkeys.len(), 2, "the new subkey");
+    assert!(matches!(outcome(&signed_at(&alice, made(&alice) + 10), ALICE, &keys), Outcome::Verified(_)));
 }
 
 #[test]

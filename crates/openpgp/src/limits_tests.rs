@@ -114,6 +114,68 @@ fn a_key_with_a_malformed_signature_is_refused() {
     assert_eq!(PublicKey::parse(&with(&body)).err(), Some(Error::Unreadable), "a byte more in it");
 }
 
+/// rPGP leaves a malformed signature after a User ID or a subkey out of the key it reads: when it
+/// is a revocation, the key isn't read without it there either.
+#[test]
+fn a_malformed_revocation_after_a_user_id_or_a_subkey_refuses_the_key() {
+    let alice = secret(ALICE, Make { subkey: true, ..Make::default() });
+    let bob = secret("Bob <bob@example.org>", Make { seed: 2, ..Make::default() });
+    let bytes = public_bytes(&alice);
+    let mut subkey = Vec::new();
+    alice.secret_subkeys[0].key.public_key().to_writer_with_header(&mut subkey).unwrap();
+    let at = bytes.windows(subkey.len()).position(|w| w == subkey).unwrap();
+    let with = |place: usize, body: &[u8]| [&bytes[..place], &packet(2, body), &bytes[place..]].concat();
+    let mut body = config(&alice.primary_key, pgp::packet::SignatureType::SubkeyRevocation, made(&alice) + 1, vec![])
+        .sign_subkey_binding(&alice.primary_key, alice.primary_key.public_key(), &Password::empty(), alice.secret_subkeys[0].key.public_key())
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let revoked = PublicKey::parse(&with(bytes.len(), &body)).unwrap();
+    assert_ne!(revoked[0].to_bytes(), public(&alice).to_bytes(), "well formed, the revocation is kept");
+    body.push(0);
+    for (place, what) in [(at, "a User ID"), (bytes.len(), "a subkey")] {
+        let made = with(place, &body);
+        assert_eq!(PublicKey::parse(&made).err(), Some(Error::Unreadable), "after {what}");
+        // The other keys of the block are read, a good copy of the same one too.
+        for other in [&public_bytes(&bob), &bytes] {
+            for block in [[&made[..], other].concat(), [&other[..], &made].concat()] {
+                let keys = PublicKey::parse(&block).unwrap();
+                assert_eq!(keys.len(), 1, "after {what}");
+                assert_eq!(keys[0].to_bytes(), PublicKey::parse(other).unwrap()[0].to_bytes(), "after {what}");
+            }
+        }
+    }
+    // One that says nothing of the parts that are kept is passed over.
+    let malformed = packet(2, &body);
+    // A subkey of version 4, a time, X25519 (algorithm 25), and 3 of its 32 bytes.
+    let subkey = packet(14, &[4, 0, 0, 0, 1, 25, 1, 2, 3]);
+    let attribute = [&bytes[..at], &packet(17, &[4, 100, 1, 2, 3]), &malformed, &bytes[at..]].concat();
+    // Somebody else's certification of the User ID, with a byte more.
+    let id = pgp::packet::UserId::from_str(Default::default(), ALICE).unwrap();
+    let mut certification = config(&bob.primary_key, pgp::packet::SignatureType::CertGeneric, made(&alice) + 1, vec![])
+        .sign_certification_third_party(&bob.primary_key, &Password::empty(), alice.primary_key.public_key(), pgp::types::Tag::UserId, &id)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    certification.push(0);
+    for (made, what) in [
+        (with(at, &certification), "a User ID, no revocation"),
+        ([&bytes[..], &subkey, &malformed].concat(), "a subkey that can't be read"),
+        (attribute, "a user attribute"),
+        ([&bytes[..], &packet(12, &[6]), &malformed].concat(), "the end of the key"),
+    ] {
+        assert_eq!(PublicKey::parse(&made).unwrap()[0].to_bytes(), public(&alice).to_bytes(), "after {what}");
+    }
+    // A revocation of the whole key that checks isn't lost for a malformed one of a part of it.
+    let mut key = SignedPublicKey::from(alice.clone());
+    let revocation = config(&alice.primary_key, pgp::packet::SignatureType::KeyRevocation, made(&alice) + 1, vec![])
+        .sign_key(&alice.primary_key, &Password::empty(), alice.primary_key.public_key())
+        .unwrap();
+    key.details.revocation_signatures.push(revocation);
+    let keys = PublicKey::parse(&[key.to_bytes().unwrap(), malformed].concat()).unwrap();
+    assert!(keys[0].revoked());
+}
+
 /// What follows a packet of partial or indeterminate length can't be counted from the headers
 /// alone, so no block of keys is read with one in it (RFC 9580 §4.2.1.4: data only).
 #[test]
