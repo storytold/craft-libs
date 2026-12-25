@@ -2042,6 +2042,7 @@ dependencies = [
  "craft-y4m",
  "craft-zip",
  "egui",
+ "syn 2.0.119",
  "toml",
 ]
 
@@ -4879,6 +4880,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "resvg 0.48.1",
  "roxmltree 0.21.2",
+ "simplecss",
  "thiserror 2.0.21",
  "toml",
  "usvg 0.48.1",
@@ -12656,8 +12658,6 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simplecss"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
 ]
@@ -13957,8 +13957,6 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",
