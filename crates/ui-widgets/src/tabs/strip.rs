@@ -278,6 +278,8 @@ struct Report {
     ghosts: Vec<Option<(f32, f32)>>,
     /// The hidden tab that peeks out between the shown tabs and the overflow button, where the strip's look has one.
     peek: Option<Peek>,
+    /// Whether tabs are hidden while the shown one keeps its place, wherever the wheel has browsed to.
+    crowded: bool,
 }
 
 impl Report {
@@ -553,8 +555,9 @@ impl StripLayout {
         if peek_room > 0.0 && cut(&fit) {
             fit = fit_from(0, selected, &held, available, *height);
         }
+        let crowded = !fit.overflow.is_empty();
         if let Some(first) = fitting.first
-            && !fit.overflow.is_empty()
+            && crowded
             && ghosts.is_empty()
         {
             // Reserve the existing overflow button, including at the far end where only earlier tabs are hidden.
@@ -568,7 +571,10 @@ impl StripLayout {
             // A long shown tab can hide others that fit once it shrinks: one turn onward still hides the first tab.
             let start = first.min(furthest.max(1)).min(padded.len() - 1);
             let visible = fit_from(start, 0, &[], room, 0.0);
-            if start > 0 || !visible.overflow.is_empty() {
+            if start == 0 && visible.overflow.is_empty() {
+                // Browsed back, a long shown tab shrinks and every tab fits: they take the button's room too.
+                fit = fit_from(0, 0, &[], available, 0.0);
+            } else {
                 fit.shown = visible.shown.into_iter().map(|(index, width)| (start + index, width)).collect();
                 fit.overflow = (0..start).chain(visible.overflow.into_iter().map(|index| start + index)).collect();
             }
@@ -637,7 +643,7 @@ impl StripLayout {
         }
         if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
-                Report { hidden, tabs_start, tabs_end: at, overflow: button, placed, ends, ends_room, trail: *trail, ghosts: slots, peek };
+                Report { hidden, tabs_start, tabs_end: at, overflow: button, placed, ends, ends_room, trail: *trail, ghosts: slots, peek, crowded };
         }
     }
 
@@ -666,6 +672,7 @@ impl StripLayout {
                 trail: self.trail,
                 ghosts: vec![None; self.fitting.departed],
                 peek: None,
+                crowded: false,
             };
         }
     }
@@ -1053,12 +1060,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         let report = self.report();
         let ctx = cx.core.ctx.clone();
         let (shown, mut first, mut carry) = crate::runtime::memory::with_session(&ctx, id, |kept: &mut Browsed<K>| kept.clone());
-        if self.shown != shown || report.hidden.is_empty() {
+        if self.shown != shown || !report.crowded {
             first = None;
             carry = 0.0;
         }
         if !report.hidden.is_empty()
-            && let Some(wheel) = cx.take_wheel().filter(|w| !w.mods.ctrl && !w.mods.cmd)
+            && let Some(wheel) = cx.take_wheel()
         {
             // A native horizontal gesture follows the physical strip; a vertical wheel follows reading order.
             let delta = if wheel.scroll.x != 0.0 { if cx.flow.is_rtl() { wheel.scroll.x } else { -wheel.scroll.x } } else { -wheel.scroll.y };

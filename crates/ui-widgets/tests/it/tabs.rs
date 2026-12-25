@@ -704,24 +704,35 @@ fn the_wheel_over_a_browsed_strip_without_hidden_tabs_scrolls_what_is_around_it(
     assert_eq!(seen.turn(&mut fixture, vec2(0.0, -1.0)), (true, egui::Vec2::ZERO), "the strip browses once tabs are hidden");
 }
 
+/// In an app that zooms with another modifier, a turn with Ctrl held moves the strip or the region around it too.
+#[trial]
+fn ctrl_browses_a_tab_strip_where_another_modifier_zooms() {
+    use craft_ui::runtime::env::Direction;
+    use egui::{Modifiers, Vec2, vec2};
+    let (mut fixture, seen) = browse_rig(7, 0, 320.0, DocumentTabLook::Shrinking, Direction::Ltr);
+    fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::ALT);
+    let (browsed, around) = seen.turn_with(&mut fixture, vec2(0.0, -1.0), Modifiers::CTRL);
+    assert!(browsed && around == Vec2::ZERO, "the strip browses: {around:?}");
+}
+
 /// Each new turn of the wheel over a browsed strip either brings other tabs into sight or scrolls the region around the
 /// strip, never both and never neither: at its first and last tab the strip passes the wheel on, as a list at its end does.
 #[trial]
 fn a_browsed_strip_at_its_end_hands_the_wheel_to_what_is_around_it() {
     use craft_ui::runtime::env::Direction;
     use egui::{Vec2, vec2};
-    const TABS: usize = 7;
     let looks = [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Fitting];
     let ways =
         [(Direction::Ltr, vec2(0.0, -1.0)), (Direction::Ltr, vec2(-1.0, 0.0)), (Direction::Rtl, vec2(0.0, -1.0)), (Direction::Rtl, vec2(1.0, 0.0))];
-    let widths = [150.0, 320.0, 450.0, 600.0, 700.0];
-    let strips =
-        looks.iter().flat_map(|look| [0, 4].map(|chosen| (*look, chosen))).flat_map(|(look, chosen)| widths.map(|width| (look, chosen, width)));
-    for (look, chosen, width) in strips {
+    let seven = [0, 4].into_iter().flat_map(|chosen| [150.0, 320.0, 450.0, 600.0, 700.0].map(|width| (7, chosen, width)));
+    // Every tab fits once the long shown one shrinks.
+    let few = [(2, 1, 240.0), (3, 1, 320.0), (3, 2, 320.0)];
+    let strips = seven.chain(few).flat_map(|strip| looks.map(|look| (look, strip)));
+    for (look, (tabs, chosen, width)) in strips {
         for (direction, later) in ways {
-            let case = format!("{look:?} {direction:?} {later:?} in {width}, tab {chosen} shown");
-            let (mut fixture, seen) = browse_rig(TABS, chosen, width, look, direction);
-            for (delta, end) in [(-later, 0), (later, TABS - 1), (-later, 0)] {
+            let case = format!("{look:?} {direction:?} {later:?} in {width}, tab {chosen} of {tabs} shown");
+            let (mut fixture, seen) = browse_rig(tabs, chosen, width, look, direction);
+            for (delta, end) in [(-later, 0), (later, tabs - 1), (-later, 0)] {
                 let mut turns = 0;
                 loop {
                     let (browsed, around) = seen.turn(&mut fixture, delta);
@@ -730,7 +741,7 @@ fn a_browsed_strip_at_its_end_hands_the_wheel_to_what_is_around_it() {
                         break;
                     }
                     turns += 1;
-                    assert!(turns < TABS, "{case}: the strip comes to its end");
+                    assert!(turns < tabs, "{case}: the strip comes to its end");
                 }
                 assert!(seen.tabs.borrow().contains(&end), "{case}: the strip passes the wheel on with tab {end} in sight");
             }
