@@ -6,7 +6,7 @@ use super::bezier::{BezierHit, BezierOverlay, EditPath, EditSubpath, HandlesShow
 use super::tool::{Drag, Kind, PenEnd, PenEvent, PenStyle, paint_anchors, paint_close_cue, paint_path};
 use crate::geometry::curvature::CURVATURE_T_RANGE;
 use craft_behavior::CanvasView;
-use craft_behavior::kurbo::{BezPath, Point};
+use craft_behavior::kurbo::{BezPath, Point, Vec2 as DocVec};
 use craft_keymap::Mods;
 use craft_ui::canvas::{ToolAction, ToolContext, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
@@ -40,7 +40,9 @@ impl PenTool {
     /// - on a segment of the curve being drawn: a smooth anchor inserted at that point, the curve re-solved through
     ///   it, and a drag that moves it, as the Curvature Pen does on a finished path;
     ///   [`insert_on_segment`](Self::insert_on_segment) names the drafts and presses that keep appending instead.
-    /// - elsewhere: a new smooth anchor at the press, which follows the pointer while the button is down. The first
+    /// - elsewhere: a new smooth anchor at the press (with ⇧, where a Pen ⇧-click puts it from the last anchor,
+    ///   [`added_anchor`](super::tool::added_anchor), photocraft#12751; ⇧ with ⌥ is not measured there and keeps the
+    ///   press point), which follows the pointer while the button is down. The first
     ///   two anchors give straight segments; from three on the handles follow
     ///   [`carried_handles`](crate::geometry::curvature::carried_handles), which keeps the first
     ///   [`kept`](PenTool::kept) knots' handles;
@@ -52,7 +54,9 @@ impl PenTool {
         let mut draft = self.shown.clone();
         let alt_corner = self.alt_corner(&draft, pointer.mods);
         let n = draft.knots.len();
-        let under = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
+        let shift_appended = self.shift_appended.take();
+        let hit = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
+        let under = hit.or_else(|| shift_double_clicked(&draft, shift_appended, pointer));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
@@ -73,8 +77,13 @@ impl PenTool {
             return ToolAction::Done;
         }
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
+        let mut grip = DocVec::ZERO;
         let index = match under {
             Some(i) => {
+                // The anchor a ⇧ double click found off the pointer: a drag moves it by the pointer's travel.
+                if hit.is_none() {
+                    grip = draft.knots[i].anchor - view.to_doc(pointer.pos);
+                }
                 if pointer.clicks == 2 || alt_corner {
                     toggle_corner(&mut draft.knots[i]);
                 }
@@ -83,7 +92,13 @@ impl PenTool {
             None => match self.insert_on_segment(&mut draft, pointer, view, reach, alt_corner) {
                 Some(inserted) => inserted,
                 None => {
+                    let shift = pointer.mods.shift && !pointer.mods.alt;
+                    let at = if shift { super::tool::added_anchor(&draft, at, pointer.mods) } else { at };
+                    if shift {
+                        grip = at - view.to_doc(pointer.pos);
+                    }
                     draft.knots.push(Knot { smooth: !alt_corner, ..Knot::corner(at) });
+                    self.shift_appended = shift.then_some(n);
                     n
                 }
             },
@@ -91,7 +106,7 @@ impl PenTool {
         draft.reflow_kept(self.kept);
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
-        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move(index), last: pointer.pos, moved: false, in_ctrl, first: None });
+        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move { knot: index, grip }, last: pointer.pos, moved: false, in_ctrl, first: None });
         ToolAction::Claimed
     }
 
@@ -186,7 +201,12 @@ impl PenTool {
             if let Some(preview) = self.alt_preview(draft, &pointer, view, super::tool::reach(cx)) {
                 dashed_draft(draw, look, &preview, view);
             } else {
-                let line = preview_curve(draft, self.kept, view, cx.snap(view.to_doc(pointer.pos)), !alt_corner);
+                // With ⇧ (and no ⌥) the preview ends where the click puts the anchor; on the first anchor the click
+                // closes the path instead, so there it stays at the pointer.
+                let at = cx.snap(view.to_doc(pointer.pos));
+                let shift = pointer.mods.shift && !pointer.mods.alt && !self.closes_at(draft, pointer.pos, view, super::tool::reach(cx));
+                let at = if shift { super::tool::added_anchor(draft, at, pointer.mods) } else { at };
+                let line = preview_curve(draft, self.kept, view, at, !alt_corner);
                 draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
             }
         }
@@ -198,6 +218,18 @@ impl PenTool {
             paint_close_cue(draw, look, view, draft);
         }
     }
+}
+
+/// The second press of a ⇧ double click that missed every anchor: the last anchor when the first press appended it
+/// with ⇧ (`shift_appended`). ⇧ moved that anchor off the pointer, so the raw hit test misses it, and the second
+/// press's own ⇧ ray may differ from the first's (a pointer a point or two across a 22.5° boundary); the double click
+/// still makes it a corner (photocraft#12751). A first press that appended nothing (it took an anchor) leaves the last
+/// anchor alone.
+fn shift_double_clicked(draft: &EditSubpath, shift_appended: Option<usize>, pointer: &ToolPointer) -> Option<usize> {
+    if pointer.clicks != 2 || !pointer.mods.shift {
+        return None;
+    }
+    shift_appended.filter(|&i| i + 1 == draft.knots.len())
 }
 
 /// The Curvature Pen's Alt action toggles between a smooth anchor and a retracted-handle corner.
