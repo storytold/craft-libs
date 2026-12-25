@@ -607,7 +607,7 @@ impl<'a> CommandPalette<'a> {
                 Row::new().fill_width().show(ui, |ui, _| {
                     let name = words.palette_back.clone();
                     let button = IconButton::new(IconId::new("chevron_left")).label(name.clone()).tooltip(name).id(back_id);
-                    back = button.show(ui).clicked();
+                    back = clicked(&button.show(ui));
                     if let Some(field) = field.take() {
                         field.show(ui);
                     }
@@ -856,7 +856,7 @@ fn show_results(
     if !all {
         Row::new().fill_width().show(ui, |ui, _| {
             Text::new(words.palette_section.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            if total > CARDS && Link::new(words.palette_view_all.fill(&[("n", &count)])).show(ui).clicked() {
+            if total > CARDS && clicked(&Link::new(words.palette_view_all.fill(&[("n", &count)])).show(ui)) {
                 value.view = PaletteView::AllResults;
                 // The link goes with the view; the back button stays.
                 focus::request(input.ctx, FocusTarget::Id(back_id));
