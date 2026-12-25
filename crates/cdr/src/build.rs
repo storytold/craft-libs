@@ -707,7 +707,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     // The outermost linked group has given its shapes their last place.
                     if stack.last().is_some_and(|parent| !parent.around.linked) {
                         tiles::settle(&mut done.objects, self.warn);
-                        crate::linked::settle_clips(&mut done.objects);
+                        crate::linked::settle_clips(&mut done.objects, self.warn);
                     }
                 }
                 if let Some(parent) = stack.last_mut() {

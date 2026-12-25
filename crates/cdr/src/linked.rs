@@ -104,7 +104,7 @@ impl Linked {
             }
         }
         if self.around == Matrix::IDENTITY {
-            settle_clips(objects);
+            settle_clips(objects, warn);
         }
     }
 }
@@ -151,15 +151,34 @@ fn objects_clip_points(objects: &[Object]) -> usize {
     total
 }
 
+/// Whether every point and control point of `path` is finite.
+fn finite_path(path: &Path) -> bool {
+    let point_ok = |p: &Pt| p.x.is_finite() && p.y.is_finite();
+    path.subpaths.iter().all(|sub| {
+        point_ok(&sub.start)
+            && sub.segments.iter().all(|seg| match seg {
+                Segment::Line(p) => point_ok(p),
+                Segment::Cubic(a, b, c) => point_ok(a) && point_ok(b) && point_ok(c),
+            })
+    })
+}
+
 /// Applies the linked-group matrices accumulated for crop paths once the outermost linked group
-/// has placed its objects, so the crop follows its bitmap without intermediate overflow.
-pub(crate) fn settle_clips(objects: &mut [Object]) {
+/// has placed its objects, so the crop follows its bitmap without intermediate overflow. A crop
+/// that overflows once the pending transform is applied is dropped, with a damage warning.
+pub(crate) fn settle_clips(objects: &mut [Object], warn: &mut Vec<Warning>) {
     let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
     while let Some(o) = stack.pop() {
         match o {
             Object::Image(i) => {
-                if let (Some(clip), Some(matrix)) = (i.clip.as_mut(), i.clip_transform.take()) {
-                    place_path(&matrix, clip);
+                if let Some(matrix) = i.clip_transform.take() {
+                    if let Some(clip) = i.clip.as_mut() {
+                        place_path(&matrix, clip);
+                        if !finite_path(clip) {
+                            i.clip = None;
+                            push(warn, Warning::Damaged);
+                        }
+                    }
                 }
             }
             Object::Group { objects, .. } => stack.extend(objects),
@@ -539,5 +558,19 @@ mod tests {
         let [Segment::Line(line), Segment::Cubic(a, b, c)] = s.segments.as_slice() else { panic!("{:?}", s.segments) };
         assert!(line.x.is_finite() && (line.x - 3.0).abs() < 1e-9, "{line:?}");
         assert!(a.x.is_finite() && b.x.is_finite() && c.x.is_finite());
+    }
+    /// A pending crop whose accumulated linked matrix overflows a point is dropped, not returned
+    /// with non-finite coordinates, and the damage is reported.
+    #[test]
+    fn a_pending_crop_that_overflows_is_dropped_with_damage() {
+        let mut objects = vec![cropped_image()];
+        if let Object::Image(image) = &mut objects[0] {
+            image.clip_transform = Some(Matrix([1e308, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        }
+        let mut warn = Vec::new();
+        settle_clips(&mut objects, &mut warn);
+        assert_eq!(warn, vec![Warning::Damaged]);
+        let [Object::Image(image)] = objects.as_slice() else { panic!("{objects:?}") };
+        assert!(image.clip.is_none());
     }
 }
