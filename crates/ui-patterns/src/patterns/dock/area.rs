@@ -1846,18 +1846,20 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
 
 /// Registers the outer-edge bands and the new-dock bands as the dock's drop spots for the next pass, from the leaves
 /// the split area placed in this run (each as its tree path and rect). A new-dock band runs along a start or end edge
-/// that holds no dock.
+/// that holds no dock. The outer-edge bands leave out the docks `over` the canvas.
 fn register_bands<P: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
     scene: &Scene<'_, P>,
     ctx: &Context,
     area: Rect,
     leaves: &[(Vec<bool>, Rect)],
+    over: &[Rect],
 ) {
     if scene.layout.root.is_none() {
         return;
     }
     let canvas = |panel: &P| scene.spec(panel).canvas;
     let bands = frame::edge_bands(scene.layout, leaves, &canvas, scene.config, &scene.sizes, scene.rtl);
+    let bands: Vec<_> = bands.into_iter().filter_map(|band| over.iter().try_fold(band, |band, dock| band.beside(*dock))).collect();
     frame::register_edge_bands::<P>(ctx, scene.dock, &bands, scene.sizes.strip_reach);
     if scene.config.new_dock_zones {
         let flow = Flow::new(area, scene.rtl);
@@ -2904,6 +2906,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 }
                 let flow = Flow::new(split.rect, scene.rtl);
                 let mut covered = Vec::new();
+                let mut over = Vec::new();
                 let groups = leaves.len();
                 // In body-only mode a revealed dock starts below the revealed bars that cover the body, not under them.
                 let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
@@ -2936,9 +2939,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         // The groups' spots under the dock take no drop, and the area's edge bands run along the part
                         // of the groups the dock leaves bare. The dock's own spots follow, where the area shows it.
                         DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
+                        // A dock that covers only a part of a group's height leaves the group's edge where it is, and
+                        // cuts the bands there.
                         for (_, leaf) in &mut leaves[..groups] {
-                            *leaf = beside(*leaf, rect, start != scene.rtl);
+                            let shown = room.map_or(*leaf, |room| leaf.intersect(room)).y_range();
+                            if rect.y_range().contains(shown.min) && rect.y_range().contains(shown.max) {
+                                *leaf = beside(*leaf, rect, start != scene.rtl);
+                            }
                         }
+                        over.push(rect);
                         // The area shows it once, from the pass's real run; a measuring run lays it out only.
                         if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
                             self.report.over.push(OverDock { edge, rect });
@@ -2969,7 +2978,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     // A group a dock covers whole leaves the bands no part to run along.
                     leaves.retain(|(_, leaf)| leaf.is_positive());
                 }
-                register_bands(scene, &ctx, at.room, &leaves);
+                register_bands(scene, &ctx, at.room, &leaves, &over);
                 // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
                 for rect in covered {
                     DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);

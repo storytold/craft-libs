@@ -955,9 +955,12 @@ fn split_at<O: Copy + PartialEq>(
     latch: Option<Option<O>>,
 ) -> Vec<(O, Wheel)> {
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
-    // What a covering taker lies over is out of the pointer's reach.
+    // What a covering taker lies over is out of the pointer's reach, but for a running gesture whose owner lies there: it
+    // began beside the cover and goes on, its pinch too.
     let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
-    if let Some(cover) = under.iter().position(|taker| taker.covers) {
+    if let Some(cover) = under.iter().position(|taker| taker.covers)
+        && !under[cover + 1..].iter().any(|taker| latch.flatten() == Some(taker.owner))
+    {
         under.truncate(cover + 1);
     }
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
@@ -1134,6 +1137,11 @@ mod tests {
         let mut begun = WheelGesture::default();
         split(&[canvas], pos2(80.0, 80.0), wheel(0.0, 3.0), WheelFocus::new(None), None, &mut begun, 0.0);
         assert_eq!(owners(pos2(80.0, 80.0), &mut begun), [1], "the canvas keeps the gesture it began");
+        let pinch = wheel(0.0, 0.0).zoom(1.25);
+        let mut pinched = WheelGesture::default();
+        split(&[canvas], pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        let goes_on = split(&takers, pos2(80.0, 80.0), pinch, WheelFocus::new(None), None, &mut pinched, 0.0);
+        assert!(goes_on.iter().any(|(owner, share)| *owner == 1 && share.zoom > 1.0), "its pinch too: {goes_on:?}");
     }
 
     #[test]

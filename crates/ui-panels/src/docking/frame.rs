@@ -7,7 +7,7 @@ use super::targets::{DockSizes, DockSpot, DockTargets};
 use super::tree;
 use craft_behavior::DockSide;
 use craft_behavior::dock::{Column, Floating, Group, Layout, Node, PanelPlace, SplitSize, node_at};
-use egui::{Context, Id, Pos2, Rect, Vec2};
+use egui::{Context, Id, Pos2, Rangef, Rect, Vec2};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -254,6 +254,26 @@ pub fn edge_bands<P: Clone + Eq + Hash>(
             Some(EdgeBand { side, area, band, line, narrowed: layout.edge_narrows(side, canvas) })
         })
         .collect()
+}
+
+impl EdgeBand {
+    /// The band where `cover`, a dock that lies over the area, leaves it bare: the longer part beside the cover along the
+    /// band's edge, or `None` when none is left. A band the cover does not reach stays as it is.
+    pub fn beside(mut self, cover: Rect) -> Option<Self> {
+        if !self.band.intersect(cover).is_positive() {
+            return Some(self);
+        }
+        let upright = matches!(self.side, DockSide::Start | DockSide::End);
+        let (along, covered) = if upright { (self.band.y_range(), cover.y_range()) } else { (self.band.x_range(), cover.x_range()) };
+        let (before, after) = (Rangef::new(along.min, covered.min), Rangef::new(covered.max, along.max));
+        let bare = if before.span() >= after.span() { before } else { after };
+        if bare.span() <= 0.0 {
+            return None;
+        }
+        let cut = |rect: Rect| if upright { Rect::from_x_y_ranges(rect.x_range(), bare) } else { Rect::from_x_y_ranges(bare, rect.y_range()) };
+        (self.band, self.line) = (cut(self.band), cut(self.line));
+        Some(self)
+    }
 }
 
 /// Registers the bands as the dock's edge spots, for the next pass's drops; over a tab strip each reaches

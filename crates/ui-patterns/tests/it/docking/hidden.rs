@@ -429,6 +429,49 @@ fn a_revealed_dock_over_the_canvas_keeps_to_the_hosts_bounds() {
     assert_eq!(clicks.borrow().as_slice(), &[CANVAS, LAYERS], "the canvas takes the press above the dock's room, the dock the one in it");
 }
 
+/// Above a revealed dock that starts below the area's top, the canvas keeps its own edge: a release beside the dock's
+/// edge stays in the canvas group, and one at the canvas's end edge wraps the whole area.
+#[trial]
+fn the_canvas_above_a_bounded_dock_keeps_its_own_end_edge() {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    for (at_canvas_edge, wraps) in [(false, false), (true, true)] {
+        let one = |panel| vec![Column::new(vec![Group::new(vec![panel], 0)])];
+        let groups = Node::split(Axis::Y, SplitSize::Ratio(0.7), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![NAVIGATOR], 0));
+        let inner = Node::split(Axis::X, SplitSize::Ratio(0.7), groups, Node::dock(DockEdge::End, one(LAYERS)));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, one(TOOLBAR)), inner);
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let shown = Rc::clone(&workspace);
+        let specs = Tracked::new(Specs);
+        let keep = Tracked::new([TOOLBAR, NAVIGATOR].iter().map(PanelKey::of).collect::<BTreeSet<_>>());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panels = ClickPanels(Rc::default());
+            let config = DockConfig::default().overlay_edge_reveals(true).docks_over_canvas(true);
+            DockArea::new("Bounded bands", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, config)
+                .edge_reveal_bounds([None, Some(room.with_min_y(160.0))])
+                .hide(HidePanels::Except(&keep))
+                .show(ui);
+        });
+        fixture.room(size).root_value(ShellEntry(Some(shell.clone()))).settle();
+        let dock = fixture.by_label("Revealed action").expect("the revealed dock shows").rect;
+        let canvas = fixture.by_label("Canvas action").expect("the canvas shows").rect;
+        let to = Pos2::new(if at_canvas_edge { room.right() - 2.0 } else { dock.left() - 12.0 }, 100.0);
+        assert!(canvas.y_range().contains(to.y) && to.y < dock.top(), "the release is above the dock: {to:?}, {dock:?}, {canvas:?}");
+        let from = fixture.by_label("Panel 2").expect("the toolbar's tab shows").center();
+        fixture.drag_hold_at(from, to - from);
+        fixture.release_at(to).settle();
+        let workspace = workspace.borrow();
+        let node = |panel: usize| match workspace.layout().place(&panel) {
+            Some(craft_behavior::dock::PanelPlace::Node(path)) => path,
+            place => panic!("panel {panel} is at {place:?}, not in a group"),
+        };
+        let (toolbar, navigator) = (node(TOOLBAR), node(NAVIGATOR));
+        let around = toolbar.split_last().map_or(&[][..], |(_, parent)| parent);
+        assert_eq!(navigator.starts_with(around), wraps, "at the canvas's edge {at_canvas_edge}: {toolbar:?} {navigator:?}");
+    }
+}
+
 /// A dock over the canvas that covers a whole group beside the canvas keeps every release over it, also where the
 /// covered group ends: no edge band of the area starts there. At the start edge and mirrored at the end edge.
 #[trial]
