@@ -365,7 +365,13 @@ fn ixml_track_list(x: &[u8]) -> Vec<IxmlTrack> {
         })
     };
     // Zero bytes at the end, or a letter in another 8-bit encoding, must not cost the other names.
-    let lenient = || options.parse(String::from_utf8_lossy(x).trim_end_matches('\0').as_bytes());
+    // UTF-16 is transcoded first; that can make the text up to 1.5 times the chunk, which `IXML_MAX` already bounds.
+    let lenient = || {
+        let text = String::from_utf8_lossy(&craft_xml::to_utf8(x)).trim_end_matches('\0').to_owned();
+        let mut wider = options;
+        wider.limits.max_input = wider.limits.max_input.max(text.len());
+        wider.parse(text.as_bytes())
+    };
     let Ok(root) = options.parse(x).or_else(|_| lenient()) else { return Vec::new() };
     if root.name != "BWFXML" {
         return Vec::new();
@@ -569,6 +575,10 @@ mod probe_tests {
         let latin1: Vec<u8> = two.replace("Lav", "Lav\u{1}").bytes().map(|b| if b == 1 { 0xE9 } else { b }).collect();
         let wav = open(&[fmt(1, 2, 16, &[]), chunk(b"iXML", &latin1), data(4, 4)]);
         assert_eq!(wav.channel_name(0), Some("Boom"), "a stray byte in one name costs only that name's letter");
+        // UTF-16 with a byte-order mark, padded with zero bytes
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(two.encode_utf16().flat_map(u16::to_le_bytes)).chain([0, 0]).collect();
+        let wav = open(&[fmt(1, 2, 16, &[]), chunk(b"iXML", &utf16), data(4, 4)]);
+        assert_eq!((wav.channel_name(0), wav.channel_name(1)), (Some("Boom"), Some("Lav")), "padded UTF-16");
         // The first iXML chunk names the tracks; a broken second one changes nothing.
         let wav = open(&[fmt(1, 2, 16, &[]), ixml(two), ixml("<BWFXML><TRACK_LIST>"), data(4, 4)]);
         assert_eq!(wav.channel_name(0), Some("Boom"));
