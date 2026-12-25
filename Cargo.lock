@@ -1813,6 +1813,8 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-artcraft-account",
+ "craft-artcraft-ui",
  "craft-asr",
  "craft-assuan",
  "craft-atomic",
@@ -1820,6 +1822,7 @@ dependencies = [
  "craft-audio-dsp",
  "craft-automation",
  "craft-avid-media-composer",
+ "craft-barcode",
  "craft-behavior",
  "craft-ber",
  "craft-browse",
@@ -2151,6 +2154,7 @@ name = "craft-android-res"
 version = "0.1.0"
 dependencies = [
  "craft-testkit",
+ "craft-xml",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2175,6 +2179,35 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+]
+
+[[package]]
+name = "craft-artcraft-account"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-image-codecs",
+ "craft-suite-account",
+ "getrandom 0.3.4",
+ "jiff",
+ "log",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "ureq",
+]
+
+[[package]]
+name = "craft-artcraft-ui"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-theme",
+ "craft-ui",
+ "egui",
 ]
 
 [[package]]
@@ -2250,6 +2283,7 @@ dependencies = [
  "craft-host",
  "craft-keymap",
  "craft-platform",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -2274,6 +2308,14 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-barcode"
+version = "0.1.0"
+dependencies = [
+ "qrcodegen",
  "thiserror 2.0.21",
 ]
 
@@ -2455,6 +2497,7 @@ dependencies = [
  "craft-control-protocol",
  "craft-flags",
  "craft-platform",
+ "craft-testkit",
  "dirs",
  "log",
  "proptest",
@@ -2969,6 +3012,7 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
  "craft-font-cmap",
  "craft-font-instructions",
  "craft-font-os-fontconfig",
@@ -3880,6 +3924,7 @@ dependencies = [
  "brotli-decompressor 6.3.1",
  "chrono",
  "craft-tiff",
+ "craft-xml",
  "proptest",
  "quick-xml 0.41.0",
  "serde",
@@ -5248,6 +5293,7 @@ dependencies = [
 name = "craft-ui-gallery"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-behavior",
@@ -7001,6 +7047,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feature-root"
 version = "0.1.0"
 dependencies = [
+ "craft-artcraft-ui",
  "craft-audio",
  "craft-automation",
  "craft-browse",
@@ -11583,6 +11630,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

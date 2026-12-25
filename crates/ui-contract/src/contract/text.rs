@@ -276,7 +276,7 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
-    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    /// Enter met an open run: it committed the typed value, or refused it.
     ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
@@ -410,8 +410,12 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
+                    ended_edit = true;
                 }
-                (Ended::Rejected, _) => submit_rejected = end == End::Submit,
+                (Ended::Rejected, _) => {
+                    submit_rejected = end == End::Submit;
+                    ended_edit = submit_rejected;
+                }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },

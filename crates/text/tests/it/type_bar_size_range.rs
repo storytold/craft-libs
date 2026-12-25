@@ -15,7 +15,7 @@ use craft_behavior::codec::{Codec, NumberCodec};
 use craft_text::ui::DocUnit;
 use craft_text::ui::character::{CharacterChange, CharacterControls, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
-use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::env::{Env, PointSize, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, vec2};
@@ -354,5 +354,78 @@ fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_in
             assert_eq!(report.decimals, 2..=2, "{typed}: at the bar's two decimals");
         }
         assert!(reports.borrow().is_empty(), "{typed}: no range report");
+    }
+}
+
+/// What the bar's size field reads for a stored `size` in `unit` at `point_size`, as a number.
+fn shown_size(size: f32, unit: DocUnit, point_size: PointSize) -> f64 {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(size, unit, &edits, &reports);
+    fixture.root_value(point_size).idle(10);
+    let field = fixture.by_label("Set font size").expect("the bar's size field");
+    let texts = fixture.texts().iter().filter(|text| field.rect.contains(text.rect.center()));
+    texts.filter_map(|text| text.text.replace(',', ".").parse().ok()).next().expect("the size field paints a number")
+}
+
+/// photocraft#26009: with stored PostScript points, traditional points show and take their own number, at two decimals,
+/// a preset row stores what typing its number does, and pixels and millimetres read the same at either point size.
+#[trial]
+fn stored_postscript_points_show_and_take_traditional_points() {
+    let stored = |unit: DocUnit| unit.stored_points(UnitKind::POINTS_PER_INCH);
+    let points = stored(DocUnit::points());
+    assert_eq!(shown_size(24.0, points, PointSize::PostScript), 24.0);
+    assert_eq!(shown_size(24.0, points, PointSize::Traditional), 24.09);
+    let minimum = 0.01 * 72.27 / 72.0;
+    let shown = shown_size(0.01, points, PointSize::Traditional);
+    assert!(shown >= minimum, "the smallest size does not show below the field's own minimum {minimum}: {shown}");
+    for kind in [UnitKind::Pixels, UnitKind::Millimetres] {
+        let unit = stored(DocUnit::new(kind, 300.0));
+        assert_eq!(shown_size(24.0, unit, PointSize::Traditional), shown_size(24.0, unit, PointSize::PostScript), "{kind:?}");
+    }
+
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(20.0, points, &edits, &reports);
+    fixture.root_value(PointSize::Traditional).idle(10);
+    type_into(&mut fixture, "Set font size", "24");
+    let typed = *bar_sizes(&edits).last().expect("the typed size is set");
+    assert_eq!(typed, 23.91, "24 traditional points, at the two stored decimals the bar keeps");
+
+    edits.borrow_mut().clear();
+    let field = fixture.room(vec2(1200.0, 1000.0)).idle(4).by_label("Set font size").expect("the bar's size field");
+    fixture.click(&field).key(Key::ArrowDown, Modifiers::ALT).idle(10);
+    let row = fixture.texts().iter().find(|text| text.text.starts_with("24 ")).expect("a whole 24 pt row").rect;
+    fixture.click_at(row.center()).idle(4);
+    assert_eq!(bar_sizes(&edits), [typed], "the 24 row stores what typing 24 does");
+}
+
+/// photocraft#28396: Enter over text that is no number puts the size back in the field and reports the entry once,
+/// without a size edit. Leaving the field with such text puts the size back with no report.
+#[trial]
+fn enter_over_letters_in_the_size_puts_it_back_and_reports_an_invalid_entry() {
+    for (typed, end, reported) in [("abc", Key::Enter, 1), ("a7b", Key::Enter, 1), ("abc", Key::Tab, 0)] {
+        let edits = Rc::new(RefCell::new(vec![]));
+        let invalids = Rc::new(RefCell::new(Vec::<RangeAlert>::new()));
+        let character = CharacterValues { size: Some(50.0), ..Default::default() };
+        let paragraph = ParagraphValues::default();
+        let (families, styles) = (families(), families());
+        let (seen, wrong) = (edits.clone(), invalids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).show(ui);
+            assert!(out.size_out_of_range.is_none(), "no range report");
+            wrong.borrow_mut().extend(out.size_invalid_entry);
+            seen.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(1200.0, 200.0));
+        fixture.idle(10);
+        let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|painted| painted.text.contains(text));
+        let field = fixture.by_label("Set font size").expect("the bar's size field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(typed).idle(2);
+        assert!(shows(&fixture, typed), "{typed}: the field shows the typed text");
+        fixture.key(end, Modifiers::NONE).idle(4);
+        assert!(!shows(&fixture, typed) && shows(&fixture, "50"), "{typed}, {end:?}: the field shows the size again");
+        assert!(bar_sizes(&edits).is_empty(), "{typed}, {end:?}: no size edit: {:?}", bar_sizes(&edits));
+        assert_eq!(invalids.borrow().len(), reported, "{typed}, {end:?}: the reports");
     }
 }
