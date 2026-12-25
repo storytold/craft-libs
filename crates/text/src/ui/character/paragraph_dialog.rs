@@ -35,6 +35,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::style::{ComponentStyle, Corners, StyleColor, StyleCx, SurfaceKind, TypeRole};
@@ -983,7 +984,8 @@ impl ParagraphDialog {
             });
         });
         let editing = editing || self.tabs_editing();
-        let keys = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        // Enter as a footer's default button takes it, and the Escape no component took.
+        let keys = (keys::take_submit(ui.ctx()), keys::with_window_intents(ui.ctx(), false, |window| window.take(keys::Intent::Cancel)));
         picked.or(match keys {
             // An Enter or Escape that begins or ends a tab stop's position edit is the edit's, not the dialog's.
             _ if editing => None,

@@ -532,7 +532,7 @@ fn a_pass_that_draws_nothing_keeps_the_window_size() {
     frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
     frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
     let window = egui::ViewportId::from_hash_of(("craft_windowed_dialog", egui::ViewportId::ROOT, id));
-    let size = ctx.data(|m| m.get_temp::<egui::Vec2>(window.0));
+    let size = craft_ui::runtime::memory::with_session(&ctx, window.0, |kept: &mut Option<egui::Vec2>| *kept);
     assert!(size.is_none_or(|s| s.x > 100.0 && s.y > 100.0), "the window kept a usable size, not {size:?}");
 }
 
@@ -564,7 +564,7 @@ fn a_windowed_dialog_window_grows_to_its_content() {
     let id = host.open(Tall);
     let ctx = frames.ctx.clone();
     let window = egui::ViewportId::from_hash_of(("craft_windowed_dialog", egui::ViewportId::ROOT, id));
-    let size = || ctx.data(|m| m.get_temp::<egui::Vec2>(window.0));
+    let size = || craft_ui::runtime::memory::with_session(&ctx, window.0, |kept: &mut Option<egui::Vec2>| *kept);
     frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
     let first = size();
     frames.frame(Vec::new(), |_ui| host.run_windowed(&ctx));
