@@ -50,6 +50,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-behavior, craft-ui-patterns: a closed row below the canvas gives its height to the canvas
+
+- Closing a panel that is alone in a row below the canvas of a `DockArea` makes the canvas taller by that row. The other
+  rows keep their heights. Before, the row in the same split grew over the closed one, or a row above it grew with the
+  canvas. Reopening the panel brings the row back at its old place and height, and the canvas gives the room.
+- `Location::row_height` saves that height with the closed panel. A file without it loads as before.
+- Closing a whole group, a row with several panels side by side and a layout no `DockArea` has drawn work as before.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part

@@ -33,7 +33,7 @@ use crate::runtime::windows::{ResizeEdge, WindowHost};
 use crate::sections::{HeaderAction, Panel};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::dock::{
-    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at,
+    Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, PanelPlace, Permissions, SplitSize, Workspace, node_at, tree_panels,
 };
 use craft_behavior::overlay::Side;
 use craft_behavior::{CancelReason, DockSide, EditEvent, EditEvents, Flow, GestureId, GesturePhase, Metrics, Mixed, Proposal, Sense};
@@ -703,6 +703,8 @@ struct Scene<'s, P> {
     layout: &'s Layout<P>,
     /// The workspace's layout before the hidden-panel prune: the panels a close of a group acts on, hidden ones included.
     unpruned: &'s Layout<P>,
+    /// The workspace shown, which takes the note of the heights its groups are drawn at.
+    workspace: &'s Workspace<P>,
     specs: &'s HashMap<P, PanelSpec>,
     /// The spec of a panel the specs do not name.
     unnamed: &'s PanelSpec,
@@ -1576,6 +1578,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         config,
         layout,
         unpruned: current.layout(),
+        workspace: current,
         specs,
         unnamed,
         permissions: rights,
@@ -2874,13 +2877,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
                 // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
                 let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
+                let mut heights: Vec<(P, f32)> = Vec::new();
                 for (anchor, rect) in split.group_frames::<P>() {
                     let Some(place) = scene.layout.place(&anchor) else { continue };
                     let Some(node) = scene.layout.node_of(&place) else { continue };
                     if let PanelPlace::Node(path) = &place {
                         leaves.push((path.clone(), rect));
                     }
+                    heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), rect.height())));
                     self.leaf(ui, split, node, rect);
+                }
+                // With panels hidden the canvas has their room too, so the last heights of the whole tree stay noted.
+                let panels = |layout: &Layout<P>| layout.root.as_ref().map(|root| tree_panels(root).into_iter().cloned().collect::<Vec<P>>());
+                if crate::runtime::measure::effect(ui.ctx(), "dock::row_heights") && panels(scene.layout) == panels(scene.unpruned) {
+                    scene.workspace.note_row_heights(split.rect.height(), scene.sizes.gap, heights);
                 }
                 let flow = Flow::new(split.rect, scene.rtl);
                 let mut covered = Vec::new();

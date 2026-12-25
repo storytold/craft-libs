@@ -1093,3 +1093,37 @@ fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
     let mut inverted = docked();
     assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }
+
+/// Canvas 1 over the rows 2 and 3, nested either way, with a share beside a length: closing a row leaves the other at
+/// its height, and reopening brings the arrangement back (photocraft#28303).
+#[test]
+fn a_closed_row_below_the_canvas_gives_its_height_to_the_canvas() {
+    let (area, gap) = (804.0, 4.0);
+    // 440 for the canvas, 160 and 196 for the rows and two gaps.
+    let heights = [160.0, 196.0];
+    let above = Node::split(Axis::Y, SplitSize::Ratio(440.0 / 600.0), tabs(&[1], 0), tabs(&[2], 0));
+    let nested_above = Node::split(Axis::Y, SplitSize::FixedSecond(196.0), above, tabs(&[3], 0));
+    let below = Node::split(Axis::Y, SplitSize::FixedSecond(196.0), tabs(&[2], 0), tabs(&[3], 0));
+    let nested_below = Node::split(Axis::Y, SplitSize::Ratio(440.0 / 800.0), tabs(&[1], 0), below);
+    let permissions = |panel: &u32| if *panel == 1 { Permissions::PROTECTED.accepts_splits(true) } else { Permissions::ALL };
+    let height_left = |workspace: &Workspace<u32>| match workspace.layout().root.as_ref().unwrap() {
+        Node::Split { size: SplitSize::Ratio(ratio), .. } => (area - gap) * (1.0 - ratio),
+        Node::Split { size: SplitSize::FixedSecond(height), .. } => *height,
+        other => panic!("{other:?}"),
+    };
+    for (name, root) in [("above", nested_above), ("below", nested_below)] {
+        for (closed, left) in [(2, heights[1]), (3, heights[0])] {
+            let mut workspace = Workspace::new(Layout::new(Some(root.clone()), Vec::new()));
+            workspace.note_row_heights(area, gap, vec![(1, 440.0), (2, heights[0]), (3, heights[1])]);
+            workspace.apply(Action::close(closed), false, permissions).unwrap();
+            assert!((height_left(&workspace) - left).abs() < 0.01, "{name}: closing {closed} leaves {}", height_left(&workspace));
+            let saved = serde_json::to_string(&workspace).unwrap();
+            let back: Workspace<u32> = serde_json::from_str(&saved).unwrap();
+            assert_eq!(back, workspace, "the height is saved with the closed panel");
+            workspace.set_visible(closed, true, None, false, permissions).unwrap();
+            workspace.apply(Action::close(5 - closed), false, permissions).unwrap();
+            let own = heights[(closed - 2) as usize];
+            assert!((height_left(&workspace) - own).abs() < 0.01, "{name}: {closed} came back {} high", height_left(&workspace));
+        }
+    }
+}

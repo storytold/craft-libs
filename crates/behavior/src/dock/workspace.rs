@@ -14,9 +14,10 @@ use super::{
     edit::tree_panels,
     groups::{Column, DockEdge, PanelPlace, Target, Unit},
     layout::Layout,
-    limits::MAX_PANELS,
+    limits::{MAX_PANELS, valid_height},
     node::Node,
     policy::{DockError, Permissions},
+    rows::{RowHeights, RowNote},
 };
 
 /// A saved arrangement of panels: the [`Layout`] and the closed panels' former places.
@@ -52,6 +53,9 @@ pub struct Workspace<P> {
     /// Moves with every write; a clone is a new source. Not saved, and not part of equality.
     #[serde(skip)]
     revision: Tracked<()>,
+    /// The heights the docked groups were last drawn at. Not saved, and not part of equality.
+    #[serde(skip)]
+    rows: RowNote<P>,
 }
 
 impl<P: PartialEq> PartialEq for Workspace<P> {
@@ -88,7 +92,7 @@ impl<P> Workspace<P> {
     /// A workspace of `layout` with the closed panels' places `hidden` and the floating panels' docked places
     /// `floated`, unchecked, as a saved one loads; [`validate`](Self::validate) checks it.
     pub fn from_parts(layout: Layout<P>, hidden: Vec<(P, Location<P>)>, floated: Vec<(P, Location<P>)>) -> Self {
-        Self { version: Self::VERSION, layout, hidden, floated, generation: 0, revision: Tracked::default() }
+        Self { version: Self::VERSION, layout, hidden, floated, generation: 0, revision: Tracked::default(), rows: RowNote::default() }
     }
 
     /// The format version the workspace was read with.
@@ -145,6 +149,14 @@ impl<P> Workspace<P> {
                 source.supersede(dock);
             }
         }
+    }
+
+    /// Notes the heights a renderer drew the docked groups at: the whole tree's (`area`), the room between two rows and
+    /// each panel's group. Closing a row below the canvas then gives its height to the canvas, and reopening it takes
+    /// that height back. Not an edit: the revision stays, and the clones of this workspace share the note.
+    #[doc(hidden)]
+    pub fn note_row_heights(&self, area: f32, gap: f32, groups: Vec<(P, f32)>) {
+        self.rows.set(RowHeights { area, gap, groups });
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
@@ -277,14 +289,28 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
     ) -> Result<Vec<P>, DockError> {
         self.validate()?;
         let policy = |panel: &P| if locked { permissions(panel).locked() } else { permissions(panel) };
+        // A lock takes rights from every panel, so what is the canvas follows from the panels' own.
+        let canvas = |panel: &P| permissions(panel).is_protected();
         let mut proposed = self.clone();
+        let mut heights = self.rows.get();
         let mut all_closed = Vec::new();
         // The group of each panel as it closes, in closing order.
         let mut closing_groups = Vec::new();
         for action in actions {
             let closed = proposed.layout.closed_by(&action)?;
             closing_groups.extend(closed.iter().map(|panel| proposed.layout.members(panel, Unit::Group).unwrap_or_else(|_| vec![panel.clone()])));
-            let locations = close_locations(&proposed.layout, &closed);
+            let mut locations = close_locations(&proposed.layout, &closed);
+            // The row below the canvas a close takes away, and those a reopen brings back.
+            let closed_row = match (&action, &heights, &proposed.layout.root) {
+                (Action::Close { panel }, Some(heights), Some(root)) => heights.row(root, panel, &canvas),
+                _ => None,
+            };
+            let hidden_rows: Vec<(P, f32)> = proposed
+                .hidden
+                .iter()
+                .filter(|(_, location)| valid_height(location.row_height))
+                .filter_map(|(panel, location)| Some((panel.clone(), location.row_height?)))
+                .collect();
             let before = proposed.layout.clone();
             // Opening a hidden panel puts it back where it was.
             let reopened = match &action {
@@ -310,6 +336,17 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                     proposed.layout.apply_with_permissions(action, policy)?;
                 }
             }
+            if let Some(heights) = &mut heights {
+                let mut moved = closed_row.is_some();
+                for (panel, height) in hidden_rows.into_iter().filter(|(panel, _)| reopened && proposed.layout.contains(panel)) {
+                    heights.set(panel.clone(), height);
+                    moved |= proposed.layout.root.as_ref().is_some_and(|root| heights.row(root, &panel, &canvas).is_some());
+                }
+                if moved && let Some(root) = proposed.layout.root.as_ref().and_then(|root| heights.settled(root, &canvas)) {
+                    proposed.layout.root = Some(root);
+                    locations.iter_mut().for_each(|(_, location)| location.row_height = closed_row);
+                }
+            }
             for (panel, location) in locations {
                 proposed.hidden.retain(|(p, _)| p != &panel);
                 proposed.hidden.push((panel, location));
@@ -331,6 +368,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         proposed.validate()?;
         let Workspace { layout, hidden, floated, .. } = proposed;
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
+        self.rows = RowNote::new(heights);
         self.touch();
         Ok(all_closed)
     }

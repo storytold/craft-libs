@@ -98,6 +98,10 @@ pub struct Location<P> {
     /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_with: Vec<P>,
+    /// The height in points the panel's row below the canvas was shown at when it closed; `None` when it was not alone
+    /// in such a row. The row comes back at this height, and the canvas gives the room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_height: Option<f32>,
 }
 
 /// Groups, columns and floating windows are named by a panel they contain.
@@ -373,7 +377,17 @@ pub enum Action<P> {
 impl<P> Location<P> {
     /// A location relative to `anchor` by `placement`, with no recorded sizes or siblings.
     pub fn new(anchor: Option<P>, placement: DockPlacement<P>) -> Self {
-        Self { floating: None, anchor, placement, size: None, stack: None, sibling: Vec::new(), group: None, closed_with: Vec::new() }
+        Self {
+            floating: None,
+            anchor,
+            placement,
+            size: None,
+            stack: None,
+            sibling: Vec::new(),
+            group: None,
+            closed_with: Vec::new(),
+            row_height: None,
+        }
     }
 }
 
