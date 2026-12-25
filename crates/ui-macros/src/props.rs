@@ -195,6 +195,7 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "A double click on the rename column renames only on the row's painted name; elsewhere in the column it activates.",
     ),
+    ("rename_plain_enter", "bool", "Shift+Enter and Ctrl/Cmd+Enter do nothing in the rename editor; off, they commit the name."),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
