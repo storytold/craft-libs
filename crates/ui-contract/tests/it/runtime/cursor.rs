@@ -167,6 +167,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::arrow(true),
         PaintedCursor::BlackArrow,
         PaintedCursor::badged_arrow(CursorBadge::Target),
+        PaintedCursor::hollow_arrow_badged(CursorBadge::Add),
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -719,6 +720,40 @@ fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
     }
 }
 
+/// The badged hollow arrow is the hollow arrow, tip on the same hotspot, with a mark in the arrow's own colours beside
+/// it: a light core in a dark edge under a light cursor colour (photocraft#27213).
+#[trial]
+fn the_badged_hollow_arrow_keeps_the_arrow_and_adds_its_mark() {
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark);
+        root.values.set(size);
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::arrow(true)).image.unwrap();
+        let badged = painted(&mut frames, PaintedCursor::hollow_arrow_badged(CursorBadge::Add)).image.unwrap();
+        let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+        let (mut light, mut dark) = (0, 0);
+        for y in 0..i32::from(badged.size[1]) {
+            for x in 0..i32::from(badged.size[0]) {
+                let p = pixel(&badged, x, y);
+                let (px, py) = (x - bx + ax, y - by + ay);
+                let inside = (0..i32::from(arrow.size[0])).contains(&px) && (0..i32::from(arrow.size[1])).contains(&py);
+                let plain = if inside { pixel(&arrow, px, py) } else { [0; 4] };
+                if plain[3] == 255 {
+                    assert_eq!(p, plain, "{size:?}: the mark covers the arrow at ({x}, {y})");
+                } else if plain[3] == 0 && p[3] > 0 {
+                    assert!(x > bx && y > by, "{size:?}: the mark is at the lower right, not at ({x}, {y})");
+                    light += usize::from(p[3] > 200 && p[0] > 200);
+                    dark += usize::from(p[0] < 60);
+                }
+            }
+        }
+        assert!(light > 0 && dark > 0, "{size:?}: {light} light and {dark} dark pixels in the mark");
+    }
+}
+
 /// No mark covers the arrow it rides beside, a wide one or one drawn in a thick theme stroke included.
 #[trial]
 fn no_mark_covers_the_arrow_it_rides_beside() {
@@ -994,10 +1029,10 @@ fn the_move_resize_and_not_allowed_pointers_center_on_the_hotspot_and_run_along_
     }
 }
 
-/// The hand closes into a fist while the primary or the middle button is down, and the grabbing hand is the fist with
-/// no button down.
+/// The hand stays open while the primary button is down and closes into a fist while the middle button is, and the
+/// grabbing hand is the fist whatever button is down (photocraft#27168).
 #[trial]
-fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_always_closed() {
+fn the_hand_closes_for_the_middle_button_only_and_the_grabbing_hand_is_always_closed() {
     use craft_ui::testing::pointer::{middle, press, release};
     let mut frames = frames(linux(), 1.0);
     let mut with = |events: Vec<egui::Event>, cursor: PaintedCursor| {
@@ -1012,8 +1047,9 @@ fn the_hand_closes_for_the_primary_or_middle_button_and_the_grabbing_hand_is_alw
     assert!(open != fist, "the grabbing hand is closed with no button down");
     assert!(with(vec![middle(AT, true)], PaintedCursor::Hand) == fist, "the hand closes while the middle button is down");
     assert!(with(vec![middle(AT, false)], PaintedCursor::Hand) == open, "and opens when it comes up");
-    assert!(with(vec![press(AT)], PaintedCursor::Hand) == fist, "the hand closes while the primary button is down");
-    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and opens when it comes up");
+    assert!(with(vec![press(AT)], PaintedCursor::Hand) == open, "the hand stays open while the primary button is down");
+    assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand is closed during a primary drag");
+    assert!(with(vec![release(AT)], PaintedCursor::Hand) == open, "and the hand is open after the release");
     assert!(with(vec![moved(AT)], PaintedCursor::Grabbing) == fist, "the grabbing hand stays closed");
 }
 

@@ -16,7 +16,7 @@ use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::Rect;
 
-pub use crate::runtime::env::{InBar, PaneEdge, PressKeepsFocus, ThemeScope};
+pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
 pub use crate::style::BandFill;
 
 /// Where a container lives.
@@ -773,12 +773,22 @@ pub struct EndRegion {
     /// ideal widths, before any body unit narrows or leaves. Ranks of units nested in the region's units count with
     /// theirs, as `fit_rank` says.
     pub fit: bool,
+    /// Whether the region comes right after the body's content, `gap` from it, while both fit the line; the room left
+    /// over is then past the region. When they do not fit, the region keeps the line's end edge and the body scrolls or
+    /// narrows before it, as without this.
+    pub after_body: bool,
 }
 
 impl EndRegion {
     /// An end region as high as the line, `space.gap.tight` from the body, with no rule.
     pub const fn new() -> Self {
-        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false }
+        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false, after_body: false }
+    }
+
+    /// Whether the region comes right after the body's content while both fit the line.
+    pub const fn after_body(mut self, on: bool) -> Self {
+        self.after_body = on;
+        self
     }
 
     /// Whether the region joins the body's fit.
@@ -1142,7 +1152,8 @@ pub struct ContainerProps {
     /// fills the width of a form and fits its content in a bar. Setting `sizing` clears it.
     pub content_in_bar: bool,
     /// Centre an unwrapped row's line in the height it is given, including the room shared with
-    /// a taller sibling. Fixed extents centre their line regardless of this preference.
+    /// a taller sibling, and in its [`least_height`](Self::least_height). Fixed extents centre their line regardless of
+    /// this preference.
     pub center_line: bool,
     /// The height the body offers its children in flow, in place of the flow's (unbounded in a scrolling body): the
     /// most a child takes. Every child takes its content height, a child that fills or scrolls at most this height,

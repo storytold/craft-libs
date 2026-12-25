@@ -117,6 +117,8 @@ craft_ui::words! {
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
         frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
+        /// The tooltip of a type layer's T thumbnail.
+        type_thumb_tip: "layersPanel.typeThumbTip" = "Indicates text layer";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
@@ -285,6 +287,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_plain_enter: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -297,6 +300,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     footer: LayersFooter<'a>,
     deletable: bool,
     focus_rows_on_press: bool,
+    reselect_on_click: bool,
 }
 
 /// How a layer row is drawn.
@@ -387,6 +391,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_plain_enter: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -399,6 +404,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             footer: LayersFooter::default(),
             deletable: false,
             focus_rows_on_press: true,
+            reselect_on_click: false,
         }
     }
 
@@ -453,6 +459,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// can still enter the rows and use their navigation keys.
     pub fn focus_rows_on_press(mut self, on: bool) -> Self {
         self.focus_rows_on_press = on;
+        self
+    }
+
+    /// Whether a click without Shift or Cmd/Ctrl on the only selected row is reported (default off): as a
+    /// [`LayersEvent::Select`] that sets that row again, with the modifiers held and [`LayerSelect::click`] on, for a
+    /// host whose row click does more than select, such as an Alt+click. The second click of a double click, an access
+    /// action on the row and an Alt+click on its effects badge, which selects no row, report none.
+    pub fn reselect_on_click(mut self, on: bool) -> Self {
+        self.reselect_on_click = on;
         self
     }
 
@@ -595,6 +610,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field, which stays open with the typed text; Enter and
+    /// Alt+Enter still commit it. Off, all of them commit, and Shift+Enter goes on renaming.
+    pub fn rename_plain_enter(mut self, on: bool) -> Self {
+        self.rename_plain_enter = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -689,6 +711,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_plain_enter,
             label_colors,
             reveal,
             rename,
@@ -701,6 +724,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             mut footer,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -728,6 +752,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_plain_enter,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
@@ -735,6 +760,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             selected_tint,
             deletable,
             focus_rows_on_press,
+            reselect_on_click,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
@@ -754,7 +780,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 switch.as_mut().and_then(|on| on.reborrow().read(stack)).and_then(|on| on.same().copied())
             };
             if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
+                let modes = tree.filter_blend_modes(before.same().map_or("normal", |filter| &filter.mode));
                 let mut filter_edits = Vec::new();
                 let mut switch_edits = Vec::new();
                 let props = FilterProps {

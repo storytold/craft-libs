@@ -3,14 +3,15 @@
 use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_keymap::Mods;
+use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, effects};
-use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
+use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::access::focused_key;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::RefCell;
@@ -258,6 +259,82 @@ fn a_drop_below_the_rows_lands_at_the_bottom_of_the_top_level() {
     }
     let to = Pos2::new(last.center().x, last.bottom() - 2.0);
     assert_eq!(marked_drop(&mut fixture, &app, from, to).1, Some((vec![top], inner, LayerPosition::After, false)), "the lower edge of Inner");
+}
+
+/// An Alt-drag of the only layer, or of every layer, copies it beside itself: above over the top half of its row, else
+/// below, and never below a Background. The same drag without Alt reports nothing. (storytold/photocraft#27084)
+#[trial]
+fn an_alt_drag_of_the_only_layer_copies_it_beside_itself() {
+    let only = |kind: LayerKind, open: Option<bool>, background: bool| {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Only", kind);
+        info.background = background;
+        let layer = tree.add(None, info, open == Some(true));
+        if open.is_some() {
+            tree.add(Some(layer), LayerInfo::new("Inside", LayerKind::Pixel), false);
+        }
+        tree
+    };
+    for (what, tree) in [
+        ("a layer", only(LayerKind::Pixel, None, false)),
+        ("the Background", only(LayerKind::Pixel, None, true)),
+        ("a closed group", only(LayerKind::Group, Some(false), false)),
+        ("an open group", only(LayerKind::Group, Some(true), false)),
+    ] {
+        let background = tree.layers[0].info.background;
+        let last = if tree.layers[0].open { "Inside" } else { "Only" };
+        let (mut fixture, app) = rig(tree);
+        let shown = row(&fixture, "Only");
+        let from = shown.center();
+        let under = Pos2::new(from.x, row(&fixture, last).rect.bottom() + 20.0);
+        for (to, above) in [(at(&shown, 0.1), true), (at(&shown, 0.4), true), (at(&shown, 0.6), false), (at(&shown, 0.9), false), (under, false)] {
+            let position = if above || background { LayerPosition::Before } else { LayerPosition::After };
+            fixture.hold(Modifiers::ALT);
+            let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+            assert_eq!(landed, Some((vec![1], 1, position, true)), "{what} at {to:?}");
+            assert!(matches!(mark, Some(DropMark::Line { .. })), "{what} at {to:?} shows a line: {mark:?}");
+            fixture.hold(Modifiers::NONE);
+            assert_eq!(marked_drop(&mut fixture, &app, from, to).1, None, "{what} at {to:?} without Alt");
+        }
+    }
+}
+
+/// The host's rule on where a layer move lands also covers a copy beside itself: the side it refuses shows no marker and
+/// reports nothing, the other side still takes the copy.
+#[trial]
+fn an_alt_drag_of_the_only_layer_keeps_out_of_a_place_the_host_refuses() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Only", LayerKind::Pixel), false);
+    tree.refused_layer_move = Some((layer, LayerPosition::Before));
+    let (mut fixture, app) = rig(tree);
+    let shown = row(&fixture, "Only");
+    fixture.hold(Modifiers::ALT);
+    assert_eq!(marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.1)), (None, None), "above, which the host refuses");
+    let below = marked_drop(&mut fixture, &app, shown.center(), at(&shown, 0.9)).1;
+    assert_eq!(below, Some((vec![layer], layer, LayerPosition::After, true)), "below");
+}
+
+/// A group beside another layer still takes no copy of itself, and an Alt-drag of every layer copies them at the gap.
+#[trial]
+fn an_alt_drag_of_several_layers_names_the_place_it_is_released_at() {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("Inside", LayerKind::Pixel), false);
+    let other = tree.add(None, LayerInfo::new("Other", LayerKind::Pixel), false);
+    tree.selection.layers = vec![group];
+    let (mut fixture, app) = rig(tree);
+    fixture.hold(Modifiers::ALT);
+    let (from, other_row) = (row(&fixture, "Group").center(), row(&fixture, "Other"));
+    assert_eq!(dropped(&mut fixture, &app, from, from + by(0.0, 2.0)), None, "a group onto itself");
+    let beside = dropped(&mut fixture, &app, from, at(&other_row, 0.9));
+    assert_eq!(beside, Some((vec![group], other, LayerPosition::After, true)), "below the other layer");
+
+    app.borrow_mut().tree.selection.layers = vec![group, other];
+    fixture.settle();
+    for (share, target, position) in [(0.1, other, LayerPosition::Before), (0.9, other, LayerPosition::After)] {
+        let landed = dropped(&mut fixture, &app, from, at(&other_row, share));
+        assert_eq!(landed, Some((vec![group, other], target, position, true)), "both layers onto Other at {share}");
+    }
 }
 
 #[trial]
@@ -545,6 +622,105 @@ fn pointer_selection_can_leave_keyboard_focus_outside_the_layers_rows() {
         fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
         assert_eq!(app.borrow().tree.selection.active, Some(8), "focused rows navigate to the next layer");
     }
+}
+
+/// The sample tree's panel with only the layer Styled selected and `reselect_on_click` as `on` says, not set for `None`.
+fn styled_rig(on: Option<bool>) -> (Fixture, Shared) {
+    let mut tree = FakeLayers::sample();
+    tree.selection = LayerSelection::new(vec![7], Some(7), LayerPart::Pixels);
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let App { tree, events } = &mut *shared.borrow_mut();
+        let panel = LayersPanel::new(tree);
+        let panel = if let Some(on) = on { panel.reselect_on_click(on) } else { panel };
+        let out = panel.show(ui);
+        for event in &out.events {
+            apply(tree, event);
+        }
+        events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    (fixture, app)
+}
+
+/// The selects the panel has reported since the last call.
+fn take_selects(app: &Shared) -> Vec<LayerSelect<u32>> {
+    take(app).into_iter().filter_map(|event| if let LayersEvent::Select(select) = event { Some(select) } else { None }).collect()
+}
+
+/// An access click on `target` in the frame the primary button goes down beside the panel, then the button's release.
+fn access_click_with_a_press_elsewhere(fixture: &mut Fixture, target: &Target) {
+    let beside = Pos2::new(700.0, 300.0);
+    fixture.frame(vec![pointer::moved(beside)]);
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, target), pointer::press(beside)]);
+    fixture.frame(vec![pointer::release(beside)]).idle(2);
+}
+
+/// The selects the panel of `styled_rig` reports while Styled is clicked, tapped (pressed and released in one frame),
+/// Alt+clicked, double clicked, given an access click, given one in the frame the primary button goes down elsewhere,
+/// clicked with Shift held from after the press, Alt+clicked on its effects badge and clicked on its thumbnail, in that
+/// order.
+fn reselects(on: Option<bool>) -> [Vec<LayerSelect<u32>>; 9] {
+    let (mut fixture, app) = styled_rig(on);
+    let styled = row(&fixture, "Styled");
+    let selects = || take_selects(&app);
+    // Long enough that the next press is not the second one of a double click.
+    let apart = 60;
+    fixture.click(&styled).idle(apart);
+    let click = selects();
+    fixture.frame(vec![pointer::press(styled.center()), pointer::release(styled.center())]).idle(apart);
+    let tap = selects();
+    fixture.hold(Modifiers::ALT).click(&styled).hold(Modifiers::NONE).idle(apart);
+    let alt = selects();
+    fixture.click(&styled).click(&styled).idle(apart);
+    let double = selects();
+    fixture.access(AccessActionKind::Click, &styled).idle(2);
+    let access = selects();
+    access_click_with_a_press_elsewhere(&mut fixture, &styled);
+    let overlapped = selects();
+    fixture.idle(apart).press(&styled).hold(Modifiers::SHIFT);
+    fixture.frame_held(vec![pointer::release(styled.center())]).hold(Modifiers::NONE).idle(apart);
+    let shift = selects();
+    let badge = testing::fx_badge_rect(fixture.ctx(), styled.node.into()).expect("the layer's effects badge");
+    fixture.hold(Modifiers::ALT).click_at(badge.center()).hold(Modifiers::NONE).idle(apart);
+    let on_badge = selects();
+    let info = app.borrow().tree.info(&7);
+    let thumb = testing::thumb_rect(fixture.ctx(), styled.node.into(), &info, LayerPart::Pixels).expect("the layer's thumbnail");
+    fixture.click_at(thumb.center()).idle(2);
+    [click, tap, alt, double, access, overlapped, shift, on_badge, selects()]
+}
+
+/// `reselect_on_click` reports each click on the only selected row with its modifiers, a double click once, and
+/// nothing for an access click, also with a press elsewhere in its frame, for a click that ends with Shift held or for an
+/// Alt+click on the effects badge; without it none of them reports a select. A thumbnail click reports one either way.
+#[trial]
+fn a_click_on_the_only_selected_row_is_a_select_only_with_reselect_on_click() {
+    let styled = |mods| {
+        let mut select = LayerSelect::new(SelectionChange::Set(vec![7]), None).by_click();
+        select.mods = mods;
+        select
+    };
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let thumb = LayerSelect::new(SelectionChange::Set(vec![7]), Some(LayerPart::Pixels)).by_click();
+    let plain = || vec![styled(Mods::NONE)];
+    let none = Vec::new;
+    let on = [plain(), plain(), vec![styled(alt)], plain(), none(), none(), none(), none(), vec![thumb.clone()]];
+    assert_eq!(reselects(Some(true)), on, "on");
+    for off in [None, Some(false)] {
+        assert_eq!(reselects(off), [none(), none(), none(), none(), none(), none(), none(), none(), vec![thumb.clone()]], "{off:?}");
+    }
+}
+
+/// An access click that selects another row is no row click, also when the primary button goes down elsewhere in its
+/// frame.
+#[trial]
+fn an_access_click_that_selects_a_row_is_no_row_click_beside_a_press_elsewhere() {
+    let (mut fixture, app) = styled_rig(None);
+    let title = row(&fixture, "Title");
+    access_click_with_a_press_elsewhere(&mut fixture, &title);
+    assert_eq!(take_selects(&app), [LayerSelect::new(SelectionChange::Set(vec![4]), None)]);
 }
 
 /// A memoized view of the panel over the app's model; it applies what the panel reports to the model and sends it on.

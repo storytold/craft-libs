@@ -115,6 +115,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) eye_alt: EyeAlt,
     /// Where a double click renames a row.
     pub(super) rename_on: RenameOn,
+    /// Shift+Enter and Ctrl/Cmd+Enter do nothing in the name field.
+    pub(super) rename_plain_enter: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.
@@ -129,6 +131,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) deletable: bool,
     /// The rows take keyboard focus from a pointer press.
     pub(super) focus_rows_on_press: bool,
+    /// A click that leaves the only selected row as it was is reported as a select.
+    pub(super) reselect_on_click: bool,
     /// The host's payload type the rows take from outside.
     pub(super) drops: Option<&'a (dyn HostDrops<T::Id> + 'a)>,
 }

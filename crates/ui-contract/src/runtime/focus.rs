@@ -350,6 +350,9 @@ pub(crate) struct State {
     pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
+    /// The menu bar that took the keyboard with nothing focused (`take_for_bar`), until it gives the keyboard back or
+    /// loses it. A bar the focus reached another way (Tab, a click on a title) is none.
+    bar_from_nothing: Option<Id>,
     pub(crate) press: press::PressState,
     /// The frame whose begin hook ran last; a move in the end hook belongs to the next frame.
     pub(super) frame: u64,
@@ -368,6 +371,10 @@ pub(crate) struct State {
     held_canvas: Option<Id>,
     /// The canvases the running pass declared with `host_canvas`, which the end hook looks up among egui's widgets.
     host_canvases: SmallVec<[Id; 1]>,
+    /// Whether the running pass declared its document area empty (`host_empty_canvas`).
+    empty_canvas: bool,
+    /// `empty_canvas` of the last pass.
+    last_empty_canvas: bool,
     /// A text widget that gave its Escape on to the enclosing scopes and lets focus go at the end of the pass.
     surrender_after_scopes: Option<Id>,
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
@@ -695,6 +702,26 @@ pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse) {
         with(ctx, |state| state.host_canvases.push(id));
     }
     register_stop(ctx, Stop::new(id, keys.with_chrome_key(true)).host());
+}
+
+/// Declares that the running pass shows its window's document area with no document in it, so the window has no canvas
+/// to register. With `RootEnv::tab_toggles_chrome` a bare Tab then toggles the window's panels as it does over a canvas:
+/// with nothing focused, or on a control a press focused. It moves the focus from a text field and from a control the
+/// keyboard focused. Shift+Tab moves the focus, as in any window with no canvas. Nothing joins the Tab order. Escape or
+/// F10 on a menu bar that took the keyboard with nothing focused lets go of it, as over a canvas it goes back to the
+/// canvas; a bar the focus reached by Tab or a click keeps it.
+///
+/// Call it in each pass that shows the empty area. A pass that shows something else there (a start page) makes no call.
+pub fn host_empty_canvas(ctx: &Context) {
+    crate::runtime::replay::journal(ctx, || (), |ctx, &()| host_empty_canvas(ctx));
+    if !crate::runtime::measure::active(ctx) {
+        with(ctx, |state| state.empty_canvas = true);
+    }
+}
+
+/// Whether `viewport` declared its document area empty in its last pass (`host_empty_canvas`). Read as [`canvas_stop`].
+pub(crate) fn canvas_empty(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.empty_canvas)
 }
 
 /// The stop of the document canvas `viewport` registered in its last pass (`KeyUse::chrome_key`), framework or the
@@ -1140,9 +1167,10 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, en
 
 /// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
 /// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
-/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
-pub(crate) fn end_scope(ctx: &Context, id: Id) {
-    with(ctx, |state| {
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is. `viewport` is the window
+/// the layer showed in.
+pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
+    with_viewport(ctx, viewport, |state| {
         if let Some(scope) = state.scopes.get_mut(&id) {
             scope.closing = true;
         }
@@ -1207,20 +1235,38 @@ pub fn takes_letters(keys: &KeyUse) -> bool {
 pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
     let held = focused_stop(ctx).filter(|(id, _)| *id != bar);
     let in_bar = held.is_none() && is_focused(ctx, bar);
+    let from_nothing = held.is_none() && !in_bar;
     with(ctx, |state| {
         let canvas = || state.stops.iter().chain(&state.last_stops).find(|rec| rec.stop.keys.chrome_key).map(|rec| rec.stop.key());
         let held = held.or_else(|| (!in_bar).then(canvas).flatten());
         if held.is_some() || state.bar_return.is_none() {
             state.bar_return = held.map(|held| (bar, held));
         }
+        // Only a bar that found nothing focused took the keyboard from nothing; focus already in the bar keeps the mark.
+        if !in_bar {
+            state.bar_from_nothing = from_nothing.then_some(bar);
+        }
     });
     request(ctx, target);
 }
 
-/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none.
+/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none; a bar that took the
+/// keyboard with nothing focused then lets go of it over an empty document area (`host_empty_canvas`), so Tab toggles
+/// the panels again. A bar the focus reached another way (Tab, a click on a title) keeps it.
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
-    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else { return false };
+    let from_nothing = with(ctx, |state| state.bar_from_nothing.take());
+    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else {
+        let empty = with(ctx, |state| {
+            // The last pass's declaration counts only while this pass has shown no canvas: a menu bar drawn above the
+            // document area runs before the pass's own call, and a document that just opened is no empty area.
+            state.empty_canvas || (state.last_empty_canvas && !state.stops.iter().any(|rec| rec.stop.keys.chrome_key))
+        });
+        if empty && from_nothing.is_some_and(|bar| is_focused(ctx, bar)) {
+            release_keyboard(ctx);
+        }
+        return false;
+    };
     request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
     true
 }
@@ -1275,7 +1321,10 @@ pub(crate) fn menus_closed_from(ctx: &Context, layer: Id) -> Vec<Id> {
 /// to return to.
 #[doc(hidden)]
 pub fn forget_bar_return(ctx: &Context) {
-    with(ctx, |state| state.bar_return = None);
+    with(ctx, |state| {
+        state.bar_return = None;
+        state.bar_from_nothing = None;
+    });
 }
 
 /// What a pick closes before its command runs.
