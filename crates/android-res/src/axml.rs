@@ -295,15 +295,14 @@ fn utf16_string(r: &Reader<'_>, at: usize, end: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// Record that a string pool was capped or omitted recovery entries.
-pub(crate) fn report_partial_string_pool(pool: &StringPool, prefix: &str, truncated: &mut bool, warnings: &mut Vec<String>) {
+/// Pass `warn` a warning when a string pool was capped, and one when it omitted recovery entries.
+/// Each means that the result is truncated.
+pub(crate) fn report_partial_string_pool(pool: &StringPool, prefix: &str, mut warn: impl FnMut(String)) {
     if pool.strings.len() < pool.declared {
-        *truncated = true;
-        warnings.push(format!("{prefix} was capped at {} of {} strings", pool.strings.len(), pool.declared));
+        warn(format!("{prefix} was capped at {} of {} strings", pool.strings.len(), pool.declared));
     }
     if pool.recovery_omitted > 0 {
-        *truncated = true;
-        warnings.push(format!("{prefix} omitted {} strings after the UTF-8 recovery budget was exhausted", pool.recovery_omitted));
+        warn(format!("{prefix} omitted {} strings after the UTF-8 recovery budget was exhausted", pool.recovery_omitted));
     }
 }
 
@@ -599,7 +598,10 @@ fn parse_with_limits(data: &[u8], max_nodes: usize, max_depth: usize, max_value_
         match ct {
             RES_STRING_POOL => match StringPool::parse(data, pos) {
                 Ok(p) => {
-                    report_partial_string_pool(&p, "string pool", &mut doc.truncated, &mut doc.warnings);
+                    report_partial_string_pool(&p, "string pool", |warning| {
+                        doc.truncated = true;
+                        doc.warnings.push(warning);
+                    });
                     doc.pool = p;
                 }
                 Err(e) => doc.warnings.push(format!("string pool: {e}")),
@@ -1322,6 +1324,26 @@ mod tests {
                 "{label}: {:?}",
                 table.warnings
             );
+        }
+    }
+
+    #[test]
+    fn a_partial_string_pool_adds_no_warning_to_a_full_list() {
+        let parse_table = |chunks: &[u8]| crate::arsc::parse(&pool_container(2, 12, chunks), crate::arsc::Limits::default()).unwrap();
+        // String pools whose header is too short, each of which adds a warning until the list is full.
+        let damaged = [1u8, 0, 8, 0, 8, 0, 0, 0].repeat(2000);
+        let full = parse_table(&damaged);
+        assert!(full.warnings.len() < 2000, "{} warnings", full.warnings.len());
+
+        let (pool, _) = utf8_recovery_exhausted_pool();
+        let package = |field: usize| {
+            let mut package = pool_container(0x0200, 288, &pool);
+            package[field..field + 4].copy_from_slice(&288u32.to_le_bytes());
+            package
+        };
+        for (what, partial) in [("global", pool.clone()), ("type", package(268)), ("key", package(276))] {
+            assert!(!parse_table(&partial).warnings.is_empty(), "{what}: the pool alone is reported");
+            assert_eq!(parse_table(&[damaged.clone(), partial].concat()).warnings, full.warnings, "{what}");
         }
     }
 

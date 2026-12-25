@@ -43,7 +43,7 @@ impl Default for Limits {
 }
 
 const VALUE_BUDGET_WARNING: &str = "resource value budget reached; remaining values were omitted";
-const NAME_BUDGET_WARNING: &str = "resource name budget reached; types and entries whose names do not fit were omitted";
+const NAME_BUDGET_WARNING: &str = "resource name budget reached; types, configurations and entries whose names do not fit were omitted";
 const BAG_BUDGET_WARNING: &str = "resource bag budget reached; remaining bag items were omitted";
 const WARNINGS_OMITTED: &str = "too many warnings; the rest were omitted";
 
@@ -68,7 +68,7 @@ impl Budgets {
         }
     }
 
-    /// Report once that a type or an entry was left out because its names do not fit.
+    /// Report once that a type, a configuration or an entry was left out because its names do not fit.
     fn names_spent(&mut self, table: &mut Table) {
         table.truncated = true;
         if !self.names_warned {
@@ -390,8 +390,8 @@ fn type_name<'a>(p: &Pkg<'a>, id: u8) -> Cow<'a, str> {
 /// Parse a resource table.
 ///
 /// Names and bag items have their own memory budgets, apart from [`Limits`]. A table that passes
-/// one is marked truncated, with a warning: entries whose names do not fit and bag items past the
-/// budget are left out.
+/// one is marked truncated, with a warning: types, configurations and entries whose names do not
+/// fit and bag items past the budget are left out.
 pub fn parse(data: &[u8], limits: Limits) -> Result<Table, Error> {
     parse_with_budgets(data, limits, Budgets::new(limits.max_value_bytes, MAX_RETAINED_NAME_BYTES, MAX_RETAINED_BAG_BYTES))
 }
@@ -418,7 +418,7 @@ fn parse_with_budgets(data: &[u8], limits: Limits, mut budgets: Budgets) -> Resu
         match ct {
             crate::axml::RES_STRING_POOL => match StringPool::parse(data, pos) {
                 Ok(p) => {
-                    report_partial_string_pool(&p, "global string pool", &mut table.truncated, &mut table.warnings);
+                    report_partial_string_pool(&p, "global string pool", |warning| table.warn(warning));
                     table.global_strings = p.declared;
                     global = p;
                 }
@@ -474,7 +474,7 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
         };
         match StringPool::parse(data, start) {
             Ok(pool) => {
-                report_partial_string_pool(&pool, &format!("package {name}: {label} string pool"), &mut table.truncated, &mut table.warnings);
+                report_partial_string_pool(&pool, &format!("package {name}: {label} string pool"), |warning| table.warn(warning));
                 pool
             }
             Err(error) => {
@@ -521,16 +521,20 @@ fn parse_package(data: &[u8], pos: usize, cs: usize, global: &StringPool, table:
                 };
                 match package.types.iter_mut().find(|t| t.id == tid) {
                     Some(t) => {
-                        if !t.configs.contains(&cfg) && t.configs.len() < 4096 {
-                            t.configs.push(cfg.clone());
+                        if t.configs.len() < 4096 && !t.configs.contains(&cfg) {
+                            match budgets.names.copy(&cfg) {
+                                Some(cfg) => t.configs.push(cfg),
+                                None => budgets.names_spent(table),
+                            }
                         }
                     }
                     None => {
                         if package.types.len() < 256 {
-                            match budgets.names.copy(&type_name(&p, local_tid)) {
-                                Some(name) => package.types.push(TypeInfo {
+                            let name = type_name(&p, local_tid);
+                            match budgets.names.take(name.len() + cfg.len()) {
+                                Some(()) => package.types.push(TypeInfo {
                                     id: tid,
-                                    name,
+                                    name: name.into_owned(),
                                     entry_count: r.u32_le(c + 12).unwrap_or(0),
                                     configs: vec![cfg.clone()],
                                 }),
@@ -718,7 +722,8 @@ impl Table {
         self.truncated = true;
         if self.warnings.len() < MAX_WARNINGS {
             self.warnings.push(warning);
-        } else if self.warnings.last().is_some_and(|last| last != WARNINGS_OMITTED) {
+        } else if self.warnings.get(MAX_WARNINGS..).is_some_and(|past| !past.iter().any(|w| w == WARNINGS_OMITTED)) {
+            // Past the cap there is only this notice and one warning for each budget, in any order.
             self.warnings.push(WARNINGS_OMITTED.into());
         }
     }
@@ -1107,6 +1112,11 @@ mod tests {
         parse_with_budgets(bytes, limits, Budgets::new(limits.max_value_bytes, max_name_bytes, MAX_RETAINED_BAG_BYTES)).unwrap()
     }
 
+    /// The bytes of names that one item of the type list keeps.
+    fn type_bytes(t: &TypeInfo) -> usize {
+        t.name.len() + t.configs.iter().map(String::len).sum::<usize>()
+    }
+
     fn count_warnings(t: &Table, warning: &str) -> usize {
         t.warnings.iter().filter(|w| *w == warning).count()
     }
@@ -1121,11 +1131,11 @@ mod tests {
         assert_eq!(complete.entries.len(), 100);
 
         let partial = with_name_budget(&bytes, 10_000);
-        let types: usize = partial.packages[0].types.iter().map(|t| t.name.len()).sum();
+        let types: usize = partial.packages[0].types.iter().map(type_bytes).sum();
         let entries: usize =
             partial.entries.iter().map(|e| [&e.package, &e.type_name, &e.key, &e.config, &e.locale].iter().map(|s| s.len()).sum::<usize>()).sum();
         assert!(types + entries <= 10_000, "{types} bytes of type names and {entries} bytes of entry names");
-        // The type list takes 500 bytes, and each entry 1,507 with its configuration, "default".
+        // The type list takes 507 bytes and each entry 1,507, both with the configuration "default".
         assert_eq!(partial.entries, complete.entries[..6]);
         assert!(partial.truncated);
         assert_eq!(count_warnings(&partial, NAME_BUDGET_WARNING), 1, "{:?}", partial.warnings);
@@ -1147,14 +1157,39 @@ mod tests {
     #[test]
     fn a_type_name_that_does_not_fit_leaves_the_type_out() {
         let name = "t".repeat(500);
-        for (what, chunk) in [("type spec", type_spec(1, 1)), ("type", type_chunk_at(1, &[], Vec::new()))] {
+        // A type chunk also keeps its configuration, "default".
+        for (what, chunk, needed) in [("type spec", type_spec(1, 1), 500), ("type", type_chunk_at(1, &[], Vec::new()), 507)] {
             let bytes = table_with_chunks(&["v"], &name, &["a"], chunk);
-            let complete = with_name_budget(&bytes, 500);
+            let complete = with_name_budget(&bytes, needed);
             assert!(!complete.truncated, "{what}: {:?}", complete.warnings);
             assert_eq!(complete.packages[0].types[0].name, name, "{what}");
 
-            let partial = with_name_budget(&bytes, 499);
+            let partial = with_name_budget(&bytes, needed - 1);
             assert!(partial.packages[0].types.is_empty(), "{what}");
+            assert!(partial.truncated, "{what}");
+            assert_eq!(count_warnings(&partial, NAME_BUDGET_WARNING), 1, "{what}: {:?}", partial.warnings);
+        }
+    }
+
+    #[test]
+    fn a_configuration_of_a_type_counts_once_against_the_name_budget() {
+        // Chunks without entries, whose configurations nothing else charges.
+        let chunk = |language: &[u8; 2]| {
+            let mut c = type_chunk_at(1, &[], Vec::new());
+            c[28..30].copy_from_slice(language);
+            c
+        };
+        let chunks = [chunk(&[0, 0]), chunk(&[0, 0]), chunk(b"fr"), chunk(b"de")].concat();
+        for (what, chunks) in [("type", chunks.clone()), ("type spec", [type_spec(1, 1), chunks].concat())] {
+            let bytes = table_with_chunks(&["v"], "t", &["a"], chunks);
+            // "t", "default", "fr" and "de"; the second "default" is not kept again.
+            let complete = with_name_budget(&bytes, 12);
+            assert!(!complete.truncated, "{what}: {:?}", complete.warnings);
+            assert_eq!(complete.packages[0].types[0].configs, ["default", "fr", "de"], "{what}");
+
+            let partial = with_name_budget(&bytes, 9);
+            assert_eq!(partial.packages[0].types.iter().map(type_bytes).sum::<usize>(), 8, "{what}");
+            assert_eq!(partial.packages[0].types[0].configs, ["default"], "{what}");
             assert!(partial.truncated, "{what}");
             assert_eq!(count_warnings(&partial, NAME_BUDGET_WARNING), 1, "{what}: {:?}", partial.warnings);
         }
@@ -1180,14 +1215,32 @@ mod tests {
         assert_eq!(count_warnings(&partial, BAG_BUDGET_WARNING), 1, "{:?}", partial.warnings);
     }
 
+    /// A bag entry whose header is 8 bytes long, half of what a bag needs.
+    fn damaged_bag_entry() -> Vec<u8> {
+        let mut e = Vec::new();
+        le_u16(&mut e, 8);
+        le_u16(&mut e, 1);
+        le_u32(&mut e, 0);
+        e
+    }
+
+    #[test]
+    fn a_budget_warning_after_the_omission_notice_does_not_repeat_the_notice() {
+        let mut body = damaged_bag_entry();
+        let value_at = body.len() as u32;
+        body.extend(simple_string_entry(0, 0));
+        // More damaged entries than warnings, a value the budget has no room for, and two more.
+        let mut offs = vec![0; MAX_WARNINGS + 1];
+        offs.extend([value_at, 0, 0]);
+        let bytes = table_with_chunks(&["v"], "style", &["a"], type_chunk_at(1, &offs, body));
+        let t = parse(&bytes, Limits { max_value_bytes: 0, ..Limits::default() }).unwrap();
+        assert_eq!(t.entries.len(), offs.len());
+        assert_eq!(t.warnings[MAX_WARNINGS..], [WARNINGS_OMITTED, VALUE_BUDGET_WARNING]);
+    }
+
     #[test]
     fn slots_that_share_a_damaged_entry_keep_a_bounded_number_of_short_warnings() {
-        // A bag entry whose header is 8 bytes long, half of what a bag needs.
-        let mut damaged = Vec::new();
-        le_u16(&mut damaged, 8);
-        le_u16(&mut damaged, 1);
-        le_u32(&mut damaged, 0);
-        let chunk = type_chunk_at(1, &[0; 2 * MAX_WARNINGS], damaged);
+        let chunk = type_chunk_at(1, &[0; 2 * MAX_WARNINGS], damaged_bag_entry());
         let bytes = table_with_chunks(&["v"], &"t".repeat(1000), &["a"], chunk);
         let t = parse(&bytes, Limits::default()).unwrap();
         assert!(t.truncated);
