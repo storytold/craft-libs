@@ -358,6 +358,10 @@ pub fn log_path() -> Option<PathBuf> {
 /// (`std::panic::resume_unwind`): then `catch` returns it and takes it back, with the panics of the
 /// same message that other threads had meanwhile, as the workers of a pool do. `std::thread::scope`
 /// panics with a message of its own instead, so the thread's panic stays: it names the cause.
+///
+/// The panics of one literal message (`panic!("no page")`, `None.unwrap()`) cannot be told apart. When `f` recovers from
+/// one and resumes another of them, `catch` takes back the one that started on its own thread. Pass `resume_unwind` the
+/// payload the panic came with: `catch` does not know the panic by a copy of its text, so the panic stays.
 pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     // pc: apps/photocraft/src/crash_guard.rs:20
     let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
@@ -400,7 +404,8 @@ fn take_back(kept: &mut Vec<Kept>, number: u64, text: Text, message: &str) {
         Text::Literal(_) | Text::None => newest(Some(Some(number))).or_else(|| newest(Some(None))).or_else(|| newest(None)),
     };
     let Some(returned) = returned else { return };
-    let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.message == message;
+    let here = std::thread::current().id();
+    let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.thread != here && panic.message == message;
     if kept.get(returned).is_some_and(meanwhile) {
         kept.retain(|panic| !meanwhile(panic));
     } else {

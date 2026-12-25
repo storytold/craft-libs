@@ -396,6 +396,26 @@ fn catch_takes_back_its_own_of_two_equal_messages() {
     });
 }
 
+// A panic this thread recovered from in a nested catch is no worker's: it stays when the outer catch returns the panic of
+// a worker with the same message.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_recovered_in_a_nested_catch_outlives_a_resumed_one() {
+    alone("a_panic_recovered_in_a_nested_catch_outlives_a_resumed_one", || {
+        install("CrashTest", "1.2.3", None);
+        let tile = MAX_KEPT;
+        let caught = catch(|| -> () {
+            let nested = catch(|| std::panic::catch_unwind(|| panic!("tile {tile} failed")).is_err());
+            assert_eq!(nested, Ok(true));
+            on_a_thread(move || panic!("tile {tile} failed")).unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        });
+        assert!(caught.is_err());
+        let last = take_last().expect("the recovered panic is kept");
+        assert!(!last.contains("thread crash-other-thread"), "{last}");
+        assert!(take_last().is_none(), "the worker's panic is taken back");
+    });
+}
+
 // The allocator can give the text of a resumed panic the address a recovered one's text had. The newer one has it, so
 // that is the one returned.
 #[cfg(not(target_arch = "wasm32"))]
