@@ -137,18 +137,18 @@ fn read_cell(cell: &[Tag]) -> TableCell {
     }
 }
 
-/// One edge of a table cell style: top, right, bottom, left, inside horizontal, inside vertical.
+/// One edge of a table cell style.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Border {
     /// Groups 274 to 279.
     pub lineweight: Option<Lineweight>,
     /// Groups 284 to 289 (shown unless 0).
     pub visible: Option<bool>,
-    /// Groups 64 to 69.
+    /// Groups 64 to 69, overridden by 422 to 427 (true color).
     pub color: Option<Color>,
 }
 
-/// The groups of one cell type of a TABLESTYLE (data, header, title, in that order).
+/// The groups of one cell type of a TABLESTYLE (data, title, header, in that order).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellTypeStyle {
     /// Group 7: the text style name.
@@ -157,10 +157,13 @@ pub struct CellTypeStyle {
     pub text_height: Option<f64>,
     /// Group 170: the alignment, 1–9.
     pub alignment: Option<i64>,
-    /// Group 62.
+    /// Group 62, overridden by 420 (true color).
     pub text_color: Option<Color>,
-    /// Group 283 is not 0 and group 63: the fill colour.
+    /// The fill color applies when group 283 is nonzero.
+    /// A numeric value in group 421 (true color) takes precedence over group 63.
+    /// The fill uses index 7 if neither group 63 nor group 421 has a numeric value.
     pub fill: Option<Color>,
+    /// In the order of their groups: top, inside horizontal, bottom, left, inside vertical, right.
     pub borders: [Border; 6],
 }
 
@@ -178,7 +181,7 @@ pub struct TableStyle {
     /// Groups 280 and 281: the title and the header row are suppressed (not 0).
     pub title_suppressed: bool,
     pub header_suppressed: bool,
-    /// Data, header and title, as many as the record has.
+    /// Data, title and header, as many as the record has.
     pub cell_types: Vec<CellTypeStyle>,
 }
 
@@ -203,14 +206,14 @@ impl TableStyle {
                 let border = |k: i32| Border {
                     lineweight: g.i(274 + k).map(Lineweight::from_dxf),
                     visible: g.i(284 + k).map(|v| v != 0),
-                    color: g.i(64 + k).map(Color::from_index),
+                    color: Color::at(&g, 64 + k),
                 };
                 CellTypeStyle {
                     text_style: g.s(7).unwrap_or_default().trim().to_string(),
                     text_height: g.f(140),
                     alignment: g.i(170),
-                    text_color: g.i(62).map(Color::from_index),
-                    fill: (g.i_or(283, 0) != 0).then(|| g.i(63).map_or(Color::Index(7), Color::from_index)),
+                    text_color: Color::at(&g, 62),
+                    fill: (g.i_or(283, 0) != 0).then(|| Color::at(&g, 63).unwrap_or(Color::Index(7))),
                     borders: [0, 1, 2, 3, 4, 5].map(border),
                 }
             })

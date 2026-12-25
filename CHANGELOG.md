@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dxf: a table style keeps its true colors
+
+- `TableStyle::read` takes the true colors of a TABLESTYLE for the text (group 420), the fill (421) and the borders
+  (422 to 427), and `Drawing` writes them after the nearest index. Both had the index alone.
+- `Color::of` and `TableStyle::read` skip a color group whose value is not a number. With a bad true color
+  the index holds; `Color::of` gave black.
+- The documentation of `CellTypeStyle::borders` and `TableStyle::cell_types` gives the order the file has: top, inside
+  horizontal, bottom, left, inside vertical and right, and data, title and header. The values stay where they were. An app
+  that followed the old text should check which border and which cell type it takes.
+
 ### craft-theme: text contrast counts the alpha of a translucent color
 
 - `ensure_contrast` measures a translucent color as it shows over its background. One that is too faint there
