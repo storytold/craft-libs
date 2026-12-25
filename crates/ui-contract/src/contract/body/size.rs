@@ -211,8 +211,8 @@ impl<'b> BodyHooks<'b> {
     /// Whether the container, shown in flow where `env` is its parent's, fills its width in a parent that has a width
     /// to give. One that fills in a parent sized from its content takes its content's width (`given_axes`), so a row
     /// that shrinks its children narrows it as it narrows a content-sized body. A container that fits its content in a
-    /// bar (`ContainerProps::content_in_bar`) still counts as given in a bar that has its width: the bar's other
-    /// members narrow to leave it its content.
+    /// bar (`ContainerProps::content_in_bar`) still counts as given one in a bar that has its width. In a bar that
+    /// scrolls, whose room is unbounded, the bar narrows it all the same (`run::room_step`).
     pub(super) fn takes_given_width_in(&self, props: &ContainerProps, env: &Env) -> bool {
         self.sizing(props).fills_width() && (!matches!(props.mount, Mount::Inline) || env.gives_width())
     }
