@@ -1,6 +1,7 @@
 //! The integration binary of craft-artcraft-ui: every test is a registered trial.
 
 mod account;
+mod library;
 mod notices;
 mod sign_in;
 mod sign_out;
