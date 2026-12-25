@@ -100,8 +100,9 @@ match action {
    `view.can_trace` to `false` in an app that cannot trace.
 6. On `GenerateAction::CheckAgain`, set `looking` of the `Question` while you read the account, and `searched` only when
    that worked.
-7. Set `view.credit` for the notices about credits. The panel reports `GenerateAction::LowShown` when it showed that the
-   credits are low.
+7. Set `view.credit` for the notices about credits. Set `CreditNews::used` when a picture finishes, and `None` when the
+   next one starts: that one is charged at its start, and a lower balance would count as another finished picture. The
+   panel reports `GenerateAction::LowShown` when it showed that the credits are low.
 
 The `StopWaitingDialog`, `NewTryDialog` and `QuitDialog` finish with the answer of the person. `NewTryDialog` stays open
 after Get Help: act on `take_request()` after each `DialogHost::run`.

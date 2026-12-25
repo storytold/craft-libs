@@ -1031,6 +1031,64 @@ fn a_paid_picture_is_told_while_another_notice_stands() {
     assert_eq!(said(&rig.fixture).len(), 1, "another picture");
 }
 
+/// While the app checks the price, it cannot say for how many pictures the credits are enough.
+#[trial]
+fn low_credits_are_not_news_again_after_a_price_check() {
+    for closed in [false, true] {
+        let mut rig = PanelRig::new(known(12), with(|view| view.credit = Some(CreditNews::low(12, 2))));
+        assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+        if closed {
+            rig.press(CLOSE_CREDIT);
+        }
+        said(&rig.fixture);
+        rig.change(|view| (view.price, view.credit) = (Price::Checking, None));
+        rig.change(|view| (view.price, view.credit) = (Price::Known(4), Some(CreditNews::low(12, 3))));
+        assert_eq!(has(&rig.fixture, CLOSE_CREDIT), !closed);
+        assert_eq!(count(&said(&rig.fixture), "You have 12 credits left"), 0);
+        assert_eq!(rig.asked(), []);
+        // With a price and enough credits, the notice is over. The next one is news.
+        rig.change(|view| view.credit = None);
+        rig.change(|view| view.credit = Some(CreditNews::low(12, 2)));
+        assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+    }
+}
+
+/// After a sign-out, and after the person bought credits, low credits are news even without a price in between.
+#[trial]
+fn low_credits_are_news_after_a_sign_out_and_after_a_purchase() {
+    let low = |credits| move |view: &mut GenerateView| (view.price, view.credit) = (Price::Known(5), Some(CreditNews::low(credits, 2)));
+    let unknown = |price| move |view: &mut GenerateView| (view.price, view.credit) = (price, None);
+    let mut rig = PanelRig::new(known(12), with(low(12)));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+    rig.press(CLOSE_CREDIT);
+    // The app leaves the news as it is.
+    rig.sign(Account::SignedOut(SignedOut::Ended));
+    rig.sign(known(12));
+    assert!(has(&rig.fixture, CLOSE_CREDIT));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+    rig.press(CLOSE_CREDIT);
+    rig.change(unknown(Price::Checking));
+    rig.sign(known(112));
+    rig.change(low(112));
+    assert!(has(&rig.fixture, CLOSE_CREDIT));
+    assert_eq!(rig.asked(), [GenerateAction::LowShown]);
+}
+
+/// The picture and the balance belong to an account that is not there.
+#[trial]
+fn a_finished_picture_is_announced_only_to_a_signed_in_person() {
+    let ready = "Your picture is ready.";
+    for account in [Account::SignedOut(SignedOut::Ended), Account::Locked(name("mira"))] {
+        let mut rig = PanelRig::new(known(512), view());
+        rig.sign(account);
+        said(&rig.fixture);
+        rig.change(|view| view.credit = Some(used(1, 5, 507, None)));
+        assert_eq!(count(&said(&rig.fixture), ready), 0);
+        rig.sign(known(507));
+        assert_eq!(count(&said(&rig.fixture), ready), 1);
+    }
+}
+
 #[trial]
 fn bought_credits_do_not_bring_a_closed_notice_back() {
     let mut rig = PanelRig::new(known(7), with(|view| view.credit = Some(used(1, 5, 7, None))));

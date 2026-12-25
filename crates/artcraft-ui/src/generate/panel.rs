@@ -357,7 +357,7 @@ impl<'a> GeneratePanel<'a> {
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<ArtCraftWords>();
-        let step = notices.settle(ui, app, account, Some(News { credit: view.credit, reach: view.reach }));
+        let step = notices.settle(ui, app, account, Some(News { credit: view.credit, reach: view.reach, priced: view.price.credits().is_some() }));
         let ask = Ask::new(&env, &words, app, account, view, draft);
         // While the password storage is locked, the panel shows the form and not the failure.
         let failed = account.signed_in().is_some() && matches!(view.work, Work::Failed { .. });

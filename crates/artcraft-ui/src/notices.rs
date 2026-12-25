@@ -38,6 +38,8 @@ pub(crate) enum Kind {
 pub(crate) struct News {
     pub(crate) credit: Option<CreditNews>,
     pub(crate) reach: Reach,
+    /// The price of a picture is known. Without it, nobody can say for how many pictures the credits are enough.
+    pub(crate) priced: bool,
 }
 
 /// What the person pressed in a notice.
@@ -110,6 +112,8 @@ pub struct AccountNotices {
     low_shown: bool,
     /// The notice of these finished pictures has said that the credits are low.
     low_told: bool,
+    /// The balance that was last said to be low.
+    low_balance: Option<u64>,
     /// The news of a finished picture that was announced while a more pressing notice stood in the place of its own.
     said_under: Option<CreditNews>,
     /// What the picture panel remembers.
@@ -244,7 +248,12 @@ impl Kind {
             },
             Kind::OtherApp => account.signed_in().is_none_or(|signed_in| !signed_in.from_other_app),
             // A page or row does not have the news, so it cannot tell.
-            Kind::Offline | Kind::NotResponding | Kind::NotEnough | Kind::Used | Kind::Low => news.is_some_and(|news| !self.is_in(news)),
+            Kind::Offline | Kind::NotResponding | Kind::NotEnough | Kind::Used => news.is_some_and(|news| !self.is_in(news)),
+            // The news goes away while the app asks for the price, and that settles nothing.
+            Kind::Low => {
+                let enough = |news: News| !self.is_in(news) && (news.priced || news.credit.is_some());
+                matches!(account, Account::SignedOut(_)) || news.is_some_and(enough)
+            }
         }
     }
 
@@ -368,6 +377,12 @@ impl AccountNotices {
         }
         self.close_over(account, news);
         if let Some(News { credit, .. }) = news {
+            // The balance can have grown while the app asked for a price.
+            if let Some(CreditNews::Low { balance, .. }) = credit
+                && self.low_balance.replace(balance).is_some_and(|before| balance > before)
+            {
+                self.marks[Kind::Low as usize] = Mark::default();
+            }
             let before = self.credit.map(|(before, _)| before);
             if before != credit {
                 if let (Some(before), Some(now)) = (before, credit) {
@@ -414,7 +429,8 @@ impl AccountNotices {
         }
         let known = ready.is_some() && self.said_under.is_some();
         let mark = self.marks[Kind::Used as usize];
-        let say_ready = kind.is_some_and(|kind| kind != Kind::Used) && ready.is_some() && !known && !mark.said && !mark.dismissed;
+        let another = account.signed_in().is_some() && kind.is_some_and(|kind| kind != Kind::Used);
+        let say_ready = another && ready.is_some() && !known && !mark.said && !mark.dismissed;
         if say_ready {
             self.said_under = ready;
         }

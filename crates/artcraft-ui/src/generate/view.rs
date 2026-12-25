@@ -458,7 +458,8 @@ pub enum CreditNews {
         /// The chosen model has a smaller size.
         smaller_exists: bool,
     },
-    /// Pictures finished since the last notice.
+    /// Pictures finished since the last notice. The app takes it away when the next picture starts: that one is charged at
+    /// its start, and a lower balance counts as another finished picture.
     #[non_exhaustive]
     Used {
         /// How many.
