@@ -2281,8 +2281,8 @@ fn a_new_question_in_place_of_another_waits_again_for_its_armed_answer() {
 }
 
 /// An idle window draws no frames, so its next pass comes after a gap of any length. The gap does not count toward an
-/// armed answer's delay when the question opens after it, the window gets the focus back after it, or a pointer button
-/// was held through it.
+/// armed answer's delay when the question opens after it, the window gets the focus back after it, a pointer button was
+/// held through it, or the window lost the focus and got it back within it.
 #[trial]
 fn a_gap_without_frames_does_not_arm_an_answer() {
     const GAP: f64 = 10.0;
@@ -2305,6 +2305,11 @@ fn a_gap_without_frames_does_not_arm_an_answer() {
     fixture.frame(vec![pointer::press(corner)]);
     fixture.advance(GAP).frame(vec![pointer::release(corner)]).idle(2);
     assert!(waits(&fixture), "the button was held through the gap");
+
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms again");
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window lost the focus and got it back within the gap");
 }
 
 /// An armed answer waits for the focus of its window and then its delay where the window system tells no window

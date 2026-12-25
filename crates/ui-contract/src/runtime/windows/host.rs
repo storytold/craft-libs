@@ -511,8 +511,7 @@ impl WindowHost {
     /// the view and pass it in.
     pub fn focused(&self, viewport: ViewportId) -> bool {
         replay::note_input(&self.ctx, inputs::Input::Shell);
-        let facts = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.facts).flatten();
-        facts.is_some_and(|facts| facts.focused && (facts.focus_reported || viewports::input_focused(&self.ctx, viewport)))
+        PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.focused_as_pass_began).unwrap_or(false)
     }
 
     /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet

@@ -1516,7 +1516,7 @@ impl Component for FooterBar {
     /// Counts the seconds the footer has been shown in the focused window, for the buttons with an `armed_after`. A
     /// pass adds its own elapsed time, which is zero on a frame's later passes; a pointer button, Enter or Space held
     /// before every button armed holds the count. An idle window draws no frames, so the time before a pass counts only
-    /// when the pass before it showed the footer in the focused window with nothing held.
+    /// when the pass before it showed the footer in the focused window with nothing held and the focus stayed since.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(longest) = self.arms.iter().copied().reduce(f64::max) else { return };
         let ctx = cx.ctx.clone();
@@ -1531,7 +1531,9 @@ impl Component for FooterBar {
         let arming = cx.keep::<Arming>();
         // A host's next dialog shown in the same place with the same ids waits its own delay.
         let continues = arming.dialog == dialog && arming.frame.is_some_and(|last| pass.frame_nr == last || pass.frame_nr == last + 1);
-        if !(continues && focused) {
+        // A window that drew nothing while it was away reports the focus it lost and got back in one pass.
+        let lost_focus = crate::runtime::pointer::with_pass_pointer(&ctx, |pointer| pointer.focus_lost);
+        if !continues || !focused || lost_focus {
             arming.shown = 0.0;
             arming.counting = false;
         }
