@@ -20,7 +20,7 @@ const MAX_MATCH_STATES: usize = 100_000;
 /// How many problems `validate` lists, and how many bytes their paths and messages may take.
 const MAX_PROBLEMS: usize = 10_000;
 const MAX_PROBLEM_BYTES: usize = 16 * 1024 * 1024;
-/// How many characters of a content model, or of a list of children, a message shows.
+/// How many characters of a content model, of a list of children, or of a read error a message shows.
 const MAX_EXCERPT_CHARS: usize = 500;
 
 /// A content particle: a name, a sequence, a choice, or one of those repeated (`?`, `*`, `+`).
@@ -936,7 +936,8 @@ fn check(dtd: &Dtd, n: &Node, path: &mut String, out: &mut Problems, budget: &mu
 ///
 /// Validation rejects input above the internal byte, depth, node, attribute and content-model
 /// matching budgets. The number and total size of the problems are limited too: a document with
-/// more gets one last problem, with an empty path, which says that the rest wasn't checked. Only
+/// more gets one last problem, with an empty path, which says that the rest wasn't checked. A
+/// document that can't be read gets one problem, with the start of the error when it is long. Only
 /// predefined entities and numeric character references are resolved; a general entity reference is
 /// reported as unsupported rather than expanded or fetched.
 pub fn validate(dtd: &Dtd, xml: &str) -> Vec<Problem> {
@@ -949,7 +950,8 @@ pub fn validate(dtd: &Dtd, xml: &str) -> Vec<Problem> {
             }
             out.list
         }
-        Err(e) => vec![Problem { path: String::new(), message: format!("not well-formed XML: {e}") }],
+        // The error may repeat a name from the document, which can be nearly as long as the document.
+        Err(e) => vec![Problem { path: String::new(), message: format!("not well-formed XML: {}", excerpt(|out| out.write_str(&e))) }],
     }
 }
 
@@ -1402,6 +1404,28 @@ mod tests {
         // A list of the limit's length is shown whole.
         let whole = excerpt(|out| out.write_str(&"é".repeat(MAX_EXCERPT_CHARS)));
         assert_eq!(whole, "é".repeat(MAX_EXCERPT_CHARS));
+    }
+
+    #[test]
+    fn a_read_error_shows_only_the_start_of_a_long_name() {
+        let dtd = parse("<!ELEMENT r ANY>").unwrap();
+        let message_of = |xml: &str| {
+            let problems = validate(&dtd, xml);
+            assert_eq!(problems.len(), 1);
+            assert_eq!(problems[0].path, "");
+            problems[0].message.clone()
+        };
+        let start = "unsupported general entity reference `&";
+        let room = MAX_EXCERPT_CHARS - start.len();
+        let long = message_of(&format!("<r>&{};</r>", "é".repeat(4 * MAX_EXCERPT_CHARS)));
+        assert_eq!(long, format!("not well-formed XML: {start}{}…", "é".repeat(room)));
+        // An error of the limit's length is shown whole: the name, and the `;` and the backtick after it.
+        let name = "é".repeat(room - 2);
+        assert_eq!(message_of(&format!("<r>&{name};</r>")), format!("not well-formed XML: {start}{name};`"));
+        // The XML reader's own errors repeat names too.
+        let tags = message_of(&format!("<{}></r>", "x".repeat(4 * MAX_EXCERPT_CHARS)));
+        assert!(tags.ends_with("xxx…"), "{tags}");
+        assert_eq!(tags.chars().count(), "not well-formed XML: ".len() + MAX_EXCERPT_CHARS + 1);
     }
 
     #[test]

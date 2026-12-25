@@ -132,6 +132,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A message shows at most 500 characters of a content model and of an element's children. A longer list ends in `…`.
   When the list of children is cut, the message also names the first child that doesn't match, or says that
   more is needed after the last one.
+- When the document can't be read, the message shows at most 500 characters of the error.
 - `dtd::validate` reports a missing attribute once when the DTD declares it more than once.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
