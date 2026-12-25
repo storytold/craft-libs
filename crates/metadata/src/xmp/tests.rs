@@ -50,6 +50,7 @@ fn full() -> Metadata {
         copyright_marked: Some(true),
         usage_terms: Some("Editorial use only; no <resale>".into()),
         copyright_url: Some("https://example.com/licence?a=1&b=2".into()),
+        credit: Some("Studio <X> & Co".into()),
         title: Some("Tïtle".into()),
         caption: Some("Line one\nline two".into()),
         alt_text: Some("A tree by the sea".into()),
@@ -174,6 +175,17 @@ fn rights_management_fields() {
     assert_eq!(read("").copyright_marked, None);
     assert_eq!(read("maybe").copyright_marked, None);
     assert_eq!(read("True").copyright_url.as_deref(), Some("https://example.org/c"));
+}
+
+/// A blank repeat of a property (here `photoshop:Credit` in two descriptions) doesn't hide a
+/// later value.
+#[test]
+fn blank_repeated_property_does_not_hide_later_value() {
+    let x = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Credit="  "/>
+        <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:Credit>Agency</photoshop:Credit></rdf:Description>
+        </rdf:RDF></x:xmpmeta>"#;
+    assert_eq!(parse_xmp(x).unwrap().metadata.credit.as_deref(), Some("Agency"));
 }
 
 /// A zero or negative `exif:ISOSpeedRatings` is "no ISO" (as in the EXIF reader), not `Some(0)`, and

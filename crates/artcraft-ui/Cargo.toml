@@ -1,0 +1,37 @@
+[package]
+name = "craft-artcraft-ui"
+description = "The ArtCraft account screens the Craft apps share: signing in, whose account it is, the account page with its credits, the credit notices, signing out, a panel with the person's own pictures, and the panel that makes a picture from a description. They take plain data and report the button pressed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+# All tests are trials of the integration binary.
+test = false
+
+[dependencies]
+craft-behavior = { workspace = true }
+craft-i18n = { workspace = true }
+craft-keymap = { workspace = true }
+craft-theme = { workspace = true }
+craft-ui = { workspace = true }
+egui = { workspace = true }
+
+[features]
+suite = ["screen-testing", "craft-ui/suite"]
+screen-testing = ["craft-ui/testing"]
+
+[dev-dependencies]
+craft-host = { workspace = true }
+craft-ui = { workspace = true, features = ["suite"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false
+required-features = ["suite"]
+
+[lints]
+workspace = true

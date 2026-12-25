@@ -1,16 +1,18 @@
 //! The Brush Preset picker: Rename Brush… in the gear opens the browser's name field on the current preset; the app
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
 //! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert, and the
-//! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
+//! picker stays open under the alert; a typed Size fraction is cut off; the head's Size slider follows the app's track
+//! curve; the recent row under the search row picks its
 //! presets and Show Recent Brushes hides it; the Brushes panel's Brush Settings button sits right of Size and picks
 //! Open Settings.
 
-use craft_behavior::SelectionChange;
+use craft_behavior::{IconId, SelectionChange};
 use craft_draw::ui::brush_presets::{
-    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
+    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, RecentBrush,
+    RecentTool, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Role, SaveKey, Tracked, bind_tracked};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
@@ -20,6 +22,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
+use craft_ui::value_drag::SliderScale;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -178,6 +181,37 @@ fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush()
     }
 }
 
+/// With `select_groups` a click on a group outlines it instead of the loaded brush, loads no brush, and in the grid
+/// still closes the group (storytold/photocraft#28236).
+#[trial]
+fn a_click_selects_a_group_when_the_host_asks_for_it() {
+    for view in [PresetView::Grid, PresetView::List] {
+        for enabled in [false, true] {
+            let mut state = PresetState::new();
+            state.view = view;
+            let mut diameter = 12.0;
+            let picks = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&picks);
+            let mut fixture = Fixture::new(move |ui| {
+                let source = PresetSource::new(true, PresetFns::new(panel_rows));
+                let panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+                seen.borrow_mut().extend(panel.selected(HARD).select_groups(enabled).show(ui).picks);
+            });
+            fixture.room(Vec2::new(480.0, 480.0));
+            fixture.settle();
+            let group = fixture.by_label("General Brushes").expect("the group's row");
+            fixture.click(&group).settle();
+            assert_eq!(brush_is_outlined(&fixture, "General Brushes"), enabled, "{view:?}");
+            let reported =
+                picks.borrow().iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Selection(SelectionChange::Set(keys))) if keys == &[3]));
+            assert_eq!(reported, enabled, "{view:?}: the host hears of the group");
+            let closed = fixture.by_label("Hard Round").is_none();
+            assert_eq!(closed, view == PresetView::Grid, "{view:?}: a click opens and closes only the grid's header");
+            assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))), "{view:?}: no brush is loaded");
+        }
+    }
+}
+
 struct Host {
     current: Option<u32>,
     state: BrushPickerState<u32>,
@@ -231,6 +265,16 @@ struct Opened {
     offset: f32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    /// The Size track the app sets; `None` keeps the picker's own.
+    size_scale: Option<SliderScale>,
+    /// The invalid-entry alerts the passes reported.
+    invalid: Vec<RangeAlert>,
+    /// The preset Escape put back after a pick, as the last pass reported it.
+    reverted_preset: Option<Option<u32>>,
+    /// The size a picked preset brings.
+    pick_diameter: f64,
+    /// The brush held at the first pick, which Escape after a pick puts back before its values.
+    held: Option<BrushPickerValues>,
 }
 
 const POINT: Pos2 = Pos2::new(160.0, 120.0);
@@ -243,7 +287,12 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
 }
 
 fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
-    let at = at_point.then_some(POINT);
+    opened_rig_from(at_point.then_some(POINT), remember, compact, close_on_enter)
+}
+
+/// As [`opened_rig_with_options`], with the point the app opens the picker at (`None` shows the field).
+fn opened_rig_from(at: Option<Pos2>, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    let at_point = at.is_some();
     let host = Rc::new(RefCell::new(Opened {
         current: Some(HARD),
         state: BrushPickerState::new(),
@@ -253,11 +302,17 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         at,
         offset: 0.0,
         alerts: Vec::new(),
+        size_scale: None,
+        invalid: Vec::new(),
+        reverted_preset: None,
+        pick_diameter: 45.0,
+        held: None,
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
+        let Opened { current, state, values, open, tip_edits, at, offset, alerts, size_scale, invalid, reverted_preset, pick_diameter, held } =
+            &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
         let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
@@ -265,6 +320,9 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
             .close_on_enter(close_on_enter);
         if remember {
             picker = picker.resizable(SaveKey::new("craft_draw_tests.brush_picker"));
+        }
+        if let Some(scale) = *size_scale {
+            picker = picker.size_scale(scale);
         }
         if let Some(at) = *at {
             picker = picker.open_at(at, Bind::bound(open));
@@ -281,6 +339,22 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         }
         *tip_edits += out.tip.len();
         alerts.extend(out.out_of_range);
+        invalid.extend(out.invalid_entry);
+        if out.first_pick {
+            *held = Some(*values);
+        }
+        // A picked preset brings its own size, as the app's pick does.
+        if out.picks.iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))) {
+            values.diameter = *pick_diameter;
+        }
+        // After a pick the app puts the brush it held back first, then the values over it.
+        if let Some(back) = out.reverted_preset {
+            *current = back;
+            *reverted_preset = Some(back);
+            if let Some(brush) = held.take() {
+                *values = brush;
+            }
+        }
         if let Some(back) = out.reverted {
             *values = back;
         }
@@ -305,6 +379,97 @@ fn the_app_opens_the_picker_at_a_point_without_its_field() {
     fixture.idle(3);
     assert!(!host.borrow().open, "Escape writes the closed state back");
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "the popover is gone");
+}
+
+/// The picker opened at a point sits just right of it, its top at the point's height; low in the window it moves up
+/// only as far as it needs to stay inside, and the point stays beside it, not under it.
+#[trial]
+fn the_picker_opened_at_a_point_sits_right_of_it_and_moves_up_only_as_needed() {
+    let (fixture, _host) = opened_rig_from(Some(POINT), false, false, false);
+    let rect = popover(&fixture);
+    assert!((rect.min.x - (POINT.x + 8.0)).abs() < 1.0, "its left edge is 8 px right of the point: {rect:?}");
+    assert!((rect.min.y - POINT.y).abs() < 1.0, "its top is at the point's height when it fits: {rect:?}");
+    let low = Pos2::new(160.0, 600.0);
+    let (fixture, _host) = opened_rig_from(Some(low), false, false, false);
+    let rect = popover(&fixture);
+    assert!((rect.min.x - (low.x + 8.0)).abs() < 1.0, "its left edge is 8 px right of the point: {rect:?}");
+    assert!(rect.max.y <= 760.0 + 1.0, "its bottom stays inside the window: {rect:?}");
+    assert!(rect.min.y <= low.y && rect.max.y >= low.y, "it moved up, not above the point: {rect:?}");
+    assert!(!rect.contains(low), "the point stays beside it: {rect:?}");
+}
+
+/// Hung from its field with an opening size, the popover is that size while none is saved and its centre is the
+/// field's centre; a size wider than the field shows the centring.
+#[trial]
+fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
+    let host = Rc::new(RefCell::new(Host { current: Some(HARD), state: BrushPickerState::new(), picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, picks } = &mut *host;
+        ui.horizontal(|ui| {
+            ui.add_space(300.0);
+            let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+            let values = BrushPickerValues::new(12.0, Some(1.0));
+            let out = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values)
+                .resizable(SaveKey::new("craft_draw_tests.brush_picker_centered"))
+                .centered_size(Vec2::new(200.0, 360.0))
+                .show(ui);
+            picks.extend(out.picks);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let rect = popover(&fixture);
+    assert!((rect.center().x - field.rect.center().x).abs() < 2.0, "it is centred on the field: {:?} under {:?}", rect, field.rect);
+    assert!(rect.min.y >= field.rect.max.y - 1.0, "it hangs below the field: {:?} under {:?}", rect, field.rect);
+    assert!((rect.size() - Vec2::new(200.0, 360.0)).length() < 6.0, "it opens at the given size, not the field's dropdown: {rect:?}");
+    let grip = rect.center_bottom() - Vec2::new(0.0, 1.0);
+    fixture.drag_at(grip, Vec2::new(0.0, 80.0));
+    fixture.idle(3);
+    let resized = popover(&fixture);
+    assert!(resized.height() > rect.height() + 40.0, "the grip resizes the opening size: {rect:?} -> {resized:?}");
+}
+
+/// Opened at a size narrower than its content wants, the popover lays its content out at that size: the Size and
+/// Hardness rows end inside its padding on the right as the tip starts inside it on the left, and the search row's
+/// gear shows (photocraft#26230). The body used to run in the room the field leaves, and the popover clipped it.
+#[trial]
+fn a_picker_opened_narrower_than_its_content_fits_its_content_inside() {
+    let host = Rc::new(RefCell::new(Host { current: Some(HARD), state: BrushPickerState::new(), picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, .. } = &mut *host;
+        ui.horizontal(|ui| {
+            ui.add_space(300.0);
+            let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+            let values = BrushPickerValues::new(12.0, Some(1.0)).with_tip(TipAngle::new(0.0, 1.0));
+            let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values)
+                .resizable(SaveKey::new("craft_draw_tests.brush_picker_narrow"))
+                .centered_size(Vec2::new(280.0, 360.0))
+                .show(ui);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let rect = popover(&fixture);
+    let sliders = fixture.by_role(Role::SLIDER);
+    let left = sliders.iter().map(|target| target.rect.min.x).fold(f32::INFINITY, f32::min) - rect.min.x;
+    for label in ["Size", "Hardness"] {
+        let slider = sliders.iter().find(|target| name(fixture.tree(), target.node) == Some(label)).expect("the slider shows");
+        let right = rect.max.x - slider.rect.max.x;
+        assert!(left > 0.0 && right >= left - 0.5, "{label} ends inside the padding as the tip starts inside it: {:?} in {rect:?}", slider.rect);
+    }
+    let buttons = fixture.by_role(Role::BUTTON);
+    let gear = buttons.iter().find(|target| name(fixture.tree(), target.node) == Some("Brush Preset Options")).expect("the gear shows");
+    assert!(rect.contains_rect(gear.rect) && gear.rect.width() > 1.0, "the gear is inside the popover: {:?} in {rect:?}", gear.rect);
 }
 
 /// A resized popover keeps only its size: each opening places it from its field or point at that size. Its grips
@@ -368,6 +533,42 @@ fn the_head_shows_angle_and_roundness_beside_size() {
     let host = host.borrow();
     assert!(host.tip_edits > 0, "the widget edits the tip");
     assert!(host.values.tip.is_some_and(|tip| tip.degrees != 0.0), "a press off the roundness dots turns the angle: {:?}", host.values.tip);
+}
+
+/// A sampled tip keeps the Hardness row in place, greyed and empty, and offers Restore to original size left of Size;
+/// a press on it sets the tip's own size, and the button rests dim once the size is that.
+#[trial]
+fn a_sampled_tip_greys_hardness_and_restores_its_own_size() {
+    let (mut fixture, host) = opened_rig(true, false);
+    let round_rows = fixture.by_label("Brush Preset Options").map(|gear| gear.rect.top());
+    assert!(fixture.by_label("Restore to original size").is_none(), "a round tip has no restore button");
+    host.borrow_mut().values = BrushPickerValues::new(30.0, None).with_tip(TipAngle::new(0.0, 1.0)).with_sampled(37.0);
+    fixture.settle();
+    let hardness = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Hardness"));
+    let hardness = hardness.expect("the Hardness field stays for a sampled tip");
+    assert!(fixture.tree().is_disabled_key(hardness.node), "the Hardness field is greyed");
+    assert_eq!(fixture.by_label("Brush Preset Options").map(|gear| gear.rect.top()), round_rows, "the rows below do not move");
+    let restore = fixture.by_label("Restore to original size").expect("the restore button shows for a sampled tip");
+    let size = fixture.by_label("Size").expect("the Size field");
+    assert!(restore.rect.max.x <= size.rect.min.x + 1.0, "the button sits left of Size: {:?} / {:?}", restore.rect, size.rect);
+    fixture.click(&restore);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values.diameter, 37.0, "the tip's own size");
+    let restore = fixture.by_label("Restore to original size").expect("the button stays");
+    assert!(fixture.tree().is_disabled_key(restore.node), "the button rests dim at the tip's own size");
+}
+
+#[trial]
+fn a_roundness_dot_dragged_to_the_centre_of_the_head_widget_gives_zero() {
+    let (mut fixture, host) = opened_rig(true, false);
+    host.borrow_mut().values.tip = Some(TipAngle::new(0.0, 0.5));
+    fixture.settle();
+    let tip = fixture.by_label("Tip angle and roundness").expect("the angle widget shows");
+    let quarter = tip.rect.height() / 4.0;
+    fixture.drag_at(tip.rect.center() + Vec2::new(0.0, quarter), Vec2::new(0.0, -quarter));
+    fixture.idle(3);
+    let roundness = host.borrow().values.tip.map(|tip| tip.roundness);
+    assert_eq!(roundness, Some(0.0), "the dot at the centre is a roundness of 0, not 1 %");
 }
 
 #[trial]
@@ -582,24 +783,54 @@ fn a_size_drag_runs_the_head_and_replays_the_preset_list() {
     assert_ne!(host.borrow().values.diameter, OPENED.diameter, "the drag edited the size");
 }
 
-/// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
-/// most eight, and a preset that no longer exists leaves it.
+fn linear_position(value: f64, min: f64, max: f64) -> f64 {
+    (value - min) / (max - min)
+}
+
+fn linear_value(position: f64, min: f64, max: f64) -> f64 {
+    min + position * (max - min)
+}
+
+/// The app's track curve, as the Brushes panel takes it, sets where a click on the head's Size slider lands; without
+/// it the slider keeps its log track.
 #[trial]
-fn note_recent_keeps_the_newest_eight_that_still_exist() {
+fn the_head_size_slider_follows_the_apps_track_curve() {
+    let mut middle = [0.0; 2];
+    for (n, scale) in [None, Some(SliderScale::custom(linear_position, linear_value))].into_iter().enumerate() {
+        let (mut fixture, host) = opened_rig(true, false);
+        host.borrow_mut().size_scale = scale;
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Size"));
+        fixture.click_at(slider.expect("the Size slider shows").rect.center()).settle();
+        middle[n] = host.borrow().values.diameter;
+    }
+    // The log track has about 70 px at its middle, a linear one about 2500.
+    assert!(middle[1] > middle[0] * 10.0, "log {} vs linear {}", middle[0], middle[1]);
+}
+
+/// The keys of the recent row's entries, newest first.
+fn recent_keys(state: &BrushPickerState<u32>) -> Vec<u32> {
+    state.recent.iter().map(|entry| entry.key).collect()
+}
+
+/// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
+/// most seven, as the reference application's row, and a preset that no longer exists leaves it.
+#[trial]
+fn note_recent_keeps_the_newest_seven_that_still_exist() {
     let mut state = BrushPickerState::<u32>::new();
     let all = |_: &u32| true;
-    assert!(state.note_recent(Some(&1), all));
-    assert!(!state.note_recent(Some(&1), all), "the same preset again changes nothing");
-    assert!(state.note_recent(Some(&2), all));
-    assert!(state.note_recent(Some(&1), all));
-    assert_eq!(state.recent, vec![1, 2], "a preset picked again moves to the front");
+    assert!(state.note_recent(Some(RecentBrush::new(1)), all));
+    assert!(!state.note_recent(Some(RecentBrush::new(1)), all), "the same preset again changes nothing");
+    assert!(state.note_recent(Some(RecentBrush::new(2)), all));
+    assert!(state.note_recent(Some(RecentBrush::new(1)), all));
+    assert_eq!(recent_keys(&state), vec![1, 2], "a preset picked again moves to the front");
     for key in 3..=12 {
-        let _ = state.note_recent(Some(&key), all);
+        let _ = state.note_recent(Some(RecentBrush::new(key)), all);
     }
-    assert_eq!(state.recent, (5..=12).rev().collect::<Vec<_>>(), "the row keeps the newest eight");
+    assert_eq!(recent_keys(&state), (6..=12).rev().collect::<Vec<_>>(), "the row keeps the newest seven");
     assert!(state.note_recent(None, |key| *key != 12));
-    assert_eq!(state.recent.first(), Some(&11), "a deleted preset leaves the row");
-    assert!(!state.note_recent(Some(&40), |key| *key != 40), "a preset that does not exist is not noted");
+    assert_eq!(recent_keys(&state).first(), Some(&11), "a deleted preset leaves the row");
+    assert!(!state.note_recent(Some(RecentBrush::new(40)), |key| *key != 40), "a preset that does not exist is not noted");
     assert!(!state.release_recent(), "no hold to end");
 }
 
@@ -618,11 +849,102 @@ fn show_recent_brushes_round_trips_through_the_settings() {
     assert!(old.recent_row, "settings without the key show the row");
 }
 
+const NEWEST: u32 = 40;
+
+/// Two groups of 20 brushes, the second holding the newest one last.
+fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
+    let brush = |key: u32| brush_row(key, format!("Brush {key}"), 1, 45.0, BrushCardParts::ALL, env, &paint);
+    let mut rows = vec![PresetRow::group(100, "First", 0)];
+    rows.extend((1..=20).map(brush));
+    rows.push(PresetRow::group(101, "Second", 0));
+    rows.extend((21..=NEWEST).map(brush));
+    rows
+}
+
+/// The inputs of an app's memoized view of the picker, opened at [`POINT`].
+#[derive(MemoProps)]
+struct ViewProps<'a> {
+    current: Option<u32>,
+    state: &'a mut Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+fn picker_view(props: &mut ViewProps<'_>, ui: &mut egui::Ui) {
+    let rows = PresetSource::new((), PresetFns::new(grouped_rows));
+    let values = BrushPickerValues::new(12.0, Some(1.0));
+    let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut props.current), &rows, bind_tracked!(props.state), values)
+        .open_at(POINT, Bind::bound(&mut props.open))
+        .show(ui);
+}
+
+/// The app's side of [`picker_view`].
+struct Viewed {
+    current: Option<u32>,
+    state: Tracked<BrushPickerState<u32>>,
+    open: bool,
+}
+
+/// [`picker_view`] in a memoized view, open, with preset 1 current and the second group closed.
+fn view_rig() -> (Fixture, Rc<RefCell<Viewed>>) {
+    let mut state = BrushPickerState::new();
+    state.browser.toggled.insert(101);
+    let host = Rc::new(RefCell::new(Viewed { current: Some(1), state: Tracked::new(state), open: true }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let Viewed { current, state, open } = &mut *shown.borrow_mut();
+        let _ = MemoView::new("picker", ViewProps { current: *current, state, open: *open }, picker_view).show(ui);
+    });
+    fixture.room(Vec2::new(640.0, 720.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
+/// group opens and it scrolls into view once, so the user can scroll away. The memoized view around the picker runs it
+/// in a measuring run first, which leaves the request to the real run.
+#[trial]
+fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
+    let (mut fixture, host) = view_rig();
+    let newest = format!("Brush {NEWEST}, 45 px");
+    assert!(fixture.by_label(&newest).is_none(), "its group is closed");
+
+    host.borrow_mut().current = Some(NEWEST);
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(5);
+    let popup = popover(&fixture);
+    let tile = fixture.by_label(&newest).expect("the preset shows").rect;
+    assert!(popup.contains_rect(tile), "{tile:?} is wholly in the picker {popup:?}");
+
+    fixture.frame(vec![Event::PointerMoved(tile.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    fixture.idle(30);
+    let after = fixture.by_label(&newest).map(|target| target.rect);
+    assert!(after.is_none_or(|after| after.min.y > tile.min.y), "the list scrolled away and stays there: {after:?}");
+}
+
+/// The app closes the picker and asks it for a preset before the next pass: the closed picker opens no group.
+#[trial]
+fn a_picker_the_app_closed_opens_no_group_for_a_request() {
+    let (mut fixture, host) = view_rig();
+    host.borrow_mut().open = false;
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(3);
+    assert!(host.borrow().state.browser.toggled.contains(&101), "the second group stays closed");
+}
+
 /// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
 /// from its field.
 fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
     let mut state = BrushPickerState::new();
-    state.recent = vec![1, HARD];
+    state.recent =
+        vec![RecentBrush::new(1).size(100.0).tool(RecentTool::new("history", "History Brush Tool", IconId::new("brush"))), RecentBrush::new(HARD)];
     let host = Rc::new(RefCell::new(Host { current: None, state, picks: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -641,7 +963,8 @@ fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
     (fixture, host)
 }
 
-/// The recent row sits under the search row; a click on its first tile picks Soft Round and keeps the picker open.
+/// The recent row sits under the search row; a click on its first tile picks Soft Round with the entry's size and tool
+/// and keeps the picker open.
 #[trial]
 fn a_click_on_a_recent_tile_picks_that_preset() {
     let (mut fixture, host) = recent_rig();
@@ -651,10 +974,20 @@ fn a_click_on_a_recent_tile_picks_that_preset() {
     fixture.click_at(row.rect.left_top() + Vec2::splat(12.0));
     fixture.idle(3);
     let host = host.borrow();
-    assert!(host.picks.contains(&BrushPick::Select(1)), "the tile's preset is picked: {:?}", host.picks);
+    let entry = host.state.recent[0].clone();
+    let picked = host.picks.iter().any(|pick| matches!(pick, BrushPick::Recent { entry: e, closes: false, .. } if *e == entry));
+    assert!(picked, "the tile's entry is picked: {:?}", host.picks);
     assert_eq!(host.current, Some(1), "the binding holds it");
     assert!(!fixture.by_role(Role::DIALOG).is_empty(), "a click keeps the picker open");
-    assert_eq!(host.state.recent, vec![1, HARD], "the row keeps its order");
+    assert_eq!(recent_keys(&host.state), vec![1, HARD], "the row keeps its order");
+}
+
+/// An entry used in a tool names the tool and its own size, which shows under the tip.
+#[trial]
+fn a_recent_entry_shows_its_tool_and_size() {
+    let (fixture, _) = recent_rig();
+    let names: Vec<String> = fixture.tree().keys().into_iter().filter_map(|key| name(fixture.tree(), key).map(str::to_owned)).collect();
+    assert!(names.iter().any(|name| name.starts_with("Soft Round (History Brush Tool), 100")), "the entry names its tool and size: {names:?}");
 }
 
 /// The gear's Show Recent Brushes hides the row and reports the changed view for the app to save.
@@ -758,4 +1091,234 @@ fn the_brushes_panel_settings_button_sits_right_of_size_and_opens_settings() {
 
     let (plain, _) = panel_rig(false);
     assert!(plain.by_label("Size").is_some() && plain.by_label("Brush Settings…").is_none(), "without it the panel has no button");
+}
+
+/// A picker opened (again) on Soft Round with the brush values of [`OPENED`], at a point or from its field.
+fn reopened_on_soft(at_point: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    let (mut fixture, host) = opened_rig(at_point, false);
+    if !at_point {
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+        fixture.click(&field);
+        fixture.settle();
+    }
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    host.borrow_mut().current = Some(1);
+    // The tiles of the recent row carry the presets' names too; the tests pick from the list.
+    host.borrow_mut().state.recent_row = false;
+    if at_point {
+        host.borrow_mut().open = true;
+    } else {
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+        fixture.click(&field);
+    }
+    fixture.idle(3);
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the picker is open again");
+    (fixture, host)
+}
+
+/// A double click on a preset applies it and closes the picker; a single click applies it and keeps the picker open.
+#[trial]
+fn a_double_click_on_a_preset_applies_it_and_closes_the_picker() {
+    for at_point in [true, false] {
+        let (mut fixture, host) = reopened_on_soft(at_point);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!(host.borrow().current, Some(HARD), "a single click applies the preset");
+        assert!(!fixture.by_role(Role::DIALOG).is_empty(), "and keeps the picker open: at_point={at_point}");
+        host.borrow_mut().current = Some(1);
+        fixture.idle(3);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!(host.borrow().current, Some(HARD), "a double click applies the preset");
+        assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the picker: at_point={at_point}");
+    }
+}
+
+/// Escape puts back the preset the picker opened with and every value, also after a preset was picked in it.
+#[trial]
+fn escape_after_a_pick_puts_the_opening_preset_and_values_back() {
+    for at_point in [true, false] {
+        let (mut fixture, host) = reopened_on_soft(at_point);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!((host.borrow().current, host.borrow().values.diameter), (Some(HARD), 45.0), "the pick applies");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(3);
+        let host = host.borrow();
+        assert_eq!(host.values, OPENED, "Escape puts every value back: at_point={at_point}");
+        assert_eq!((host.current, host.reverted_preset), (Some(1), Some(Some(1))), "and the preset the picker opened with: at_point={at_point}");
+    }
+    // A head edit before the pick is in the brush the app puts back; the opening size still wins, also where the
+    // picked preset brought that same size.
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().pick_diameter = OPENED.diameter;
+    type_and_leave(&mut fixture, "Size", "30", Key::Tab);
+    assert_eq!(host.borrow().values.diameter, 30.0, "the head sets the size");
+    let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+    fixture.click(&hard);
+    fixture.idle(3);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values, OPENED, "Escape after a head edit and a pick puts the opening size back");
+    // Several picks: Escape still goes back to the opening, not to the first pick.
+    let (mut fixture, host) = reopened_on_soft(true);
+    for label in ["Hard Round, 12 px", "Soft Round, 45 px", "Hard Round, 12 px"] {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+        fixture.click(&row);
+        fixture.idle(3);
+    }
+    host.borrow_mut().values.hardness = Some(1.0);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!((host.borrow().values, host.borrow().current), (OPENED, Some(1)), "after several picks Escape goes back to the opening");
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().reverted_preset = None;
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reverted_preset, None, "Escape without a pick sets no preset back");
+}
+
+/// Types `text` into the head's number field named `label` and leaves it with `key`.
+fn type_and_leave(fixture: &mut Fixture, label: &str, text: &str, key: Key) {
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field shows"));
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(key, Modifiers::NONE);
+    fixture.idle(3);
+}
+
+/// An entry that is no whole number reports the invalid-entry alert, keeps the value and closes the picker; a number
+/// in range is taken as before, and one out of range keeps the picker open under its range alert.
+#[trial]
+fn text_that_is_no_number_in_size_or_hardness_is_an_invalid_entry_that_closes_the_picker() {
+    for (label, text, key) in [
+        ("Size", "8 30", Key::Tab),
+        ("Size", "8 30", Key::Enter),
+        ("Size", "abc", Key::Tab),
+        ("Size", "8x", Key::Tab),
+        ("Hardness", "abc", Key::Tab),
+        ("Hardness", "8x", Key::Enter),
+    ] {
+        for compact in [false, true] {
+            let what = format!("{label} {text:?} then {key:?}, compact={compact}");
+            let (mut fixture, host) = opened_rig_with_options(true, false, compact, false);
+            type_and_leave(&mut fixture, label, text, key);
+            let host = host.borrow();
+            assert_eq!(host.values, OPENED, "{what}: the value stays");
+            assert_eq!(host.invalid.len(), 1, "{what}: one invalid-entry alert: {:?}", host.invalid);
+            assert!(host.alerts.is_empty(), "{what}: and no range alert: {:?}", host.alerts);
+            assert!(!host.open, "{what}: the picker closes");
+        }
+    }
+    let (mut fixture, host) = opened_rig(true, false);
+    type_and_leave(&mut fixture, "Size", "9999", Key::Tab);
+    assert_eq!((host.borrow().invalid.len(), host.borrow().alerts.len(), host.borrow().open), (0, 1, true), "out of range stays a range alert");
+    type_and_leave(&mut fixture, "Size", "30", Key::Tab);
+    assert_eq!((host.borrow().values.diameter, host.borrow().invalid.len()), (30.0, 0), "a number in range is taken");
+}
+
+/// A pick from the recent row starts over from what it brings, as before the picker put back a clicked preset: Escape
+/// afterwards keeps it.
+#[trial]
+fn escape_after_a_recent_row_pick_keeps_the_pick() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![RecentBrush::new(HARD), RecentBrush::new(1)];
+    fixture.idle(3);
+    let row = fixture.by_label("Recent brushes").expect("the recent row shows");
+    fixture.click_at(row.rect.left_top() + Vec2::splat(12.0));
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the recent tile picks Hard Round");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!(host.reverted_preset, None, "Escape sets no preset back after a recent-row pick");
+    assert_eq!(host.current, Some(HARD), "and the pick stays");
+}
+
+/// The keyboard stays on the entry it picked when the row reorders under it: the host notes the pick, which moves it
+/// to the front, and Enter then takes that entry, not the one that moved into its old place.
+#[trial]
+fn the_keyboard_stays_on_its_recent_entry_when_the_row_reorders() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![RecentBrush::new(1), RecentBrush::new(HARD)];
+    fixture.idle(3);
+    let row = fixture
+        .by_role(Role::LIST_BOX)
+        .into_iter()
+        .chain(fixture.by_role(Role::LIST))
+        .find(|target| fixture.tree().name_of(target.node) == Some("Recent brushes"))
+        .expect("the recent row's collection shows");
+    fixture.access(AccessActionKind::Focus, &row).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the keyboard picks Hard Round");
+    let _ = host.borrow_mut().state.note_recent(Some(RecentBrush::new(HARD)), |_| true);
+    fixture.idle(3);
+    assert_eq!(host.borrow().state.recent.first().map(|entry| entry.key), Some(HARD), "the host's note moved it to the front");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "Enter takes the entry the keyboard is on");
+}
+
+/// A keyboard pick in the recent row, the pointer elsewhere, is a pick of the row too: Escape keeps it.
+#[trial]
+fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![RecentBrush::new(1), RecentBrush::new(HARD)];
+    fixture.idle(3);
+    let row = fixture
+        .by_role(Role::LIST_BOX)
+        .into_iter()
+        .chain(fixture.by_role(Role::LIST))
+        .find(|target| fixture.tree().name_of(target.node) == Some("Recent brushes"))
+        .expect("the recent row's collection shows");
+    fixture.access(AccessActionKind::Focus, &row).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the keyboard picks Hard Round from the recent row");
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the picker stays open");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reverted_preset, None, "Escape sets no preset back after a recent-row pick");
+    assert_eq!(host.borrow().current, Some(HARD), "and the pick stays");
+}
+
+/// A secondary click below the Brushes panel's last row opens no menu while a preset is selected, in both views.
+#[trial]
+fn a_secondary_click_below_the_brushes_panels_rows_opens_no_menu() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let _ = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a preset is selected");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            fixture.settle();
+        };
+        let hard = fixture.by_label("Hard Round").expect("the preset shows").rect;
+        secondary_click(&mut fixture, Pos2::new(hard.center().x, hard.bottom() + 60.0));
+        assert!(fixture.by_role(Role::MENU).is_empty(), "{view:?}: the empty area opens no menu");
+        secondary_click(&mut fixture, hard.center());
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "{view:?}: the preset opens its menu");
+    }
 }

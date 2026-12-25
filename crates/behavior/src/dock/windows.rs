@@ -6,7 +6,11 @@ use std::hash::Hash;
 
 use emath::{Rect, Vec2};
 
-use super::{action::Action, arrange::Arrangement, layout::Layout};
+use super::{
+    action::Action,
+    arrange::{Arrangement, arrange_columns},
+    layout::Layout,
+};
 use crate::placement::cascade_rects;
 
 /// A document group: the documents in one tab strip, one of them shown.
@@ -37,6 +41,10 @@ pub struct DocumentWindows<D> {
     /// Consolidate and by floating a document.
     #[serde(default)]
     pub arrangement: Option<Arrangement>,
+    /// How many panes each column shows, left to right, once a pane of the arrangement closed; empty while the
+    /// arrangement's own cells show. `docked` then stands column by column.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    columns: Vec<usize>,
     /// The next group id to give out, so a closed window's id is not given out again.
     #[serde(default)]
     next_id: u64,
@@ -45,7 +53,7 @@ pub struct DocumentWindows<D> {
 /// No windows. Written out so a document id type needs no `Default` of its own.
 impl<D> Default for DocumentWindows<D> {
     fn default() -> Self {
-        DocumentWindows { docked: Vec::new(), floating: Vec::new(), arrangement: None, next_id: 0 }
+        DocumentWindows { docked: Vec::new(), floating: Vec::new(), arrangement: None, columns: Vec::new(), next_id: 0 }
     }
 }
 
@@ -88,12 +96,70 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
         self.docked.iter().map(|g| &g.documents).chain(self.floating.iter().map(|(g, _)| &g.documents)).flatten()
     }
 
+    /// How many panes each column of the document area shows, left to right, once panes of the arrangement closed
+    /// ([`close_empty_panes`](Self::close_empty_panes)): the docked groups then stand column by column. Empty while
+    /// the arrangement's own cells show, and once a close leaves fewer than two docked groups, where one pane fills
+    /// the area. A saved list with a 0 entry, or whose total is not the docked count, is
+    /// not a column list: it counts as empty.
+    pub fn columns(&self) -> &[usize] {
+        let total = self.columns.iter().try_fold(0usize, |total, &panes| if panes == 0 { None } else { total.checked_add(panes) });
+        if self.arrangement.is_some() && total == Some(self.docked.len()) { &self.columns } else { &[] }
+    }
+
+    /// The docked groups (their places in `docked`) in the columns the arrangement shows them in, left to right and
+    /// each from the top. `None` with no arrangement or fewer than two docked groups: one pane fills the area.
+    pub fn pane_columns(&self) -> Option<Vec<Vec<usize>>> {
+        let count = self.docked.len();
+        let arrangement = self.arrangement.filter(|_| count >= 2)?;
+        let columns = self.columns();
+        if !columns.is_empty() {
+            let ends = columns.iter().scan(0, |end, panes| {
+                *end += panes;
+                Some(*end)
+            });
+            return Some(columns.iter().zip(ends).map(|(panes, end)| (end - panes..end).collect()).collect());
+        }
+        arrange_columns(arrangement, count)
+    }
+
+    /// Closes the docked groups that hold no document. The panes left keep their column and their order in it, a
+    /// column with no pane left goes, and the arrangement stays ([`columns`](Self::columns) tells the new cells; it
+    /// is empty when fewer than two panes are left). Groups the arrangement had no cell for become panes at the end of
+    /// the last column.
+    pub fn close_empty_panes(&mut self) {
+        if self.docked.iter().all(|group| !group.documents.is_empty()) {
+            return;
+        }
+        let shown = self.pane_columns();
+        // The cells are the first groups, so their number is the place of the first group without one.
+        let past_cells = shown.as_ref().map_or(usize::MAX, |columns| columns.iter().map(Vec::len).sum());
+        let mut columns = shown.unwrap_or_default();
+        for column in &mut columns {
+            column.retain(|&pane| self.docked.get(pane).is_some_and(|group| !group.documents.is_empty()));
+        }
+        columns.retain(|column| !column.is_empty());
+        // Groups past the arrangement's cells stood in no column: they join the last one, so the counts cover every group.
+        let surplus: Vec<usize> =
+            self.docked.iter().enumerate().skip(past_cells).filter(|(_, group)| !group.documents.is_empty()).map(|(pane, _)| pane).collect();
+        match columns.last_mut() {
+            Some(last) => last.extend(surplus),
+            None if !surplus.is_empty() => columns.push(surplus),
+            None => {}
+        }
+        let order: Vec<usize> = columns.iter().flatten().copied().collect();
+        let mut panes: Vec<_> = self.docked.drain(..).enumerate().filter(|(_, group)| !group.documents.is_empty()).collect();
+        panes.sort_by_key(|(pane, _)| order.iter().position(|at| at == pane).unwrap_or(usize::MAX));
+        self.docked = panes.into_iter().map(|(_, group)| group).collect();
+        self.columns = if self.docked.len() < 2 { Vec::new() } else { columns.iter().map(Vec::len).collect() };
+    }
+
     /// Float `document` from its group into a new window at `rect`. A document alone in a
     /// floating window moves that window; one alone in a docked group leaves the group empty, and
     /// the group goes. `None` when no group holds `document`. Ends any n-up arrangement: the
     /// docked groups it laid out no longer match it.
     pub fn float(&mut self, document: &D, rect: Rect) -> Option<u64> {
         self.arrangement = None;
+        self.columns.clear();
         if let Some((group, at)) = self.floating.iter_mut().find(|(g, _)| g.documents == std::slice::from_ref(document)) {
             *at = rect;
             return Some(group.id);
@@ -117,6 +183,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     /// host passes the one cascade step of document windows.
     pub fn float_all(&mut self, area: Rect, size: Vec2, step: f32) {
         self.arrangement = None;
+        self.columns.clear();
         let mut next = self.fresh_id();
         let kept: Vec<(u64, &D)> = self.floating.iter().filter(|(g, _)| g.documents.len() == 1).map(|(g, _)| (g.id, &g.documents[0])).collect();
         let mut entries: Vec<(u64, D)> = Vec::new();
@@ -183,6 +250,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
     fn finish_consolidate(&mut self, documents: Vec<D>, active: Option<&D>) {
         self.arrangement = None;
+        self.columns.clear();
         let first = self.docked.first().map(|g| (g.id, g.shown.clone()));
         let id = match &first {
             Some((id, _)) => *id,
@@ -244,6 +312,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             docked.push(DocumentGroup { id, documents, shown });
         }
         self.docked = docked;
+        self.columns.clear();
         true
     }
 
@@ -270,17 +339,14 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
             docked.push(DocumentGroup { id, documents: chunk, shown });
         }
         self.docked = docked;
+        self.columns.clear();
     }
 
     /// Keep whole panes where possible when regrouping for an n-up layout. The host supplies
     /// floating windows in back-to-front order and sets the arrangement after this succeeds.
-    /// Returns false without editing when the layout or current panes need the legacy path:
-    /// 3-up Horizontal and 3-up Stacked (not measured from split panes), custom splits, repeated
+    /// Returns false without editing when the current panes need the legacy path: custom splits, repeated
     /// documents, floating windows with tabs, several floating windows with several docked panes.
     pub fn split_into_in_pane_order(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
-        if matches!(arrangement, Arrangement::ThreeUpHorizontal | Arrangement::ThreeUpStacked) {
-            return false;
-        }
         let (Some(count), Some(active)) = (arrangement.group_count(0).filter(|count| *count > 1), active) else {
             return false;
         };
@@ -301,6 +367,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
         }
 
         self.transpose_panes(self.docked_columns());
+        self.columns.clear();
         self.docked.extend(self.floating.drain(..).map(|(group, _)| group));
         if self.docked.len() > count
             && let Some(lead) = self.docked.iter().position(|group| group.documents.contains(active))
@@ -324,9 +391,10 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     }
 
     /// How many columns the docked panes are stored across in reading order: Tile stores its panes column by column
-    /// already; the 4-up and 6-up grids store them row by row.
+    /// already, as every layout does once a pane closed; the 4-up and 6-up grids store them row by row.
     fn docked_columns(&self) -> usize {
         match self.arrangement {
+            _ if !self.columns().is_empty() => 1,
             Some(Arrangement::FourUp) => 2,
             Some(Arrangement::SixUp) => 3,
             _ => 1,
@@ -488,6 +556,86 @@ mod tests {
         assert!(alone.close_window(only));
         assert_eq!((alone.docked.len(), alone.docked[0].documents.clone(), alone.docked[0].shown), (1, vec![3], Some(3)), "a new docked group");
         assert_ne!(alone.docked[0].id, only);
+    }
+
+    #[test]
+    fn panes_left_after_a_close_keep_their_columns_and_join_in_that_order() {
+        // 6-up in reading order: columns 1 over 4, 2 over 5, 3 over 6.
+        let docked = (1..=6).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::SixUp), ..DocumentWindows::default() };
+        let close = |windows: &mut DocumentWindows<u32>, document: u32| {
+            windows.docked.iter_mut().for_each(|group| group.documents.retain(|d| *d != document));
+            windows.close_empty_panes();
+        };
+        let stored = |windows: &DocumentWindows<u32>| windows.docked.iter().flat_map(|g| g.documents.clone()).collect::<Vec<_>>();
+        close(&mut windows, 2);
+        assert_eq!((windows.columns(), stored(&windows)), (&[2, 1, 2][..], vec![1, 4, 5, 3, 6]));
+        close(&mut windows, 5);
+        assert_eq!((windows.columns(), stored(&windows)), (&[2, 2][..], vec![1, 4, 3, 6]), "an empty column goes");
+        let mut joined = windows.clone();
+        joined.consolidate_in_pane_order(Some(&3));
+        assert_eq!(stored(&joined), [3, 1, 4, 6], "the active pane, then down each column");
+        assert!(windows.split_into_in_pane_order(Arrangement::FourUp, Some(&3)));
+        windows.arrangement = Some(Arrangement::FourUp);
+        assert!(windows.columns().is_empty(), "a new arrangement shows its own cells");
+        assert_eq!(stored(&windows), [1, 3, 4, 6], "the columns stay columns of the grid");
+    }
+
+    #[test]
+    fn saved_columns_that_do_not_describe_the_docked_groups_are_ignored() {
+        let docked = (1..=2).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::TwoUpVertical), ..DocumentWindows::default() };
+        windows.columns = vec![1, 1];
+        assert_eq!(windows.columns(), [1, 1]);
+        for corrupt in [vec![0, 2], vec![usize::MAX, 3], vec![2, 1]] {
+            windows.columns = corrupt;
+            assert!(windows.columns().is_empty());
+            assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1]]), "the arrangement's own cells show");
+        }
+    }
+
+    #[test]
+    fn groups_past_the_arrangements_cells_stand_in_no_column() {
+        let docked = (1..=4).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::TwoUpVertical), ..DocumentWindows::default() };
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1]]));
+        windows.arrangement = Some(Arrangement::ThreeUpStacked);
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1, 2]]));
+        windows.arrangement = Some(Arrangement::SixUp);
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0, 3], vec![1], vec![2]]));
+    }
+
+    #[test]
+    fn groups_past_the_cells_join_the_last_column_when_a_pane_closes() {
+        let restored = |arrangement: Arrangement, count: u32| {
+            let docked = (1..=count).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+            DocumentWindows::<u32> { docked, arrangement: Some(arrangement), ..DocumentWindows::default() }
+        };
+        let left = |mut windows: DocumentWindows<u32>, closed: &[u32]| {
+            windows.docked.iter_mut().for_each(|group| group.documents.retain(|d| !closed.contains(d)));
+            windows.close_empty_panes();
+            let documents: Vec<u32> = windows.docked.iter().flat_map(|g| g.documents.clone()).collect();
+            (windows.columns().to_vec(), documents)
+        };
+        assert_eq!(left(restored(Arrangement::SixUp, 7), &[2]), (vec![2, 1, 3], vec![1, 4, 5, 3, 6, 7]), "the other panes keep their columns");
+        assert_eq!(left(restored(Arrangement::SixUp, 7), &[7]), (vec![2, 2, 2], vec![1, 4, 2, 5, 3, 6]), "a closed group past the cells just goes");
+        assert_eq!(left(restored(Arrangement::TwoUpVertical, 4), &[1, 2]), (vec![2], vec![3, 4]), "no cell is left");
+    }
+
+    #[test]
+    fn saved_columns_with_a_zero_or_an_overflowing_total_are_not_columns() {
+        let docked = (1..=3).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::FourUp), ..DocumentWindows::default() };
+        let read = |columns: serde_json::Value| {
+            let mut saved = serde_json::to_value(&windows).unwrap();
+            saved["columns"] = columns;
+            serde_json::from_value::<DocumentWindows<u32>>(saved).unwrap()
+        };
+        assert_eq!(read(serde_json::json!([1, 2])).columns(), &[1, 2][..], "a list that adds up is kept");
+        assert!(read(serde_json::json!([0, 3])).columns().is_empty(), "a 0 entry is refused");
+        assert!(read(serde_json::json!([0, 1, 2])).columns().is_empty(), "a 0 entry is refused");
+        assert!(read(serde_json::json!([usize::MAX, 4])).columns().is_empty(), "a total that overflows is refused");
+        assert!(read(serde_json::json!([usize::MAX, 4])).pane_columns().is_some_and(|columns| columns.len() > 1));
     }
 
     #[test]

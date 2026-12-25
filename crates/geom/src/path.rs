@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kurbo::{Affine, BezPath, CubicBez, ParamCurve, ParamCurveExtrema, ParamCurveNearest, PathEl, PathSeg, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, CubicBez, ParamCurve, ParamCurveExtrema, ParamCurveNearest, PathEl, PathSeg, Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::EPS;
@@ -395,19 +395,17 @@ impl SubPath {
         pos
     }
     pub fn to_bezpath_into(&self, out: &mut BezPath) {
-        let Some(first) = self.anchors.first() else { return };
-        out.move_to(first.p);
-        for i in 0..self.segment_count() {
+        out.extend(self.path_elements());
+    }
+
+    fn path_elements(&self) -> impl Iterator<Item = PathEl> + '_ {
+        let first = self.anchors.first().map(|a| PathEl::MoveTo(a.p));
+        let close = (first.is_some() && self.closed).then_some(PathEl::ClosePath);
+        let segments = (0..self.segment_count()).map(|i| {
             let c = self.segment(i);
-            if self.segment_is_line(i) {
-                out.line_to(c.p3);
-            } else {
-                out.curve_to(c.p1, c.p2, c.p3);
-            }
-        }
-        if self.closed {
-            out.close_path();
-        }
+            if self.segment_is_line(i) { PathEl::LineTo(c.p3) } else { PathEl::CurveTo(c.p1, c.p2, c.p3) }
+        });
+        first.into_iter().chain(segments).chain(close)
     }
     pub fn reverse(&mut self) {
         self.anchors.reverse();
@@ -675,9 +673,8 @@ impl SubPath {
     }
     /// Signed area via the shoelace formula on the Bézier path (positive = clockwise in y-down).
     pub fn area(&self) -> f64 {
-        let mut bp = BezPath::new();
-        self.to_bezpath_into(&mut bp);
-        bp.area()
+        use kurbo::ParamCurveArea;
+        kurbo::segments(self.path_elements()).map(|s| s.signed_area()).sum()
     }
 }
 
@@ -905,9 +902,14 @@ impl PathData {
             sp.reverse();
         }
     }
+    /// Stream the same segments as `to_bezpath().segments()` without constructing that path.
+    pub(crate) fn path_segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
+        kurbo::segments(self.subpaths.iter().flat_map(SubPath::path_elements))
+    }
+
     /// Total length of all segments.
     pub fn length(&self) -> f64 {
-        self.to_bezpath().segments().map(|s| measured_arclen(&s, 1e-6)).sum()
+        self.path_segments().map(|s| measured_arclen(&s, 1e-6)).sum()
     }
 }
 
@@ -1070,6 +1072,7 @@ mod tests {
         assert_eq!(sp.anchors, before.anchors);
     }
     use super::*;
+    use kurbo::Shape;
 
     /// `bounds` walks the anchors in place: bit for bit what the kurbo path it stands for gives,
     /// joined with the point of each lone anchor, for lines, curves, open and closed subpaths, lone
@@ -1161,6 +1164,24 @@ mod tests {
         assert_eq!(p.bounds(), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert!((p.subpaths[0].area().abs() - 100.0).abs() < 1e-9);
         assert_eq!(p.subpaths[0].segment_count(), 4);
+    }
+
+    #[test]
+    fn subpath_area_matches_bezpath_for_open_and_closed_paths() {
+        // An open path's area here is the sum along its drawn segments without a closing line.
+        let mut bp = BezPath::new();
+        bp.move_to((7.0, 8.0));
+        bp.curve_to((12.0, 17.0), (21.0, -4.0), (30.0, 13.0));
+        bp.line_to((42.0, 15.0));
+        let mixed = PathData::from_bezpath(&bp).subpaths.remove(0);
+        for closed in [false, true] {
+            for mut sp in [mixed.clone(), SubPath::polyline(&[Point::new(5.0, 19.0)], closed), SubPath::new(Vec::new(), closed)] {
+                sp.closed = closed;
+                let mut reference = BezPath::new();
+                sp.to_bezpath_into(&mut reference);
+                assert_eq!(sp.area().to_bits(), reference.area().to_bits());
+            }
+        }
     }
 
     #[test]
@@ -1409,6 +1430,36 @@ mod tests {
     #[test]
     fn length_of_square() {
         assert!((square().length() - 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn streamed_length_matches_bezpath_of_mixed_subpaths() {
+        let lone = Point::new(1.0, 1.0);
+        let triangle = [Point::ZERO, Point::new(10.0, 0.0), Point::new(10.0, 10.0)];
+        let start = Point::new(20.0, 20.0);
+        let end = Point::new(30.0, 20.0);
+        let h_out = Point::new(23.0, 30.0);
+        let h_in = Point::new(27.0, 30.0);
+        let path = PathData::new(vec![
+            SubPath::new(vec![], true),
+            SubPath::polyline(&[lone], true),
+            SubPath::polyline(&triangle, true),
+            SubPath::new(vec![Anchor::with_handles(start, start, h_out), Anchor::with_handles(end, h_in, end)], false),
+        ]);
+        let mut expected = BezPath::new();
+        expected.move_to(lone);
+        expected.close_path();
+        expected.move_to(triangle[0]);
+        expected.line_to(triangle[1]);
+        expected.line_to(triangle[2]);
+        expected.line_to(triangle[0]);
+        expected.close_path();
+        expected.move_to(start);
+        expected.curve_to(h_out, h_in, end);
+        assert_eq!(path.to_bezpath().elements(), expected.elements());
+        assert_eq!(path.path_segments().collect::<Vec<_>>(), expected.segments().collect::<Vec<_>>());
+        let old_length: f64 = expected.segments().map(|s| measured_arclen(&s, 1e-6)).sum();
+        assert_eq!(path.length().to_bits(), old_length.to_bits());
     }
 
     /// A quadratic segment whose three points coincide measures 0, not NaN; quadratic segments

@@ -47,7 +47,8 @@ captured output.
   (storytold/pdfcraft#3752). A tray the job names wins, as does one in the user's `lpoptions`
   defaults, which `lp` adds to every job. `apply_queue_defaults` puts the same choice in the
   driver's tray option: `AUTO_SELECT` (an empty keyword, which `lp_args` never sends), labelled
-  "Auto Select", first and as the default unless the user's defaults name another tray. Apps
+  "Auto Select", first and as the default unless the user's defaults name another tray. Options
+  listed by `lpoptions` because no local PPD gives any don't get this choice. Apps
   may show their own translation of the label. Other CUPS builds don't know `AP_D_InputSlot`,
   so Linux jobs are unchanged.
 - **Flatpak:** the Freedesktop runtime has libcups but not `lpstat`/`lp`/`lpoptions`, so the app
@@ -58,9 +59,12 @@ captured output.
   - `--system-talk-name=org.freedesktop.Avahi`: driverless network printers (`lpstat -e`).
     Without it the list keeps the spooler's queues and loses only those.
   - `lp`: submitting jobs.
-  - Driver options (`printer_options`) come from the queue's PPD in `/etc/cups/ppd`; `lpoptions`
-    only marks which choices are current. Flatpak reserves `/etc`, so the host's PPDs, and with
-    them these options, are out of reach in a Flatpak whether or not `lpoptions` is there.
+  - `lpoptions` and `--share=network`: driver options (`printer_options`). For a queue of the
+    local scheduler they come from its PPD in `/etc/cups/ppd`, and `lpoptions` marks the current
+    choices. When that PPD gives none of them, as in a Flatpak, where the host's
+    `/etc` is hidden, or for a queue on a remote server, the options and their choices come from
+    `lpoptions -p NAME -l`. With CUPS 2.4.7 and only `--socket=cups`, `lpoptions` can't get the
+    PPD ("No printer-uri found") and the list is empty.
   - `--filesystem=~/.cups:ro`: the user's default printer and saved options, and a server named
     in their `client.conf`. A network server also needs `--share=network`. A server named only
     in the host's `/etc/cups/client.conf` is invisible in the sandbox, as is all of `/etc`;
@@ -76,7 +80,7 @@ captured output.
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
   device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
-  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
+  page sizes; empty elsewhere, where `cups::media_catalog` lists a CUPS queue's papers). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D
@@ -295,6 +299,15 @@ areas using the same serialized PrintTicket provider as submission. It reports u
 sheets and measures the first 64. Use `WindowsPaper::conservative_margins` for a size-based
 preview when several driver options share the same size, including a borderless option.
 Request the catalog on a worker because a driver may take time to respond.
+
+`windows_paper_sizes(queue)` lists the sizes in one driver's PrintCapabilities, up to 1024, with
+sides under 1 inch included and no margin queries. A custom size, the PostScript custom size
+included, is marked `custom` and has the size of the paper in the user's Printing Preferences, or
+in the printer's defaults when Windows gives no preferences for the user. A custom size has another
+paper's size while those settings choose that paper, and is left out when the driver gives no
+usable size for them. A roll, which fixes one side, is left out when the settings' paper does not
+have that side. Sizes with a side that is missing, zero, negative or over 200 inches are left out.
+The result is `None` when the driver can't be read. Call it on a worker too.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;

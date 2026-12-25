@@ -181,7 +181,7 @@ fn azerty_characters_bind_the_key_that_types_them() {
     for (name, press) in presses {
         let entry = read.entries.iter().find(|e| e.path[0] == name).unwrap_or_else(|| panic!("{name} not read"));
         let key = &entry.keys[0];
-        let chord: Chord = key.trigger.clone().unwrap_or_else(|e| panic!("{name}: {e}")).chord;
+        let chord: Chord = key.trigger.clone().unwrap_or_else(|e| panic!("{name}: {e}")).chord().unwrap_or_else(|| panic!("{name}: not a key chord"));
         assert!(layout.matches(&chord, &press, Platform::Mac), "{name}: {} is not the AZERTY press", key.text);
         assert!(key.notes.contains(&ReadNote::Azerty), "{name}: the report says how {} was read", key.text);
     }

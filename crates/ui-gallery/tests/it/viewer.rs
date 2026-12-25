@@ -2,21 +2,17 @@
 
 use craft_ui::contract::Level;
 use craft_ui::testing::trial;
-use craft_ui_gallery::viewer::{Catalog, ComponentInfo, PanelId, TabName, Workspace, default_for, load_layout, open_tabs, save_layout};
+use craft_ui_gallery::viewer::{Catalog, ComponentInfo, PanelId, TabName, default_layout, load_layout, open_tabs, save_layout};
 
-const COMPONENTS: [PanelId; 6] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview, PanelId::Tokens];
-const THEME: [PanelId; 5] = [PanelId::Preview, PanelId::Detail, PanelId::Problems, PanelId::AppSizes, PanelId::Tokens];
+const PANELS: [PanelId; 5] = [PanelId::Components, PanelId::Stories, PanelId::Properties, PanelId::Inspect, PanelId::Overview];
 
-/// Regression: a workspace's default layout that held another workspace's panel, or lost one of its own, opened the
-/// gallery with a missing or foreign panel.
+/// Regression: a default layout that lost one of its panels opened the gallery with a missing panel.
 #[trial]
-fn each_default_layout_is_valid_and_holds_exactly_its_workspaces_panels() {
-    for (workspace, panels) in [(Workspace::Components, &COMPONENTS[..]), (Workspace::Theme, &THEME[..])] {
-        let layout = default_for(workspace);
-        assert_eq!(layout.validate(), Ok(()));
-        for panel in COMPONENTS.iter().chain(&THEME) {
-            assert_eq!(layout.layout().contains(panel), panels.contains(panel), "{workspace:?} {panel:?}");
-        }
+fn the_default_layout_is_valid_and_holds_every_panel() {
+    let layout = default_layout();
+    assert_eq!(layout.validate(), Ok(()));
+    for panel in &PANELS {
+        assert!(layout.layout().contains(panel), "{panel:?}");
     }
 }
 
@@ -27,7 +23,7 @@ fn a_saved_layout_round_trips_its_component_tabs_by_name() {
     const LINK: &str = "craft_ui::buttons::link::Link";
     let catalog = Catalog::listing(vec![ComponentInfo::new(LINK, Level::Controls, "Link", &[])]);
     let open = |names: &[&str]| {
-        let mut dock = default_for(Workspace::Components);
+        let mut dock = default_layout();
         for name in names {
             let _ = dock.set_visible(PanelId::component(name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
         }
@@ -35,11 +31,11 @@ fn a_saved_layout_round_trips_its_component_tabs_by_name() {
     };
     let mut saved = open(&[LINK, "gone::Removed"]);
     let _ = saved.set_visible(PanelId::Stories, false, None, false, |_| craft_behavior::dock::Permissions::ALL);
-    let loaded = load_layout(&save_layout(&saved), Workspace::Components, &catalog);
+    let loaded = load_layout(&save_layout(&saved), &catalog);
     assert_eq!(loaded, open(&[LINK]));
     assert_eq!(open_tabs(&loaded), [TabName::from(LINK)]);
-    let unreadable = load_layout("{\"layout\":", Workspace::Theme, &catalog);
-    assert_eq!(unreadable, default_for(Workspace::Theme));
+    let unreadable = load_layout("{\"layout\":", &catalog);
+    assert_eq!(unreadable, default_layout());
 }
 
 /// A crate with no registrations here was linked out, which in a release web build loses its stories.
@@ -57,7 +53,7 @@ fn the_overview_is_pinned_and_a_component_tab_is_not() {
     use craft_behavior::dock::{Action, DockPlacement};
     let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(300.0, 200.0));
     let tab = PanelId::component("craft_ui::buttons::link::Link");
-    let mut dock = default_for(Workspace::Components);
+    let mut dock = default_layout();
     let _ = dock.set_visible(tab.clone(), true, Some(PanelId::Overview), false, |panel| panel.permissions());
     assert!(dock.layout().contains(&tab), "the component tab opens beside the Overview");
     let refused = [

@@ -224,6 +224,10 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
+    /// The hint the host gives each divider ([`DockPanels::source_hint`](super::DockPanels::source_hint)); none from
+    /// the host, no hint.
+    #[prop]
+    source_hint: Option<super::SourceHintFn<'a, P>>,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -254,6 +258,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             card: None,
             saved_height_floors: false,
             source_key: None,
+            source_hint: None,
             tab_look: PanelTabLook::Plain,
             laid: None,
             resized: Vec::new(),
@@ -550,19 +555,28 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             let _ = cx.part(CHEVRON, chevron).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
         }
         let dividers = plan.dividers(plan.divider_room(rect, cx.flow.is_rtl()), sizes.reach);
+        let hint_of = |kind: DividerKind<P>| self.source_hint.and_then(|source_hint| source_hint(&super::sources::SourceKind::Divider(kind)));
         for (key, _, divider) in dividers {
-            divider::declare(cx, rect, DIVIDER, key, &divider);
+            let hint = usize::try_from(key).ok().and_then(|index| self.anchor(index)).and_then(|anchor| hint_of(DividerKind::Groups(anchor.clone())));
+            let part = divider::declare(cx, rect, DIVIDER, key, &divider);
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
+            }
         }
         if self.bar == ColumnBar::Own {
             let mut edge = self.edge_divider(rect, &sizes);
-            if let Some(reach) = self.edge_reach(cx.style) {
+            let hint = self.anchor(0).and_then(|first| hint_of(DividerKind::ColumnEdge(first.clone())));
+            let reach = self.edge_reach(cx.style);
+            if let Some(reach) = reach {
                 // The rail's bar takes the pointer up to the divider, so the divider's hit area grows to the target size
                 // on the far side of the edge only.
                 edge.bar.max.x += (sizes.reach - edge.bar.width()).max(0.0) / 2.0;
                 edge.bar.min.x = edge.bar.min.x.max(edge.at - reach);
-                let _ = divider::declare(cx, rect, EDGE, 0, &edge).exact_hit();
-            } else {
-                divider::declare(cx, rect, EDGE, 0, &edge);
+            }
+            let part = divider::declare(cx, rect, EDGE, 0, &edge);
+            let part = if reach.is_some() { part.exact_hit() } else { part };
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
             }
         }
         self.laid = Some(plan);

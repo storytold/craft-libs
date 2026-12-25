@@ -85,13 +85,40 @@ fn split_into_grid_refuses_absurd_counts() {
     assert_eq!(split_into_grid(r, 500, 500, (0.0, 0.0)).len(), MAX_GRID_CELLS);
 }
 
-/// Handles far enough out made kurbo size a buffer past what any machine has.
+/// Handles far enough out made kurbo size a buffer past what any machine has. A point found for such
+/// a shape is a place in it.
 #[test]
 fn interior_point_of_a_far_out_shape_does_not_panic() {
     use craft_geom::{Affine, Rect, shapes};
     let mut path = shapes::ellipse(Rect::new(0.0, 0.0, 10.0, 10.0));
     path.transform(Affine::scale(1e154));
-    let _ = interior_point(&path);
+    let bounds = path.bounds().unwrap();
+    assert!(interior_point(&path).is_none_or(|p| bounds.contains(p)));
+}
+
+/// A cubic whose control points lie near the largest float has finite bounds, but points on it
+/// overflow; with a loose end elsewhere the gap search still answers.
+#[test]
+fn gap_search_over_a_cubic_near_the_largest_float_answers() {
+    use craft_geom::{Anchor, FillRule};
+    let big = f64::MAX / 2.0;
+    let (p0, p1, p2, p3) = (Point::new(-big, -big), Point::new(big, big), Point::new(big, -big), Point::new(-big, big));
+    let cubic = SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false);
+    let line = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(1.0, 0.0)], false);
+    let shapes = [Shape::new(PathData::single(cubic), FillRule::NonZero, 0), Shape::new(PathData::single(line), FillRule::NonZero, 1)];
+    let _ = find_gaps(&shapes, 1.0);
+    let _ = try_find_gaps(&shapes, 1.0);
+}
+
+/// A gap far smaller than the rounding of a point far out: the grid's finest cells are so narrow
+/// that no level is wide enough for the point.
+#[test]
+fn gap_search_with_a_gap_below_the_rounding_of_the_art_answers() {
+    use craft_geom::FillRule;
+    let p = Point::new(1e100, 1e100);
+    let shapes = [Shape::new(PathData::single(SubPath::polyline(&[p, p], false)), FillRule::NonZero, 0)];
+    let _ = find_gaps(&shapes, 1e-250);
+    let _ = try_find_gaps(&shapes, 1e-250);
 }
 
 /// A stretch starting this far along counted segments one by one, past the end of `usize`.
