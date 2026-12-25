@@ -97,7 +97,7 @@ pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 /// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
     pub(super) body: Rect,
-    /// The docked bar's height, which is also the height of an edge band.
+    /// The docked bar's height, which is also the height of an edge band without a `dock_band`.
     pub(super) bar: f32,
     pub(super) held: OptionsBarPlace,
     /// The height the body gains at its top once the bar floats: zero for a bar that floats already, is docked at the
@@ -105,8 +105,17 @@ pub(super) struct PlaceTarget {
     pub(super) freed: f32,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
+    /// The height of an edge band whose mark is a line along the edge, in place of a band as high as the bar.
+    pub(super) dock_band: Option<f32>,
     /// An opt-in floating bar may cross a body or window edge while its drag strip stays reachable.
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
+}
+
+impl PlaceTarget {
+    /// The top edge that docks the bar.
+    fn dock_top(&self) -> f32 {
+        if self.dock_band.is_some() { self.body.top() - self.freed } else { self.body.top() }
+    }
 }
 
 impl DropTarget<OptionsBarDrag> for PlaceTarget {
@@ -116,23 +125,27 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         if !at.x.is_finite() || !at.y.is_finite() {
             return None;
         }
-        let PlaceTarget { body, bar, held, freed, bottom_dock, floating } = self;
-        let in_dock_area = floating.is_none() || body.contains(at);
+        let PlaceTarget { body, bar, held, freed, bottom_dock, dock_band, floating } = self;
+        // The room whose edges dock the bar. A thin band lies at the edge the body has once the bar floats, so it is in the
+        // same place whether the bar is dragged out of its slot or floats already.
+        let room = Rect::from_min_max(pos2(body.left(), self.dock_top()), body.max);
+        let band = dock_band.unwrap_or(*bar);
+        let in_dock_area = floating.is_none() || room.contains(at);
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
             Landing { place: OptionsBarPlace::new(bottom, false, held.at), rect: Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar)) }
         };
         // Two bands and a bar between them do not fit a shorter room: the bar docks at the nearer half.
-        if in_dock_area && *bottom_dock && body.height() < 3.0 * bar {
-            return Some(docked(at.y > body.center().y));
+        if in_dock_area && *bottom_dock && room.height() < 3.0 * band {
+            return Some(docked(at.y > room.center().y));
         }
         // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band stops at
         // the middle.
-        let top_band = if *bottom_dock { *bar } else { bar.min(body.height() / 2.0) };
-        if in_dock_area && at.y < body.top() + top_band {
+        let top_band = if *bottom_dock { band } else { band.min(room.height() / 2.0) };
+        if in_dock_area && at.y < room.top() + top_band {
             return Some(docked(false));
         }
-        if in_dock_area && *bottom_dock && at.y > body.bottom() - bar {
+        if in_dock_area && *bottom_dock && at.y > room.bottom() - band {
             return Some(docked(true));
         }
         let corner = at - drag.grab;
@@ -151,6 +164,10 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
     }
 
     fn mark(&self, drop: &Landing) -> DropMark {
+        if self.dock_band.is_some() && !drop.place.floating {
+            let y = if drop.place.bottom { self.body.bottom() } else { self.dock_top() };
+            return DropMark::line(pos2(self.body.left(), y), pos2(self.body.right(), y));
+        }
         DropMark::region(self.floating.map_or(drop.rect, |(_, window)| drop.rect.intersect(window)))
     }
 }
