@@ -124,6 +124,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-svg: a drawing with many gradients opens in time that grows with their number
+
+- `vendor/usvg` is a copy of usvg 0.48.1 that lists the gradients, patterns, clip paths, masks and filters of a drawing
+  without comparing each with every one before it, and reads the content of a shared one once. The lists and their order
+  are the same. An app gets it with
+  `usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+
 ### craft-svg: long styles are read in time that grows with their length
 
 - `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
