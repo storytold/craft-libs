@@ -1,8 +1,11 @@
 //! The package readers and writer against the cases the DOCX, XLSX and PPTX readers they came
 //! from were tested with.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_opc::{
@@ -525,4 +528,243 @@ fn a_part_shorter_than_it_declares_is_refused_from_a_file() {
     let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
     assert!(file.read_optional_limited("a.xml", 64).is_err());
     assert!(file.read("b.xml").unwrap().is_some(), "an optional read costs only its allowance");
+}
+
+/// A file of `len` bytes that is zeros but for `pieces`, like a sparse file, without needing a
+/// file system that keeps one sparse (NTFS writes the zeros out). Every range read is logged.
+#[derive(Clone, Default)]
+struct SparseFile {
+    pieces: Vec<(u64, Vec<u8>)>,
+    len: u64,
+    pos: u64,
+    reads: Rc<RefCell<Vec<Range<u64>>>>,
+}
+
+impl SparseFile {
+    fn put(&mut self, bytes: &[u8]) {
+        match self.pieces.last_mut() {
+            Some((at, piece)) if *at + piece.len() as u64 == self.len => piece.extend_from_slice(bytes),
+            _ => self.pieces.push((self.len, bytes.to_vec())),
+        }
+        self.len += bytes.len() as u64;
+    }
+
+    fn bytes_at(&mut self, start: u64, len: usize) -> Vec<u8> {
+        let mut out = vec![0; len];
+        self.seek(SeekFrom::Start(start)).unwrap();
+        self.read_exact(&mut out).unwrap();
+        out
+    }
+}
+
+impl Read for SparseFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = (buf.len() as u64).min(self.len.saturating_sub(self.pos));
+        let (start, end) = (self.pos, self.pos + n);
+        let buf = &mut buf[..n as usize];
+        buf.fill(0);
+        for (at, piece) in &self.pieces {
+            let (from, to) = (start.max(*at), end.min(at + piece.len() as u64));
+            if from < to {
+                buf[(from - start) as usize..(to - start) as usize].copy_from_slice(&piece[(from - at) as usize..(to - at) as usize]);
+            }
+        }
+        if n > 0 {
+            self.reads.borrow_mut().push(start..end);
+        }
+        self.pos = end;
+        Ok(n as usize)
+    }
+}
+
+impl Seek for SparseFile {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = pos.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
+        Ok(self.pos)
+    }
+}
+
+/// One stored entry of a ZIP written by hand: where its local header starts, its size and CRC.
+struct Stored {
+    name: &'static str,
+    offset: u64,
+    size: u64,
+    crc: u32,
+}
+
+impl Stored {
+    /// Writes the local header; the caller writes the data after it.
+    fn local(file: &mut SparseFile, name: &'static str, size: u64, crc: u32) -> Stored {
+        let large = size > u64::from(u32::MAX);
+        let size32 = if large { u32::MAX } else { size as u32 };
+        let mut h = Vec::new();
+        h.extend(0x0403_4b50u32.to_le_bytes());
+        h.extend(45u16.to_le_bytes()); // version needed: ZIP64
+        h.extend([0, 0, 0, 0]); // flags, method: stored
+        h.extend([0, 0, 0x21, 0]); // time, date: 1980-01-01
+        h.extend(crc.to_le_bytes());
+        h.extend(size32.to_le_bytes());
+        h.extend(size32.to_le_bytes());
+        h.extend((name.len() as u16).to_le_bytes());
+        h.extend(if large { 20u16 } else { 0 }.to_le_bytes());
+        h.extend(name.as_bytes());
+        if large {
+            h.extend(1u16.to_le_bytes());
+            h.extend(16u16.to_le_bytes());
+            h.extend(size.to_le_bytes());
+            h.extend(size.to_le_bytes());
+        }
+        let offset = file.len;
+        file.put(&h);
+        Stored { name, offset, size, crc }
+    }
+
+    fn small(file: &mut SparseFile, name: &'static str, data: &[u8]) -> Stored {
+        let entry = Stored::local(file, name, data.len() as u64, crc32fast::hash(data));
+        file.put(data);
+        entry
+    }
+
+    fn central(&self) -> Vec<u8> {
+        let (large, far) = (self.size > u64::from(u32::MAX), self.offset > u64::from(u32::MAX));
+        let mut extra = Vec::new();
+        if large {
+            extra.extend(self.size.to_le_bytes());
+            extra.extend(self.size.to_le_bytes());
+        }
+        if far {
+            extra.extend(self.offset.to_le_bytes());
+        }
+        let size32 = if large { u32::MAX } else { self.size as u32 };
+        let mut h = Vec::new();
+        h.extend(0x0201_4b50u32.to_le_bytes());
+        h.extend(45u16.to_le_bytes());
+        h.extend(45u16.to_le_bytes());
+        h.extend([0, 0, 0, 0, 0, 0, 0x21, 0]);
+        h.extend(self.crc.to_le_bytes());
+        h.extend(size32.to_le_bytes());
+        h.extend(size32.to_le_bytes());
+        h.extend((self.name.len() as u16).to_le_bytes());
+        h.extend(if extra.is_empty() { 0u16 } else { 4 + extra.len() as u16 }.to_le_bytes());
+        h.extend([0; 10]); // comment length, disk, internal and external attributes
+        h.extend(if far { u32::MAX } else { self.offset as u32 }.to_le_bytes());
+        h.extend(self.name.as_bytes());
+        if !extra.is_empty() {
+            h.extend(1u16.to_le_bytes());
+            h.extend((extra.len() as u16).to_le_bytes());
+            h.extend(extra);
+        }
+        h
+    }
+}
+
+/// Writes the central directory and the ZIP64 and classic end records.
+fn finish_zip64(file: &mut SparseFile, entries: &[Stored]) {
+    let start = file.len;
+    for e in entries {
+        file.put(&e.central());
+    }
+    let (size, count, end64) = (file.len - start, entries.len() as u64, file.len);
+    let mut h = Vec::new();
+    h.extend(0x0606_4b50u32.to_le_bytes());
+    h.extend(44u64.to_le_bytes());
+    h.extend(45u16.to_le_bytes());
+    h.extend(45u16.to_le_bytes());
+    h.extend([0; 8]); // this disk, the directory's disk
+    h.extend(count.to_le_bytes());
+    h.extend(count.to_le_bytes());
+    h.extend(size.to_le_bytes());
+    h.extend(start.to_le_bytes());
+    h.extend(0x0706_4b50u32.to_le_bytes());
+    h.extend(0u32.to_le_bytes());
+    h.extend(end64.to_le_bytes());
+    h.extend(1u32.to_le_bytes());
+    h.extend(0x0605_4b50u32.to_le_bytes());
+    h.extend([0; 4]);
+    h.extend((count as u16).to_le_bytes());
+    h.extend((count as u16).to_le_bytes());
+    h.extend((size as u32).to_le_bytes());
+    h.extend(u32::MAX.to_le_bytes()); // the directory starts past 4 GiB: see the ZIP64 record
+    h.extend(0u16.to_le_bytes());
+    file.put(&h);
+}
+
+/// The CRC-32 of `head`, `zeros` zero bytes and `tail`, without hashing the zeros one by one.
+fn crc_with_zeros(head: &[u8], zeros: u64, tail: &[u8]) -> u32 {
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(head);
+    let mut chunk = crc32fast::Hasher::new();
+    chunk.update(&[0; 1 << 20]);
+    let mut left = zeros;
+    assert_eq!(left % (1 << 20), 0);
+    let mut doubled = chunk;
+    let mut step = 1u64 << 20;
+    while left > 0 {
+        if left & step != 0 {
+            crc.combine(&doubled);
+            left -= step;
+        }
+        let same = doubled.clone();
+        doubled.combine(&same);
+        step <<= 1;
+    }
+    crc.update(tail);
+    crc.finalize()
+}
+
+/// A deck with a stored video over 4 GiB, and parts after it whose entries start past 4 GiB
+/// (ZIP64 sizes and offsets), built in a sparse file: opening it reads the index and no byte of
+/// the video, an ordinary read refuses the video under the limits, and the video's range and the
+/// parts after it are read where they lie.
+#[test]
+fn a_package_over_4_gib_opens_from_its_index() {
+    const HEAD: &[u8] = b"the video starts here";
+    const TAIL: &[u8] = b"and ends here";
+    let zeros = 4u64 << 30;
+    let video_len = HEAD.len() as u64 + zeros + TAIL.len() as u64;
+    let slide = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#;
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/video" Target="../media/media1.mp4"/></Relationships>"#;
+    let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="mp4" ContentType="video/mp4"/></Types>"#;
+
+    let mut file = SparseFile::default();
+    let mut entries = vec![Stored::small(&mut file, "[Content_Types].xml", types)];
+    entries.push(Stored::local(&mut file, "ppt/media/media1.mp4", video_len, crc_with_zeros(HEAD, zeros, TAIL)));
+    let video_start = file.len;
+    file.put(HEAD);
+    file.len += zeros;
+    file.put(TAIL);
+    entries.push(Stored::small(&mut file, "ppt/slides/slide1.xml", slide));
+    entries.push(Stored::small(&mut file, "ppt/slides/_rels/slide1.xml.rels", rels));
+    assert!(entries[2].offset > u64::from(u32::MAX));
+    finish_zip64(&mut file, &entries);
+    // The window the end records are looked for in: here the index, the parts after the video
+    // and the video's last 64 KiB.
+    let tail = file.len - (64 << 10) - 22;
+    let reads = Rc::clone(&file.reads);
+    let beyond_tail = || reads.borrow().iter().filter(|r| r.start < tail).cloned().collect::<Vec<_>>();
+
+    let mut own_handle = file.clone();
+    let mut pkg = SeekablePackage::open(file, &LIMITS, INDEX).unwrap();
+    assert_eq!(beyond_tail(), [], "opening read only the end of the file");
+    let read: u64 = reads.borrow().iter().map(|r| r.end - r.start).sum();
+    assert!(read < video_len / 1000, "opening read {read} bytes");
+
+    assert_eq!(pkg.read("ppt/slides/slide1.xml"), Ok(Some(slide.to_vec())), "a part past 4 GiB, its checksum verified");
+    let rels = pkg.rels("ppt/slides/slide1.xml").unwrap();
+    let target = rels.target("rId1").unwrap().to_string();
+    assert_eq!(pkg.read(&target), Err(Error::PartTooLarge { part: target.clone(), limit: LIMITS.max_part }));
+    assert_eq!(beyond_tail(), [], "the video was refused from its declared size");
+
+    let range = pkg.stored_range(&target).unwrap().expect("a stored part");
+    assert_eq!((range.start, range.len), (video_start, video_len));
+    assert_eq!(own_handle.bytes_at(range.start, HEAD.len()), HEAD);
+    assert_eq!(own_handle.bytes_at(range.start + range.len - TAIL.len() as u64, TAIL.len()), TAIL);
+    let range = pkg.stored_range("ppt/slides/slide1.xml").unwrap().expect("a stored part");
+    assert!(range.start > u64::from(u32::MAX));
+    assert_eq!(own_handle.bytes_at(range.start, slide.len()), slide);
 }

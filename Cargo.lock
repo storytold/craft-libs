@@ -4015,6 +4015,7 @@ version = "0.1.0"
 dependencies = [
  "craft-xml",
  "craft-zip",
+ "crc32fast",
  "log",
  "thiserror 2.0.21",
  "zip",
