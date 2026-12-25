@@ -174,6 +174,12 @@ impl FaceInfo {
         let Some(path) = &self.path else { return true };
         self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
     }
+
+    /// A number that tells apart the bytes faces were added from ([`crate::Catalog::add_bytes`]): the same for the
+    /// faces of one addition, and never given to another addition by the same catalog; `None` for a face of a file.
+    pub fn bytes_revision(&self) -> Option<u64> {
+        self.blob
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.

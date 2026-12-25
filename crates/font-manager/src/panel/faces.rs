@@ -52,15 +52,17 @@ pub enum Owner {
 /// A face as the registry has it: ready to draw, still loading, or not drawable.
 pub(crate) use craft_ui::fonts::FaceState as Shown;
 
-/// The registry key of `face` drawn whole: one family per file, its revision, index and variation setting. A file
-/// saved again gets new keys once the catalog has read it again, so its faces are not drawn from the old file.
+/// The registry key of `face` drawn whole: one family per file, its revision, index and variation setting, and the
+/// bytes revision of a byte-backed face. A file saved again gets new keys once the catalog has read it again, so its
+/// faces are not drawn from the old file; byte-backed faces added from different bytes get different keys.
 fn key(owner: Owner, face: &FaceInfo) -> String {
     let file = match &face.path {
         Some(path) => format!("{}@{:x}", path.display(), face.file_revision().unwrap_or_default()),
         None => face.postscript_name.clone().or_else(|| face.full_name.clone()).unwrap_or_else(|| face.family.clone()),
     };
     let coords: String = face.variations.iter().map(|(tag, v)| format!(" {}={v}", String::from_utf8_lossy(tag))).collect();
-    format!("face:{owner:?}:{file}#{}{coords}", face.index)
+    let bytes = face.bytes_revision().map(|rev| format!(" @{rev:x}")).unwrap_or_default();
+    format!("face:{owner:?}:{file}#{}{coords}{bytes}", face.index)
 }
 
 /// The registry key of a face drawn from `cut`: the whole face's key `whole` and the cut's characters.

@@ -433,3 +433,26 @@ fn a_scan_before_a_retried_job_is_made_cannot_retry_that_job_again() {
     catalog.rescan();
     assert!(matches!(ask(), Some(FaceState::Loading)), "a later scan can");
 }
+
+#[trial]
+fn byte_backed_faces_with_the_same_name_get_distinct_keys() {
+    let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    let Some(bytes) = present(std::fs::read(SARABUN).ok(), "the test font is readable") else { return };
+    let first = catalog.add_bytes(bytes.clone(), Source::Bundled, &Limits::default()).ok().and_then(|f| f.into_iter().next());
+    let second = catalog.add_bytes(bytes, Source::Bundled, &Limits::default()).ok().and_then(|f| f.into_iter().next());
+    let (Some(first), Some(second)) = (present(first, "the first byte-backed face"), present(second, "the second byte-backed face")) else { return };
+    assert_eq!(first.postscript_name, second.postscript_name);
+    assert_eq!(first.index, second.index);
+    assert_eq!(first.variations, second.variations);
+    assert!(first.bytes_revision().is_some());
+    assert!(second.bytes_revision().is_some());
+    assert_ne!(first.bytes_revision(), second.bytes_revision());
+    assert_ne!(key(Owner::Installed, &first), key(Owner::Installed, &second));
+
+    let path = Path::new(SARABUN);
+    let file_face = catalog.add_file(path, Source::Bundled, &Limits::default()).ok().and_then(|f| f.into_iter().next());
+    let Some(file_face) = present(file_face, "the file-backed face") else { return };
+    assert_eq!(file_face.bytes_revision(), None);
+    let expected = format!("face:Installed:{}@{:x}#{}", path.display(), file_face.file_revision().unwrap_or_default(), file_face.index);
+    assert_eq!(key(Owner::Installed, &file_face), expected);
+}
