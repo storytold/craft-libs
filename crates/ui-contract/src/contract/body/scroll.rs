@@ -445,8 +445,9 @@ impl BodyHooks<'_> {
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
             let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
             let hidden = HiddenContent::new(content, view.size(), offset, rtl);
-            let lane = at.max.y - view.max.y;
-            let shown = view.with_max_y(self.shown_bottom(at) - lane);
+            // The lane by itself: the room's bottom can be infinite.
+            let lane = overflow_inset(scroll, Vec2::new(ex, ey), at.size(), self.thickness()).y;
+            let shown = view.with_max_y((self.shown_bottom(at) - lane).max(view.min.y));
             ui.painter().extend(ScrollBar::fades(shown, hidden, background));
         }
         if let Some(view) = self.view {
