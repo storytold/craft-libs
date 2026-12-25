@@ -401,8 +401,9 @@ impl StackDialog for HostedSaveForWeb {
 
     /// Done (the `choice` field) answers at once with the settings and no path. Otherwise it answers only once the app
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
-    /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
-    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+    /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves, and a
+    /// colour answer the dialog has not applied yet holds it for the pass that applies it.
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
         self.refused_after_variant = None;
         if let Some((_, result)) = self.accepted_after_variant.take() {
             return Some(result);
@@ -411,7 +412,11 @@ impl StackDialog for HostedSaveForWeb {
             return None;
         }
         let action = if std::mem::take(&mut self.done) { FinishAction::Done } else { FinishAction::Save };
-        if self.variant_pending {
+        let color_queued = self.requests.has_color_answer();
+        if color_queued {
+            ctx.request_repaint();
+        }
+        if self.variant_pending || color_queued {
             self.confirm_after_variant = Some(action);
             return None;
         }
@@ -426,7 +431,7 @@ impl StackDialog for HostedSaveForWeb {
         self.requests.answer_color(key, color);
     }
 
-    /// Waiting on a pending variant or file dialog, or Accepted while a deferred result awaits collection.
+    /// Waiting on a pending variant, queued colour answer or file dialog, or Accepted while a deferred result awaits collection.
     fn held_state(&self) -> Option<HeldOk> {
         if self.accepted_after_variant.is_some() {
             Some(HeldOk::Accepted)
@@ -672,11 +677,13 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        // A path answer closes the dialog with a result; a held confirmation still decides what it publishes.
+        let path_closed = shown.closed.is_some() && shown.result.is_some();
         if !measuring
-            && !self.variant_pending
-            && shown.closed.is_none()
+            && (path_closed || (!self.variant_pending && shown.closed.is_none()))
             && let Some(action) = self.confirm_after_variant.take()
         {
+            shown.closed = None;
             // A held confirmation already chose Save or Done. A footer click cannot publish a different completion.
             let _ = shown.requests.take_path();
             let accepted = match (action, shown.result.take()) {

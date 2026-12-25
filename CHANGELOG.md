@@ -191,6 +191,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-ui-patterns: hosted Save for Web keeps a colour answered just before a confirmation
+
+- A confirmation that arrives before the dialog applied a colour the app answered now waits one pass
+  (`HeldOk::Waiting`), so the confirmed settings include that matte. It used to return the old one. A colour answered
+  for a Color Table entry reaches `take_table_events` before the dialog closes; it used to be dropped.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,

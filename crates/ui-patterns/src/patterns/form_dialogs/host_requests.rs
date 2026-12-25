@@ -153,6 +153,11 @@ impl HostRequests {
         self.answers.push(HostAnswer::Color { key: key.into(), color });
     }
 
+    /// Whether a colour answer waits for the dialog to apply it.
+    pub(super) fn has_color_answer(&self) -> bool {
+        self.answers.iter().any(|answer| matches!(answer, HostAnswer::Color { .. }))
+    }
+
     /// Answers the Browse request `key` with `path`: the dialog writes it into its values in its next pass.
     pub fn answer_path(&mut self, key: impl Into<String>, path: PathBuf) {
         self.path = None;

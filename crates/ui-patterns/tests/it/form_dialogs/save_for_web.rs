@@ -5,8 +5,8 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, MATTE_COLOR_KEY, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY,
+    SaveForWebDialog, SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -91,6 +91,52 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
     web.answer_path(SAVE_PATH_KEY, PathBuf::from("wide.png"));
     let result = web.confirm(fixture.ctx()).expect("Save returns the exact unlinked size");
     assert_eq!((result.width, result.height), (22_501, 37));
+}
+
+#[trial]
+fn a_confirmation_includes_a_colour_answered_just_before_it() {
+    for (choice, answered) in [("done", false), ("save", false), ("done", true), ("save", true)] {
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        let id = {
+            let mut host = host.borrow_mut();
+            let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+            host.set_json_field(fixture.ctx(), id, "choice", choice.into()).expect("the choice is set");
+            if answered {
+                host.get_mut::<HostedSaveForWeb>().expect("open").answer_path(SAVE_PATH_KEY, PathBuf::from("poster.jpg"));
+            } else {
+                host.set_json_field(fixture.ctx(), id, "path", "poster.jpg".into()).expect("the path is set");
+            }
+            host.answer_color(id, MATTE_COLOR_KEY, Srgba::rgb(1.0, 0.0, 1.0));
+            assert!(!host.confirm_by_id(fixture.ctx(), id), "{choice}: the colour is not applied yet");
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
+            id
+        };
+        fixture.frame(Vec::new());
+        assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted), "{choice}, path answered: {answered}");
+        fixture.settle();
+        let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the held confirmation finishes");
+        assert_eq!(result.options.matte, [255, 0, 255], "{choice}");
+        assert_eq!(result.path.is_some(), choice == "save", "path answered: {answered}");
+    }
+}
+
+#[trial]
+fn a_palette_colour_answered_just_before_a_confirmation_reaches_the_host() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    show_palette(&host, &mut fixture);
+    let cell = fixture.by_label("1 #00ff00").expect("the Color Table lists the palette");
+    fixture.click(&cell).key(Key::Enter, Modifiers::NONE).settle();
+    let (id, _) = host.borrow_mut().take_color_request().expect("opening a cell asks for its colour");
+    {
+        let mut host = host.borrow_mut();
+        host.set_json_field(fixture.ctx(), id, "choice", "done".into()).expect("the choice is set");
+        host.answer_color(id, PALETTE_COLOR_KEY, Srgba::rgb(1.0, 0.0, 1.0));
+        assert!(!host.confirm_by_id(fixture.ctx(), id), "the colour is not applied yet");
+    }
+    fixture.frame(Vec::new());
+    assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+    let shift = (ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]]);
+    assert_eq!(table_events(&host), vec![shift], "the host can take the edit before the dialog closes");
 }
 
 #[trial]
