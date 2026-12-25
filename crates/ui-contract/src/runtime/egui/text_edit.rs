@@ -649,6 +649,15 @@ impl egui::TextBuffer for TrackedText<'_> {
             self.edits.push((start, end - start, 0));
         }
     }
+
+    /// egui's own redo (Ctrl+Y) puts back a text the field had, which can be longer than the limit.
+    fn replace_with(&mut self, text: &str) {
+        self.removed.clear();
+        *self.refused = None;
+        self.edits.push((0, self.text.chars().count(), 0));
+        self.edits.push((0, 0, text.chars().count()));
+        text.clone_into(self.text);
+    }
 }
 
 /// Every [`RangeInk`].

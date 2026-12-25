@@ -2804,6 +2804,22 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
     }
 }
 
+/// Ctrl+Y is egui's own redo: it puts back a value longer than the budget whole (photocraft#28441).
+#[trial]
+fn redo_with_ctrl_y_does_not_cut_a_value_past_a_utf16_budget() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(4), ..TextOptions::default() }, false);
+    fixture.os(craft_keymap::Os::Linux);
+    *value.borrow_mut() = "abcdefgh".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 8, 8)).settle();
+    fixture.key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Z, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefgh", "undone");
+    fixture.key(egui::Key::Y, egui::Modifiers::COMMAND).settle();
+    assert_eq!(&*value.borrow(), "abcdefg", "redone");
+}
+
 /// Text that is refused leaves the selection too, so shorter text entered next still replaces it.
 #[trial]
 fn text_a_utf16_budget_refuses_leaves_the_selection() {
