@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plotter: read and change the settings of a Summa cutter
+
+- `summa_menu` builds the bytes that enter and leave the cutter's command interpreter, ask for all settings or one
+  (`MENU`) and change one (`SET`). `parse_menu` gives each setting's name, numeric range or choices, and current value.
+- Names and values that could end the command and start another are refused.
+- Written from Summa's programmer's guide and not tried on a cutter. The caller does the I/O.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
