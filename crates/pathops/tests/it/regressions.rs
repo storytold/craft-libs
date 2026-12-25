@@ -97,10 +97,13 @@ fn paths_that_cross_at_an_anchor_leave_one_anchor_there() {
     assert!(half.subpaths[0].anchors.iter().any(|a| a.p == kurbo::Point::new(100.0, 50.0)), "{half:?}");
     assert!(close(area(&half, NZ), area(&circle, NZ) / 2.0, 1e-6));
     use PathfinderOp::{Divide, Exclude, Merge, MinusFront, Trim};
-    for op in [MinusFront, Exclude, Divide, Trim, Merge] {
+    let (left, right) = (area(&half, NZ), area(&rectangle, NZ));
+    for (op, want) in [(MinusFront, left), (Exclude, right), (Divide, left + right), (Trim, left + right), (Merge, left + right)] {
         let out = pathfinder(op, &stack);
         let closest = closest_anchors(&out.iter().map(|s| &s.path).collect::<Vec<_>>());
         assert!(closest > 1.0, "{op:?}: two anchors {closest} pt apart");
+        let covered: f64 = out.iter().map(|s| area(&s.path, s.rule)).sum();
+        assert!(close(covered, want, 1e-6), "{op:?} covers {covered}, want {want}");
     }
 }
 
@@ -125,9 +128,9 @@ fn crossing_circles_leave_one_anchor_at_each_crossing() {
         {
             let closest = closest_anchors(&paths.iter().collect::<Vec<_>>());
             assert!(closest > DEFAULT_PRECISION / 16.0, "{what}: two anchors {closest} pt apart from {pair:?}");
+            let covered: f64 = paths.iter().map(|p| area(p, NZ)).sum();
+            assert!(close(covered, area(&united, NZ), 1e-7), "{what} covers {covered} from {pair:?}");
         }
-        let covered: f64 = faces.iter().map(|s| area(&s.path, NZ)).sum();
-        assert!(close(covered, area(&united, NZ), 1e-7), "the faces cover {covered} from {pair:?}");
     }
 }
 

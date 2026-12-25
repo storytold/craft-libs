@@ -7,6 +7,7 @@
 //! spot one point, so that every contour through it, those without the stub too, gets the same
 //! corner and the faces around it still meet.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use kurbo::{BezPath, CubicBez, ParamCurve as _, Point, Rect, Vec2};
@@ -33,6 +34,8 @@ pub(crate) struct Welds {
     /// By grid cell of size `limits`, the points a contour can end a segment at, each with the point
     /// it goes to: the ends of the stubs, and all points of an arrangement.
     ends: HashMap<(i64, i64), Vec<(Point, Point)>>,
+    /// Where each of the points in `ends` goes to, by its [`key_of`]: most ends are one of them.
+    exact: HashMap<(u64, u64), Point>,
     /// The size up to which a piece within one spot is a stub.
     limits: (f64, f64),
 }
@@ -80,6 +83,11 @@ fn reversed(c: CubicBez) -> CubicBez {
 
 fn cell_of(p: Point, size: (f64, f64)) -> (i64, i64) {
     ((p.x / size.0).floor() as i64, (p.y / size.1).floor() as i64)
+}
+
+/// `p` as a map key, the same for a zero of either sign.
+fn key_of(p: Point) -> (u64, u64) {
+    ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
 }
 
 /// `c` starting at `to`, a point near its start: cut shorter or run on along itself up to there, so
@@ -146,9 +154,9 @@ impl Welds {
     /// does not take them.
     fn keep_apart(&mut self, points: impl Iterator<Item = Point>) {
         for p in points {
-            let here = self.ends.entry(cell_of(p, self.limits)).or_default();
-            if !here.iter().any(|e| e.0 == p) {
-                here.push((p, p));
+            if let Entry::Vacant(here) = self.exact.entry(key_of(p)) {
+                here.insert(p);
+                self.ends.entry(cell_of(p, self.limits)).or_default().push((p, p));
             }
         }
     }
@@ -200,34 +208,31 @@ impl Welds {
         before: &[Point],
     ) -> Self {
         let limits = stub_limits(eps, precision);
-        // How far the sweep moves points, up to which two of them are the same.
+        // How far the sweep moves points at most.
         let slack = limits.1;
         let fits = |r: Rect| r.width() <= limits.0 && r.height() <= limits.1;
         let stubs: Vec<[Point; 2]> = edges.filter(|[a, b]| a != b && fits(Rect::from_points(*a, *b))).collect();
         if stubs.is_empty() {
-            return Self { ends: HashMap::new(), limits };
+            return Self { limits, ..Self::default() };
         }
         let grid = |points: &[Point]| {
             let mut near: HashMap<(i64, i64), Vec<Point>> = HashMap::new();
-            for &a in points {
-                let same = near.entry(cell_of(a, (slack, slack))).or_default();
-                if !same.contains(&a) {
-                    same.push(a);
-                }
+            let mut seen = HashSet::new();
+            for &a in points.iter().filter(|&&a| seen.insert(key_of(a))) {
+                near.entry(cell_of(a, (slack, slack))).or_default().push(a);
             }
             near
         };
         let (anchors, before) = (grid(anchors), grid(before));
         let anchor_at = |p: Point| nearest(&anchors, (slack, slack), p, |a| *a).copied();
         let before_at = |p: Point| nearest(&before, (slack, slack), p, |a| *a).copied();
-        let key = |p: Point| (p.x.to_bits(), p.y.to_bits());
         let mut ids: HashMap<(u64, u64), usize> = HashMap::new();
         let mut points: Vec<Point> = Vec::new();
         let mut clusters: Vec<Cluster> = Vec::new();
         let mut parent: Vec<usize> = Vec::new();
         for ends in stubs {
             let [a, b] = ends.map(|p| {
-                let id = *ids.entry(key(p)).or_insert_with(|| {
+                let id = *ids.entry(key_of(p)).or_insert_with(|| {
                     points.push(p);
                     clusters.push(Cluster { bounds: Rect::from_points(p, p), anchor: anchor_at(p), before: before_at(p) });
                     parent.push(parent.len());
@@ -238,9 +243,9 @@ impl Welds {
             let (root, child) = (a.min(b), a.max(b));
             let (Some(&r), Some(&c)) = (clusters.get(root), clusters.get(child)) else { continue };
             let bounds = r.bounds.union(c.bounds);
-            // Two anchors the sweep can tell apart are the art's own short edge, and two points an
-            // earlier weld left apart are corners of the faces around.
-            let two = |p: Option<Point>, q: Option<Point>| matches!((p, q), (Some(p), Some(q)) if p.distance(q) > slack);
+            // Two anchors further apart than the sweep's tolerance are the art's own short edge, and
+            // two such points an earlier weld left apart are corners of the faces around.
+            let two = |p: Option<Point>, q: Option<Point>| matches!((p, q), (Some(p), Some(q)) if p.distance(q) > eps);
             if root == child || two(r.anchor, c.anchor) || two(r.before, c.before) || !fits(bounds) {
                 continue;
             }
@@ -255,7 +260,7 @@ impl Welds {
             spots.entry(r).or_default().0.push(p);
         }
         spots.retain(|_, (cuts, _)| cuts.len() > 1);
-        let spot_of = |p: Point| ids.get(&key(p)).and_then(|&i| root.get(i)).copied();
+        let spot_of = |p: Point| ids.get(&key_of(p)).and_then(|&i| root.get(i)).copied();
         let edges = headed(&|p| spot_of(p).is_some_and(|r| spots.contains_key(&r)), 8.0 * limits.0);
         for (ends, headings) in edges {
             let at = ends.map(spot_of);
@@ -282,19 +287,20 @@ impl Welds {
                 Some((r, (anchor.unwrap_or(least.0), anchor.is_some())))
             })
             .collect();
-        let mut ends: HashMap<(i64, i64), Vec<(Point, Point)>> = HashMap::new();
+        let mut welds = Self { limits, ..Self::default() };
         for (&p, r) in points.iter().zip(&root) {
             // An input anchor beside a crossing, rather than on it, stays an anchor of its own.
-            let to = kept.get(r).filter(|k| k.1 || anchor_at(p).is_none());
-            ends.entry(cell_of(p, limits)).or_default().push((p, to.map_or(p, |k| k.0)));
+            let to = kept.get(r).filter(|k| k.1 || anchor_at(p).is_none()).map_or(p, |k| k.0);
+            welds.exact.insert(key_of(p), to);
+            welds.ends.entry(cell_of(p, limits)).or_default().push((p, to));
         }
-        Self { ends, limits }
+        welds
     }
 
     /// The point the end `p` of a contour's segment goes to: that of the spot it is in, or `p`
     /// itself where there is none.
     fn point(&self, p: Point) -> Point {
-        nearest(&self.ends, self.limits, p, |e| e.0).map_or(p, |e| e.1)
+        self.exact.get(&key_of(p)).copied().unwrap_or_else(|| nearest(&self.ends, self.limits, p, |e| e.0).map_or(p, |e| e.1))
     }
 
     /// `path`, a set of closed contours, with its points welded as [`Self::weld`] does and without
@@ -336,9 +342,11 @@ impl Welds {
     fn moved(&self, segs: impl Iterator<Item = Seg>) -> Vec<Seg> {
         segs.filter_map(|s| {
             let (a, b) = (self.point(s.c.p0), self.point(s.c.p3));
-            // Both ends can lie off the spot's points; a longer curve is a loop back to the spot.
+            // Both ends can lie off the spot's points; a longer curve is a loop back to the spot, and
+            // so is one that ends where it starts.
             let size = Rect::from_points(s.c.p0, s.c.p3).union_pt(s.c.p1).union_pt(s.c.p2);
-            if a == b && size.width() <= 3.0 * self.limits.0 && size.height() <= 3.0 * self.limits.1 {
+            let closed = !s.line && s.c.p0 == s.c.p3 && size.area() > 0.0;
+            if a == b && !closed && size.width() <= 3.0 * self.limits.0 && size.height() <= 3.0 * self.limits.1 {
                 return None;
             }
             if s.line {
@@ -535,6 +543,10 @@ mod tests {
         let drawn: Vec<(f64, f64)> = (0..6).map(|k| (f64::from(k) * step, 0.0)).chain([(0.0, 10.0)]).collect();
         let edges = ring(&drawn);
         assert_eq!(starts(&welds(&edges, DEFAULT_PRECISION, &drawn).weld(edges.clone())), starts(&edges));
+        // Closer together than the sweep can move a point, yet drawn.
+        let drawn = [(0.0, 0.0), (3.0 * EPS, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let edges = ring(&drawn);
+        assert_eq!(starts(&welds(&edges, DEFAULT_PRECISION, &drawn).weld(edges.clone())), starts(&edges));
         let cut = ring(&[(0.0, 0.0), (step, 0.0), (10.0, 10.0), (0.0, 10.0)]);
         assert_eq!(welds(&cut, DEFAULT_PRECISION, &[]).weld(cut.clone()).len(), 3);
         assert_eq!(welds(&cut, step, &[]).weld(cut.clone()).len(), 4);
@@ -559,5 +571,13 @@ mod tests {
         let welded = welds(&edges, DEFAULT_PRECISION, &[]).weld(edges.clone());
         assert_eq!(welded.len(), 1, "{welded:?}");
         assert_eq!(welded[0].c.p0, welded[0].c.p3);
+        // A contour of one curve that ends where it starts has area however small it is.
+        let speck = CubicBez::new(a, Point::new(1e-6, 1e-6), Point::new(-1e-6, 1e-6), a);
+        let mut path = BezPath::new();
+        path.move_to(speck.p0);
+        path.curve_to(speck.p1, speck.p2, speck.p3);
+        path.close_path();
+        let kept = welds(&edges, DEFAULT_PRECISION, &[]).weld_path(&path).unwrap();
+        assert_eq!(kept.segments().next(), Some(kurbo::PathSeg::Cubic(speck)));
     }
 }
