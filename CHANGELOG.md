@@ -24,6 +24,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Gap detection finds bridges and merges on overlapping art where it reported `TooManyPieces`, such as a ring of 12
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
+- `FaceMerger` merges the faces beside a thin overlap into one outline when other outlines of the art touch.
 
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
@@ -37,6 +38,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
+
+### craft-ui-patterns and craft-menu: a shared What's New list
+
+- `patterns::whats_new` shows a version's main new features: a picture, a name, one line and Show Me for each, and a
+  Turn On switch for a feature with a setting. The app supplies the entries and does what the buttons ask for.
+- `WhatsNewButton` opens the list from a title bar or a start screen, with a dot or a count while entries are unread.
+  The user can turn the dot off in the list.
+- `HelpMenu::whats_new(true)` adds What's New… to the Help menu. It runs `help.whatsNew`, as the button does.
 
 ### craft-ui-widgets: large document tabs are only taller
 
