@@ -716,10 +716,13 @@ fn try_merge(run: &[Seg], tidy: &Tidy) -> Option<Seg> {
     Some(Seg { c, line: false })
 }
 
-/// Is the straight piece `line` within `tol` of `curve` at its ends and at the eighths between them?
-fn lies_on(line: &CubicBez, curve: &CubicBez, tol: f64) -> bool {
-    use kurbo::ParamCurveNearest;
-    (0..=8).all(|k| curve.nearest(line.p0.lerp(line.p3, f64::from(k) / 8.0), 1e-12).distance_sq.sqrt() <= tol)
+/// Is `piece` within `tol` of `curve` at its ends and at the eighths between them?
+fn lies_on(piece: &Seg, curve: &CubicBez, tol: f64) -> bool {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    (0..=8).map(|k| f64::from(k) / 8.0).all(|t| {
+        let p = if piece.line { piece.c.p0.lerp(piece.c.p3, t) } else { piece.c.eval(t) };
+        curve.nearest(p, 1e-12).distance_sq.sqrt() <= tol
+    })
 }
 
 /// If every piece of `run` lies on one input cubic, return the exact sub-curve spanning the run.
@@ -767,7 +770,10 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
             continue;
         }
         let merged = CubicBez::new(a, sub.p1, sub.p2, b);
-        if run.iter().any(|s| s.line && !lies_on(&s.c, &merged, line_tol)) {
+        // Another input curve through the same ends can be within `tol` too, so the curved pieces
+        // beside a line are measured as well.
+        let on_merged = |s: &Seg| lies_on(s, &merged, if s.line { line_tol } else { line_tol.max(tidy.precision) });
+        if run.iter().any(|s| s.line) && !run.iter().all(on_merged) {
             continue;
         }
         return Some(merged);
@@ -1543,6 +1549,24 @@ mod tests {
         for precision in [0.0, 1e-6, DEFAULT_PRECISION] {
             let joined = try_merge(&run, &Tidy::keeping(precision, [&outline])).expect("the line is on the curve");
             assert!(!joined.line && joined.c.p2.distance(c.p2) < 1e-4, "at {precision}: {joined:?}");
+        }
+    }
+
+    /// Far from the origin the tolerance for the middle of a piece is wider than the gap between two
+    /// shallow curves through the same ends. A line still joins the curve that its neighbor is a
+    /// piece of, whichever of the two is listed first.
+    #[test]
+    fn a_short_line_joins_the_curve_of_its_neighbor_beside_another_through_the_same_ends() {
+        let shallow = |h: f64| CubicBez::new((100_000.0, 0.0), (100_033.0, h), (100_067.0, h), (100_100.0, 0.0));
+        let outline = |c: &CubicBez| BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)]);
+        // The middles of the two are 0.5 apart.
+        let (own, other) = (shallow(1.0 / 3.0), shallow(-1.0 / 3.0));
+        let piece = own.subsegment(0.0..0.9995);
+        let run = [Seg { c: piece, line: false }, Seg::line(piece.p3, own.p3)];
+        for listed in [[&own, &other], [&other, &own]] {
+            let outlines = listed.map(outline);
+            let joined = try_merge(&run, &Tidy::keeping(DEFAULT_PRECISION, &outlines)).expect("the line is on the curve");
+            assert!(!joined.line && joined.c.p1.distance(own.p1) < 1e-3, "{joined:?}");
         }
     }
 
