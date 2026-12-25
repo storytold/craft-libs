@@ -1389,6 +1389,48 @@ fn a_renamed_row_gives_a_reopened_row_its_room_back() {
     assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (99, 196.0)], "reopened");
 }
 
+/// The two rows below the canvas, the first closed as a group so the second grows into its room, then the second closed.
+fn grown_row_closed() -> Workspace<u32> {
+    let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    note(&workspace);
+    workspace.apply(Action::close_group(2), false, row_permissions).unwrap();
+    note(&workspace);
+    workspace.apply(Action::close(3), false, row_permissions).unwrap();
+    workspace
+}
+
+fn grown_of(workspace: &Workspace<u32>, panel: u32) -> Vec<u32> {
+    let (_, location) = workspace.hidden().iter().find(|(p, _)| *p == panel).unwrap();
+    location.grown.iter().map(|(row, _)| *row).collect()
+}
+
+/// A row that grew into a closed row's room is no longer named once it is forgotten, so a panel that takes its name
+/// is not resized when the closed row returns.
+#[test]
+fn a_forgotten_row_is_no_longer_named_as_grown_into_a_closed_rows_room() {
+    let mut workspace = grown_row_closed();
+    assert_eq!(grown_of(&workspace, 2), [3]);
+    workspace.forget_hidden(|panel| *panel == 9);
+    assert_eq!(grown_of(&workspace, 2), [3]);
+    workspace.forget_hidden(|panel| *panel == 3);
+    assert!(workspace.hidden().iter().all(|(panel, _)| *panel != 3));
+    assert_eq!(grown_of(&workspace, 2), Vec::<u32>::new());
+}
+
+/// A reopened row with no heights drawn gives up no room, so the closed row that grew into it keeps its height.
+#[test]
+fn reopening_a_row_without_drawn_heights_leaves_the_height_of_a_closed_neighbour() {
+    let workspace = grown_row_closed();
+    let height_of = |workspace: &Workspace<u32>, panel: u32| workspace.hidden().iter().find(|(p, _)| *p == panel).unwrap().1.row_height;
+    let before = height_of(&workspace, 3);
+    let mut loaded: Workspace<u32> = serde_json::from_str(&serde_json::to_string(&workspace).unwrap()).unwrap();
+    assert!(before.is_some());
+    loaded.set_visible(2, true, None, false, row_permissions).unwrap();
+    assert!(loaded.layout().contains(&2));
+    assert_eq!(height_of(&loaded, 3), before);
+}
+
 /// When a reopened row does not fit, the rows below the canvas give way, not a row above it.
 #[test]
 fn a_row_above_the_canvas_keeps_its_height_when_a_reopened_row_does_not_fit() {

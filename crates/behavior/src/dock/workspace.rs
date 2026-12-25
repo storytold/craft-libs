@@ -184,11 +184,21 @@ impl<P> Workspace<P> {
     }
 
     /// Drops the closed-panel records of the panels `forget` names, so reopening them does not restore their place.
+    /// The other records stop naming them as rows that [grew](Location::grown) into their room, so a panel that later
+    /// takes such a name does not get the share.
     pub fn forget_hidden(&mut self, forget: impl Fn(&P) -> bool) {
         let before = self.hidden.len();
         self.hidden.retain(|(panel, _)| !forget(panel));
         if self.hidden.len() != before {
+            self.drop_grown(forget);
             self.touch();
+        }
+    }
+
+    /// Takes the panels `gone` names out of the `grown` rows of the closed panels' records.
+    fn drop_grown(&mut self, gone: impl Fn(&P) -> bool) {
+        for (_, location) in &mut self.hidden {
+            location.grown.retain(|(panel, _)| !gone(panel));
         }
     }
 
@@ -344,18 +354,14 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 }
             }
             let rows = reopened_at.unwrap_or_default();
-            // A row that closed after it grew into the room of a row now back gives that room up too.
-            for (row, share) in rows.iter().flat_map(|row| &row.grown) {
-                if let Some((_, location)) = proposed.hidden.iter_mut().find(|(panel, _)| panel == row) {
-                    location.row_height = location.row_height.map(|height| height * share);
-                }
-            }
             if let Some(heights) = &mut heights {
                 let (mut moved, mut settled) = (settles, false);
+                let mut taken = Vec::new();
                 if let Some(root) = &proposed.layout.root {
                     for row in &rows {
                         if heights.reopen_row(root, &row.panel, row.height, &canvas, |p| before.contains(p)) {
                             heights.give_back(root, &row.grown, &canvas);
+                            taken.push(row);
                             moved = true;
                         }
                     }
@@ -363,6 +369,15 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 if moved && let Some(root) = proposed.layout.root.as_ref().and_then(|root| heights.settled(root, &canvas)) {
                     proposed.layout.root = Some(root);
                     settled = true;
+                }
+                // A row that closed after it grew into the room of a row now back gives that room up too, once the rows
+                // were set to their heights; the closed rows keep theirs when the room was not given back.
+                if settled {
+                    for (row, share) in taken.iter().flat_map(|row| &row.grown) {
+                        if let Some((_, location)) = proposed.hidden.iter_mut().find(|(panel, _)| panel == row) {
+                            location.row_height = location.row_height.map(|height| height * share);
+                        }
+                    }
                 }
                 if closed_row.is_some() {
                     locations.iter_mut().for_each(|(_, location)| location.row_height = closed_row);
@@ -679,12 +694,19 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         }
         self.repair_columns(&permissions);
         let mut excess = self.hidden.len().saturating_sub(MAX_PANELS);
+        let mut dropped = Vec::new();
         self.hidden.retain(|(p, _)| {
             let drop = excess > 0 && !registered(p);
             excess -= usize::from(drop);
+            if drop {
+                dropped.push(p.clone());
+            }
             !drop
         });
-        self.hidden.truncate(MAX_PANELS);
+        if self.hidden.len() > MAX_PANELS {
+            dropped.extend(self.hidden.drain(MAX_PANELS..).map(|(p, _)| p));
+        }
+        self.drop_grown(|p| dropped.contains(p));
         self.drop_stale_floated();
     }
 }
