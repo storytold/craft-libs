@@ -334,6 +334,13 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
             // Another close than Close gives the room to the neighbour.
             let settles = closed_row.is_some() && matches!(action, Action::Close { .. });
             let before = proposed.layout.clone();
+            let moved_panels = match &action {
+                Action::Move { panel, .. } | Action::MovePanel { panel, .. } => vec![panel.clone()],
+                Action::MoveGroup { panel, .. } => before.members(panel, Unit::Group).unwrap_or_default(),
+                Action::MoveColumn { panel, .. } => before.members(panel, Unit::Column).unwrap_or_default(),
+                Action::MoveWindow { panel, .. } => before.members(panel, Unit::Window).unwrap_or_default(),
+                _ => Vec::new(),
+            };
             // Opening a hidden panel puts it back where it was.
             let reopened_at = match &action {
                 Action::Open { panel, .. } if proposed.hidden.iter().any(|(p, _)| p == panel) => proposed.reopen(panel, &policy)?,
@@ -360,7 +367,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                     proposed.layout.apply_with_permissions(action, policy)?;
                 }
             }
-            proposed.ungrow_changed(&before, reopened);
+            proposed.ungrow_moved(&before, &moved_panels, reopened);
             let rows = reopened_at.unwrap_or_default();
             if let Some(heights) = &mut heights {
                 let (mut moved, mut settled) = (settles, false);
@@ -528,19 +535,20 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         None
     }
 
-    /// Takes out of the [`grown`](Location::grown) rows of the closed panels' records the panels whose group is no longer
-    /// the one that took the room, as the action that turned `before` into the current layout left it: a tab that moved
-    /// to another group, or a group that lost or gained a tab, so a row that never got the room is not resized when the
-    /// closed row returns. A group that closed whole keeps its entries, and so does a panel that `reopened` by its record.
-    fn ungrow_changed(&mut self, before: &Layout<P>, reopened: bool) {
+    /// Takes out of the [`grown`](Location::grown) rows of the closed panels' records the panels that the action which
+    /// turned `before` into the current layout put into another group, so a row that never got the room is not resized
+    /// when the closed row returns: the `moved` panels whose group changed, and a hidden panel that opened, unless it
+    /// `reopened` by its record in a row that took the room. A row that only lost or gained a tab keeps the room, and its
+    /// entries.
+    fn ungrow_moved(&mut self, before: &Layout<P>, moved: &[P], reopened: bool) {
         let layout = &self.layout;
         let group = |layout: &Layout<P>, panel: &P| layout.members(panel, Unit::Group).ok();
         for (_, location) in &mut self.hidden {
+            let rows: Vec<P> = location.grown.iter().map(|(panel, _)| panel.clone()).collect();
             location.grown.retain(|(panel, _)| match (group(before, panel), group(layout, panel)) {
-                (Some(was), Some(is)) => was.len() == is.len() && was.iter().all(|member| is.contains(member)),
-                (Some(was), None) => was.iter().all(|member| !layout.contains(member)),
-                (None, Some(_)) => reopened,
-                (None, None) => true,
+                (Some(was), Some(is)) => !moved.contains(panel) || (was.len() == is.len() && was.iter().all(|member| is.contains(member))),
+                (None, Some(is)) => reopened && is.iter().all(|member| rows.contains(member) || !before.contains(member)),
+                (_, None) => true,
             });
         }
     }

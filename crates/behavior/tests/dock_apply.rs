@@ -1480,10 +1480,8 @@ fn heights_drawn_for_a_reconciled_clone_do_not_replace_the_originals() {
     assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (3, 196.0)], "reopened");
 }
 
-/// A tab of a row that grew into a closed row's room moves to another row: the closed row's return resizes neither row,
-/// since the row it moved to never got the room.
-#[test]
-fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
+/// Canvas 1 over the rows 2, 3 and the tabs 5 and 6, with 3 closed as a group so that the row of 5 and 6 grew.
+fn tabbed_row_grown() -> Workspace<u32> {
     let row = |panels: &[u32]| tabs(panels, 0);
     let lower = Node::split(Axis::Y, SplitSize::Ratio(0.5), row(&[3]), row(&[5, 6]));
     let rows = Node::split(Axis::Y, SplitSize::Ratio(0.3), row(&[2]), lower);
@@ -1495,9 +1493,51 @@ fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
     workspace.note_row_heights(0, ROW_AREA, ROW_GAP, groups);
     workspace.apply(Action::close_group(3), false, row_permissions).unwrap();
     assert_eq!(grown_of(&workspace, 3), [5, 6]);
+    workspace
+}
+
+/// A row that grew into a closed row's room gives it back also after it lost a tab, got it back or gained another one.
+#[test]
+fn a_grown_row_whose_tabs_changed_gives_the_room_back() {
+    let into_row = |panel| Action::open_at(panel, 5, DockPlacement::Tab { before: None });
+    let cases: [(&str, Vec<Action<u32>>); 3] =
+        [("closed", vec![Action::close(6)]), ("closed and back", vec![Action::close(6), Action::open(6, None)]), ("opened", vec![into_row(7)])];
+    for (name, edits) in cases {
+        let mut workspace = tabbed_row_grown();
+        let (canvas, upper) = (drawn_height(&workspace, 1), drawn_height(&workspace, 2));
+        let grown = drawn_height(&workspace, 5);
+        for edit in edits {
+            workspace.apply(edit, false, row_permissions).unwrap();
+        }
+        workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+        assert_heights(&workspace, &[(1, canvas), (2, upper)], name);
+        let (back, left) = (drawn_height(&workspace, 3), drawn_height(&workspace, 5));
+        assert!((back + ROW_GAP + left - grown).abs() < 0.01 && (back - left).abs() < 0.01, "{name}: {grown} is shared as {back} and {left}");
+    }
+}
+
+/// A reopened row that cannot be set to its height, in an area too low for the canvas, gives up no room, so the closed
+/// row that grew into it keeps its height.
+#[test]
+fn a_reopened_row_that_does_not_settle_leaves_the_height_of_a_closed_neighbour() {
+    let mut workspace = grown_row_closed();
+    let height_of = |workspace: &Workspace<u32>| workspace.hidden().iter().find(|(p, _)| *p == 3).unwrap().1.row_height;
+    let before = height_of(&workspace);
+    assert!(before.is_some());
+    workspace.note_row_heights(0, 100.0, ROW_GAP, vec![(1, 100.0, [120.0, f32::INFINITY])]);
+    workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+    assert!(workspace.layout().contains(&2));
+    assert_eq!(height_of(&workspace), before);
+}
+
+/// A tab of a row that grew into a closed row's room moves to another row: the closed row's return resizes neither row,
+/// since the row it moved to never got the room, and the row it left gives the room back.
+#[test]
+fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
+    let mut workspace = tabbed_row_grown();
     let tab = Action::move_panel(6, Target::at(2, DockPlacement::Tab { before: None }));
     workspace.apply(tab, false, row_permissions).unwrap();
-    assert_eq!(grown_of(&workspace, 3), Vec::<u32>::new(), "neither tab's row is the one that grew");
+    assert_eq!(grown_of(&workspace, 3), [5], "only the tab that stayed is in the row that grew");
     let upper = drawn_height(&workspace, 2);
     workspace.set_visible(3, true, None, false, row_permissions).unwrap();
     assert!((drawn_height(&workspace, 2) - upper).abs() < 0.01, "the row the tab moved to keeps {upper}, is {}", drawn_height(&workspace, 2));
@@ -1508,20 +1548,24 @@ fn a_tab_moved_to_another_row_is_not_resized_when_the_closed_row_returns() {
 #[test]
 fn an_edit_that_leaves_the_splits_keeps_the_heights_of_two_areas_apart() {
     type Edit = fn(&mut Workspace<u32>);
-    let edits: [(&str, Edit); 3] = [
-        ("activate", |workspace| {
+    // Each with the first tab of the lower row after it.
+    let edits: [(&str, u32, Edit); 4] = [
+        ("reorder", 4, |workspace| {
+            workspace.apply(Action::move_panel(4, Target::at(3, DockPlacement::Tab { before: Some(3) })), false, row_permissions).unwrap();
+        }),
+        ("activate", 3, |workspace| {
             workspace.set_visible(2, true, None, false, row_permissions).unwrap();
         }),
-        ("rename", |workspace| workspace.rename(&3, 99).unwrap()),
-        ("reconcile", |workspace| {
+        ("rename", 99, |workspace| workspace.rename(&3, 99).unwrap()),
+        ("reconcile", 3, |workspace| {
             let hidden = vec![(9, craft_behavior::dock::Location::new(None, DockPlacement::Tab { before: None }))];
             let default = Workspace::from_parts(workspace.layout().clone(), hidden, Vec::new());
             workspace.reconcile(|_| true, row_permissions, &default);
             assert_eq!(workspace.hidden().len(), 1);
         }),
     ];
-    for (name, edit) in edits {
-        let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    for (name, third, edit) in edits {
+        let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3, 4], 0)).into_iter().next_back().unwrap();
         let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
         note(&workspace);
         workspace.clone().note_row_heights(
@@ -1532,12 +1576,13 @@ fn an_edit_that_leaves_the_splits_keeps_the_heights_of_two_areas_apart() {
         );
         edit(&mut workspace);
         // The first area draws again, the other has not yet.
-        let third = if name == "rename" { 99 } else { 3 };
+        let fourth = if third == 4 { 3 } else { 4 };
+        let open = [60.0, f32::INFINITY];
         workspace.note_row_heights(
             0,
             ROW_AREA,
             ROW_GAP,
-            vec![(1, 440.0, [120.0, f32::INFINITY]), (2, 160.0, [60.0, f32::INFINITY]), (third, 196.0, [60.0, f32::INFINITY])],
+            vec![(1, 440.0, [120.0, f32::INFINITY]), (2, 160.0, open), (third, 196.0, open), (fourth, 196.0, open)],
         );
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         assert_heights(&workspace, &[(1, 440.0), (third, 360.0)], name);

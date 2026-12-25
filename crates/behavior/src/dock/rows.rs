@@ -127,13 +127,16 @@ fn panels_below<'n, P>(node: &'n Node<P>, canvas: &dyn Fn(&P) -> bool, out: &mut
     }
 }
 
-/// Whether two trees give the same groups the same shares: they differ at most in the tabs shown.
+/// Whether two trees give the same groups the same shares: they differ at most in the tabs shown and their order.
 pub(super) fn same_rooms<P: PartialEq>(a: &Node<P>, b: &Node<P>) -> bool {
     match (a, b) {
         (Node::Split { axis, size, first, second }, Node::Split { axis: other_axis, size: other_size, first: other_first, second: other_second }) => {
             axis == other_axis && size == other_size && same_rooms(first, other_first) && same_rooms(second, other_second)
         }
         (Node::Split { .. }, _) | (_, Node::Split { .. }) => false,
+        (Node::Tabs { panels, .. }, Node::Tabs { panels: other, .. }) => {
+            panels.len() == other.len() && panels.iter().all(|panel| other.contains(panel))
+        }
         _ => tree_panels(a) == tree_panels(b),
     }
 }
