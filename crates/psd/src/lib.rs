@@ -61,6 +61,7 @@ pub mod atn;
 pub mod blend;
 pub mod builder;
 pub mod channel_resources;
+pub mod color_samplers;
 mod codepage;
 pub mod compression;
 pub mod csh;
