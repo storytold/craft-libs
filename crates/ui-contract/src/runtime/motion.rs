@@ -279,6 +279,27 @@ pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
+/// A 0 to 1 value approaching 1 when `on`, for a plain `Ui` that no component context drives. `owner` is the id whose
+/// pass keeps the slot; the view that paints the value stays unsettled while the tween runs.
+pub fn anim_bool_at(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, name: &'static str, on: bool, spec: MotionSpec) -> f32 {
+    let stage = MemoryStage::open_after(ctx, base, owner);
+    let shown = Driver { stage: &stage, base, policy }.anim_bool(name, on, spec);
+    stage.write_back();
+    shown
+}
+
+/// Animates whether a rectangle in a plain egui `Ui` is hovered, tracking pointer movement for memoized views.
+/// Sizing passes evaluate a read-only motion stage; only the placed pass updates the persistent tween.
+pub fn anim_hover_at(ui: &egui::Ui, base: Id, owner: Id, policy: MotionPolicy, name: &'static str, rect: Rect, spec: MotionSpec) -> f32 {
+    let ctx = ui.ctx();
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let on = rect.is_finite() && ui.rect_contains_pointer(rect);
+    let stage = if ui.is_sizing_pass() { MemoryStage::open_peek(ctx, base) } else { MemoryStage::open_after(ctx, base, owner) };
+    let shown = Driver { stage: &stage, base, policy }.anim_bool(name, on, spec);
+    stage.write_back();
+    shown
+}
+
 /// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
 pub(crate) fn close_layer(ctx: &Context, id: Id) {
     let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));
