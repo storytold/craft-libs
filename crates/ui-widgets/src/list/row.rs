@@ -527,7 +527,7 @@ pub struct ListRow<'a> {
     #[prop]
     pub(super) highlight: bool,
     /// The row is clipped to the layer below: it is indented one step and shows the clipping mark before its icon
-    /// or thumbnail.
+    /// or thumbnail, or after it with `leading_first`, the mark's arm toward it either way.
     #[prop]
     pub(super) clipped: bool,
     /// The rename editor replaces the label; `state` sets it from the collection's row state.

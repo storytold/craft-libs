@@ -3220,18 +3220,30 @@ fn fitted_thumbnails_keep_their_shape_and_stand_the_row_by_the_picture() {
     assert!(near(shift, (square.width() + 2.0) / 2.0), "a clipped thumbnail moves right by half its box: {shift}");
 }
 
-/// A clipped row's mark points down at the row it is clipped to, in both reading directions (photocraft#23071).
+/// A clipped row's mark points down at the row it is clipped to, in both reading directions (photocraft#23071), its
+/// arm toward the thumbnail, on whichever side of the mark `leading_first` puts it.
 #[trial]
 fn a_clipped_rows_arrow_points_down_at_its_base() {
-    for rtl in [false, true] {
-        let mut fixture = Fixture::new(|ui| {
+    use craft_ui::list::ThumbSize;
+    for (rtl, leading_first, pictured) in [false, true].into_iter().flat_map(|rtl| [(rtl, false, true), (rtl, true, true), (rtl, true, false)]) {
+        let picture = Rc::new(RefCell::new(egui::Rect::NOTHING));
+        let painted = picture.clone();
+        let mut fixture = Fixture::new(move |ui| {
             let source = keyed(&[0_usize], |key: &usize| *key);
-            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| ListRow::new("Clipped").clipped(true));
+            let _ = List::new("Layers").show_items(ui, &source, &mut |_, _| {
+                let row = ListRow::new("Clipped").clipped(true).leading_first(leading_first);
+                if !pictured {
+                    return row;
+                }
+                let paint = painted.clone();
+                row.thumb(ThumbSize::Small, move |_, rect| *paint.borrow_mut() = rect)
+            });
         });
         if rtl {
             fixture.direction(craft_i18n::Direction::Rtl);
         }
         fixture.settle();
+        let case = format!("right to left {rtl}, leading first {leading_first}, pictured {pictured}");
         let paths: Vec<Vec<egui::Pos2>> = fixture
             .frame_shapes()
             .into_iter()
@@ -3240,11 +3252,16 @@ fn a_clipped_rows_arrow_points_down_at_its_base() {
                 _ => None,
             })
             .collect();
-        let [shaft, head] = paths.as_slice() else { panic!("the mark is a bent shaft and an arrowhead: {paths:?}") };
+        let [shaft, head] = paths.as_slice() else { panic!("{case}: the mark is a bent shaft and an arrowhead: {paths:?}") };
         let tip = head[1];
-        assert!(tip.y > head[0].y && tip.y > head[2].y, "right to left {rtl}: the head points down: {head:?}");
-        assert!(shaft[2].distance(tip) < 0.5 && shaft[0].y < tip.y, "right to left {rtl}: the shaft comes down to the tip: {shaft:?} {head:?}");
-        assert_eq!(shaft[0].x < tip.x, rtl, "the arm is on the thumbnail's side: {shaft:?}");
+        assert!(tip.y > head[0].y && tip.y > head[2].y, "{case}: the head points down: {head:?}");
+        assert!(shaft[2].distance(tip) < 0.5 && shaft[0].y < tip.y, "{case}: the shaft comes down to the tip: {shaft:?} {head:?}");
+        // Without a leading part `leading_first` moves nothing, and the arm reaches toward the label.
+        assert_eq!(shaft[0].x < tip.x, rtl != (leading_first && pictured), "{case}: the arm's side: {shaft:?}");
+        if pictured {
+            let thumb = picture.borrow().center().x;
+            assert_eq!(shaft[0].x < tip.x, thumb < tip.x, "{case}: the arm is on the thumbnail's side: {shaft:?} {thumb}");
+        }
     }
 }
 
