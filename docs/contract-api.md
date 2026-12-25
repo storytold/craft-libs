@@ -532,7 +532,7 @@ Cursor requests as plain data and the rule that picks the winner (8.5).
   - `pub const fn badged(base: CursorIcon, badge: CursorBadge) -> Self`. A system cursor with a mark.
   - `pub const fn badged_arrow(badge: CursorBadge) -> Self`. The black arrow with a mark at its lower right.
 - `craft_behavior::cursor::PointerGlyph`: `pub enum PointerGlyph { Crosshair, Arrow }`. The pointer of a [`PaintedCursor::PointerTool`].
-- `craft_behavior::cursor::RingTone`: `pub enum RingTone { Themed, Dark, Light }`. The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]).
+- `craft_behavior::cursor::RingTone`: `pub enum RingTone { Themed, Dark, Light, BlackOnWhite }`. The colours of a brush tip's ring ([`PaintedCursor::Circle`], [`PaintedCursor::Outline`]).
 - `craft_behavior::cursor::pick`: `pub fn pick(requests: &[(Cursor, CursorPriority)]) -> Option<&Cursor>`. The winning request: the highest priority, the later request on a tie.
 - `craft_behavior::cursor::pick_index`: `pub fn pick_index(requests: &[(Cursor, CursorPriority)]) -> Option<usize>`. The index of the winning request ([`pick`]).
 
@@ -3482,6 +3482,7 @@ The layout services: `LabelColumn`, `ColumnGroup`, `SectionGroup`, the `Grid` cu
 - `craft_ui::layout::control_baseline`: `pub fn control_baseline(ctx: &egui::Context, id: Id, size: ControlSize, label: Vec2, label_baseline: f32) -> Option<f32>`. The first baseline of the control of `size` of the row `id`, from its top, as `record_control_baseline` stored it last pass.
 - `craft_ui::layout::empty_cell`: `pub fn empty_cell(ui: &mut Ui)`. Leaves the next cell of the `Grid` body that encloses `ui` directly empty: the next child takes the cell after it.
 - `craft_ui::layout::fits_one_line`: `pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool`. Whether `show`'s content fits the width of the room `ui` offers when it takes the width it asks for in no room: a line of groups that keeps them side by side while they fit, and arranges them another way when they do not. `key` names the line and stays the same in every pass.
+- `craft_ui::layout::fits_one_line_narrowed`: `pub fn fits_one_line_narrowed(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool`. Whether `show`'s content fits the width of the room `ui` offers with every control that can narrow at its least width: a `Row` that narrows its controls to stay on one line, and wraps where they do not fit even at their least. `key` names the line and stays the same in every pass.
 - `craft_ui::layout::levelled_unit`: `pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&mut Ui, usize))`. Shows `show`, one unit of the unwrapped `Row` body around it that fits in discrete levels (a ribbon group: full, compact, collapsed), at the level the row's shrink step gave it. `levels` is how many levels the unit has; `show` shows it at a level from 0 (the widest) to `levels - 1`, and must be free of side effects in a measuring run, as every row body is: the row's counting sweep runs it once per level to measure each, in an invisible sizing pass.
 - `craft_ui::layout::measure_slot`: `pub fn measure_slot(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) -> Vec2`. Runs `body` in an invisible sizing pass `width` wide and returns the size it took.
 - `craft_ui::layout::place_label`: `pub fn place_label(ui: &Ui, id: Id, size: ControlSize, column: &LabelColumn, flow: Flow, label: Vec2, label_baseline: f32) -> LabelPlacement`. Places a label of `label` size with baseline `label_baseline` and the control of `size` of the row `id` in `flow`'s rect.
@@ -4375,6 +4376,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
 
 The cursor service (8.5): requests of a pass collect here, the end hook picks the winner and records it, and a painted winner reaches the window as its cursor image where the window shows one.
 
+- `craft_ui::runtime::cursor::BrushTipMarks`: `pub enum BrushTipMarks { WithPointer, WithRing }`. Where the marks of a brush tip go (its centre cross and badge, a small tip's arms) when the window cannot take the whole tip as its cursor image: the tip is too large for one, leaves its canvas, or lies under a panel.
 - `craft_ui::runtime::cursor::CursorBitmap`: `pub struct CursorBitmap { pub rgba: Arc<[u8]>, pub size: [u16; 2], pub hotspot: [u16; 2] }`. A cursor image in straight (not premultiplied) RGBA, row by row, its hotspot on the centre pixel.
 - `craft_ui::runtime::cursor::CursorRegion`: `pub struct CursorRegion { pub layer: LayerKey, pub clip: Rect }`. Where a cursor's footprint may show: a layer and a clip in screen space.
   - `pub fn new(layer: LayerKey, clip: Rect) -> Self`. The region of `clip` on `layer`.
