@@ -15,14 +15,14 @@ use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, CommandSet, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::commands::{
-    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet, CommandState, CommandStates, EditCommands, FireSource, Scope,
+    self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, CommandStates, EditCommands, FireSource, Scope,
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
