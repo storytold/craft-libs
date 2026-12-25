@@ -64,6 +64,8 @@ pub use dock_column::{
     group_rects, scale_widths, stacked, stacked_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
+#[doc(hidden)]
+pub use iconic::forget_flyouts;
 pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 

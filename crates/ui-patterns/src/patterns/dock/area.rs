@@ -11,7 +11,9 @@ use crate::contract::{
 use crate::docking::SplitFramesCx as _;
 use crate::docking::stack::{StackSection, StackSections, section_heights};
 use crate::docking::tree::FrameRules;
-use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, native, open_requests};
+use crate::docking::{
+    Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
+};
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
     DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
@@ -682,6 +684,34 @@ impl LeastWidths {
     }
 }
 
+/// The dock of the floating window `window` of the area `dock`.
+fn window_dock(dock: Id, window: u64) -> Id {
+    dock.with(("floating", window))
+}
+
+/// The ids of the floating windows the area's workspace held when it last showed, kept in the session memory under the
+/// area's id, so a panic in the area's run does not lose them.
+#[derive(Clone, Default)]
+struct HeldWindows(Vec<u64>);
+
+impl HeldWindows {
+    /// Takes the windows `layout` holds now, and drops what the columns of the closed ones kept of their flyouts. A
+    /// window the host only hides is still in the layout.
+    fn update<P>(ctx: &Context, dock: Id, layout: &Layout<P>) {
+        let id = crate::runtime::memory::sub(dock, "held windows");
+        let closed = crate::runtime::memory::with_session::<HeldWindows, _>(ctx, id, |held| {
+            let closed: Vec<u64> = held.0.iter().copied().filter(|id| !layout.floating.iter().any(|window| window.id == *id)).collect();
+            if !closed.is_empty() || held.0.len() != layout.floating.len() {
+                held.0 = layout.floating.iter().map(|window| window.id).collect();
+            }
+            closed
+        });
+        for window in closed {
+            forget_flyouts(ctx, window_dock(dock, window));
+        }
+    }
+}
+
 /// `spec` with its least width raised to `width` where it is less, its maximum width with it where that is below (the
 /// least wins over a smaller most, as [`SizeLimits::clamp`] has it).
 fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
@@ -1224,6 +1254,10 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
         let error = model.error.clone();
         let current = if error.is_none() { held } else { Arc::default() };
+        // A workspace the area cannot show still holds its windows.
+        if error.is_none() {
+            HeldWindows::update(&ctx, id, current.layout());
+        }
         let rights = &model.rights;
         let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
         let drops = Drops {
@@ -3863,7 +3897,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let active = window.groups().first().and_then(Group::active_panel).cloned().unwrap_or_else(|| anchor.clone());
             let specs: Vec<PanelSpec> = window.panels().map(|panel| scene.spec(panel).clone()).collect();
             let rights: Vec<Permissions> = window.panels().map(|panel| scene.permissions(panel)).collect();
-            let dock = scene.dock.with(("floating", window.id));
+            let dock = window_dock(scene.dock, window.id);
             let group_id = dock.with("window");
             let continued = scene.continue_move.filter(|(panel, _)| window.panels().any(|held| held == *panel)).map(|(_, grab)| grab);
             // An OS window lays out at its own monitor's scale, which sizes its chrome; one in the app window at the

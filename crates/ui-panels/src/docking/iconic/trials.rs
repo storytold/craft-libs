@@ -3,7 +3,7 @@
 //! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{CELL, GRIP};
+use super::{CELL, FlyoutRecords, GRIP};
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, clicked};
@@ -461,7 +461,9 @@ fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
 
 /// A column of `panels` in a host that ends the popups after each panic it catches: whether the column is `hidden`, is a
 /// `rail` or takes no edits (`locked`, by `disabled` or read-only), the panel whose flyout content `fails`, whether the
-/// rows of an icon's menu fail (`menu_fails`), the panels whose content ran and how many panics were caught.
+/// rows of an icon's menu fail (`menu_fails`), whether a panel's spec fails once in the rest of the run that finds a
+/// flyout ended, after which the column takes edits (`spec_fails`), the panels whose content ran and how many panics were
+/// caught.
 #[derive(Clone, Default)]
 struct Ending {
     panels: Rc<RefCell<Vec<u8>>>,
@@ -472,8 +474,14 @@ struct Ending {
     disabled: bool,
     fails: Rc<Cell<Option<u8>>>,
     menu_fails: Rc<Cell<bool>>,
+    spec_fails: Rc<Cell<bool>>,
     ran: Rc<RefCell<Vec<u8>>>,
     caught: Rc<Cell<usize>>,
+}
+
+/// Whether a column's record names a panel whose flyout the host closed.
+fn records_an_ended_flyout(ctx: &egui::Context) -> bool {
+    FlyoutRecords::with(ctx, |records| records.0.values().any(|(_, record)| record.ended.is_some()))
 }
 
 impl Ending {
@@ -512,6 +520,15 @@ impl Ending {
             }
             Vec::new()
         };
+        let ctx = ui.ctx().clone();
+        let spec = |panel: &u8| {
+            if self.spec_fails.get() && records_an_ended_flyout(&ctx) {
+                self.spec_fails.set(false);
+                self.locked.set(false);
+                resume_unwind(Box::new("the panel's spec fails"));
+            }
+            named(panel)
+        };
         let locked = self.locked.get();
         with_env(
             ui,
@@ -520,7 +537,7 @@ impl Ending {
                 overrides.enabled = Some(!(locked && self.disabled));
             },
             |ui| {
-                IconicColumn::new("Panels", global("iconic column", "ending"), column, Bind::bound(open), &named)
+                IconicColumn::new("Panels", global("iconic column", "ending"), column, Bind::bound(open), &spec)
                     .within(screen())
                     .mode(if self.rail.get() { IconicMode::Rail } else { IconicMode::Flyouts })
                     .icon_menu(&rows)
@@ -652,6 +669,48 @@ fn a_column_that_takes_edits_after_another_panic_clears_the_ended_value() {
     host.locked.set(false);
     fixture.idle(4);
     assert_eq!(host.open.get(), None, "the column clears the value");
+    assert!(host.ran.borrow().is_empty(), "and opens nothing");
+}
+
+/// The host opens the panel anew right after the column cleared the value: the flyout shows.
+#[trial]
+fn a_value_that_names_the_panel_right_after_the_clear_opens_its_flyout() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.fails.set(Some(1));
+    fixture.idle(1);
+    assert_eq!(host.caught.get(), 1, "the flyout's content fails");
+    host.fails.set(None);
+    host.ran.borrow_mut().clear();
+    fixture.idle(1);
+    assert_eq!(host.open.get(), None, "the column clears the value");
+    host.open.set(Some(1));
+    fixture.idle(4);
+    assert_eq!(host.open.get(), Some(1), "the value goes on naming the panel");
+    assert!(host.ran.borrow().contains(&1), "and its flyout shows");
+}
+
+/// The run that finds the flyout ended fails after it took the close, and the column takes edits in the next: it clears
+/// the value and opens nothing.
+#[trial]
+fn a_panic_in_the_run_that_finds_the_flyout_ended_keeps_the_end() {
+    let host = Ending::new(vec![0, 1], false);
+    let mut fixture = host.fixture();
+    host.locked.set(true);
+    host.fails.set(Some(1));
+    fixture.idle(1);
+    assert_eq!(host.caught.get(), 1, "the flyout's content fails");
+    host.fails.set(None);
+    host.ran.borrow_mut().clear();
+    // A pass without the column, so the second panic ends no popup that was still shown.
+    host.hidden.set(true);
+    fixture.idle(1);
+    host.hidden.set(false);
+    host.spec_fails.set(true);
+    fixture.idle(1);
+    assert_eq!((host.caught.get(), host.locked.get()), (2, false), "the run that finds the flyout ended fails");
+    fixture.idle(4);
+    assert_eq!((host.caught.get(), host.open.get()), (2, None), "the column clears the value");
     assert!(host.ran.borrow().is_empty(), "and opens nothing");
 }
 

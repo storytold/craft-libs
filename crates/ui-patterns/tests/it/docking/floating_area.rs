@@ -12,6 +12,7 @@ use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::runtime::env::ThemeScope;
 use craft_ui::style::StyleCx;
+use craft_ui::testing::internals::flyout_records;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
@@ -703,6 +704,19 @@ fn named_rect(bed: &Bed, role: Role, name: &str) -> Option<Rect> {
 fn rect_in(fixture: &Fixture, role: Role, name: &str) -> Option<Rect> {
     let tree = fixture.tree();
     fixture.by_role(role).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(name)).map(|node| node.rect)
+}
+
+/// The record a collapsed window's column keeps of its open flyout goes with the window when it closes.
+#[trial]
+fn a_closed_window_leaves_no_flyout_record() {
+    let mut bed = bed(collapsed_at(WINDOW_AT));
+    let icon = button_rect(&bed, &title(WINDOW)).expect("the collapsed window shows its icon");
+    bed.fixture.click_at(icon.center()).settle();
+    assert_eq!(flyout_records(bed.fixture.ctx()), 1, "the window's column has a record of its open flyout");
+    let closed = Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), Vec::new()));
+    Arc::make_mut(&mut bed.workspace.borrow_mut()).replace(closed);
+    bed.fixture.settle();
+    assert_eq!(flyout_records(bed.fixture.ctx()), 0, "the record goes with the window");
 }
 
 /// A collapsed window keeps to the edge it kept when its move began: dragged across the middle of the float area,
