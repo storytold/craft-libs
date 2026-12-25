@@ -9,6 +9,7 @@ use craft_host::Host;
 use crate::index::Family;
 use crate::panel::app::{Detail, FontsPanel, Problem, family_key};
 use crate::panel::jobs;
+use crate::panel::reply::{Reply, STOPPED};
 use crate::store::LegalText;
 
 /// A licence or NOTICE text being read, or read.
@@ -55,7 +56,8 @@ impl FontsPanel {
                         self.notice = Some(Problem::OnlyTheUser);
                     }
                     Err(TryRecvError::Empty) => {}
-                    Err(TryRecvError::Disconnected) => *state = Legal::Ready(None),
+                    // The job answers also when it could not run, so this is not a family without the file.
+                    Err(TryRecvError::Disconnected) => *state = Legal::Failed(STOPPED.to_owned()),
                 }
             }
         }
@@ -105,14 +107,12 @@ impl FontsPanel {
         };
         self.legal.insert(key, Legal::Loading { rx, previous_error });
         let installer = Arc::clone(&self.installer);
-        let wake = self.jobs.waker();
+        let reply = Reply::new(tx, self.jobs.waker());
         jobs::spawn(
             host,
             "font-licence",
             self.jobs.guarded(injected, false, move |refused| {
-                let result = (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).legal_text(&index, &family, which));
-                let _ = tx.send(result);
-                wake.wake();
+                reply.run(|| (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).legal_text(&index, &family, which)));
             }),
         );
     }
