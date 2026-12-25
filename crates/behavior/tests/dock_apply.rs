@@ -1093,3 +1093,38 @@ fn a_panel_floats_at_a_place_with_no_size_and_not_at_an_inverted_rect() {
     let mut inverted = docked();
     assert_eq!(inverted.apply(Action::move_panel(4, Target::float(rect(200.0, 150.0, -1.0, 10.0)))), Err(DockError::InvalidGeometry));
 }
+
+/// A canvas (9) with the rows 1 and 2 under it, and what makes 9 the canvas.
+fn rows_under_canvas() -> (Layout<u32>, impl Fn(&u32) -> Permissions + Copy) {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![1, 3], 0), Node::tabs(vec![2], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![9], 0), rows);
+    (Layout::new(Some(root), Vec::new()), |panel: &u32| if *panel == 9 { Permissions::PROTECTED } else { Permissions::ALL })
+}
+
+/// A row under the canvas with another row below it minimizes, is saved so and opens again as it was. The lowest row
+/// and the canvas have no minimized state (storytold/photocraft#28302).
+#[test]
+fn a_row_under_the_canvas_minimizes_over_another_row() {
+    let (mut layout, rights) = rows_under_canvas();
+    let open = layout.clone();
+    for panel in [2, 9] {
+        assert_eq!(layout.apply_with_permissions(Action::set_minimized(panel, true), rights), Err(DockError::InvalidPlacement));
+    }
+    layout.apply_with_permissions(Action::set_minimized(1, true), rights).unwrap();
+    assert!(layout.minimized(&1));
+    assert_eq!(layout.panel_state(&1), PanelState::Open, "only its tab shows");
+    let saved = serde_json::to_string(&layout).unwrap();
+    assert_eq!(serde_json::from_str::<Layout<u32>>(&saved).unwrap(), layout);
+    // Without the row below it, it stays minimized and still opens.
+    let mut alone = layout.clone();
+    alone.apply_with_permissions(Action::close(2), rights).unwrap();
+    assert!(alone.minimized(&1));
+    alone.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert!(!alone.minimized(&1));
+    // A panel dropped beside it leaves no row to minimize.
+    let mut beside = layout.clone();
+    beside.apply_with_permissions(Action::move_beside(3, 1, DockPlacement::Split(DockSide::End)), rights).unwrap();
+    assert!(!beside.minimized(&1));
+    layout.apply_with_permissions(Action::set_minimized(1, false), rights).unwrap();
+    assert_eq!(layout, open);
+}

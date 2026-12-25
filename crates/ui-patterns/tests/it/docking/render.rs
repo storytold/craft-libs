@@ -1,7 +1,7 @@
 //! Docking render maths: divider travel with the shrink chain.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Node, SplitSize};
+use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, Permissions, SplitSize};
 use craft_ui::contract::SizeLimits;
 use craft_ui::docking::DockSizes;
 use craft_ui::docking::tree::{self, FrameRules};
@@ -75,4 +75,46 @@ fn docks_over_leave_the_node_beside_them_its_whole_rect() {
     assert!(beside[0].width() < rect.width(), "a dock takes its room from the node beside it");
     assert_eq!(over[0], rect, "a dock over the node leaves it the whole rect");
     assert_eq!(over[1], beside[1], "and keeps its own frame at the edge");
+}
+
+/// Two rows under the canvas `A`, whichever way the splits nest: minimizing the upper one leaves its strip and gives
+/// the rest to the canvas, a divider drag in between moves only the lower row's top, and the open row gets its old
+/// height back (storytold/photocraft#28302).
+#[trial]
+fn a_minimized_row_gives_its_height_to_the_canvas_and_takes_it_back() {
+    let rect = area(WIDTH);
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&limits).stripless(&canvas);
+    let heights =
+        |root: &Node<usize>| tree::frames(root, rect, &sizes, &rules, false).groups.iter().map(|group| group.rect.height()).collect::<Vec<_>>();
+    let minimize = |root: Node<usize>, on: bool| {
+        let rights = |panel: &usize| if canvas(panel) { Permissions::PROTECTED } else { Permissions::ALL };
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.apply_with_permissions(Action::set_minimized(B, on), rights).expect("the upper row minimizes");
+        layout.root.expect("the tree")
+    };
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let split = |size, first, second| Node::split(Axis::Y, size, first, second);
+    let nestings = [
+        split(SplitSize::FixedSecond(70.0), split(SplitSize::Ratio(0.6), leaf(A), leaf(B)), leaf(C)),
+        split(SplitSize::Ratio(0.4), leaf(A), split(SplitSize::Ratio(0.5), leaf(B), leaf(C))),
+    ];
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+    for root in nestings {
+        let open = heights(&root);
+        let mut root = minimize(root, true);
+        let shown = heights(&root);
+        assert!(near(shown[1], HEADER) && near(shown[2], open[2]), "only the strip shows and the lower row stays: {open:?} to {shown:?}");
+        assert!(near(shown[0], open[0] + open[1] - HEADER), "the canvas takes the height: {open:?} to {shown:?}");
+        for handle in tree::frames(&root, rect, &sizes, &rules, false).handles {
+            let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &handle.path, 15.0);
+            let before = heights(&root);
+            tree::apply_sizes(&mut root, &edits);
+            let after = heights(&root);
+            assert!(near(after[0], before[0] + 15.0) && near(after[1], HEADER) && near(after[2], before[2] - 15.0), "{before:?} to {after:?}");
+        }
+        let back = heights(&minimize(root, false));
+        assert!(near(back[1], open[1]) && near(back[2], open[2] - 30.0), "the row opens at its old height: {open:?} to {back:?}");
+    }
 }

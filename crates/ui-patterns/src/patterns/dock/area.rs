@@ -2128,13 +2128,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn leaf(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, node: &Node<P>, rect: Rect) {
         let scene = self.scene;
         match node {
-            Node::Tabs { panels: members, active, .. } => {
+            Node::Tabs { panels: members, active, minimized, .. } => {
                 self.group(
                     ui,
                     body,
                     members,
                     *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false, bare: false },
+                    Look { id: None, minimized: *minimized, section: None, in_window: false, flyout: false, named: false, bare: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -2750,8 +2750,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(shown, item);
         }
         self.run_shown(shown, output.commands, source);
-        // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
-        if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
+        // A double click on the grip, the empty tab strip or a tab runs Minimize, so the host's hold stops it too, and a
+        // group that has no minimized state takes none.
+        if output.toggle_minimized
+            && !self.held(shown, DockCommands::ToggleMinimized)
+            && scene.layout.minimizes(shown, |panel| scene.permissions(panel))
+        {
             self.report.actions.push(
                 match look.section {
                     Some(open) => Action::set_stack_open(shown.clone(), !open),
@@ -3101,7 +3105,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.feed_node(key, first, open, claim, body_only)?;
                 self.feed_node(key, second, open, claim, body_only)
             }
-            Node::Tabs { panels, active, .. } => {
+            Node::Tabs { panels, active, minimized, .. } => {
+                key.feed_hash(minimized);
                 let active = (*active).min(panels.len().saturating_sub(1));
                 let apart = self.panels.borrow().group_view_apart(panels, active);
                 // The placement is in the key, so a group that turns apart or back runs the tree that places it.

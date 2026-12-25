@@ -55,8 +55,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
   short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
   panel menu button still opens. Groups beside or above the canvas are unchanged.
-- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+- `dock_states` disables Minimize for a tab group of the split tree that has no minimized state. It was enabled there,
   and the action was refused.
+
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a row under the canvas minimizes to its tab strip
+
+- `Action::SetMinimized` takes a tab group in a row under the canvas that has another row below it. The row shows only
+  its tab strip, the canvas takes the height it gives up and the other rows keep theirs. The layout keeps the split
+  sizes of the open row, so it opens again at the height it had. The lowest row and every other group of the split tree
+  still refuse it. The Minimize command and menu row, and a double click on the tab strip (or on a tab, with
+  `DockConfig::tab_double_click_minimizes`), do the same, and do nothing where the action is refused.
+- `Node::Tabs` has the state as `minimized`, which a saved layout holds only while it is set.
+  `Layout::minimized` says whether a panel's group is minimized, `Layout::minimizes` whether it can be.
+- `tree::frames`, `drag_sizes`, `drag_range` and `frees` need `P: Clone`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 

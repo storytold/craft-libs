@@ -3,7 +3,7 @@
 //! click that only shows the tab, and a panel turns it off for its own tab (`PanelSpec::tab_double_click_minimizes`).
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_keymap::Mods;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
@@ -559,4 +559,52 @@ fn a_press_in_another_native_window_ends_the_double_click() {
         frame(vec![], vec![pointer::release(at)]);
         assert_eq!(frame(vec![], vec![]).1, !between, "with a press in the main window between the clicks: {between}");
     }
+}
+
+/// The panel that is the canvas in [`a_double_click_on_a_tab_under_the_canvas_minimizes_the_upper_row`].
+const CANVAS: usize = 9;
+
+#[derive(PlainData, Default)]
+struct CanvasSpecs;
+
+impl PanelSpecs<usize> for CanvasSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if *panel == CANVAS { spec.canvas() } else { spec }
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL }
+    }
+}
+
+/// Of two rows under the canvas the upper one minimizes to its tab strip on a double click on its tab, the lower one
+/// stays where it stood, and a second double click opens it. The lowest row takes no double click
+/// (storytold/photocraft#28302).
+#[trial]
+fn a_double_click_on_a_tab_under_the_canvas_minimizes_the_upper_row() {
+    let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![CANVAS], 0), rows);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let held = Rc::clone(&workspace);
+    let specs = Tracked::new(CanvasSpecs);
+    let config = DockConfig::default().tab_double_click_minimizes(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, config.clone()).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let tops = |fixture: &Fixture| ["Panel 0", "Panel 1"].map(|name| fixture.by_label(name).expect("the row's tab shows").rect.top());
+    let open = tops(&fixture);
+
+    double_click_tab(&mut fixture, "Panel 1");
+    assert!(!workspace.borrow().layout().minimized(&1), "the lowest row stays open");
+    double_click_tab(&mut fixture, "Panel 0");
+    assert!(workspace.borrow().layout().minimized(&0));
+    let shown = tops(&fixture);
+    assert!(shown[0] > open[0] && (shown[1] - open[1]).abs() < 1.0, "the canvas grows down and the lower row stays: {open:?} to {shown:?}");
+    double_click_tab(&mut fixture, "Panel 0");
+    assert!(!workspace.borrow().layout().minimized(&0));
+    assert!((tops(&fixture)[0] - open[0]).abs() < 1.0, "the row opens where it was");
 }

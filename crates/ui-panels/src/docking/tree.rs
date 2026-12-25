@@ -15,6 +15,9 @@ use crate::contract::SizeLimits;
 use craft_behavior::dock::{Column, DockEdge, Node, SplitSize};
 use craft_behavior::{Axis, Flow};
 use egui::{Rect, Vec2, pos2, vec2};
+use minimized::Shown;
+
+mod minimized;
 
 /// How far each divider beside a group that a drop makes smaller can still travel both ways: the group keeps this
 /// much above its minimum, or the groups beyond it give the room.
@@ -151,12 +154,23 @@ impl<P> Default for Frames<'_, P> {
     }
 }
 
-/// Where every group of `root` sits in `rect`, and the dividers between them.
-pub fn frames<'a, P>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool) -> Frames<'a, P> {
-    let sizer = Sizer { rules, sizes };
+/// Where every group of `root` sits in `rect`, and the dividers between them. A minimized row under the canvas is as
+/// high as its tab strip, and the canvas has the rest of its height.
+pub fn frames<'a, P: Clone>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, rtl: bool) -> Frames<'a, P> {
+    let sizer = Sizer { rules, sizes, strips: true };
     let flow = Flow::new(rect, rtl);
-    let mut out = Frames::default();
-    sizer.collect(root, rect, &mut Vec::new(), &mut out);
+    let mut out = match Shown::of(root, rect, sizes, rules) {
+        Some(shown) => {
+            let mut out = Frames::default();
+            sizer.collect(&shown.root, rect, &mut Vec::new(), &mut out);
+            minimized::groups_of(root, out)
+        }
+        None => {
+            let mut out = Frames::default();
+            sizer.collect(root, rect, &mut Vec::new(), &mut out);
+            out
+        }
+    };
     for group in &mut out.groups {
         group.rect = flow.to_physical(group.rect);
     }
@@ -168,8 +182,9 @@ pub fn frames<'a, P>(root: &'a Node<P>, rect: Rect, sizes: &DockSizes, rules: &F
 }
 
 /// The sizes that move the divider of the split at `path` in `root` by `delta` points along its axis (in reading
-/// order), clamped to its travel. Each is a split's path and its new size in its own mode.
-pub fn drag_sizes<P>(
+/// order), clamped to its travel. Each is a split's path and its new size in its own mode. A minimized row keeps the
+/// height it opens at.
+pub fn drag_sizes<P: Clone>(
     root: &Node<P>,
     rect: Rect,
     sizes: &DockSizes,
@@ -177,24 +192,32 @@ pub fn drag_sizes<P>(
     path: &[bool],
     delta: f32,
 ) -> Vec<(Vec<bool>, SplitSize)> {
-    Sizer { rules, sizes }.drag((root, rect), path, delta)
+    let sizer = Sizer { rules, sizes, strips: true };
+    match Shown::of(root, rect, sizes, rules) {
+        Some(shown) => shown.reopened(sizer.drag((&shown.root, rect), path, delta), rect, sizes, rules),
+        None => sizer.drag((root, rect), path, delta),
+    }
 }
 
 /// How far the divider of the split at `path` can move: `(lo, hi)` with `lo <= 0 <= hi`.
-pub fn drag_range<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, path: &[bool]) -> (f32, f32) {
-    Sizer { rules, sizes }.range((root, rect), path)
+pub fn drag_range<P: Clone>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, path: &[bool]) -> (f32, f32) {
+    let shown = Shown::of(root, rect, sizes, rules);
+    let root = shown.as_ref().map_or(root, |shown| &shown.root);
+    Sizer { rules, sizes, strips: true }.range((root, rect), path)
 }
 
 /// Whether every divider across `axis` along a side of the group at `group` can travel `DROP_MARGIN` both ways.
-pub fn frees<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, group: Rect, axis: Axis) -> bool {
-    Sizer { rules, sizes }.frees((root, rect), group, axis)
+pub fn frees<P: Clone>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>, group: Rect, axis: Axis) -> bool {
+    let shown = Shown::of(root, rect, sizes, rules);
+    let root = shown.as_ref().map_or(root, |shown| &shown.root);
+    Sizer { rules, sizes, strips: true }.frees((root, rect), group, axis)
 }
 
 /// Whether the split at `root` fits both its children in `rect` at their least sizes: their least extents along its
 /// axis with the divider between them, and the second child's least extent across it. A root that is no split fits.
 pub fn pair_fits<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> bool {
     let Node::Split { axis, second, .. } = root else { return true };
-    let sizer = Sizer { rules, sizes };
+    let sizer = Sizer { rules, sizes, strips: false };
     let (whole, second) = (sizer.bounds(root), sizer.bounds(second));
     let across = match axis {
         Axis::X => Axis::Y,
@@ -321,6 +344,8 @@ type Children<'n, P> = [(&'n Node<P>, Rect); 2];
 struct Sizer<'r, 'a, P> {
     rules: &'r FrameRules<'a, P>,
     sizes: &'r DockSizes,
+    /// A minimized group is as high as its strip, as in a tree that [`Shown`] made; else as high as when open.
+    strips: bool,
 }
 
 impl<P> Sizer<'_, '_, P> {
@@ -363,7 +388,7 @@ impl<P> Sizer<'_, '_, P> {
             }
             // A group is as large as its largest panel allows: a panel without a maximum lifts the maximum of
             // the panels it joins.
-            Node::Tabs { panels, .. } => {
+            Node::Tabs { panels, minimized, .. } => {
                 let mut min = Vec2::ZERO;
                 let mut max = if panels.is_empty() { OPEN_MAX } else { Vec2::ZERO };
                 for panel in panels {
@@ -376,7 +401,8 @@ impl<P> Sizer<'_, '_, P> {
                     min.y = (min.y + sizes.strip).min(bound);
                     max.y = (max.y + sizes.strip).min(bound);
                 }
-                Bounds { min, max }
+                let open = Bounds { min, max };
+                if self.strips && *minimized { self.strip_bounds(open) } else { open }
             }
             Node::Stack { entries, .. } => {
                 let mut min = Vec2::ZERO;
