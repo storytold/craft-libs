@@ -14,6 +14,7 @@ craft_ui::words! {
         panel_auto_collapse: "menu.panelAutoCollapse" = "Auto-Collapse Iconic Panels";
         panel_minimize: "menu.panelMinimize" = "Minimize";
         panel_expand: "menu.panelExpand" = "Expand";
+        panel_expand_panel: "menu.panelExpandPanel" = "Expand Panel";
         panel_collapse_to_icons: "menu.panelCollapseToIcons" = "Collapse to Icons";
         panel_expand_panels: "menu.panelExpandPanels" = "Expand Panels";
         panel_close: "menu.panelClose" = "Close";

@@ -158,6 +158,30 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu() {
     }
 }
 
+/// The tab menu of a minimized group names its Minimize row Expand Panel; picking it expands the group, and the row
+/// reads Minimize again.
+#[trial]
+fn a_minimized_group_s_tab_menu_reads_expand_panel() {
+    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+    let tab = fixture.by_label("Panel 0").expect("the docked group's tab");
+    right_click(&mut fixture, tab.center());
+    let minimize = fixture.by_label("Minimize").expect("the tab menu's Minimize row");
+    fixture.click(&minimize).idle(3);
+    let tab = fixture.by_label("Panel 0").expect("the minimized group keeps its tab");
+    right_click(&mut fixture, tab.center());
+    let names = ["Close Tab Group", "Expand Panel", "Collapse to Icons"];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+    assert!(fixture.by_label("Minimize").is_none(), "a minimized group offers no Minimize");
+    let expand = fixture.by_label("Expand Panel").expect("the tab menu's Expand Panel row");
+    fixture.click(&expand).idle(3);
+    let layout = workspace.borrow().layout().clone();
+    let place = layout.place(&0).expect("the panel stays docked");
+    assert!(!layout.group(&place).expect("its group").minimized, "Expand Panel expands the group");
+    let tab = fixture.by_label("Panel 0").expect("the expanded group's tab");
+    right_click(&mut fixture, tab.center());
+    assert!(fixture.by_label("Minimize").is_some(), "an expanded group offers Minimize");
+}
+
 /// A right-clicked tab's Close row closes the panel, and its group's row stays only in the panel menu.
 #[trial]
 fn a_tab_menu_close_row_closes_the_panel() {

@@ -2006,8 +2006,8 @@ fn auto_collapse_row(words: &MenuWords, on: bool, runs: bool) -> PanelRow {
 
 /// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
 /// config shows first (each only where the host's `show_dock_menu_command` shows it, as in the group menu), then the
-/// Minimize row it shows, a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels row, and
-/// the host's `tab_rows` rows after them. The command rows reach the group's
+/// Minimize row it shows (Expand Panel while the group is minimized), a separator, the column's Collapse to Icons row
+/// and the Auto-Collapse Iconic Panels row, and the host's `tab_rows` rows after them. The command rows reach the group's
 /// command scope, whose published states enable and check the Close and Collapse rows.
 fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let config = scene.config;
@@ -2022,7 +2022,14 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
         }
     }
     if config.group_order_items {
-        rows.push(command(DockCommands::ToggleMinimized));
+        // The row names what it does now: Expand Panel on a minimized group.
+        let minimized = scene.layout.place(panel).and_then(|place| scene.layout.group(&place)).is_some_and(|group| group.minimized);
+        rows.push(if minimized {
+            let name = Label::from(words.panel_expand_panel.as_str().to_owned());
+            PanelRow::Labelled(name, CommandRef::from(DockCommands::ToggleMinimized))
+        } else {
+            command(DockCommands::ToggleMinimized)
+        });
     }
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
