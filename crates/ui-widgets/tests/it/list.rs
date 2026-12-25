@@ -3879,6 +3879,43 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// A right click in the open rename field opens the field's own edit menu and not the row's (photocraft#28447): the
+/// field and what was typed stay under it, Escape closes only the menu, and the menu's rows edit the name.
+#[trial]
+fn a_right_click_in_the_rename_field_opens_its_edit_menu_and_keeps_the_rename() {
+    use craft_ui::testing::focus::egui_focused;
+    use craft_ui::testing::pointer;
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rig(|_| None);
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
+    fixture.type_text("Cover").settle();
+    let right_click = |fixture: &mut Fixture| {
+        fixture.advance(1.0);
+        fixture.frame(vec![pointer::moved(row), pointer::secondary(row, true)]);
+        fixture.frame(vec![pointer::secondary(row, false)]).settle();
+    };
+    let ended = |seen: &Events| {
+        seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Commit { .. } | EditEvent::Cancel { .. })))
+    };
+
+    right_click(&mut fixture);
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens over the field: {:?}", seen.borrow());
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))), "the row asks for no menu: {:?}", seen.borrow());
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Select All").is_none(), "Escape closes the menu");
+    assert_eq!(egui_focused(fixture.ctx()), Some(field), "the field has the focus back");
+    assert!(!ended(&seen), "the rename still runs: {:?}", seen.borrow());
+
+    right_click(&mut fixture);
+    let all = fixture.by_label("Select All").expect("the edit menu opens again");
+    fixture.click(&all).settle();
+    fixture.type_text("Back").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(renamed(&seen), ["Back"], "Select All selected the typed name, which the typing replaced");
+}
+
 /// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
 /// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
 #[trial]

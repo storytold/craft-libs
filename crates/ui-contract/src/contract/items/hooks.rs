@@ -1614,7 +1614,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let has_focus = focus::is_focused(ctx, editor.response.id);
             // The field lost the focus with nothing typed (a click elsewhere): the text field reports no event for an
             // unedited name, so the rename ends here, as it does by Tab and as a typed name does by committing.
-            let blurred = real && self.renaming.held && !has_focus;
+            // While the field's own edit menu is open the focus is with the menu, which gives it back as it closes. The
+            // field shows the menu before this: this pass's state has the menu that opens now, last frame's the one that
+            // closes now.
+            let in_edit_menu = || {
+                let id = editor.response.id;
+                let menu = crate::contract::overlay::PopupHandle::new(id, crate::contract::EDIT_MENU).id();
+                crate::contract::overlay::popup_shown(ctx, id) || crate::runtime::overlay::is_open(ctx, menu)
+            };
+            let blurred = real && self.renaming.held && !has_focus && !in_edit_menu();
             self.renaming.held |= real && has_focus;
             match end {
                 None if !editor.events.is_empty() => {}
