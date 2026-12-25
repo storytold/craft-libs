@@ -19,19 +19,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
 
-### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
+### craft-ui-contract: a held key toggles something in a list once
 
-- The font picker shows a family's name in the script of the interface. A Traditional Chinese interface showed the
-  Simplified name of a font that listed it first under another tag (`zh-SG` before `zh-MO`), and a Latin Serbian one
-  the Cyrillic name. Without a name in that script the picker still shows the language's other name.
-- `FaceInfo::localized_families` also lists a language in which the name equals `FaceInfo::family`, except English, so
-  an app can tell it from a language the font has no name in. A language that only repeats the English legacy name of
-  one weight (`Roboto Light`) is listed with the family name. An app that reads the list as names that differ from the
-  family compares each with `FaceInfo::family`.
-- A legacy name stays out of the list when the typographic records name the family in the same language under another
-  region (`de-AT` beside `de-DE`) or in its usual script without naming it (`sr-RS` beside
-  `sr-Cyrl-RS`). Simplified and Traditional Chinese count as two languages, and so does a language in a region that
-  writes it in another script (`sr-ME` beside `sr-RS`).
+- The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column
+  at the press and ignores the auto-repeats while it is held. It flipped the column again at each repeat, so holding the
+  key left the rows locked or unlocked by chance.
+- Three more keys act once while held: a Space that toggles the lead's cell, toggles its pick in a list of several picks,
+  or previews it; the Ctrl or Cmd+Space that toggles the pick; and Enter on a sortable header, which flips the sort
+  order.
+- `keys::key_repeat_at` returns `Some(true)` for the repeats a desktop window sends as presses with no repeat mark. It
+  returned `Some(false)` for them.
+- In a browser on a Mac, a key held with Cmd still acts at each repeat: the browser reports no release of a key while Cmd
+  is held, so a repeat looks like a second press.
 
 ### craft-pathops: outlines that touch at a point close the area between them
 
@@ -55,6 +54,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
   control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
   skipped.
+
+### craft-ui-contract: the rows of a disabled list look disabled
+
+- `enabled(false)` on a collection (`List`, `Table`, `TileGrid` and the others) now reaches everything it lays out, as it
+  does in a container. Rows and column headers show the disabled ink, tiles fade, and at high contrast each row has the
+  broken outline. Before this the rows looked enabled.
+- A control inside a row, a header cell, the empty state or the body below the rows takes no press while the collection
+  is disabled. A row's own button still ran before.
+- A disabled collection drops a `request_rename`, and disabling one ends its open rename with
+  `CancelReason::HostChanged`. Call `commit_rename` in the frame that disables it to keep the typed name.
+- A disabled `CellGrid` or `NodeGraph` still shows what is selected.
+- A table inside a disabled container also shows its column headers in the disabled ink.
 
 ### craft-ui-patterns and craft-menu: a shared What's New list
 
@@ -94,6 +105,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
+### craft-ui-contract: a field in a `Row` leaves the control beside it its room
+
+- A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
+  sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
+  took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+
 ### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
 
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
@@ -111,6 +128,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
+### craft-font-catalog, craft-font-manager: a family's names keep their languages, and Traditional Chinese its own
+
+- The font picker shows a family's name in the script of the interface. A Traditional Chinese interface showed the
+  Simplified name of a font that listed it first under another tag (`zh-SG` before `zh-MO`), and a Latin Serbian one
+  the Cyrillic name. Without a name in that script the picker still shows the language's other name.
+- `FaceInfo::localized_families` also lists a language in which the name equals `FaceInfo::family`, except English, so
+  an app can tell it from a language the font has no name in. A language that only repeats the English legacy name of
+  one weight (`Roboto Light`) is listed with the family name. An app that reads the list as names that differ from the
+  family compares each with `FaceInfo::family`.
+- A legacy name stays out of the list when the typographic records name the family in the same language under another
+  region (`de-AT` beside `de-DE`) or in its usual script without naming it (`sr-RS` beside
+  `sr-Cyrl-RS`). Simplified and Traditional Chinese count as two languages, and so does a language in a region that
+  writes it in another script (`sr-ME` beside `sr-RS`).
 
 ### craft-host: background jobs have a larger stack
 

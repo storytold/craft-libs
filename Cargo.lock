@@ -2165,6 +2165,7 @@ dependencies = [
  "craft-atomic",
  "craft-image-codecs",
  "craft-suite-account",
+ "craft-testkit",
  "getrandom 0.3.4",
  "jiff",
  "log",
@@ -4526,6 +4527,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-publish",
+ "craft-testkit",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
