@@ -1150,7 +1150,7 @@ fn three_curvature_clicks_give_three_anchors() {
 // ---- Curvature Pen: Delete on the selected anchor (storytold/photocraft#12696) ----
 
 /// Five anchors of a wave: A, B, C, D, E.
-const WAVE: [(f64, f64); 5] = [(50.0, 150.0), (125.0, 75.0), (200.0, 150.0), (275.0, 75.0), (350.0, 150.0)];
+const WAVE: [(f64, f64); 5] = [(50.0, 140.0), (125.0, 65.0), (200.0, 140.0), (275.0, 65.0), (350.0, 140.0)];
 
 /// A Curvature Pen with the anchors of `points` clicked in drawing order.
 fn curvature_drawn(points: &[(f64, f64)]) -> Pen {
