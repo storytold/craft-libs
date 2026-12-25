@@ -7,8 +7,8 @@ use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapSuspend, Sna
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, EditEvent, GesturePhase, PaintedCursor, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    BoundsReach, BoxLook, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput,
-    TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
+    BoundsReach, BoxLook, BoxReadout, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox,
+    TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{Canvas, RulerText, Snap};
@@ -874,6 +874,38 @@ fn a_drag_that_leans_the_box_reads_its_skew_angle() {
         assert_eq!(shown, [want], "{mode:?}");
         assert_eq!(halfway != shown, want != "0.0°", "{mode:?} is live: {halfway:?}");
     }
+}
+
+/// Under `BoxReadout::Compact` a move reads as arrows with whole pixels, or with the digits of another ruler unit, and
+/// the box keeps its fractions.
+#[trial]
+fn a_compact_readout_of_a_move_shows_arrows_and_whole_pixels_only_in_pixel_rulers() {
+    let held = |ruler: RulerText, delta: Vec2| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rulers = Some(ruler));
+        h.fixture.root_value(BoxReadout::Compact);
+        let start = h.screen(Point::new(150.0, 120.0));
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        frame(&mut h, vec![pointer::moved(start + delta / 2.0)]);
+        frame(&mut h, vec![pointer::moved(start + delta)]);
+        let texts: Vec<String> = h.fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let after = |arrow: &str| texts.iter().position(|text| text == arrow).and_then(|at| texts.get(at + 1)).cloned();
+        let rows = ["←", "→", "↑", "↓"].map(after);
+        (rows, h.state().quad[0] - RECT.origin())
+    };
+    let pixels = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let ([left, right, up, down], moved) = held(pixels, by(-30.75, 20.25));
+    assert_eq!((left.as_deref(), down.as_deref()), (Some("31 px"), Some("20 px")));
+    assert_eq!((right, up), (None, None), "one arrow an axis");
+    assert!((moved.x + 30.75).abs() < 0.01 && (moved.y - 20.25).abs() < 0.01, "the box is not rounded: {moved:?}");
+
+    let ([left, right, up, _], _) = held(pixels, by(40.0, -0.25));
+    assert_eq!((left, up), (None, None), "a distance that reads as zero has no direction back");
+    assert_eq!(right.as_deref(), Some("40 px"));
+
+    let inches = RulerText::new(RulerUnits::new(0.01, Ticks::decimal(false)), UnitKind::Inches);
+    let ([left, ..], _) = held(inches, by(-150.0, 20.0));
+    assert!(left.as_deref().is_some_and(|text| text.starts_with("1.5") && text.len() > "1.5 in".len()), "inches keep their digits: {left:?}");
 }
 
 /// The bubble of a rotate drag shows the Angle field's value: a distorted box is read from its longer bottom.

@@ -251,6 +251,7 @@ fn the_lock_key_unlocks_the_selected_layers_from_the_rows() {
     assert_eq!(pressed("Own", &[2, 3, 1], None), own, "both own locks, not the inherited one");
     assert_eq!(pressed("Inherited", &[2, 1, 3], None), own, "with the inherited lock on the active layer too");
     assert!(pressed("Inherited", &[3], None).is_empty(), "the group owns the inherited lock");
+    assert!(pressed("Inherited", &[1], None).is_empty(), "an active row outside the selection stands for itself alone");
     assert!(pressed("Spine", &[4], None).is_empty(), "a spine has no lock cell");
     assert!(pressed("Stroke", &[1], Some(LayerRowKey::Effects(1, Some(0)))).is_empty(), "an effects row has no lock cell");
 }

@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: a font's own glyphs for Indic conjuncts can be found by text
+
+- `fonts::indic_clusters` (feature `fonts`) finds the code of the glyph a shaped PDF has for a whole consonant cluster:
+  a conjunct (क्ष), a half form, a reph or a consonant with a nukta. An app that writes new text in such a font can use
+  that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
+- Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
+
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
 - `offset_path` and `try_offset_path` no longer drop a whole island of an inset when its middle lies in the space a
@@ -28,6 +35,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 
+### craft-artcraft-ui: a panel with the person's own pictures
+
+- `LibraryPanel` lists the pictures and folders of the signed-in ArtCraft account as tiles, with Load More and a menu of
+  folders. Place, Enter or a double click on a tile asks the app to place the picture in the document.
+- It has a state for signed out, a sign-in that ended, loading, an empty list, a failed or refused reading and no
+  connection, says how many pictures could not be read and how the placing of a picture goes. A screen reader is told
+  each change once.
+- The app reads the lists, loads the small pictures that `LibraryState::take_wanted` lists, and does what each
+  `LibraryAction` asks for. The panel keeps 200 small pictures, or as many as are in view when that is more, and empties
+  its state when the account changes.
+- Its words are in the new set `LibraryWords`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
@@ -49,6 +68,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   again did not reach the window.
 - Full screen chosen again right after it was left stays on when the window reports the shell's own exit late, if the
   window is back in full screen within a second. The report counted as an exit by the window system.
+- When that report comes more than a second late, the screen mode becomes Standard and the window is sent out of full
+  screen with it. The window could return to full screen and stay there with the Standard layout.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
@@ -353,6 +374,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-ui-panels, craft-ui-patterns: the tab menu of a row under the canvas
+
+- With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
+  short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
+  panel menu button still opens. Groups beside or above the canvas are unchanged.
+- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+  and the action was refused.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -613,6 +642,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+
+### craft-ui-panels: a right click on a tool slot selects its tool
+
+- A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
+  the flyout, as on the Extra Tools slot. A slot whose shown tool is disabled only opens it (photocraft#28433).
 
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
@@ -987,9 +1021,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lock at its end.
 - The column's lock is filled for Lock All and outlined for any other lock, as the lock at the row's end is, and its
   name and tooltip give `LayerInfo::lock_hint` after "Lock {row}" (the new word `layersPanel.lockCellHint`).
-- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus. The lock at
-  the row's end was a focus stop and the column's cells are not, so an app with the column needs this key, or a command
-  of its own, to unlock a layer from the keyboard.
+- `LayersPanel::lock_key(chord)` flips the selected layers' locks in the column while the rows have focus, for the
+  layers whose rows the list shows. The lock at the row's end was a focus stop and the column's cells are not, so an app
+  with the column needs this key, or a command of its own, to unlock a layer from the keyboard.
 - `visibility_key` reports nothing for a spine, which has no eye cell. A key of either column reports the layers it
   flipped as one `LayersEvent::Toggle`. It reported one for each.
 - The key of a toggle column (`ToggleColumn::key`) flips the selected rows when the lead's own cell is closed. It did
@@ -2645,6 +2679,12 @@ Breaking (migrate as shown):
 - `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
   that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
   handles, and the slice and artboard drags use them. Targets without the limit pull as before.
+
+### craft-draw: a transform box can read out its drags in whole pixels
+
+- `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
+  shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
+  The default, `Labelled`, reads as before.
 
 ## v0.1.0 — 2026-10-12
 
