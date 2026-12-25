@@ -318,8 +318,8 @@ pub enum TransportSpec {
 }
 
 impl TransportSpec {
-    /// Parse `usb[:LOC]`, `serial:PATH[@BAUD]`, `tcp:HOST:PORT`, `file:PATH`,
-    /// `stdout`, or a bare device path (serial at 9600 baud).
+    /// Parse `usb[:LOC]`, `serial:PATH[@BAUD]`, `tcp:HOST:PORT` (also
+    /// `tcp://HOST:PORT`), `file:PATH`, `stdout`, or a bare device path (serial at 9600 baud).
     pub fn parse(s: &str) -> Result<TransportSpec, MachineError> {
         let s = s.trim();
         let bad = || MachineError::Config(format!("device `{s}`: expected usb[:BUS-ADDR], serial:PATH[@BAUD], tcp:HOST:PORT, file:PATH or stdout"));
@@ -332,8 +332,13 @@ impl TransportSpec {
         if let Some(loc) = s.strip_prefix("usb:") {
             return Ok(TransportSpec::Usb(Some(loc.to_string())));
         }
-        if let Some(addr) = s.strip_prefix("tcp:") {
-            return if addr.contains(':') { Ok(TransportSpec::Tcp(addr.to_string())) } else { Err(bad()) };
+        if let Some(rest) = s.strip_prefix("tcp:") {
+            let addr = rest.strip_prefix("//").unwrap_or(rest).trim_end_matches('/');
+            // A slash is left over from another scheme, such as `http://`.
+            let complete = addr
+                .rsplit_once(':')
+                .is_some_and(|(host, port)| !host.is_empty() && !host.contains('/') && port.parse::<u16>().is_ok_and(|port| port != 0));
+            return if complete { Ok(TransportSpec::Tcp(addr.to_string())) } else { Err(bad()) };
         }
         if let Some(path) = s.strip_prefix("file:") {
             return if path.is_empty() { Err(bad()) } else { Ok(TransportSpec::File(path.to_string())) };
