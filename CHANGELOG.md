@@ -19,6 +19,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   circles with two more about its center at 3, 6 and 12 pt. It no longer measures pairs of curves that can't hold a
   bridge. The work limit is unchanged.
 
+### craft-cms: black point compensation fits the shadows of version 2 perceptual and saturation tables
+
+- With compensation on, a perceptual or saturation conversion into a version 2 gray, RGB or CMYK profile that has a
+  table for the intent now maps the source's black to the lightness where the table's shadows start. It used the
+  darkest color the device reaches, or device zero for gray and RGB, so shadows came out too light or lost detail.
+  Dark colors convert to slightly different values. Version 4 profiles, matrix profiles, the colorimetric intents and
+  conversions without compensation give the same values as before.
+- `black_point` returns that luminance for such a profile when `input` is false. `BlackPreserving` prints black alone as
+  light as the compensated conversion does. Two profiles with the same tables are never compensated to each other.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill

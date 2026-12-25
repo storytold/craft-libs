@@ -8,10 +8,12 @@
 //! cyan, magenta and yellow becomes exactly `(0, 0, 0, K')`. `K'` is the destination black whose
 //! K-only L* equals the source's, both measured to Lab with the transform's own intent and BPC
 //! setting: both ramps are sampled once, at construction, and the destination ramp is inverted.
+//! With BPC into the perceptual or saturation table of a v2 profile, it is the destination black
+//! that prints as light as what the ordinary transform gives for the source's.
 //! A source black darker than the destination's maximum black maps to K = 1. The test is exact zero, so the transform is discontinuous at C = M = Y = 0: an input
 //! with any chromatic ink takes the ordinary path.
 
-use crate::transform::{Transform, TransformOptions};
+use crate::transform::{Transform, TransformOptions, fits_shadows, same_tables};
 use crate::{Builtin, CmsError, ColorSpace, Intent, Profile, invalid_arg};
 
 /// Samples along each K-only ramp. Linear interpolation between samples of a smooth ramp is far
@@ -50,8 +52,14 @@ impl BlackPreserving {
             return Err(invalid_arg("black preservation does not apply to absolute colorimetric"));
         }
         let transform = Transform::with_options(src, dst, opts)?;
-        let src_l = k_ramp_lightness(src, opts)?;
-        let dst_l = k_ramp_lightness(dst, opts)?;
+        let (src_l, dst_l) = if opts.bpc && fits_shadows(dst, opts.intent) && !same_tables(src, dst) {
+            // The transform compensates to the black of the destination's table, which its table
+            // back to the PCS need not give. What the two print is on one scale.
+            let print = TransformOptions { intent: Intent::RelativeColorimetric, bpc: false, ..opts };
+            (printed_k_ramp(&transform, dst, print)?, k_ramp_lightness(dst, print)?)
+        } else {
+            (k_ramp_lightness(src, opts)?, k_ramp_lightness(dst, opts)?)
+        };
         let (curve, saturate) = k_curve(&src_l, &dst_l)?;
         let mut curve8 = [0u8; 256];
         for (code, slot) in curve8.iter_mut().enumerate() {
@@ -153,6 +161,27 @@ fn k_ramp_lightness(p: &Profile, opts: TransformOptions) -> Result<Vec<f64>, Cms
     }
     if !ramp.iter().all(|l| l.is_finite()) || !ramp.windows(2).all(|w| w[1] - w[0] <= MONOTONIC_EPS) {
         return Err(CmsError::Unsupported("black preservation: a K-only ramp is not monotonic".into()));
+    }
+    Ok(ramp)
+}
+
+/// L* at which `transform` prints its source's K-only ramp on `dst`, read back with `print`. A black
+/// that prints lighter than a lighter one is noise of the tables and takes the darker lightness.
+fn printed_k_ramp(transform: &Transform, dst: &Profile, print: TransformOptions) -> Result<Vec<f64>, CmsError> {
+    let to_lab = Transform::with_options(dst, Builtin::LabD50.profile(), TransformOptions { precise_float: true, ..print })?;
+    let mut ramp = Vec::with_capacity(K_SAMPLES);
+    let mut darkest = f64::INFINITY;
+    let (mut inks, mut lab) = ([0.0f32; 4], [0.0f32; 3]);
+    for i in 0..K_SAMPLES {
+        let k = i as f32 / (K_SAMPLES - 1) as f32;
+        transform.eval(&[0.0, 0.0, 0.0, k], &mut inks)?;
+        to_lab.eval(&inks, &mut lab)?;
+        let l = f64::from(lab[0]) * 100.0;
+        if !l.is_finite() {
+            return Err(CmsError::Unsupported("black preservation: the transform gives a black without a lightness".into()));
+        }
+        darkest = darkest.min(l);
+        ramp.push(darkest);
     }
     Ok(ramp)
 }
