@@ -40,6 +40,10 @@ pub(super) struct Disk {
     /// How many of the next reads of a record fail, as while another program has the file.
     #[cfg(test)]
     pub reads_refused: Mutex<u32>,
+    /// Which of the next requests for the change lock are refused, the next one first, as while another
+    /// window has it for long. Those after the last entry are not refused.
+    #[cfg(test)]
+    pub change_refused: Mutex<Vec<bool>>,
 }
 
 #[derive(Default)]
@@ -74,6 +78,8 @@ pub(super) struct Listed {
     /// Why the system did not give one of the unreadable files. What that record says is not known, and
     /// a later try can work. `None` when each of them was read and cannot be used.
     pub not_read: Option<Error>,
+    /// The jobs whose file the system did not give.
+    pub unread: Vec<JobId>,
 }
 
 /// Holds a lock until it is dropped.
@@ -108,6 +114,8 @@ impl Disk {
             permission: Mutex::default(),
             #[cfg(test)]
             reads_refused: Mutex::default(),
+            #[cfg(test)]
+            change_refused: Mutex::default(),
         };
         Arc::clone(open.entry(dir.clone()).or_insert_with(|| Arc::new(new())))
     }
@@ -174,6 +182,13 @@ impl Disk {
 
     /// Waits a moment for another window's change.
     fn lock_change(&self) -> Result<Held, NoLock> {
+        #[cfg(test)]
+        {
+            let mut next = self.change_refused.lock().unwrap();
+            if !next.is_empty() && next.remove(0) {
+                return Err(NoLock::Held);
+            }
+        }
         self.lock_soon(&self.dir.join(CHANGE_LOCK))
     }
 
@@ -247,7 +262,7 @@ impl Disk {
             let id = name.to_str().and_then(|name| JobId::parse(name.strip_suffix(".json")?));
             ids.extend(id.filter(|id| !memory.newer.contains_key(id)));
         }
-        let mut listed = Listed { kept: Vec::new(), unreadable: 0, not_read: None };
+        let mut listed = Listed { kept: Vec::new(), unreadable: 0, not_read: None, unread: Vec::new() };
         for id in ids {
             match self.current(&memory, &id) {
                 Ok(kept) => listed.kept.extend(kept),
@@ -255,16 +270,17 @@ impl Disk {
                     listed.unreadable += 1;
                     if error.kind == ErrorKind::Storage {
                         listed.not_read = Some(error);
+                        listed.unread.push(id);
                     }
                 }
             }
         }
-        listed.kept.sort_by(|a, b| (b.record.pressed_at, &b.record.id).cmp(&(a.record.pressed_at, &a.record.id)));
+        newest_first(&mut listed.kept);
         Ok(listed)
     }
 
     /// Like [`Self::records`], for a decision that needs all of them. Another program can keep a file
-    /// from being read for a moment, so it waits a little for such a file.
+    /// from being read for a moment, so it waits a little for such a file, as [`read_again`] does.
     pub fn every_record(&self) -> Result<Listed, Error> {
         read_again(|| self.records())
     }
@@ -295,11 +311,14 @@ impl Disk {
     pub fn change(&self, id: &JobId, change: impl FnOnce(&mut Record) -> Result<(), Error>) -> Result<Kept, Error> {
         // While the system does not give the file, this waits a little without the locks, which hold up the
         // other calls and windows.
-        let mut tries = 1;
+        let (mut tries, mut refusals) = (1, 0);
         let (lock, mut memory, on_disk) = loop {
-            let (lock, memory) = (self.lock_change(), self.memory());
+            // Each wait for the lock is long, so it ends with a second refusal. The change then stays in memory.
+            let lock = if refusals < 2 { self.lock_change().ok() } else { None };
+            refusals += u32::from(lock.is_none());
+            let memory = self.memory();
             let on_disk = self.read_file(id);
-            if lock.is_err() || tries >= READ_TRIES || !is_not_given(&on_disk) {
+            if tries >= READ_TRIES || !is_not_given(&on_disk) {
                 break (lock, memory, on_disk);
             }
             drop((lock, memory));
@@ -317,7 +336,7 @@ impl Disk {
         if record == before.record && !before.unsaved {
             return Ok(before);
         }
-        let unsaved = lock.is_err() || self.write(&record).is_err();
+        let unsaved = lock.is_none() || self.write(&record).is_err();
         if unsaved {
             memory.newer.insert(id.clone(), Some(Newer { record: record.clone(), from }));
         } else {
@@ -333,27 +352,34 @@ impl Disk {
     /// Tries again to write what is only in memory.
     pub fn write_newer(&self) {
         // Another window may have brought a job further, so its file is waited for a little, without the
-        // locks. One that is still not given is written all the same: the paid job may be known only here.
-        let mut unread = self.write_newer_of(None, false);
-        for tries in 2..=READ_TRIES {
-            if unread.is_empty() {
-                return;
-            }
+        // locks. One that is still not given is written all the same: the paid job may be known only here,
+        // and that is worth more than what another window may have saved during the wait.
+        let Some(mut unread) = self.write_newer_of(None, false) else {
+            return;
+        };
+        let (mut tries, mut refused) = (1, false);
+        while !unread.is_empty() {
             std::thread::sleep(LOCK_POLL);
-            unread = self.write_newer_of(Some(&unread), tries == READ_TRIES);
+            match self.write_newer_of(Some(&unread), tries + 1 >= READ_TRIES) {
+                Some(left) => (unread, tries) = (left, tries + 1),
+                // Each wait for the lock can be longer than all of the tries, so a second refusal ends them.
+                // The records then stay in memory for the next call: nothing is written without the lock.
+                None if refused => return,
+                // The window that has the lock may be changing the same file, so the tries start again.
+                None => (tries, refused) = (1, true),
+            }
         }
     }
 
     /// Writes what is only in memory, of all jobs or of `only` these. Returns the jobs whose file the
-    /// system does not give now. They are left out, but not when this is the `last` try.
-    fn write_newer_of(&self, only: Option<&[JobId]>, last: bool) -> Vec<JobId> {
+    /// system does not give now. They are left out, but not when this is the `last` try. `None` when
+    /// the lock was refused and nothing was written.
+    fn write_newer_of(&self, only: Option<&[JobId]>, last: bool) -> Option<Vec<JobId>> {
         let mut unread = Vec::new();
         if self.memory().newer.is_empty() {
-            return unread;
+            return Some(unread);
         }
-        let Ok(_lock) = self.lock_change() else {
-            return unread;
-        };
+        let _lock = self.lock_change().ok()?;
         self.memory().newer.retain(|id, newer| {
             if only.is_some_and(|only| !only.contains(id)) {
                 return true;
@@ -368,7 +394,7 @@ impl Disk {
             }
             self.write(&newer.with(on_disk.ok().flatten().as_ref())).is_err()
         });
-        unread
+        Some(unread)
     }
 
     /// Deletes the record. One that cannot be deleted counts as deleted in this process.
@@ -500,16 +526,26 @@ impl Newer {
     }
 }
 
-/// Reads the records until the system gives all of their files, up to [`READ_TRIES`] times.
+/// Reads the records until the system gives all of their files, up to [`READ_TRIES`] times. A record that
+/// the last try did not get is listed as an earlier one read it, and `not_read` is set all the same.
 pub(super) fn read_again(mut read: impl FnMut() -> Result<Listed, Error>) -> Result<Listed, Error> {
+    let mut earlier = BTreeMap::new();
     for _ in 1..READ_TRIES {
         let listed = read()?;
         if listed.not_read.is_none() {
             return Ok(listed);
         }
+        earlier.extend(listed.kept.into_iter().map(|kept| (kept.record.id.clone(), kept)));
         std::thread::sleep(LOCK_POLL);
     }
-    read()
+    let mut listed = read()?;
+    listed.kept.extend(listed.unread.iter().filter_map(|id| earlier.remove(id)));
+    newest_first(&mut listed.kept);
+    Ok(listed)
+}
+
+fn newest_first(kept: &mut [Kept]) {
+    kept.sort_by(|a, b| (b.record.pressed_at, &b.record.id).cmp(&(a.record.pressed_at, &a.record.id)));
 }
 
 /// Reads one record until the system gives its file, up to [`READ_TRIES`] times.

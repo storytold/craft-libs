@@ -150,6 +150,9 @@ impl Generator {
     /// row was removed, and those ArtCraft did not find. Uses no network. Call it when the app starts and
     /// after signing in, and [`Self::follow`] each one.
     ///
+    /// While the system does not give the file of a record, it reads again for about half a second. A
+    /// record that none of these tries could read is left out, and a later call can list it.
+    ///
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read.
     pub fn unfinished(&self) -> Result<Vec<JobId>, Error> {
