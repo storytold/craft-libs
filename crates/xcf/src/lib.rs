@@ -1,5 +1,5 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
+//! Reads plain, gzip-, bzip2- and XZ-wrapped GIMP XCF images. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
 //! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. See the crate's
@@ -10,7 +10,9 @@
 //! - [`Xcf::layer_pixels`], [`Xcf::layer_mask`] and [`Xcf::channel`] decode one drawable each
 //!   into [`Pixels`] (normalised `f32` samples), charging a byte budget the caller owns.
 //! - [`Image::tree`] arranges the layers by their item paths.
-//! - [`is_xcf`], [`is_gzipped_xcf`] and [`gunzip`] recognise and inflate files.
+//! - [`transport::probe`] recognises plain and wrapped XCF. [`transport::probe_prefix`]
+//!   retains fallback evidence. [`transport::Source::read`] validates the complete wrapper.
+//! - [`is_xcf`], [`is_gzipped_xcf`] and [`gunzip`] provide plain and gzip helpers.
 //!
 //! Layer modes, colour tags and composite settings are kept as the numbers GIMP wrote; what
 //! they mean to an application is the application's to decide.
@@ -19,6 +21,7 @@
 mod tests;
 mod tile_framing;
 mod tiles;
+pub mod transport;
 mod zlib_tile;
 
 use std::cell::Cell;
