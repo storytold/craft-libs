@@ -81,11 +81,10 @@ struct SlotPlace {
     by_content: bool,
     /// The title slot mirrors with the traffic lights at the right end.
     mirrored: bool,
-    /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
-    floating: Option<egui::Pos2>,
+    /// The floating options bar's top-left corner and its opacity: the bar is a movable layer over the body, bounded by
+    /// `room`.
+    floating: Option<(egui::Pos2, f32)>,
     fixed_float: Option<(Rect, f32)>,
-    /// The opacity of the floating options bar, which fades while a release would dock it.
-    opacity: f32,
     label: Option<Label>,
     /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
     /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
@@ -118,8 +117,9 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, opacity, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
+        let opacity = floating.map_or(1.0, |(_, opacity)| opacity);
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false).opacity(opacity);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = ui.max_rect();
@@ -135,7 +135,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         });
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
-    if let Some(corner) = floating {
+    if let Some((corner, opacity)) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false).opacity(opacity);
         let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
         return (layer.output.response.rect, !ui.is_sizing_pass());
@@ -1247,6 +1247,7 @@ impl<'a, S> AppShell<'a, S> {
                         let extent = placed.extent(&tokens, &measured_before);
                         let corner =
                             floats.then(|| dragged.map_or_else(|| held.corner(regions.body, tokens.space.gap.section), |landing| landing.bar.min));
+                        let opacity = if dragged.is_some_and(|landing| landing.dock.is_some()) { DOCKING_OPACITY } else { 1.0 };
                         let fixed_float =
                             corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
                         let place = SlotPlace {
@@ -1262,9 +1263,8 @@ impl<'a, S> AppShell<'a, S> {
                             },
                             by_content,
                             mirrored: placed.title && mirror_title,
-                            floating: corner,
+                            floating: corner.map(|corner| (corner, opacity)),
                             fixed_float,
-                            opacity: if dragged.is_some_and(|landing| landing.dock.is_some()) { DOCKING_OPACITY } else { 1.0 },
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),
                             popups: slot_popups(key),
                         };

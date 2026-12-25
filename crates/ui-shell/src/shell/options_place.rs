@@ -124,8 +124,8 @@ impl FloatingOptionsBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 
-/// Where a drag of the options bar can take it: an edge band docks the bar there, a short room docks
-/// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
+/// Where a drag of the options bar can take it: an edge band docks the bar there, a short room docks it at the nearer
+/// half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
     pub(super) body: Rect,
     /// The docked bar's height, which is also the height of an edge band.
@@ -136,7 +136,8 @@ pub(super) struct PlaceTarget {
     pub(super) freed: f32,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
-    /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge while its drag strip stays reachable.
+    /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge
+    /// while its drag strip stays reachable.
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
 }
 

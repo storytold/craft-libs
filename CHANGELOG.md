@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a picked segment has the accent edge at high contrast
+
+- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
+  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
+  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-shell: an options bar dragged out of the top band
+
+- A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
+  its corner was kept relative to the body before the body grew over the band the bar left.
+
 ### craft-ui-shell: a dragged options bar follows the pointer
 
 - While an options bar is dragged by its grip, the bar with its controls follows the pointer, with the point it was
@@ -15,17 +26,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - With `AppShell`'s fixed floating options bar, a docked bar dragged out to float in a right-to-left window lands with
   its grip under the pointer. It landed at the window's left edge with only the grip showing.
-
-### craft-ui-widgets: a picked segment has the accent edge at high contrast
-
-- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
-  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
-  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
-
-### craft-ui-shell: an options bar dragged out of the top band
-
-- A bar docked at the top and dragged out to float lands where it was dropped. It landed its own height higher, because
-  its corner was kept relative to the body before the body grew over the band the bar left.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
