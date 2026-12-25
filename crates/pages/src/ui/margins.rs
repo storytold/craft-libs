@@ -304,9 +304,9 @@ pub struct MarginHandlesStyle {
     active: StyleColor,
 }
 
-/// The press that began a drag: the edges, and the pointer's start.
+/// The press that began a drag: the edges, and how far off the dragged edge the pointer went down, screen points.
 #[derive(Clone, Copy, Default)]
-struct Anchor(PageEdges);
+struct Anchor(PageEdges, f32);
 
 /// The margin edges of one page on the horizontal and vertical ruler strips of the canvas.
 ///
@@ -345,7 +345,7 @@ pub struct MarginHandles<'a> {
     /// The unit the drag readout and the AccessKit value show (the app's ruler unit).
     #[prop]
     unit: UnitKind,
-    /// Screen rects the edges leave to the control drawn under them (the ruler's indent markers and stops).
+    /// Screen rects the edges leave to the control drawn under them (the rulers' indent markers, stops and row grips).
     #[prop]
     clear_of: &'a [Rect],
 }
@@ -492,15 +492,17 @@ impl Component for MarginHandles<'_> {
             let snap = if press.mods.alt { 0.0 } else { self.snap };
             let origin = if visible.horizontal() { self.page.rect.min.x } else { self.page.rect.min.y };
             let dragged = divider::pointer(cx, EDGE, visible.index(), &divider);
-            if let Some(Drag::Start(_)) = dragged {
-                *cx.press_slot::<Anchor>() = Some(Anchor(edges));
+            if let (Some(Drag::Start(_)), Some(start)) = (dragged, press.phase.start()) {
+                // Beside a marker the edge is grabbed well off its line: it keeps that distance to the pointer.
+                let from = if visible.horizontal() { start.origin.x } else { start.origin.y };
+                *cx.press_slot::<Anchor>() = Some(Anchor(edges, from - divider.at));
                 cx.begin();
             }
             // The drag's start moves the edge as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    let anchor = cx.press_slot::<Anchor>().map_or(edges, |anchor| anchor.0);
-                    let change = dragged_margin(visible, f64::from(coord - origin) / scale, &self.rules(anchor, snap));
+                    let Anchor(anchor, off) = cx.press_slot::<Anchor>().unwrap_or(Anchor(edges, 0.0));
+                    let change = dragged_margin(visible, f64::from(coord - off - origin) / scale, &self.rules(anchor, snap));
                     cx.propose(anchor.with(change));
                     if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = press.phase {
                         let name = visible.name(&words).clone();

@@ -373,9 +373,11 @@ fn a_press_in_an_indent_markers_press_area_at_the_margin_drags_the_marker() {
     assert_eq!(edges.borrow().margins.left, 72.0, "the margin edge did not move");
 }
 
-/// With the indent markers at the margin (indent 0), a press beside them still grabs the margin edge.
+/// With the indent markers at the margin (indent 0), a press beside them still grabs the margin edge. The press lies well
+/// off the edge, which moves by the drag, not to the pointer.
 #[trial]
 fn the_margin_edge_is_grabbable_beside_indent_markers_at_the_margin() {
+    const STEP: f32 = 36.0;
     let edges = Rc::new(RefCell::new(PageEdges::new(Margins::uniform(72.0))));
     let shown = Rc::clone(&edges);
     let mut fixture = Fixture::new(move |ui| {
@@ -387,8 +389,43 @@ fn the_margin_edge_is_grabbable_beside_indent_markers_at_the_margin() {
     fixture.room(vec2(900.0, 600.0));
     fixture.settle();
     let marker = fixture.by_label(TextRulerWords::default().left_indent.as_str()).expect("the left indent marker").rect;
-    fixture.drag_at(pos2(marker.left() - 4.0, marker.center().y), vec2(20.0, 0.0));
-    assert!(edges.borrow().margins.left > 72.0, "the margin edge moved: {}", edges.borrow().margins.left);
+    fixture.drag_at(pos2(marker.left() - 4.0, marker.center().y), vec2(STEP, 0.0));
+    let moved = edges.borrow().margins.left - 72.0;
+    assert!((moved - f64::from(STEP)).abs() < 0.01, "the margin edge moves by the drag: {moved}");
+}
+
+/// A table row's bottom border can lie on the bottom margin's edge (a row cut at the foot of a page): a press in its
+/// grip's press area, at the middle or the rim, drags the border, and a press just below it drags the margin edge, by as
+/// much as the pointer moves.
+#[trial]
+fn a_row_grip_on_the_bottom_margin_edge_keeps_the_press() {
+    const STEP: f32 = 36.0;
+    let start = PageEdges::new(Margins::uniform(72.0));
+    let (edges, seen) = (Rc::new(RefCell::new(start)), Rc::new(RefCell::new(Vec::<RowDrag>::new())));
+    let (shown, log) = (Rc::clone(&edges), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let full = craft_ui::testing::stage(ui);
+        let page = demo_placed(1, pos2(full.min.x + PAGE_AT.0, full.min.y + PAGE_AT.1)).remove(0);
+        let mut values = RulerValues::default();
+        let out = PageRulers::new("Rulers", &page, Bind::bound(&mut *shown.borrow_mut()), Bind::bound(&mut values))
+            .rows(&[page.rect.height() - 72.0])
+            .show_at(ui, full);
+        log.borrow_mut().extend(out.row);
+    });
+    fixture.room(vec2(900.0, 900.0));
+    fixture.settle();
+    let area = fixture.by_label(PageRulersWords::default().row_border.as_str()).expect("the row grip").rect;
+    for y in [area.center().y, area.top() + 2.0] {
+        fixture.drag_at(pos2(area.center().x, y), vec2(0.0, -STEP));
+        let (rows, bottom) = (seen.take(), edges.borrow().margins.bottom);
+        let dragged = rows.last().is_some_and(|row| row.phase == GesturePhase::Commit);
+        assert!(dragged && bottom == 72.0, "a press at {y} drags the border and leaves the margin: {rows:?}, {bottom}");
+    }
+
+    fixture.drag_at(pos2(area.center().x, area.bottom() + 4.0), vec2(0.0, STEP));
+    let moved = 72.0 - edges.borrow().margins.bottom;
+    assert!((moved - f64::from(STEP)).abs() < 0.01, "the margin edge moves by the drag: {moved}");
+    assert!(seen.borrow().is_empty(), "and no row border with it: {:?}", seen.borrow());
 }
 
 /// A table column border just inside the margin, with the indent markers at the margin, drags the column, not the
