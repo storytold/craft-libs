@@ -1485,7 +1485,11 @@ fn a_marker_end_dragged_to_no_length_still_commits() {
 fn a_scrub_snapped_between_frames_stays_live_when_the_host_keeps_frames() {
     let rate = FrameRate::FPS_30;
     let subframe_target = secs(5.0) + Tick(rate.frame_duration().0 / 3);
-    assert_ne!(rate.snap(subframe_target), subframe_target, "premise: the target lies between frames");
+    let late_subframe_target = secs(7.0) + Tick(rate.frame_duration().0 * 2 / 3);
+    assert_ne!(rate.snap(subframe_target), subframe_target, "premise: the early target lies between frames");
+    assert_ne!(rate.snap(late_subframe_target), late_subframe_target, "premise: the late target lies between frames");
+    assert_eq!(rate.snap_nearest(late_subframe_target), secs(7.0) + rate.frame_duration(), "premise: nearest rounding selects the next frame");
+    assert_eq!(rate.snap(late_subframe_target), secs(7.0), "premise: flooring selects the earlier frame");
     let ph = Rc::new(RefCell::new(secs(3.0)));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (ph_cell, seen) = (ph.clone(), events.clone());
@@ -1500,7 +1504,7 @@ fn a_scrub_snapped_between_frames_stays_live_when_the_host_keeps_frames() {
                 let format = TimeFormat::timecode(rate);
                 TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
                     let mut scrub_targets = SnapTargets::new();
-                    scrub_targets.extend([subframe_target]);
+                    scrub_targets.extend([subframe_target, late_subframe_target]);
                     let ruler = TimelineRuler::new("Time ruler", Bind::given(*ph_cell.borrow()))
                         .scrub_snap(&scrub_targets, true)
                         .automation_key("ruler")
@@ -1521,14 +1525,17 @@ fn a_scrub_snapped_between_frames_stays_live_when_the_host_keeps_frames() {
     let y = ruler_rect.bottom() - 4.0;
     let start = pos2(3.0 * POINTS_PER_SECOND as f32, y);
     let target_x = (subframe_target.seconds() * POINTS_PER_SECOND) as f32;
+    let late_target_x = (late_subframe_target.seconds() * POINTS_PER_SECOND) as f32;
     let end = pos2(8.0 * POINTS_PER_SECOND as f32, y);
 
     fixture.frame(vec![pointer::moved(start)]);
     fixture.frame(vec![pointer::press(start)]);
     fixture.frame(vec![pointer::moved(pos2(target_x, y))]);
-    assert_eq!(*ph.borrow(), secs(5.0), "the scrub snaps onto the nearest frame of the between-frame target");
+    assert_eq!(*ph.borrow(), secs(5.0), "the scrub snaps onto the nearest frame of the early between-frame target");
     fixture.frame(vec![pointer::moved(pos2(target_x + 40.0, y))]);
     assert!(*ph.borrow() > secs(5.0) + rate.frame_duration(), "the scrub keeps moving during the drag past the snapped target: {:?}", *ph.borrow());
+    fixture.frame(vec![pointer::moved(pos2(late_target_x, y))]);
+    assert_eq!(*ph.borrow(), secs(7.0) + rate.frame_duration(), "the scrub rounds a two-thirds-frame target to the next frame rather than flooring");
     fixture.frame(vec![pointer::moved(end)]);
     fixture.frame(vec![pointer::release(end)]);
     fixture.settle();
