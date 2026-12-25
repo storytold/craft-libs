@@ -3,9 +3,9 @@ name: Shared video
 on:
   push:
     branches: [main]
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   pull_request:
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -42,7 +42,7 @@ jobs:
       # Each feature on its own, so code that needs another feature fails here.
       - name: Clippy, each feature alone
         run: |
-          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 threads; do
+          for f in "" dnx vp8 prores h264 hevc vp9 vp9-decode vp9-encode av1 mjpeg threads; do
             echo "::group::features: ${f:-none}"
             cargo clippy -p craft-video --all-targets --locked --no-default-features ${f:+--features "$f"} -- -D warnings
             echo "::endgroup::"
@@ -58,7 +58,7 @@ jobs:
     name: Video tests with ffmpeg
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1

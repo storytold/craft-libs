@@ -6,8 +6,8 @@
 //! (the object stream is encrypted as a whole), the `/Contents` of signature dictionaries, the
 //! document's metadata stream (the catalog's `/Metadata`) when `/EncryptMetadata` is false in a
 //! `/V` 4 or 5 dictionary (Table 21), and the data of a stream kept in an external file (`/F`).
-//! Streams naming a crypt filter (`/Crypt` in `/Filter`) use that filter; embedded files use
-//! `/EFF`.
+//! Streams naming a crypt filter (`/Crypt` in `/Filter`) use that filter; embedded files, with
+//! `/Type /EmbeddedFile` or referred to from a file specification's `/EF`, use `/EFF`.
 
 use std::cell::Cell;
 
@@ -22,7 +22,7 @@ use crate::cos::{Dict, Document, Object, PdfString, Stream};
 /// file could make one read a tree of them, each object read again once the cache has let it go.
 /// An object takes a few of these, and two dozen if every part of it is given by reference; past
 /// this they read as absent. The parameters of an object stream, read together, count as one.
-const MAX_FOLLOWED: u32 = 32;
+pub(crate) const MAX_FOLLOWED: u32 = 32;
 
 std::thread_local! {
     /// How many [`FollowScope`]s this thread is inside.
@@ -60,7 +60,21 @@ pub(crate) fn following<T>(spent: T, f: impl FnOnce() -> T) -> T {
         return spent;
     }
     FOLLOWED.set(FOLLOWED.get() + 1);
+    #[cfg(test)]
+    {
+        let all = ALL_FOLLOWED.replace(ALL_FOLLOWED.get().saturating_add(1)).saturating_add(1);
+        let limit = ALL_FOLLOWED_LIMIT.get();
+        assert!(all <= limit, "{all} references followed, more than the {limit} allowed");
+    }
     f()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The references followed on this thread, in every [`FollowScope`].
+    pub(crate) static ALL_FOLLOWED: Cell<usize> = const { Cell::new(0) };
+    /// The most references a test lets this thread follow: one more fails the test at once.
+    pub(crate) static ALL_FOLLOWED_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// `o`, or the object it refers to, for what decides how a stream or dictionary is treated. Past
@@ -180,8 +194,9 @@ pub(crate) fn efopen_only(doc: &Document, d: &Dict) -> bool {
 
 /// Whether `s` holds encrypted data that reads as stored: still encrypted. Either the handler has
 /// no file key and would decrypt it, or the stream names a crypt filter whose method the handler
-/// can't decrypt (ISO 32000-2 Table 25).
-pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, s: &Stream) -> bool {
+/// can't decrypt (ISO 32000-2 Table 25). `source` is the stream's object number in `doc`, when it
+/// is one (see [`stream_kind`]).
+pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, source: Option<u32>, s: &Stream) -> bool {
     if h.has_key() && !h.dict().crypt_filters.iter().any(|(_, m)| *m == Method::Unsupported) {
         return false;
     }
@@ -192,12 +207,22 @@ pub(crate) fn stream_reads_as_stored(doc: &Document, h: &SecurityHandler, s: &St
     }
     let named = named_crypt_filter(doc, &s.dict);
     let ty = s.dict.get(b"Type").map(|t| followed(doc, t));
-    let kind = match (&named, ty.as_deref().and_then(Object::as_name)) {
+    let kind = stream_kind(doc, named.as_deref(), ty.as_deref().and_then(Object::as_name), source);
+    if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) }
+}
+
+/// Which crypt filter a stream's data uses: the one it names (`named`), else `/EFF` for an
+/// embedded file, else `/StmF`. An embedded file stream says `/Type /EmbeddedFile`, or leaves it
+/// out (it is optional, ISO 32000-2 Table 44): what makes it one is a file specification's `/EF`
+/// referring to it (§7.11.4), which [`Document::is_embedded_file_stream`] knows for `source`, its
+/// object number in `doc`.
+fn stream_kind<'n>(doc: &Document, named: Option<&'n [u8]>, ty: Option<&[u8]>, source: Option<u32>) -> StreamKind<'n> {
+    match (named, ty) {
         (Some(n), _) => StreamKind::Named(n),
         (None, Some(b"EmbeddedFile")) => StreamKind::EmbeddedFile,
+        _ if source.is_some_and(|n| doc.is_embedded_file_stream(n)) => StreamKind::EmbeddedFile,
         _ => StreamKind::Normal,
-    };
-    if h.has_key() { h.cannot_decrypt(kind) } else { h.decrypts(kind) }
+    }
 }
 
 /// Whether a stream with dictionary `d` keeps its data in an external file: its `/F` (a file
@@ -337,7 +362,8 @@ pub(crate) enum Pass {
 ///
 /// `o` is as `doc` holds it: what a stream's dictionary gives by reference is read from `doc`, so
 /// its references have to be the document's, not a save's renumbered ones. `source` is its number
-/// in `doc`, `num` and `generation` the ones it is encrypted with (a full save renumbers).
+/// in `doc`, which tells an embedded file stream (see [`stream_kind`]); `num` and `generation` are
+/// the ones it is encrypted or decrypted with, a save's renumbered ones when writing.
 pub(crate) fn transform(doc: &Document, h: &SecurityHandler, o: &Object, source: u32, num: u32, generation: u16, pass: Pass) -> Object {
     let _scope = FollowScope::enter();
     let decrypt = pass == Pass::Decrypt;
@@ -414,11 +440,7 @@ fn stream(
         named = None;
     }
     let dict = walked(dropped.as_ref().unwrap_or(&s.dict));
-    let kind = match (&named, ty) {
-        (Some(n), _) => StreamKind::Named(n),
-        (None, Some(b"EmbeddedFile")) => StreamKind::EmbeddedFile,
-        _ => StreamKind::Normal,
-    };
+    let kind = stream_kind(doc, named.as_deref(), ty, Some(source));
     let raw = if decrypt { h.decrypt_stream(num, generation, &s.raw, kind) } else { h.encrypt_stream(num, generation, &s.raw, kind) };
     Object::Stream(Stream { dict, raw: raw.into() })
 }

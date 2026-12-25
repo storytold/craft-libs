@@ -28,6 +28,8 @@ pub use craft_metadata::CRS_NS;
 pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 /// The namespace of `x:xmpmeta`.
 pub const META_NS: &str = "adobe:ns:meta/";
+/// The XMP basic namespace, of the rating and the label a sidecar carries beside the settings.
+pub const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
 /// Largest settings file read; real ones are a few kilobytes.
 pub const MAX_XMP_BYTES: usize = 4 * 1024 * 1024;
 /// Deepest structure [`Settings::to_xmp`] writes; deeper levels are left out. The reader stops
@@ -76,9 +78,18 @@ impl Value {
 /// The `crs:` settings of a packet, by name without the prefix (`Exposure2012`). Where a name
 /// occurs more than once (in several `rdf:Description`s), the first text-bearing value is kept,
 /// as [`craft_metadata::parse_xmp`] reads every packet: a blank repeat must not hide it.
+///
+/// A raw file's sidecar also carries the photo's star rating (`xmp:Rating`) and colour label
+/// (`xmp:Label`) beside its settings: [`rating`](Self::rating) and [`label`](Self::label).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub entries: BTreeMap<String, Value>,
+    /// The star rating, 0 to 5; -1 is the reject rating other applications write. `None` when the
+    /// packet has none or it is not a whole number in that range.
+    pub rating: Option<i8>,
+    /// The colour label's name as written (`Select`, `Second`, …); `None` when there is none or it
+    /// is blank.
+    pub label: Option<String>,
 }
 
 /// The XMP toolkit a file names on `x:xmpmeta` (`x:xmptk`): the application that last wrote
@@ -103,13 +114,16 @@ impl Settings {
         let text = std::str::from_utf8(bytes).map_err(|_| Error::NotText)?;
         let xmp = craft_metadata::parse_xmp(text).map_err(|e| Error::Xml(e.to_string()))?;
         let settings = Settings::from_xmp(&xmp);
-        if settings.entries.is_empty() { Err(Error::NoSettings) } else { Ok(settings) }
+        if settings.entries.is_empty() && settings.rating.is_none() && settings.label.is_none() { Err(Error::NoSettings) } else { Ok(settings) }
     }
 
     /// The `crs:` settings of a packet `craft_metadata::parse_xmp` read.
     pub fn from_xmp(xmp: &XmpData) -> Settings {
         let entries = xmp.values.iter().filter_map(|(k, v)| Some((k.strip_prefix("crs:")?.to_string(), Value::from_xmp(v)))).collect();
-        Settings { entries }
+        let text = |key: &str| xmp.values.get(key).and_then(XmpValue::text).map(str::trim).filter(|t| !t.is_empty());
+        let rating = text("xmp:Rating").and_then(|t| t.parse::<i8>().ok()).filter(|r| (-1..=5).contains(r));
+        let label = text("xmp:Label").map(str::to_string);
+        Settings { entries, rating, label }
     }
 
     /// The value of `name`.
@@ -174,16 +188,26 @@ impl Settings {
     }
 
     /// Writes the settings as a Camera Raw settings file, naming `toolkit` as the application
-    /// that wrote it: text settings as attributes of one `rdf:Description`, then sequences and
-    /// structures as its child elements, each group by name. Left out: names that are not XML
-    /// names, structure fields outside the `crs:` namespace, and levels past
-    /// [`MAX_WRITE_DEPTH`].
+    /// that wrote it: the rating and the label, then text settings as attributes of one
+    /// `rdf:Description`, then sequences and structures as its child elements, each group by
+    /// name. Left out: names that are not XML names, structure fields outside the `crs:`
+    /// namespace, and levels past [`MAX_WRITE_DEPTH`].
     pub fn to_xmp(&self, toolkit: &str) -> String {
         let named = |(name, _): &(&String, &Value)| plain_name(name);
         let mut out = format!(
             "<x:xmpmeta xmlns:x=\"{META_NS}\" x:xmptk=\"{}\">\n <rdf:RDF xmlns:rdf=\"{RDF_NS}\">\n  <rdf:Description rdf:about=\"\"\n    xmlns:crs=\"{CRS_NS}\"",
             craft_xml::esc_attr(toolkit)
         );
+        let label = self.label.as_deref().map(str::trim).filter(|l| !l.is_empty());
+        if self.rating.is_some() || label.is_some() {
+            out.push_str(&format!("\n    xmlns:xmp=\"{XMP_NS}\""));
+        }
+        if let Some(rating) = self.rating {
+            out.push_str(&format!("\n   xmp:Rating=\"{}\"", rating.clamp(-1, 5)));
+        }
+        if let Some(label) = label {
+            out.push_str(&format!("\n   xmp:Label=\"{}\"", craft_xml::esc_attr(label)));
+        }
         for (name, value) in self.entries.iter().filter(named) {
             if let Value::Text(text) = value {
                 out.push_str(&format!("\n   crs:{name}=\"{}\"", craft_xml::esc_attr(text)));

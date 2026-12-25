@@ -9,15 +9,16 @@
 //! is an error instead.
 //!
 //! When every file in [`FILES`] this build embeds (English and the [`opted_in`] locales) is
-//! there, the `craft_proof_data` cfg is set (the tests that pin
-//! results of the data use it); when none is, `craft_proof_no_data` (the tests of a build without
-//! the data). A partial data folder sets neither, so neither set of tests runs against it.
+//! there, the `craft_proof_data` cfg is set (the tests that pin results of the data use it). A
+//! partial data folder doesn't set it, so those tests don't run against it.
 //!
 //! `include_str!` takes a string, so a `CRAFT_I18N_DIR` that isn't valid UTF-8 can't be embedded:
 //! it is treated like a folder without the data.
 //!
 //! English: SCOWL's en-US, en-GB (-ise), en-CA and en-AU dictionaries. The SCOWL notice is
 //! embedded once (the four upstream READMEs differ only in their title and build line).
+
+mod build_packs;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,13 +71,13 @@ fn embeds(rel: &str, locale: &str, opted: &[String]) -> bool {
     is_ours(rel) || locale.starts_with("en-") || opted.iter().any(|o| o == locale || o == "all")
 }
 
+/// Generate built-in language data and explicitly selected pack resources.
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
     println!("cargo::rerun-if-env-changed=CRAFT_PROOF_EMBED");
     println!("cargo::rustc-check-cfg=cfg(craft_proof_data)");
-    println!("cargo::rustc-check-cfg=cfg(craft_proof_no_data)");
     println!("cargo::rustc-check-cfg=cfg(craft_proof_embed, values(\"pl\", \"pt\", \"it\", \"de\", \"ru\"))");
     let opted = opted_in();
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
@@ -132,15 +133,23 @@ fn main() {
         };
         let _ = writeln!(o, "/// `language-data/{rel}` (empty when it isn't embedded).\npub(crate) static {name}: {ty} = {value};");
     }
+    let (packs, pack_locales, pack_licences) = build_packs::generate().unwrap_or_else(|e| {
+        println!("cargo::error=Language pack: {e}");
+        ("pub(crate) static PACKS: &[crate::packs::EmbeddedPack] = &[];\n".into(), Vec::new(), String::new())
+    });
     if embedded > 0 && embedded == wanted_files {
         println!("cargo::rustc-cfg=craft_proof_data");
-    } else if embedded == 0 {
-        println!("cargo::rustc-cfg=craft_proof_no_data");
+    }
+    o.push_str(&packs);
+    for locale in pack_locales {
+        if !locales.contains(&locale) {
+            locales.push(locale);
+        }
     }
     let _ = writeln!(o, "/// The locales whose Language data is embedded.\npub(crate) static EMBEDDED_LOCALES: &[&str] = &{locales:?};");
     // The licence texts of the embedded locales (`language-data/<locale>/LICENCE*`), for About ›
     // Language data.
-    let mut licences = String::new();
+    let mut licences = pack_licences;
     if let Some(d) = &dir {
         for locale in &locales {
             let mut files: Vec<PathBuf> = std::fs::read_dir(d.join(locale))

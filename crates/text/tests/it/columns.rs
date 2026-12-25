@@ -1,0 +1,60 @@
+//! The Columns dialog's preset thumbnails and page preview.
+
+use craft_text::ui::columns::{ColumnsApply, TextColumns, TextColumnsDialog};
+use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn opened() -> (Fixture, Rc<RefCell<TextColumnsDialog>>) {
+    let columns = TextColumns { count: Some(1), spacing: Some(36.0), equal_width: Some(true), line_between: Some(false), ..TextColumns::default() };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns).word(468.0).apply_to(&[ColumnsApply::Document], ColumnsApply::Document)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    (fixture, dialog)
+}
+
+/// A preset is a drawn thumbnail that a click applies, and the preview is larger than the thumbnail.
+#[trial]
+fn a_preset_thumbnail_applies_its_preset_and_the_preview_is_larger() {
+    let (mut fixture, dialog) = opened();
+    let tile = fixture.by_label("Two").expect("the Two preset");
+    let preview = fixture.by_label("Preview").expect("the preview");
+    let field = fixture.by_label("Line between").expect("a text control");
+    assert!(tile.rect.height() > field.rect.height() * 1.5, "a drawn thumbnail, not a text button: {:?} against {:?}", tile.rect, field.rect);
+    assert!(preview.rect.width() > tile.rect.width(), "preview {:?} over tile {:?}", preview.rect, tile.rect);
+    fixture.click(&tile).idle(4);
+    assert_eq!(dialog.borrow().edited().count, Some(2));
+}
+
+/// Tab reaches a preset thumbnail and draws a focus ring on it.
+#[trial]
+fn a_focused_preset_thumbnail_draws_a_focus_ring() {
+    use craft_text::ui::columns::ColumnsPresetTile;
+    use craft_ui::contract::Show as _;
+    let mut fixture = Fixture::new(|ui| {
+        let _ = ColumnsPresetTile::new("Left", vec![(1.0, 0.0)]).show(ui);
+    });
+    fixture.idle(2);
+    let before = fixture.frame_shapes().len();
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(fixture.focused().is_some(), "Tab reaches the thumbnail");
+    let after = fixture.frame_shapes().len();
+    assert!(after > before, "focus adds a ring: {before} shapes before, {after} after");
+}
+
+/// Every preset thumbnail draws its columns apart, over a text width of 1: gaps between them, nothing past the page.
+#[trial]
+fn preset_thumbnails_draw_their_columns_apart() {
+    use craft_text::ui::columns::ColumnsPreset::{Left, One, Right, Three, Two};
+    for preset in [One, Two, Three, Left, Right] {
+        let rows = TextColumnsDialog::preset_rows(preset);
+        let total: f32 = rows.iter().map(|(width, gap)| width + gap).sum();
+        assert!((total - 1.0).abs() < 1e-4, "{preset:?} fills the text width: {rows:?}");
+        assert!(rows[..rows.len() - 1].iter().all(|(_, gap)| *gap > 0.0), "{preset:?} has a gap between columns: {rows:?}");
+    }
+}

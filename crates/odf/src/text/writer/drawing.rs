@@ -26,6 +26,7 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
     a.push_str(match look.vert {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
+        craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
         _ => "",
     });
     a
@@ -383,7 +384,7 @@ impl Writer {
         for m in members {
             let (x, y) = (at.0 + m.x, at.1 + m.y);
             match &m.inline {
-                Inline::Shape { kind, w, h, float, blocks, look, path } => {
+                Inline::Shape { kind, w, h, float, blocks, look, path, .. } => {
                     self.drawing_shape(*kind, (*w, *h), Place::Member(x, y, float.as_deref()), (look, path.as_deref()), blocks, out)
                 }
                 Inline::Image(img) => self.image(img, Place::Member(x, y, img.float.as_deref()), out),
@@ -673,6 +674,7 @@ mod tests {
         let mut w = Writer::with_prefix("wc");
         w.reserved = std::sync::Arc::new(std::iter::once("Pictures/wcimage1.png".to_string()).collect());
         let img = model::Img {
+            link: None,
             data: std::sync::Arc::new(vec![1, 2, 3]),
             ext: "png".into(),
             w: 10.0,

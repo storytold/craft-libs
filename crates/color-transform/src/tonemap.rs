@@ -214,6 +214,55 @@ impl ToneMap {
     }
 }
 
+/// Decode a PQ signal to linear light in units of reference white (203 cd/m²).
+/// As in FilmCraft, the transfer function accepts extended signal values.
+pub fn decode_pq(signal: f64) -> f64 {
+    f64::from(pq_eotf(signal as f32)) * craft_color::PQ_PEAK_NITS / REFERENCE_WHITE_NITS
+}
+
+/// Encode linear light relative to reference white as PQ. Negative light
+/// reads as black. The caller chooses whether to clip super-white signals.
+pub fn encode_pq(light: f64) -> f64 {
+    f64::from(pq_inverse_eotf((light.max(0.0) * REFERENCE_WHITE_NITS / craft_color::PQ_PEAK_NITS) as f32))
+}
+
+/// ITU-R BT.2446-1 (03/2021), §4.1 tables 2–3: 1000-nit BT.2020 HDR display light
+/// → 100-nit BT.2020 SDR display light. Input uses HDR working units (203 nits = 1);
+/// output uses relative SDR linear light (SDR peak = 1), ready for a gamut matrix and
+/// sRGB monitor encoding. The method's intermediate R'G'B' uses gamma 2.4, not sRGB.
+/// Negative/above-peak HDR components are bounded to the method's normalized domain;
+/// NaN contributes black. Reconstructed SDR super-whites survive until display encoding.
+#[inline]
+pub fn bt2446a(c: [f32; 3]) -> [f32; 3] {
+    let rgb = c.map(|v| {
+        let normalized = if v.is_nan() { 0.0 } else { v * (REFERENCE_WHITE_NITS / crate::hlg::REFERENCE_PEAK_NITS) as f32 };
+        normalized.clamp(0.0, 1.0).powf(1.0 / 2.4)
+    });
+    let y = 0.2627 * rgb[0] + 0.6780 * rgb[1] + 0.0593 * rgb[2];
+    if y <= 0.0 {
+        return [0.0; 3];
+    }
+    // rho = 1 + 32 * (peak / 10000)^(1/2.4), at peaks 1000 and 100 cd/m².
+    // Rounded f32 constants also used by the shader; no per-pixel peak exponentiation.
+    let yp = (1.0 + 12.259_798 * y).ln() / 2.584_736_8;
+    let yc = if yp <= 0.7399 {
+        1.0770 * yp
+    } else if yp < 0.9909 {
+        -1.1510 * yp * yp + 2.7811 * yp - 0.6302
+    } else {
+        0.5 * yp + 0.5
+    };
+    let sdr = ((yc * 1.739_932_3).exp() - 1.0) / 4.696_958;
+    let scale = sdr / (1.1 * y);
+    let cb = scale * (rgb[2] - y) / 1.8814;
+    let cr = scale * (rgb[0] - y) / 1.4746;
+    let luma = sdr - (0.1 * cr).max(0.0);
+    let r = luma + 1.4746 * cr;
+    let b = luma + 1.8814 * cb;
+    let g = (luma - 0.2627 * r - 0.0593 * b) / 0.6780;
+    [r, g, b].map(|v| v.max(0.0).powf(2.4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +450,60 @@ mod tests {
             assert!(tm.is_identity(), "{peak}");
             assert_eq!(tm.apply([0.8, 0.5, 0.1]), [0.8, 0.5, 0.1], "{peak}");
             assert!(Eetf::new(0.0, 1000.0, 0.0, peak).is_identity(), "{peak}");
+        }
+    }
+
+    #[test]
+    fn pq_signal_maps_reference_white_and_peak() {
+        assert!((decode_pq(0.58069) - 1.0).abs() < 2e-4);
+        assert!((encode_pq(1.0) - 0.58069).abs() < 2e-4);
+        for nits in [0.0, 0.1, 100.0, 203.0, 1000.0, 4000.0, 10000.0] {
+            let light = nits / REFERENCE_WHITE_NITS;
+            assert!((decode_pq(encode_pq(light)) - light).abs() < 2e-4 * light.max(1.0));
+        }
+    }
+
+    #[test]
+    fn bt2446a_colour_correction_and_hostile_values() {
+        // Independent f64 table 2–3 evaluation, in BT.2020 before gamut mapping.
+        // Coloured triples catch missing chroma scaling / red-luma adjustment.
+        let cases: [([f32; 3], [f64; 3]); 8] = [
+            ([0.01; 3], [0.007405422; 3]),
+            ([0.18; 3], [0.09680955; 3]),
+            ([1.0; 3], [0.40595344; 3]),
+            ([0.7, 0.2, 0.05], [0.31282763, 0.09613481, 0.02748413]),
+            ([1.0, 2.0, 3.0], [0.36275853, 0.67754957, 0.98389431]),
+            ([1000.0 / 203.0, 0.0, 0.0], [1.9606590, 0.0, 0.0]),
+            ([0.0, 1000.0 / 203.0, 0.0], [0.002021509, 1.5104287, 0.002021509]),
+            ([0.0, 0.0, 1000.0 / 203.0], [0.00001368824, 0.00001368824, 3.0702865]),
+        ];
+        for (input, expected) in cases {
+            let got = bt2446a(input);
+            assert!(got.iter().zip(expected).all(|(g, e)| (f64::from(*g) - e).abs() < 4e-6), "{input:?}: {got:?} != {expected:?}");
+        }
+        assert_eq!(bt2446a([0.0; 3]), [0.0; 3]);
+        assert_eq!(bt2446a([-1.0, f32::NEG_INFINITY, f32::NAN]), [0.0; 3]);
+        let peak = bt2446a([1000.0 / 203.0; 3]);
+        assert_eq!(bt2446a([f32::INFINITY, f32::MAX, 100.0]), peak);
+        for c in [[f32::NAN, 1.0, 2.0], [f32::MIN_POSITIVE; 3], [f32::MAX, -f32::MAX, 1.0]] {
+            let got = std::panic::catch_unwind(|| bt2446a(c)).expect("hostile pixels never panic");
+            assert!(got.iter().all(|v| v.is_finite() && *v >= 0.0), "{c:?}: {got:?}");
+        }
+        let mut previous = 0.0;
+        for code in 0..=4096 {
+            let c = code as f32 / 4096.0 * (1000.0 / 203.0);
+            let grey = bt2446a([c; 3]);
+            assert!(grey.iter().all(|v| v.is_finite() && *v >= previous - 2e-5 && *v <= 1.00001), "{code}: {grey:?}");
+            assert!((grey[0] - grey[1]).abs() < 1e-6 && (grey[1] - grey[2]).abs() < 1e-6, "neutral tint: {grey:?}");
+            previous = grey[0];
+        }
+        // The report's rounded knee coefficients introduce a small step. At either
+        // boundary it must stay below half an 8-bit display code (not a visible jump).
+        for yp in [0.7399f32, 0.9909] {
+            let linear = |v: f32| (((v * 2.5847368).exp() - 1.0) / 12.259798).powf(2.4) * (1000.0 / 203.0);
+            let a = bt2446a([linear(yp - 1e-6); 3])[0];
+            let b = bt2446a([linear(yp + 1e-6); 3])[0];
+            assert!((craft_color::linear_to_srgb(a) - craft_color::linear_to_srgb(b)).abs() * 255.0 < 0.5, "knee {yp}: {a} {b}");
         }
     }
 }

@@ -107,6 +107,7 @@ pub fn load_command_name(cmd: u32) -> String {
     match cmd {
         0x1 => "LC_SEGMENT",
         0x2 => "LC_SYMTAB",
+        0x4 => "LC_THREAD",
         0x5 => "LC_UNIXTHREAD",
         0xb => "LC_DYSYMTAB",
         0xc => "LC_LOAD_DYLIB",
