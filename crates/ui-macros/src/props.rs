@@ -266,6 +266,11 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "The selection is a pick beside the current item: a plain click empties it, modified clicks pick without moving the lead.",
     ),
+    (
+        "thumb_modified_picks",
+        "bool",
+        "A click with modifiers on a row's thumbnail picks as on the row; off, it is left to the thumbnail's own command.",
+    ),
     ("primary_picks", "bool", "Whether only a primary click picks an item, leaving secondary and middle clicks to menus or panning."),
 ];
 

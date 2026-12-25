@@ -304,6 +304,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.pick_by(comp, row, false, true, PickBy::Keys);
                 }
             },
+            SpaceAction::PickLead => match Self::select_mode(comp) {
+                SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
+                _ => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
+                }
+            },
             SpaceAction::ActivateLead => {
                 if crate::contract::steps::takes_activation(cx.core.resolved) {
                     self.activate_lead(comp, props, row);
