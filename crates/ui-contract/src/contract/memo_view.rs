@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// - the pointer is over it or an overlay layer it shows, or was in its last run, a press started on either, or one of
 ///   its widgets is dragged, or was;
 /// - the focus moved into, out of or within it, or, while the focus is in it, a key, text, IME, clipboard or AccessKit
-///   event came;
+///   event came or the window lost the focus;
 /// - an intent of the pass is routed to a component in it (an AccessKit request on one of its nodes);
 /// - an animation in it is not at its end, a texture it shows is still loading, something in it asked for a repaint
 ///   (`frame::request_repaint`), or a wake time it asked for came;
@@ -252,9 +252,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         key.write(&scope.to_le_bytes());
         let reads = crate::runtime::lazy::app_value_reads(ctx, id);
         let mut geometry = MemoKey::of_view(ctx);
-        if env.values.has_read_keys() {
-            env.values.read_key(&mut geometry, Some(&reads));
-        }
+        env.geometry_key(&mut geometry, &reads);
         crate::runtime::replay::note_app_values(ctx, &reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]

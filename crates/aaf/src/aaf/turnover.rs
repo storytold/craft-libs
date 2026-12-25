@@ -534,7 +534,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             other => other,
         };
         let mut mix = Mix { keep: options.mix, ..Default::default() };
-        let seg = mix.dry(seg, er).map_err(&at)?;
+        let seg = mix.dry(seg, er).map_err(at)?;
         let items = components(seg);
         let track_gain = mix.gain(items.len() > 1);
         let mut lanes: [Vec<Cut>; 2] = Default::default();
@@ -556,7 +556,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 };
                 // What a dissolve before this clip took of it, also when that one became a hard cut.
                 let taken = i64::max(faded, head);
-                let (tail, head, effect) = mix.trims(t).map_err(&at)?;
+                let (tail, head, effect) = mix.trims(t).map_err(at)?;
                 let long = tail + head;
                 // What the transition after the next clip takes of that clip, as a dissolve or as a hard cut.
                 let left = iter.clone().nth(1).filter(|t| t.class == cls::TRANSITION).map_or(0, |t| {
@@ -573,15 +573,15 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 (0, 0, None)
             };
             let fade_out =
-                effect.map(|effect| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect })).transpose().map_err(&at)?;
-            let original = length(raw).map_err(&at)?;
+                effect.map(|effect| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect })).transpose().map_err(at)?;
+            let original = length(raw).map_err(at)?;
             let span = original
                 .checked_sub(head)
                 .and_then(|n| n.checked_sub(tail))
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| at(bad("Dissolves exceed component")))?;
             let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
-            let item = mix.dry(raw, er).map_err(&at)?;
+            let item = mix.dry(raw, er).map_err(at)?;
             let gain = mix.gain(false);
             let gain = mix.combined(gain, track_gain.clone()).map(|g| from_cut(g, units_to_ticks(head, er.0, er.1)));
             let clips = match item.class {
@@ -622,7 +622,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
                     continue;
                 }
-                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
+                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(at)?;
                 let recorded = mix.gain(true);
                 let mix = CutMix { gain: mix.combined(recorded, gain.clone()), fade_in: fade_in.clone(), fade_out: fade_out.clone() };
                 let offset = offset.plus(er.units(head)?)?;
