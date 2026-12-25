@@ -326,6 +326,7 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
 #[trial]
 fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
     let dir = std::env::temp_dir().join(format!("craft-ui-placement-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     let blocker = dir.join("blocker");
     let file = blocker.join("placement.json");
@@ -367,6 +368,42 @@ fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
         !store.lock().unwrap().is_dirty()
     });
     assert!(file.exists(), "a changed placement is tried again, and written");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A failed write holds back its own file only: a store for another file, put in the same place at the same count of
+/// changes, is written.
+#[trial]
+fn a_failed_write_does_not_hold_back_another_store_in_its_place() {
+    let dir = std::env::temp_dir().join(format!("craft-ui-placement-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let blocker = dir.join("blocker");
+    let store = Arc::new(Mutex::new(Store::at(&blocker.join("placement.json"))));
+    std::fs::write(&blocker, b"a file, not a folder").expect("a blocking file");
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
+    let idle_wake = || windows.frame(vec![], vec![], |_| {}).root_repaint;
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0))),
+        outer_rect: Some(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0))),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    for _ in 0..90 {
+        idle_wake();
+    }
+    until("an idle pass to ask for no further pass after the failed write", || idle_wake() == std::time::Duration::MAX);
+
+    let other = dir.join("other.json");
+    let mut replacement = Store::at(&other);
+    replacement.set(craft_window::restore::MAIN, &main_entry(&store).expect("the window's placement is recorded"));
+    assert_eq!(replacement.generation(), store.lock().unwrap().generation(), "the same count of changes as the failed write");
+    *store.lock().unwrap() = replacement;
+    until("the other store to be saved", || {
+        idle_wake();
+        !store.lock().unwrap().is_dirty()
+    });
+    assert!(other.exists(), "the other file is written");
     std::fs::remove_dir_all(&dir).ok();
 }
 
