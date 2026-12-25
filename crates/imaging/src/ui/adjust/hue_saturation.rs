@@ -4,12 +4,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Metrics, Mixed, Sense};
+use craft_behavior::{IconId, Metrics, Mixed, Sense};
 use craft_theme::{Hsb, Srgba};
+use craft_ui::buttons::{ActiveLook, ToggleButton};
 use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchFill, SwatchMetrics, SwatchShape};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Outcome, PaintUi, Pattern, Props as _, Remember as _, Role, Show as _,
-    ShowContainer as _,
+    Bind, CanvasGesture, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Outcome, PaintUi, Pattern, Props as _, Remember as _,
+    Role, Sampler as _, Show as _, ShowContainer as _,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -24,6 +25,14 @@ use super::sliders::{Run, editor_group, lifted, read, words};
 use super::style::tones;
 use super::{AdjustContext, AdjustField, AdjustTrack};
 use crate::ui::curve::ToneRamp;
+
+craft_ui::words! {
+    /// Words for the optional Hue/Saturation tool.
+    pub(crate) struct HueSaturationToolWords {
+        /// Arms a host-owned adjustment gesture on the image.
+        on_image: "adjust.onImage" = "Adjust on image";
+    }
+}
 
 /// Hues sampled on each spectrum bar: every 10°, 0 to 360.
 const SAMPLES: usize = 37;
@@ -245,6 +254,8 @@ struct HueMemory {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct HueSaturationOutput {
+    /// The requested on-image tool state, when its optional toggle changes.
+    pub drag_on_image_changed: Option<bool>,
     /// The edit of the value.
     pub edit: EditResponse<HueSaturation>,
     /// The range shown after the pass: `None` for Master, else 0 Reds … 5 Magentas.
@@ -304,12 +315,13 @@ pub struct HueSaturationEditor<'a> {
     adjusted: Option<&'a AdjustedFn<'a>>,
     range: Option<Option<usize>>,
     context: AdjustContext,
+    drag_on_image: Option<(bool, Option<egui::Id>)>,
 }
 
 impl<'a> HueSaturationEditor<'a> {
     /// The editor named `label` of `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, HueSaturation>) -> Self {
-        Self { label: label.into(), value, adjusted: None, range: None, context: AdjustContext::dialog(true) }
+        Self { label: label.into(), value, adjusted: None, range: None, context: AdjustContext::dialog(true), drag_on_image: None }
     }
 
     /// What a colour of the image becomes under a value: the host runs its engine. The lower spectrum bar asks for 37
@@ -327,6 +339,13 @@ impl<'a> HueSaturationEditor<'a> {
         self
     }
 
+    /// Offers a host-owned on-image tool before the range swatches. This changes no adjustment value;
+    /// the host handles image gestures and may designate the canvas that receives primary input.
+    pub fn drag_on_image(mut self, armed: bool, canvas: Option<egui::Id>) -> Self {
+        self.drag_on_image = Some((armed, canvas));
+        self
+    }
+
     /// Dialog or Properties panel; a dialog by default.
     pub fn context(mut self, context: AdjustContext) -> Self {
         self.context = context;
@@ -335,10 +354,11 @@ impl<'a> HueSaturationEditor<'a> {
 
     /// Shows the editor and returns this pass's edit of the `HueSaturation` and the range shown.
     pub fn show(self, ui: &mut Ui) -> HueSaturationOutput {
-        let HueSaturationEditor { label, mut value, adjusted, range: host_range, context } = self;
+        let HueSaturationEditor { label, mut value, adjusted, range: host_range, context, drag_on_image } = self;
         let words = words(ui);
         let units = Env::of(ui).units();
         let mut out = None;
+        let mut drag_on_image_changed = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let memory = cx.memory::<HueMemory>().clone();
@@ -349,36 +369,51 @@ impl<'a> HueSaturationEditor<'a> {
             let names = [&words.reds, &words.yellows, &words.greens, &words.cyans, &words.blues, &words.magentas];
             let after = |value: &HueSaturation, color: Srgba| adjusted.map_or(color, |adjusted| adjusted(value, color));
             let mut picked = None;
-            if now.colorize {
-                Swatch::new(words.colorize_color.clone(), after(&now, MID_GREY)).shape(SwatchShape::Round).read_only(true).show(ui);
-            } else {
-                picked = RadioGroup::new(words.range.clone(), Bind::given(at))
-                    .show(ui, |ui, _| {
-                        LayoutRow::new().show(ui, |ui, _| {
-                            for shown in 0..=names.len() {
-                                let (label, fill, edited) = match shown.checked_sub(1) {
-                                    None => (words.master.clone(), SwatchFill::Spectrum, false),
-                                    Some(r) => {
-                                        let range = now.ranges[r];
-                                        let before = hue_srgba(range.centre());
-                                        let fill = if range.edited() {
-                                            SwatchFill::Split(before, after(&now.only_range(r), before))
-                                        } else {
-                                            SwatchFill::Color(Mixed::Same(before))
-                                        };
-                                        (names[r].clone(), fill, range.edited())
-                                    }
-                                };
-                                Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                                    Swatch::with_fill(label.clone(), fill.clone()).shape(SwatchShape::Round).member(shown).show(ui);
-                                    EditedMark::new(edited).show(ui);
-                                });
-                            }
-                        });
-                    })
-                    .value()
-                    .copied();
-            }
+            LayoutRow::new().show(ui, |ui, row| {
+                if let Some((armed, canvas)) = drag_on_image {
+                    if armed && let Some(canvas) = canvas {
+                        row.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+                    }
+                    let tool_words = Env::of(ui).words::<HueSaturationToolWords>();
+                    let toggle = ToggleButton::new(tool_words.on_image.clone(), Bind::given(armed))
+                        .icon(IconId::new("hand"))
+                        .icon_only()
+                        .active_look(ActiveLook::Solid)
+                        .escape_disarms()
+                        .show(ui);
+                    drag_on_image_changed = toggle.value().copied();
+                }
+                if now.colorize {
+                    Swatch::new(words.colorize_color.clone(), after(&now, MID_GREY)).shape(SwatchShape::Round).read_only(true).show(ui);
+                } else {
+                    picked = RadioGroup::new(words.range.clone(), Bind::given(at))
+                        .show(ui, |ui, _| {
+                            LayoutRow::new().show(ui, |ui, _| {
+                                for shown in 0..=names.len() {
+                                    let (label, fill, edited) = match shown.checked_sub(1) {
+                                        None => (words.master.clone(), SwatchFill::Spectrum, false),
+                                        Some(r) => {
+                                            let range = now.ranges[r];
+                                            let before = hue_srgba(range.centre());
+                                            let fill = if range.edited() {
+                                                SwatchFill::Split(before, after(&now.only_range(r), before))
+                                            } else {
+                                                SwatchFill::Color(Mixed::Same(before))
+                                            };
+                                            (names[r].clone(), fill, range.edited())
+                                        }
+                                    };
+                                    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                                        Swatch::with_fill(label.clone(), fill.clone()).shape(SwatchShape::Round).member(shown).show(ui);
+                                        EditedMark::new(edited).show(ui);
+                                    });
+                                }
+                            });
+                        })
+                        .value()
+                        .copied();
+                }
+            });
             if let Some(r) = at.checked_sub(1) {
                 let range = now.ranges[r];
                 let degrees = |at: f64| units.text(UnitKind::Degrees, at.round().rem_euclid(TURN) + 0.0, 0..=0);
@@ -479,7 +514,7 @@ impl<'a> HueSaturationEditor<'a> {
             out = Some((run.finish(), if now.colorize { None } else { picked.unwrap_or(at).checked_sub(1) }));
         });
         let (edit, shown_range) = out.map_or((None, None), |(edit, range)| (Some(edit), range));
-        HueSaturationOutput { edit: lifted(edit, shown.output), shown_range }
+        HueSaturationOutput { edit: lifted(edit, shown.output), shown_range, drag_on_image_changed }
     }
 }
 
