@@ -572,6 +572,7 @@ impl State {
             // The end carries the metadata of the gesture it ends.
             let mut end = Wheel::new(Vec2::ZERO, turn.read.mods, WheelUnit::Point, WheelPhase::End);
             (end.held, end.modal) = (self.held, self.modal);
+            (end.gathered, end.zoom_gathered) = (self.gathered, self.zoom_gathered);
             self.claim.give(&mut end);
             self.close_gesture(false, f64::INFINITY);
             if value.is_some() {

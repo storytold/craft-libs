@@ -437,6 +437,7 @@ fn the_wheel_after_a_value_controls_release_begins_its_own_gesture() {
         press.marks.set(false);
         assert_eq!((scrolls(&held), scrolls(&panel)), (vec![-30.0, 0.0], vec![-10.0]), "one pass {one_pass}: a step, its end, and the panel's share");
         assert_eq!((held[1].phase, held[1].held.shift, held[1].held.alt), (WheelPhase::End, true, false), "one pass {one_pass}: {held:?}");
+        assert_eq!(held[1].gathered.y, -30.0, "one pass {one_pass}: the end carries the control's total: {held:?}");
         assert_eq!((panel[0].gathered.y, panel[0].held.shift, panel[0].held.alt), (-10.0, false, true), "one pass {one_pass}: {panel:?}");
         let (_, panel) = press.turn(vec![pointer::wheel(-1.0)]);
         assert_eq!((panel[0].gathered.y, panel[0].modal), (-11.0, false), "one pass {one_pass}: the control's mark stays with it: {panel:?}");
