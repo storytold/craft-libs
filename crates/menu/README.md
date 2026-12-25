@@ -218,7 +218,7 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   is true while any menu is open; `craft_ui::menu::bar::is_open(ctx)` and `is_focused(ctx)` answer
   for the bar alone.
 - **Keyboard access (Windows, Linux, web):** F10 or a tap on Alt puts the keyboard on the bar, and
-  Alt with a letter opens the menu with that mnemonic. A Mac, also in a browser, has no mnemonics
+  Alt with a letter opens the menu with that mnemonic, also while a text field has the keyboard. A Mac, also in a browser, has no mnemonics
   and leaves Alt alone; F10 still reaches the in-window bar of a browser. `.keyboard(false)`
   turns the bar's keys off (a modal dialog or the shortcut recorder has them); on `Target::Mac`
   they are off unless set. With `.alt_keys(false)` a tap on Alt does not put the keyboard on the

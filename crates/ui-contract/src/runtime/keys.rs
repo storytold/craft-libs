@@ -449,6 +449,18 @@ struct Node {
     inert: bool,
 }
 
+impl Batch {
+    /// Whether the batch has key input: a press, a release, text or an edit.
+    fn has_keys(&self) -> bool {
+        !self.texts.is_empty()
+            || !self.presses.is_empty()
+            || !self.clips.is_empty()
+            || !self.claimed.is_empty()
+            || !self.escapes.is_empty()
+            || !self.releases.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct AltTrack {
     down: bool,
