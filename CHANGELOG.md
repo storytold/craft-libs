@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: Shift keeps a dragged value-line key to time or value
+
+- With Shift held, a drag on a key of a value line moves it in time only or in value only, the way the pointer goes, and
+  turns to the other when the pointer swipes across. Letting go of Shift frees the key.
+- It is on for every line. An app that already gives Shift a meaning of its own on a line's keys turns it off with
+  `ValueLineInfo::shift_locks_axis(false)`.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
