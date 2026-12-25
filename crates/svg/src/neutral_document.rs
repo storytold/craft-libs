@@ -558,7 +558,7 @@ impl Walker<'_> {
             match reader.read_event().map_err(|e| Error(format!("SVG: {e}")))? {
                 XmlEvent::Start(e) => match (size.take(), e.name().into_inner()) {
                     (Some(size), b"symbol" | b"svg") => match copied_viewport(&e, size, self.viewport_size) {
-                        Some((inner, _)) if !hidden(&e) && !inner.iter().all(|v| v.is_finite()) => {
+                        Some((inner, _)) if !hidden(&e) && !mul(self.matrix(&e), inner).iter().all(|v| v.is_finite()) => {
                             self.note(Skipped::Use);
                             self.skip = 1;
                         }
@@ -898,9 +898,9 @@ mod tests {
 
     #[test]
     fn a_copy_whose_view_box_overflows_is_counted_not_drawn() {
-        for view_box in ["0 0 1e-308 10", "1e308 0 1e-3 10"] {
+        for (view_box, transform) in [("0 0 1e-308 10", ""), ("1e308 0 1e-3 10", ""), ("0 0 1e10 10", "scale(1e200)")] {
             let doc = import(&format!(
-                r##"<svg><symbol id="s" viewBox="{view_box}" preserveAspectRatio="none"><circle r="1"/></symbol><use href="#s" width="1e308" height="10"/></svg>"##
+                r##"<svg><symbol id="s" viewBox="{view_box}" preserveAspectRatio="none"><circle r="1"/></symbol><use href="#s" width="1e308" height="10" transform="{transform}"/></svg>"##
             ))
             .unwrap();
             assert!(doc.shapes.is_empty(), "{view_box}");
