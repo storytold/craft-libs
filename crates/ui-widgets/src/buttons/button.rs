@@ -63,9 +63,10 @@ impl ButtonStyle {
     /// The style of a push button in `cx`; the split button shares it.
     pub(super) fn of(cx: &StyleCx<'_>) -> ButtonStyle {
         let (text, icon) = face::ink(cx);
+        let parts = face::off_parts(cx);
         ButtonStyle {
-            surface: face::surface(cx, &cx.variant_look()),
-            metrics: face::metrics(cx, &cx.variant_look()),
+            surface: face::surface(cx, &parts),
+            metrics: face::metrics(cx, &parts),
             focus: face::focus(cx),
             text,
             icon,
@@ -474,7 +475,7 @@ impl Component for Button<'_> {
         // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
         // other than its default marks that it is set. A tinted face keeps its tint.
         if key.popup.is_some() && key.tint.is_none() {
-            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            let (off, on) = (face::off_parts(cx), face::on_parts(cx));
             style.surface = face::on_surface(cx, &off, &on);
             style.icon.color = style.icon.color.on(on.text.off);
             style.text.color = style.text.color.on(on.text.off);
