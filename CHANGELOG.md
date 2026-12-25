@@ -493,7 +493,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A dock column's last open group fills the column, so the height saved for it (from an earlier divider drag or a
   taller window) no longer makes the column scroll over blank room. `stacked_height` counts that group's minimum. The
-  column still scrolls when the groups' least heights do not fit.
+  column still scrolls when the groups' least heights do not fit. A divider moved in a column that no longer
+  scrolls for that saved height stays where it is put: at the end of the move `DockArea` saves the shown height of each
+  group above that would change.
 - `DockColumnOutput::dividing` says that the pointer drags a divider between two groups, or that a key moved it.
   `DockArea` makes a scrolling column no shorter until such a drag ends, so the divider stays under the pointer.
   `DockColumnOutput::resized` no longer names the last open group of a scrolling column.
