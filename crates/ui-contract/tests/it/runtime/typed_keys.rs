@@ -406,6 +406,12 @@ fn windows_alt_gr_without_modifiers_is_ctrl_alt_outside_typing() {
     assert!(!ran(&mut in_field, &mut show, &field, tab_then_at), "nor right behind the Tab that moves to the field");
     assert!(!ran(&mut in_field, &mut show, &field, Vec::new()), "nor in the frame after it");
     assert_eq!(field.borrow().typed, ["@"], "the field the Tab reached types it");
+    request(&on_canvas.ctx, FocusTarget::Id(named_id("typed_field")));
+    on_canvas.idle(2, &mut show);
+    let tab_then_zero = [tap(Key::Tab, Key::Tab), with_alt_gr(tap(Key::Num0, Key::Num0))].concat();
+    let behind_tab = ran(&mut on_canvas, &mut show, &field, tab_then_zero);
+    let after_it = ran(&mut on_canvas, &mut show, &field, Vec::new());
+    assert!(behind_tab || after_it, "AltGr+0 right behind the Tab that leaves the field runs Ctrl+Alt+0");
 
     assert!(ran(&mut bracket, &mut show, &field, with_alt_gr(tap(Key::OpenBracket, Key::Num8))), "`[` typed with AltGr is the `[` key");
 }

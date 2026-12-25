@@ -153,12 +153,18 @@ impl Strip<'_> {
         input.mods.alt && (self.layout.candidates(input).iter().any(|chord| (self.bound)(chord)) || (self.hold_bound)(self.layout, input))
     }
 
+    /// Whether `event` is a key press the platform reports with AltGr held and without Ctrl or Alt: on Windows, whatever
+    /// has the focus, it is Ctrl+Alt or typing by the focus it is read with (`alt_gr_chord`).
+    fn alt_gr_press(os: Os, event: &Event, right_alt: bool) -> bool {
+        right_alt && os == Os::Windows && raw_input::with_ctrl_alt(event).is_some()
+    }
+
     /// The press `event` as the Ctrl+Alt press AltGr stands for on Windows, `None` for an event that stays as it is.
     /// The platform reports a press with AltGr held without Ctrl or Alt, which would run the bare key's command. Where
     /// text is typed AltGr picks the layout's characters, so the press stays as reported. So does the press of a symbol
     /// the layout types with AltGr (`[` on German) while nothing takes the Ctrl+Alt chord: it is the symbol's own key.
     fn alt_gr_chord(&self, event: &Event, latin: &[(egui::Key, char)], right_alt: bool) -> Option<Event> {
-        if !right_alt || self.typing || self.os != Os::Windows {
+        if self.typing || !Self::alt_gr_press(self.os, event, right_alt) {
             return None;
         }
         let chord = raw_input::with_ctrl_alt(event)?;
@@ -674,10 +680,10 @@ impl Strip<'_> {
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
-    /// another node after a text edit wait unless they only scroll. A Ctrl+Alt press on Windows waits for a Tab before
-    /// it. Key input waits for a request that may move focus
+    /// another node after a text edit wait unless they only scroll. A press with AltGr held on Windows (`alt_gr`, see
+    /// `alt_gr_press`) waits for a Tab or pane key before it. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
-    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
+    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent, alt_gr: bool) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
             || !batch.clips.is_empty()
@@ -695,9 +701,10 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                // On Windows AltGr is Ctrl+Alt or typing by what has the focus (`alt_gr_chord`), which a Tab before it moves.
-                let ctrl_alt_after_tab = self.os == Os::Windows && !batch.tabs.is_empty() && input.mods.cmd && input.mods.alt;
-                ctrl_alt_after_tab
+                // On Windows AltGr is Ctrl+Alt or typing by what has the focus (`alt_gr_chord`), which a Tab or pane key
+                // before it moves. The press as reported decides, not its reading by the focus before the move.
+                let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty());
+                after_move
                     || ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
                     || waits_for_access()
             }
@@ -722,13 +729,14 @@ impl Strip<'_> {
         }
     }
 
-    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
+    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus. `event` is the
+    /// key stage's reading of the raw event and whether it is a press with AltGr held (`alt_gr_press`).
     fn hold_later(
         &self,
         ctx: &Context,
         viewport: ViewportId,
         batch: &Batch,
-        event: &KeyEvent,
+        (event, alt_gr): (&KeyEvent, bool),
         escape_after_release: bool,
         split: &mut Option<crate::runtime::ime::InputSplit>,
     ) -> bool {
@@ -737,7 +745,7 @@ impl Strip<'_> {
         if split.is_some() {
             return true;
         }
-        if escape_after_release || self.ends_pass(ctx, viewport, batch, event) {
+        if escape_after_release || self.ends_pass(ctx, viewport, batch, event, alt_gr) {
             *split = Some(InputSplit::BeforeEvent(batch.place));
             return true;
         }
@@ -1097,7 +1105,8 @@ pub(crate) fn input_hook(
             let escape_after_release = released
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
-            if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
+            let altgr_press = Strip::alt_gr_press(os, &arrived.event, stage.alt.right);
+            if strip.hold_later(ctx, viewport, &batch, (&read, altgr_press), escape_after_release, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
