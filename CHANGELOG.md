@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
+
+- Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
+  opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
+  nothing.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
@@ -61,6 +67,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container that fills its width, such as a `Field`, a `NamedPresetRow` or a `FooterBar`, narrows or wraps in a `Row`
   sized from its content (`Row::new()` without `fill_width`) when the row is too short. It kept the width its content
   took in the whole room, and the control beside it ran past the room. A `Row` given its width shares it as before.
+
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
 ### craft-testkit: a loopback port a test can close and open again
 

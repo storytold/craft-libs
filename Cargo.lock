@@ -2042,6 +2042,7 @@ dependencies = [
  "craft-y4m",
  "craft-zip",
  "egui",
+ "syn 2.0.119",
  "toml",
 ]
 

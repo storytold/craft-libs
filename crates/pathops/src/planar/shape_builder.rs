@@ -495,6 +495,7 @@ fn run_end(sp: &SubPath, p: Point, from: f64, ahead: bool, tol: f64) -> Option<f
         }
         // One curve can pass `p` twice, so look again before each pass found.
         let mut found = None;
+        #[expect(clippy::while_float, reason = "each turn but the last takes a pass by `p`, 1e-9 or more, off the stretch")]
         while hi - lo > 1e-12 {
             let near = seg.subsegment(lo - k as f64..hi - k as f64).nearest(p, 1e-9);
             if near.distance_sq.sqrt() > tol {
