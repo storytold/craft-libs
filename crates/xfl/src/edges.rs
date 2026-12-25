@@ -206,8 +206,9 @@ pub fn collect_fill_segments(edges: &[Edge]) -> (HashMap<u32, Vec<Segment>>, usi
 
 /// Loops chained from gathered fill segments, each loop's segments in chaining order, and how many
 /// of them do not return to their start. Such an open chain is returned as it is and counted: no
-/// closing segment is added, so a gap in the outline stays a gap. Degenerate segments (see
-/// [`is_degenerate`]) carry no extent and are left out; a curve whose ends round equal is kept.
+/// closing segment is added, so a gap in the outline stays a gap. Degenerate segments, whose
+/// every point rounds equal at 1/100 px, carry no extent and are left out; a curve whose ends
+/// round equal but whose control point is far away is kept.
 ///
 /// Each step takes the first unused segment that starts where the last one ended. A per-vertex
 /// cursor walks that vertex's list: a segment's used flag only ever goes from false to true, so
