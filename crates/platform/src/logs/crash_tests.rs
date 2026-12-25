@@ -257,7 +257,7 @@ fn a_thread_started_in_catch_reports_its_own_panic() {
         assert!(take_last().is_none(), "the caller of catch reports the resumed panic");
 
         assert!(on_a_thread(|| panic!("the preview failed")).is_err());
-        let payload = on_a_thread(|| panic!("the worker failed")).map(|()| ()).expect_err("the worker panicked");
+        let payload = on_a_thread::<()>(|| panic!("the worker failed")).expect_err("the worker panicked");
         assert_eq!(catch(|| std::panic::resume_unwind(payload)), Err::<(), _>(Panicked { message: "the worker failed".into() }));
         let last = take_last().expect("the panic kept before the resumed one is there again");
         assert!(last.starts_with("the preview failed (at "), "{last}");
@@ -351,7 +351,7 @@ fn a_panic_resumed_in_another_catch_is_taken_back() {
     alone("a_panic_resumed_in_another_catch_is_taken_back", || {
         install("CrashTest", "1.2.3", None);
         let caught = catch(|| {
-            let payload = std::panic::catch_unwind(|| panic!("the stolen job failed")).map(|()| ()).expect_err("the job panicked");
+            let payload = std::panic::catch_unwind::<_, ()>(|| panic!("the stolen job failed")).expect_err("the job panicked");
             on_a_thread(move || catch(|| std::panic::resume_unwind(payload))).expect("the other catch returned")
         });
         assert_eq!(caught, Ok(Err::<(), _>(Panicked { message: "the stolen job failed".into() })));
