@@ -1,7 +1,7 @@
 //! The RAW Develop preview while the settings change: steps coalesce behind the develop that runs, the newest settings
 //! are always developed, and a develop cancelled while it runs publishes nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -215,4 +215,40 @@ fn a_develop_cancelled_while_it_runs_publishes_nothing() {
     assert_eq!(source.published().len(), before, "the cancelled develop published nothing: {:?}", source.published());
     assert_eq!(source.cancelled(), vec![0.1], "it saw its cancellation");
     assert_eq!(next.published().last(), Some(&0.1), "the new source develops the settings in force");
+}
+
+thread_local!(static CHILD_PASSES: Cell<u32> = const { Cell::new(0) });
+
+/// A renderer like eframe's: the window's pass runs nested inside the main window's.
+fn render_child(ctx: &egui::Context, viewport: egui::ImmediateViewport<'_>) {
+    CHILD_PASSES.set(CHILD_PASSES.get() + 1);
+    let mut show = viewport.viewport_ui_cb;
+    let mut input = egui::RawInput { viewport_id: viewport.ids.this, time: Some(ctx.input(|i| i.time)), ..Default::default() };
+    input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 900.0)));
+    input.viewports.insert(viewport.ids.this, egui::ViewportInfo { parent: Some(viewport.ids.parent), ..Default::default() });
+    let mut output = ctx.run_ui(input, |ui| show(ui));
+    output.textures_delta.clear();
+}
+
+/// The dialog's window counts its own passes, so the main window is some passes ahead of it (storytold/photocraft#33325).
+#[trial]
+fn settings_that_return_are_developed_again_in_a_window_of_its_own() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let jobs = Arc::new(ManualJobs::new());
+    let mut fixture = fixture(&host, &jobs);
+    fixture.idle(7);
+    fixture.ctx().set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(render_child);
+    let source = Arc::new(Source::default());
+    open(&host, source.clone());
+    settle(&mut fixture, &jobs);
+    assert!(CHILD_PASSES.get() > 0, "the dialog has a window of its own");
+    let before = source.published().len();
+
+    for exposure in [1.0, 0.0, 1.0] {
+        set_exposure(&mut fixture, &host, exposure);
+        settle(&mut fixture, &jobs);
+    }
+
+    assert_eq!(source.published().split_off(before), vec![1.0, 0.0, 1.0], "each change shows the picture of its settings");
 }
