@@ -5,7 +5,8 @@
 //! the media's top-left corner) plus the tool settings they are traced with. Each language's
 //! `encode` turns a job into a [`Program`]: the commands, how they are framed on the wire, and
 //! where a sender must wait for the device. The Silhouette module also has the bytes of the
-//! device queries and the parsers of their replies.
+//! device queries and the parsers of their replies, and [`summa_menu`] reads and changes the
+//! settings of a Summa cutter.
 //!
 //! The crate does no I/O: bytes and plain types in, bytes and plain types out. Opening a port,
 //! writing a program to it and polling for replies are the caller's business, and so is what a
@@ -13,7 +14,8 @@
 //!
 //! Input is not trusted. A job is bounded by [`MAX_OPERATIONS`], [`MAX_POINTS`], [`MAX_PASSES`],
 //! [`MAX_OVERCUT_MM`] and [`MAX_ACCELERATION`], and must be finite; a reply is read only up to
-//! [`gpgl::silhouette::MAX_REPLY_LEN`] bytes. Nothing here panics.
+//! [`gpgl::silhouette::MAX_REPLY_LEN`] bytes ([`summa_menu::MAX_MENU_REPLY_LEN`] for a Summa
+//! menu). Nothing here panics.
 //!
 //! Depends on no other Craft crate. Where the protocol facts come from is in the README.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]

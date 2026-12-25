@@ -128,7 +128,8 @@ impl Menu {
 /// Parses the reply to [`MENU`] or [`menu_item`], or as much of it as has arrived.
 ///
 /// Only lines closed by CR or LF are read, so a value cut off in transit is not reported. `READY`,
-/// prompts and lines that are not settings are skipped.
+/// prompts and lines that are not settings are skipped. Pass one reply at a time: [`Menu::item`]
+/// gives the first line of a name.
 pub fn parse_menu(reply: &[u8]) -> Menu {
     let reply = reply.get(..MAX_MENU_REPLY_LEN).unwrap_or(reply);
     let mut menu = Menu::default();
