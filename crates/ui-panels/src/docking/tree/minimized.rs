@@ -112,6 +112,16 @@ impl<P> Sizer<'_, '_, P> {
         self.rules.stripless.is_some_and(|canvas| tree_panels(node).into_iter().any(canvas))
     }
 
+    /// Whether `node`, in a tree that [`Shown`] made, is only minimized rows, which keep their height.
+    pub(super) fn is_strip(&self, node: &Node<P>) -> bool {
+        self.strips
+            && match node {
+                Node::Split { first, second, .. } => self.is_strip(first) && self.is_strip(second),
+                Node::Tabs { minimized, .. } => *minimized,
+                _ => false,
+            }
+    }
+
     /// The bounds of a group minimized to its strip: as wide as `open` and as high as the strip.
     pub(super) fn strip_bounds(&self, open: Bounds) -> Bounds {
         let mut bounds = open;

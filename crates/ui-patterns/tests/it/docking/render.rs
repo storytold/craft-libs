@@ -78,8 +78,8 @@ fn docks_over_leave_the_node_beside_them_its_whole_rect() {
 }
 
 /// Two rows under the canvas `A`, whichever way the splits nest: minimizing the upper one leaves its strip and gives
-/// the rest to the canvas, a divider drag in between moves only the lower row's top, and the open row gets its old
-/// height back (storytold/photocraft#28302).
+/// the rest to the canvas, a drag of either divider beside the strip moves the lower row's top both ways, and the open
+/// row gets its old height back (storytold/photocraft#28302).
 #[trial]
 fn a_minimized_row_gives_its_height_to_the_canvas_and_takes_it_back() {
     let rect = area(WIDTH);
@@ -108,13 +108,16 @@ fn a_minimized_row_gives_its_height_to_the_canvas_and_takes_it_back() {
         assert!(near(shown[1], HEADER) && near(shown[2], open[2]), "only the strip shows and the lower row stays: {open:?} to {shown:?}");
         assert!(near(shown[0], open[0] + open[1] - HEADER), "the canvas takes the height: {open:?} to {shown:?}");
         for handle in tree::frames(&root, rect, &sizes, &rules, false).handles {
-            let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &handle.path, 15.0);
-            let before = heights(&root);
-            tree::apply_sizes(&mut root, &edits);
-            let after = heights(&root);
-            assert!(near(after[0], before[0] + 15.0) && near(after[1], HEADER) && near(after[2], before[2] - 15.0), "{before:?} to {after:?}");
+            for delta in [-15.0, 30.0, -15.0] {
+                let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &handle.path, delta);
+                let before = heights(&root);
+                tree::apply_sizes(&mut root, &edits);
+                let after = heights(&root);
+                let moved = near(after[0], before[0] + delta) && near(after[1], HEADER) && near(after[2], before[2] - delta);
+                assert!(moved, "either divider of the strip moves both rows beside it: {before:?} to {after:?}");
+            }
         }
         let back = heights(&minimize(root, false));
-        assert!(near(back[1], open[1]) && near(back[2], open[2] - 30.0), "the row opens at its old height: {open:?} to {back:?}");
+        assert!(near(back[1], open[1]) && near(back[2], open[2]), "the row opens at its old height: {open:?} to {back:?}");
     }
 }
