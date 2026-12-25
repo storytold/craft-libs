@@ -511,11 +511,8 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     }
     // At most 65,535; the read's dash limit is applied where shapes use them.
     let dashes: Vec<f64> = (0..count.min(fits)).filter_map(|_| r.u16().map(f64::from)).collect();
-    let heads = p.marker_after_dash.and_then(|after| {
-        let mut m = Rd::at(b, first_dash + after);
-        Some([m.u32()?, m.u32()?])
-    });
-    let heads = heads.unwrap_or_default();
+    let mut m = Rd::at(b, first_dash + p.marker_after_dash);
+    let heads = m.u32().zip(m.u32()).map_or([0, 0], |(start, end)| [start & p.head_ids, end & p.head_ids]);
     // Bit 0 of the line type: no outline (R13).
     if line_type & 1 != 0 {
         return Some(OutlineRecord { id, outline: None, heads });
@@ -664,24 +661,15 @@ fn windows_1252(c: u8) -> char {
 mod tests {
     use super::*;
 
-    /// An outline names its arrowheads in each version whose arrowhead ids have a known place: 22
-    /// bytes after the first dash in versions 6 to 12, 20 from 13.
+    /// Outline records name their arrowheads 22 bytes after the first dash in versions 6 to 12, and
+    /// 20 in the versions before and after. Version 4 names one by the low 16 bits of its id.
     #[test]
-    fn arrowheads_are_named_from_version_6() {
+    fn outline_records_name_their_arrowheads() {
         let pen = crate::synth::Pen { line_type: 0, width: 1.0, cap: 0, join: 0 };
         let color = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100];
-        for (version, place) in [
-            (500, None),
-            (600, Some(22)),
-            (700, Some(22)),
-            (800, Some(22)),
-            (900, Some(22)),
-            (1000, Some(22)),
-            (1100, Some(22)),
-            (1200, Some(22)),
-            (1300, Some(20)),
-            (1700, Some(20)),
-        ] {
+        for (version, place) in
+            [(400, 20), (500, 20), (600, 22), (700, 22), (800, 22), (900, 22), (1000, 22), (1100, 22), (1200, 22), (1300, 20), (1700, 20)]
+        {
             let p = crate::layout::for_version(version).unwrap();
             let plain = crate::synth::V(version).outline(7, pen, &color, &[]);
             // The record ends with 32 bytes after its dashes, and this one has none.
@@ -689,10 +677,10 @@ mod tests {
             let mut w = vec![];
             assert!(outline(&plain, &p, &mut w).is_some_and(|r| r.id == 7 && r.outline.is_some() && r.heads == [0, 0]), "{version}");
             let mut arrow = plain.clone();
-            let at = first_dash + place.unwrap_or(22);
-            arrow[at..at + 4].copy_from_slice(&9u32.to_le_bytes());
-            arrow[at + 4..at + 8].copy_from_slice(&10u32.to_le_bytes());
-            let named = if place.is_some() { [9, 10] } else { [0, 0] };
+            let at = first_dash + place;
+            arrow[at..at + 4].copy_from_slice(&0x000a_0009u32.to_le_bytes());
+            arrow[at + 4..at + 8].copy_from_slice(&0x000a_0000u32.to_le_bytes());
+            let named = if version < 500 { [9, 0] } else { [0x000a_0009, 0x000a_0000] };
             assert_eq!(outline(&arrow, &p, &mut w).map(|r| r.heads), Some(named), "{version}");
             assert!(w.is_empty(), "{version}: {w:?}");
         }

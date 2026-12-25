@@ -105,7 +105,7 @@ impl DimmedLook {
         let band = tone.0.blend(self.veil.egui());
         match ink.map(|ink| Rgba::from(ink.0)) {
             Some(ink) => {
-                let least = craft_theme::contrast_ratio(ink, bare).min(craft_theme::text_contrast_min(cx.contrast()));
+                let least = craft_theme::contrast_ratio(craft_theme::over(ink, bare), bare).min(craft_theme::text_contrast_min(cx.contrast()));
                 cx.color(craft_theme::ensure_contrast(ink, Rgba::from(band), least)).egui()
             }
             None => cx.ink_on(DataColor::new(band)).egui(),
