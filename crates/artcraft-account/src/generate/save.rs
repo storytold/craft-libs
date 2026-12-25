@@ -1,7 +1,7 @@
 //! Marking a finished picture private, and its file on this computer.
 use super::{
     Inner,
-    follow::address,
+    follow::{LONGEST_ASKED, Tries, address},
     record::{JobId, Privacy, Record, SaveProblem, Stage},
 };
 use crate::{
@@ -17,35 +17,60 @@ use serde_json::json;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 const ATTEMPTS: u32 = 3;
 /// The pause after the first failed try. The next one is twice as long.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
-/// ArtCraft can ask for a longer pause. Then this call ends.
+/// ArtCraft can ask for a longer pause. Then this call ends, and the next one goes on.
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// How many pictures can have the same time in their names.
 const SAME_NAMES: u32 = 10_000;
 
+/// What comes after a failed try.
+enum Next {
+    /// The pause is over.
+    Again,
+    /// ArtCraft asked for a pause that is too long for this call. Another one goes on with these.
+    Later(Tries),
+    GiveUp,
+}
+
+/// Why there is no file of the picture.
+pub(super) struct NoFile {
+    why: SaveProblem,
+    pub error: Error,
+    /// Another call can go on with the tries that are left.
+    later: bool,
+}
+
 impl Inner {
-    /// Waits after `tries` failed tries, or returns false when there is no other one.
-    fn another_try(&self, tries: u32, error: &Error, cancel: &CancelToken) -> Result<bool, Error> {
+    /// Decides what comes after `tries` failed tries, and waits when that is another one.
+    fn after_try(&self, tries: u32, error: &Error, cancel: &CancelToken) -> Result<Next, Error> {
         let pause = (FIRST_PAUSE * tries).max(Duration::from_secs(error.retry_after_secs.unwrap_or(0)));
-        if tries >= ATTEMPTS || pause > LONGEST_PAUSE {
-            return Ok(false);
+        if tries >= ATTEMPTS {
+            return Ok(Next::GiveUp);
         }
-        self.signed.core.clock.pause(pause, Some(cancel));
+        let clock = &self.signed.core.clock;
+        if pause > LONGEST_PAUSE {
+            let not_before = Some(clock.now().saturating_add(pause.min(LONGEST_ASKED)));
+            return Ok(if error.may_pass() { Next::Later(Tries { failed: tries, not_before }) } else { Next::GiveUp });
+        }
+        clock.pause(pause, Some(cancel));
         cancel.check()?;
-        Ok(true)
+        Ok(Next::Again)
     }
 
     /// Asks ArtCraft to show the picture to nobody else, up to three times. A computer without a
-    /// connection is an error and not a failed try.
+    /// connection is an error and not a failed try. A long pause that ArtCraft asks for is an error too,
+    /// and the next call goes on with the tries.
     pub(super) fn mark(&self, id: &JobId, cancel: &CancelToken) -> Result<(), Error> {
         let record = self.records.disk.known(id)?.record;
         let media = record.media.as_deref().ok_or_else(|| Fail::unexpected().error)?;
-        let mut tries = 0;
+        let mut tries = self.run_of(id).mark.failed;
+        self.change_run(id, |run| run.mark = Tries::default());
         let private = loop {
             cancel.check()?;
             let Err(fail) = self.mark_once(media) else {
@@ -60,10 +85,21 @@ impl Inner {
                 (Some(404), _) => break Privacy::Failed,
                 (_, ErrorKind::Internal) => return Err(fail.error),
                 (_, ErrorKind::Network) if !fail.lost => return Err(fail.error),
-                _ => tries += 1,
+                // The answer was lost, or there is no connection. In the second case this has none either.
+                (_, ErrorKind::Network) => match self.signed.check().and_then(|account| self.is_ours(&account)) {
+                    Err(error) if matches!(error.kind, ErrorKind::Network | ErrorKind::Auth | ErrorKind::OtherAccount) => return Err(error),
+                    _ => {}
+                },
+                _ => {}
             }
-            if !self.another_try(tries, &fail.error, cancel)? {
-                break Privacy::Failed;
+            tries += 1;
+            match self.after_try(tries, &fail.error, cancel)? {
+                Next::Again => {}
+                Next::Later(tries) => {
+                    self.change_run(id, |run| run.mark = tries);
+                    return Err(fail.error);
+                }
+                Next::GiveUp => break Privacy::Failed,
             }
         };
         self.records.disk.change(id, |record| {
@@ -90,7 +126,7 @@ impl Inner {
         folder: Option<&Path>,
         new_copy: bool,
         cancel: &CancelToken,
-    ) -> Result<Option<Error>, Error> {
+    ) -> Result<Option<NoFile>, Error> {
         let record = self.records.disk.known(id)?.record;
         let written = self.run_of(id).file.filter(|file| file.is_file());
         let has_written = written.is_some();
@@ -100,63 +136,79 @@ impl Inner {
         };
         let (file, problem) = match result {
             Ok(file) => (Some(file), None),
-            Err(problem) => (None, Some(problem)),
+            // A later call knows nothing of the folder or the new copy that the person asked for here.
+            Err(problem) => (None, Some(NoFile { later: problem.later && folder.is_none() && !new_copy, ..problem })),
         };
         if file.is_some() {
             self.change_run(id, |run| run.file.clone_from(&file));
         }
         let is_saved = file.is_some();
+        let later = problem.as_ref().is_some_and(|problem| problem.later);
         self.records.disk.change(id, |record| {
             if file.is_some() {
                 (record.stage, record.file, record.save_problem) = (Stage::Saved, file, None);
             } else if record.stage != Stage::Saved {
-                record.save_problem = problem.as_ref().map(|(why, _)| *why);
+                record.save_problem = problem.as_ref().map(|problem| problem.why);
             }
             Ok(())
         })?;
         self.change_run(id, |run| {
             // Without a new copy, the next call puts the one that was written before into the record.
-            run.saved = is_saved || !has_written;
+            run.saved = is_saved || !(has_written || later);
             if is_saved {
                 run.file = None;
             }
         });
-        Ok(problem.map(|(_, error)| error))
+        Ok(problem)
     }
 
     /// Downloads the picture and writes it into `folder`. The outer error says nothing about the picture:
     /// the call was stopped or could not ask.
-    fn download_into(
-        &self,
-        record: &Record,
-        address: Option<Secret>,
-        folder: &Path,
-        cancel: &CancelToken,
-    ) -> Result<Result<PathBuf, (SaveProblem, Error)>, Error> {
-        match self.download(record, address, cancel) {
+    fn download_into(&self, record: &Record, address: Option<Secret>, folder: &Path, cancel: &CancelToken) -> Result<Result<PathBuf, NoFile>, Error> {
+        let (error, later) = match self.download(record, address, cancel)? {
             Ok(picture) => {
                 let base = format!("Picture {}", local_time(record.pressed_at));
-                Ok(write_picture(self.records.disk.fs(), folder, &base, &picture).map_err(|error| (SaveProblem::Disk, error)))
+                let written = write_picture(self.records.disk.fs(), folder, &base, &picture);
+                return Ok(written.map_err(|error| NoFile { why: SaveProblem::Disk, error, later: false }));
             }
-            Err(error) if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::Auth | ErrorKind::Internal) => Err(error),
-            Err(error) => Ok(Err((SaveProblem::Download, error))),
+            Err(failed) => failed,
+        };
+        if matches!(error.kind, ErrorKind::Auth | ErrorKind::Internal) {
+            Err(error)
+        } else {
+            Ok(Err(NoFile { why: SaveProblem::Download, error, later }))
         }
     }
 
-    fn download(&self, record: &Record, known: Option<Secret>, cancel: &CancelToken) -> Result<PictureFile, Error> {
-        let mut tries = 0;
+    /// Downloads the picture, with up to three tries. The inner error says why there is none, and
+    /// whether another call goes on with the tries. The outer one is a cancel.
+    fn download(&self, record: &Record, known: Option<Secret>, cancel: &CancelToken) -> Result<Result<PictureFile, (Error, bool)>, Error> {
+        let mut tries = self.run_of(&record.id).save.failed;
+        self.change_run(&record.id, |run| run.save = Tries::default());
         loop {
             cancel.check()?;
-            let result = self.address_of(record, known.as_ref()).and_then(|address| fetch_made(&self.signed.core, &address, cancel));
-            let error = match result {
-                Ok(picture) => return Ok(picture),
+            let error = match self.address_of(record, known.as_ref()).and_then(|address| self.fetch(address, cancel)) {
+                Ok(picture) => return Ok(Ok(picture)),
                 Err(error) => error,
             };
+            cancel.check()?;
             tries += 1;
-            if !error.may_pass() || !self.another_try(tries, &error, cancel)? {
-                return Err(error);
+            match if error.may_pass() { self.after_try(tries, &error, cancel)? } else { Next::GiveUp } {
+                Next::Again => {}
+                Next::Later(tries) => {
+                    self.change_run(&record.id, |run| run.save = tries);
+                    return Ok(Err((error, true)));
+                }
+                Next::GiveUp => return Ok(Err((error, false))),
             }
         }
+    }
+
+    /// Reads the picture on a thread of its own. After a cancel, a connection that brings nothing more
+    /// would otherwise keep the job locked until its time is up.
+    fn fetch(&self, address: Secret, cancel: &CancelToken) -> Result<PictureFile, Error> {
+        let core = Arc::clone(&self.signed.core);
+        cancel.run(move |cancel| fetch_made(&core, &address, cancel))
     }
 
     /// Asks the job where its picture is, unless that is known. The address is not in the record.
