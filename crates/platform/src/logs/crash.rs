@@ -1,5 +1,6 @@
 //! Panics: a panic anywhere (UI pass, frame workers, background jobs) is logged with its thread
-//! and location, written to a crash log with a backtrace, and kept for the app's error window.
+//! and location, written to a crash log with a backtrace, and, unless [`catch`] returns it, kept for
+//! the app's error window.
 //!
 //! Code returns errors and never panics; this is the net for one that escapes anyway. Without it
 //! a panic on the UI thread closes a desktop launch silently, and one in a worker leaves a view
@@ -18,9 +19,11 @@
 //! if let Some(summary) = crash::take_last() { error_window.show(summary); }
 //! ```
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
 
 /// The app name, version and crash log directory the hook reads.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the file side is native only"))]
@@ -31,8 +34,13 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// The most recent panic summary.
-static LAST: Mutex<Option<String>> = Mutex::new(None);
+/// The panics no [`catch`] returned and [`take_last`] has not shown, oldest first.
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+/// The number of panics [`KEPT`] has before older ones give way to a newer one of the same [`catch`], or of none: code
+/// can recover from any number of panics itself.
+const MAX_KEPT: usize = 16;
+/// The number of the next panic or [`catch`], in the order they start.
+static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
 /// What the hook reported last.
 static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
 /// The number of the next report.
@@ -42,6 +50,23 @@ const REPEAT_SECS: f64 = 60.0;
 /// The seconds after a failed write of a report in which no repeat tries the crash log again.
 #[cfg(not(target_arch = "wasm32"))]
 const RETRY_SECS: f64 = 1.0;
+
+thread_local! {
+    /// The number of the innermost [`catch`] this thread runs.
+    static RUNNING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// A panic for [`take_last`].
+struct Kept {
+    number: u64,
+    /// The thread it started on.
+    thread: ThreadId,
+    /// The number of the [`catch`] running there: until it returns, it may be about to return this panic.
+    catch: Option<u64>,
+    /// The redacted message, as in [`Panicked`].
+    message: String,
+    summary: String,
+}
 
 /// The panic the hook reported last and when.
 struct Report {
@@ -73,6 +98,22 @@ fn unix_secs() -> u64 {
 
 fn monotonic_secs() -> f64 {
     crate::clock::monotonic_ms() / 1000.0
+}
+
+/// Keeps the panic that starts on this thread for [`take_last`].
+fn keep(message: String, summary: String) {
+    // Where a panic ends the process instead of unwinding, no `catch` returns it.
+    let catch = if cfg!(panic = "unwind") { RUNNING.try_with(Cell::get).ok().flatten() } else { None };
+    let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+    let mut kept = lock(&KEPT);
+    kept.push(Kept { number, thread: std::thread::current().id(), catch, message, summary });
+    if kept.len() > MAX_KEPT {
+        // The newest of each running `catch` and of none stay, so there are never more than those.
+        let replaced = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
+        if let Some(replaced) = replaced {
+            kept.remove(replaced);
+        }
+    }
 }
 
 /// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
@@ -161,12 +202,13 @@ impl Panicked {
 /// The hook stores `<message> (at <file>:<line>, thread <name>)` for [`take_last`], with the
 /// message's backticked spans replaced by `…` (std quotes the text it was handling there, which
 /// can be the user's), and appends it with a forced backtrace
-/// to the crash log. It reports the summary once as `<app> internal error: …`: through
+/// to the crash log. [`take_last`] has a panic on a thread that runs a [`catch`] once that has returned
+/// something else. The hook reports the summary once as `<app> internal error: …`: through
 /// `log::error!` when a logger takes errors (the app's logger also prints it to standard error),
 /// otherwise straight to standard error. On the web it logs and then calls the previous hook, so
 /// the panic still reaches the browser console.
 ///
-/// A panic that repeats the last reported one within a minute is only kept for [`take_last`]: work an app catches and
+/// A panic that repeats the last reported one within a minute is not reported again, only stored: work an app catches and
 /// runs again in each frame can panic in each frame, and one report and backtrace say all of it. When the crash log could
 /// not take that report, a repeat tries the log again once a second until it does. [`install`] called again reports the
 /// next panic whatever it is, so the new directory's log has it.
@@ -183,7 +225,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
-            *lock(&LAST) = Some(summary.clone());
+            keep(message, summary.clone());
             #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "the file side is native only"))]
             let Some(number) = report_now(&summary, unix_secs(), monotonic_secs()) else {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -242,10 +284,22 @@ pub fn record(message: &str) {
 }
 
 /// Take the last panic summary that [`catch`] did not turn into an error; the app's error window
-/// shows it once.
+/// shows it once, and no older one after it.
+///
+/// A panic on a thread that runs a [`catch`] is left out until that returns; on the thread itself, only
+/// until the code in `catch` has recovered from it.
 pub fn take_last() -> Option<String> {
     // filmcraft: crates/ui-egui/src/crash.rs:50
-    lock(&LAST).take()
+    let recovered = (!std::thread::panicking()).then(|| std::thread::current().id());
+    let mut last = None;
+    lock(&KEPT).retain_mut(|panic| {
+        let waits = panic.catch.is_some() && Some(panic.thread) != recovered;
+        if !waits {
+            last = Some(std::mem::take(&mut panic.summary));
+        }
+        waits
+    });
+    last
 }
 
 /// Today's crash log file, when [`install`] was given a directory.
@@ -262,18 +316,47 @@ pub fn log_path() -> Option<PathBuf> {
 
 /// Run `f`; a panic inside it is logged by the hook and comes back as [`Panicked`], its message
 /// redacted as the hook redacts it. The caller reports that error, so the panic is not kept for
-/// [`take_last`] as well.
+/// [`take_last`] as well. Every other panic is: one kept before, one on another thread meanwhile, and
+/// one `f` recovered from itself, which other threads get from `take_last` when `catch` returns. So a
+/// thread that runs jobs wraps each job in `catch`, not its loop.
+///
+/// That holds for a panic on another thread too, unless `f` resumes it on this one
+/// (`std::panic::resume_unwind`): then `catch` returns it and takes it back, with the panics of the
+/// same message that other threads had meanwhile, as the workers of a pool do. `std::thread::scope`
+/// panics with a message of its own instead, so the thread's panic stays: it names the cause.
 pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     // pc: apps/photocraft/src/crash_guard.rs:20
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
-        // The hook stored the redacted message; comparing the raw one would keep a quoted panic.
-        let panicked = Panicked::of(&*payload);
-        let mut last = lock(&LAST);
-        if last.as_deref().is_some_and(|summary| summary.starts_with(&panicked.message)) {
-            *last = None;
-        }
-        panicked
-    })
+    let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+    let outer = RUNNING.replace(Some(number));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    RUNNING.set(outer);
+    // The hook kept the redacted message; comparing the raw one would keep a quoted panic.
+    let result = result.map_err(|payload| Panicked::of(&*payload));
+    let mut kept = lock(&KEPT);
+    if let Err(panicked) = &result {
+        take_back(&mut kept, number, &panicked.message);
+    }
+    for recovered in kept.iter_mut().filter(|panic| panic.catch == Some(number)) {
+        recovered.catch = None;
+    }
+    result
+}
+
+/// Removes the panic with `message` that the [`catch`] of `number` returns: the one that started in it, or else, resumed
+/// from other threads, those kept since it started, or else the newest, from a thread that panicked before or in another
+/// `catch`.
+fn take_back(kept: &mut Vec<Kept>, number: u64, message: &str) {
+    if let Some(here) = kept.iter().rposition(|panic| panic.catch == Some(number) && panic.message == message) {
+        kept.remove(here);
+        return;
+    }
+    let before = kept.len();
+    kept.retain(|panic| panic.catch.is_some() || panic.number < number || panic.message != message);
+    if kept.len() == before
+        && let Some(newest) = kept.iter().rposition(|panic| panic.message == message)
+    {
+        kept.remove(newest);
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -172,6 +172,248 @@ fn a_repeat_writes_the_report_the_crash_log_could_not_take() {
     });
 }
 
+/// Runs `f` on a thread of its own and returns how the thread ended.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_a_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::Result<T> {
+    std::thread::Builder::new().name("crash-other-thread".into()).spawn(f).expect("spawn").join()
+}
+
+// A panic inside catch is in the crash log and is never kept for take_last, not even while it unwinds to catch: the drop
+// of a value reads the slot between the hook and the return of catch. The panic kept before it stays, and so does one
+// with the same message that another thread raises in that gap.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_caught_panic_leaves_the_kept_one_alone() {
+    /// Runs its function when a panic drops it.
+    struct OnDrop<F: FnMut()>(F);
+    impl<F: FnMut()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    alone("a_caught_panic_leaves_the_kept_one_alone", || {
+        let dir = std::env::temp_dir().join(format!("craft-crash-caught-{}", std::process::id()));
+        install("CrashTest", "1.2.3", Some(dir.clone()));
+        let mut unwinding = None;
+        let caught = catch(|| {
+            let _read = OnDrop(|| unwinding = Some(take_last()));
+            panic!("the import failed")
+        });
+        assert_eq!(caught, Err::<(), _>(Panicked { message: "the import failed".into() }));
+        assert_eq!(unwinding, Some(None), "take_last has nothing while the caught panic unwinds");
+        let log = std::fs::read_to_string(log_path().expect("crash log path")).expect("crash log");
+        assert!(log.contains("the import failed (at "), "{log}");
+
+        assert!(on_a_thread(|| panic!("the preview failed")).is_err());
+        assert!(catch(|| panic!("the import failed")).is_err());
+        let last = take_last().expect("the uncaught panic is kept");
+        assert!(last.starts_with("the preview failed (at "), "{last}");
+
+        let caught = catch(|| {
+            let _other = OnDrop(|| assert!(on_a_thread(|| panic!("the job failed")).is_err()));
+            panic!("the job failed")
+        });
+        assert!(caught.is_err());
+        let last = take_last().expect("the other thread's panic is kept");
+        assert!(last.starts_with("the job failed (at ") && last.contains("thread crash-other-thread"), "{last}");
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+// The closure of a catch is still inside it after a nested catch returned, whether that one caught a panic or not, and a
+// thread is outside after the outer one returned.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_nested_catch_leaves_its_outer_one_in_place() {
+    alone("a_nested_catch_leaves_its_outer_one_in_place", || {
+        install("CrashTest", "1.2.3", None);
+        let inners: [fn(); 2] = [|| panic!("the inner job failed"), || ()];
+        for inner in inners {
+            let caught = catch(|| {
+                let _ = catch(inner);
+                assert!(take_last().is_none());
+                panic!("the outer job failed")
+            });
+            assert_eq!(caught, Err::<(), _>(Panicked { message: "the outer job failed".into() }));
+            assert!(take_last().is_none(), "the outer catch returned the panic");
+        }
+        assert!(std::panic::catch_unwind(|| panic!("the frame failed")).is_err());
+        assert!(take_last().is_some_and(|last| last.starts_with("the frame failed (at ")), "a panic outside catch is kept");
+    });
+}
+
+// A panic on a thread the closure of catch starts is kept: no caller has its error. One the closure resumes on its own
+// thread is the error catch returns, so it is not kept, while an uncaught one from before with the same message is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_thread_started_in_catch_reports_its_own_panic() {
+    alone("a_thread_started_in_catch_reports_its_own_panic", || {
+        install("CrashTest", "1.2.3", None);
+        assert_eq!(catch(|| on_a_thread(|| panic!("the worker failed")).is_err()), Ok(true));
+        assert!(take_last().is_some_and(|last| last.starts_with("the worker failed (at ")), "nothing else reports it");
+
+        let resumed = || -> () { on_a_thread(|| panic!("the worker failed")).unwrap_or_else(|payload| std::panic::resume_unwind(payload)) };
+        assert_eq!(catch(resumed), Err(Panicked { message: "the worker failed".into() }));
+        assert!(take_last().is_none(), "the caller of catch reports the resumed panic");
+
+        assert!(on_a_thread(|| panic!("the preview failed")).is_err());
+        let payload = on_a_thread(|| panic!("the worker failed")).map(|()| ()).expect_err("the worker panicked");
+        assert_eq!(catch(|| std::panic::resume_unwind(payload)), Err::<(), _>(Panicked { message: "the worker failed".into() }));
+        let last = take_last().expect("the panic kept before the resumed one is there again");
+        assert!(last.starts_with("the preview failed (at "), "{last}");
+
+        assert!(on_a_thread(|| panic!("the worker failed")).is_err());
+        assert!(catch(resumed).is_err());
+        assert!(take_last().is_some_and(|last| last.starts_with("the worker failed (at ")), "the one from before catch stays");
+        assert!(take_last().is_none());
+
+        let pool = || -> () {
+            assert!(on_a_thread(|| panic!("the worker failed")).is_err());
+            resumed()
+        };
+        assert!(catch(pool).is_err());
+        assert!(take_last().is_none(), "both workers had the panic the caller reports");
+
+        let scoped = || {
+            std::thread::scope(|scope| {
+                scope.spawn(|| panic!("the worker failed"));
+            });
+        };
+        assert!(catch(scoped).is_err_and(|panicked| !panicked.message.contains("the worker failed")));
+        assert!(take_last().is_some_and(|last| last.starts_with("the worker failed (at ")), "the caller's error has no cause");
+    });
+}
+
+// A panic the closure of catch recovers from itself is no error of catch, so it is kept once catch returns: when the
+// closure ends well, when catch returns another panic, one resumed from another thread included, and when it started
+// while the returned panic unwound. A panic of another thread that came after it stays.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_recovered_inside_catch_is_kept() {
+    /// Recovers from a panic of its own when it is dropped.
+    struct RecoversInDrop;
+    impl Drop for RecoversInDrop {
+        fn drop(&mut self) {
+            recover();
+        }
+    }
+    fn recover() {
+        assert!(std::panic::catch_unwind(|| panic!("the decoder failed")).is_err());
+    }
+    alone("a_panic_recovered_inside_catch_is_kept", || {
+        install("CrashTest", "1.2.3", None);
+        let kept = || take_last().is_some_and(|last| last.starts_with("the decoder failed (at "));
+        assert_eq!(catch(recover), Ok(()));
+        assert!(kept());
+
+        let read = catch(|| {
+            recover();
+            let elsewhere = on_a_thread(take_last).expect("the other thread read the kept panic");
+            (elsewhere, take_last().is_some())
+        });
+        assert_eq!(read, Ok((None, true)), "the code that recovered has the panic, another thread not yet");
+        assert!(!kept(), "it was taken inside catch");
+        let read = catch(|| {
+            recover();
+            catch(take_last)
+        });
+        assert!(matches!(read, Ok(Ok(Some(_)))), "code in a nested catch has it too");
+
+        let caught = catch(|| -> () {
+            let _recovers = RecoversInDrop;
+            panic!("the import failed")
+        });
+        assert_eq!(caught, Err(Panicked { message: "the import failed".into() }));
+        assert!(kept());
+
+        let caught = catch(|| {
+            recover();
+            on_a_thread(|| panic!("the worker failed")).unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        });
+        assert_eq!(caught, Err::<(), _>(Panicked { message: "the worker failed".into() }));
+        assert!(kept(), "and the resumed one is taken back");
+
+        let caught = catch(|| {
+            recover();
+            on_a_thread(|| panic!("the job failed")).is_err()
+        });
+        assert_eq!(caught, Ok(true));
+        assert!(take_last().is_some_and(|last| last.starts_with("the job failed (at ")), "the newest panic is kept");
+        assert!(take_last().is_none());
+    });
+}
+
+// A pool can run a job of one catch on a thread that is inside another. The panic is taken back by the catch that returns
+// it, and the one it started in does not give it to take_last afterwards.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_resumed_in_another_catch_is_taken_back() {
+    alone("a_panic_resumed_in_another_catch_is_taken_back", || {
+        install("CrashTest", "1.2.3", None);
+        let caught = catch(|| {
+            let payload = std::panic::catch_unwind(|| panic!("the stolen job failed")).map(|()| ()).expect_err("the job panicked");
+            on_a_thread(move || catch(|| std::panic::resume_unwind(payload))).expect("the other catch returned")
+        });
+        assert_eq!(caught, Ok(Err::<(), _>(Panicked { message: "the stolen job failed".into() })));
+        assert!(take_last().is_none(), "the other catch returned the panic");
+    });
+}
+
+// Code that recovers from more panics than are kept leaves the newest, the returned panic is still taken back, and
+// take_last shows no older one after the newest.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_bounded_number_of_panics_is_kept() {
+    alone("a_bounded_number_of_panics_is_kept", || {
+        install("CrashTest", "1.2.3", None);
+        let caught = catch(|| {
+            for tile in 0..=MAX_KEPT {
+                assert!(std::panic::catch_unwind(|| panic!("tile {tile} failed")).is_err());
+            }
+            let kept = lock(&KEPT).len();
+            assert_eq!(kept, MAX_KEPT);
+            panic!("the import failed")
+        });
+        assert_eq!(caught, Err::<(), _>(Panicked { message: "the import failed".into() }));
+        assert!(take_last().is_some_and(|last| last.starts_with(&format!("tile {MAX_KEPT} failed (at "))));
+        assert!(take_last().is_none());
+    });
+}
+
+// Panics that wait for their own catch push no uncaught one out, however many there are.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn waiting_panics_leave_the_uncaught_one() {
+    /// Panics in `depth` catches, each inside the drop of a value the last one's panic unwinds, and reads take_last on
+    /// another thread in the innermost.
+    struct Nested {
+        depth: usize,
+        read: std::sync::mpsc::Sender<Option<String>>,
+    }
+    impl Drop for Nested {
+        fn drop(&mut self) {
+            if self.depth == 0 {
+                let _ = self.read.send(on_a_thread(take_last).ok().flatten());
+                return;
+            }
+            let (depth, read) = (self.depth - 1, self.read.clone());
+            let _ = catch(|| {
+                let _nested = Nested { depth, read };
+                panic!("job {depth} failed")
+            });
+        }
+    }
+    alone("waiting_panics_leave_the_uncaught_one", || {
+        install("CrashTest", "1.2.3", None);
+        assert!(on_a_thread(|| panic!("the preview failed")).is_err());
+        let (read, last) = std::sync::mpsc::channel();
+        drop(Nested { depth: MAX_KEPT + 1, read });
+        let last = last.recv().expect("the innermost catch read take_last");
+        assert!(last.is_some_and(|last| last.starts_with("the preview failed (at ")), "the uncaught panic is there");
+        assert!(take_last().is_none(), "every other one was returned");
+    });
+}
+
 // Text a panic quotes between backticks (std quotes the string it was slicing, which can be the
 // user's writing) reaches neither take_last, the crash log nor the Panicked that catch returns;
 // an unpaired backtick hides the rest, a message without backticks is unchanged, and catch still
