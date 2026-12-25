@@ -174,7 +174,7 @@ impl Strip<'_> {
         match event {
             KeyEvent::Press { key, input, repeat, keypad_enter } => {
                 alt.other_key = true;
-                let repeat = repeat || input.physical.or(input.typed).is_some_and(|held| down.contains(&held));
+                let repeat = Self::repeats_key(&input, repeat, down);
                 let pushed = batch.presses.len();
                 let claims = batch.claimed.len();
                 let menu_keys = batch.menu.len();
@@ -653,10 +653,16 @@ impl Strip<'_> {
             && focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key) != Some(Self::access_owner(ctx, request))
     }
 
+    /// Whether a press is an auto-repeat of a held key: the platform marked it one (`repeat`), or its key is among those
+    /// `down` before it. egui marks repeats itself, after the input hook, so a desktop window's come here unmarked.
+    fn repeats_key(input: &KeyInput, repeat: bool, down: &[Key]) -> bool {
+        repeat || input.physical.or(input.typed).is_some_and(|held| down.contains(&held))
+    }
+
     /// Whether the keys and clipboard events of `batch` may change what `command`, an Undo or a Redo after them, has to
     /// act on: typing, any other key press, a cut or a paste, and the opposite command. The focused part answers for the
     /// history it had before the pass, so a command in the same pass would go on to the app instead of undoing them.
-    /// Repeats of `command` itself run in one pass, so a held key does not fall behind.
+    /// `command` itself is `repeats_step`'s.
     fn history_moves(batch: &Batch, command: EditCommand) -> bool {
         !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -664,12 +670,23 @@ impl Strip<'_> {
             || batch.clips.iter().any(|(before, _)| *before != command && !matches!(before, EditCommand::Copy | EditCommand::SelectAll))
     }
 
+    /// Whether `command`, an Undo or a Redo, follows the same command in `batch` in an editor that has a step for it. The
+    /// first one may take the last step, which only the editor's next report says, so the second waits for that report
+    /// and then goes to the editor or on to the app. An editor with no step passes both on, and a text field looks for a
+    /// step at each command, so neither waits.
+    fn repeats_step(ctx: &Context, viewport: ViewportId, batch: &Batch, command: EditCommand) -> bool {
+        batch.clips.iter().any(|(before, _)| *before == command) && crate::runtime::ime::editor_has_step(ctx, viewport, command == EditCommand::Redo)
+    }
+
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
-    /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`).
-    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
+    /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
+    /// press of it for the first one's step (`repeats_step`). The auto-repeats of a held key run in one pass, so the key
+    /// does not go on undoing after its release when frames are slow.
+    /// `down` are the keys held before `event`.
+    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent, down: &[Key]) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
             || !batch.clips.is_empty()
@@ -686,11 +703,14 @@ impl Strip<'_> {
             })
         };
         match event {
-            KeyEvent::Press { key, input, .. } => {
+            KeyEvent::Press { key, input, repeat, .. } => {
                 let held = match self.use_of(*key, input) {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo)) => {
-                        edited || Self::history_moves(batch, command) || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
+                        edited
+                            || Self::history_moves(batch, command)
+                            || (!Self::repeats_key(input, *repeat, down) && Self::repeats_step(ctx, viewport, batch, command))
+                            || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
                     }
                     _ => false,
                 };
@@ -717,14 +737,14 @@ impl Strip<'_> {
         }
     }
 
-    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
+    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus. `ends` is
+    /// whether `event` itself ends the pass (`ends_pass`).
     fn hold_later(
-        &self,
         ctx: &Context,
         viewport: ViewportId,
         batch: &Batch,
         event: &KeyEvent,
-        escape_after_release: bool,
+        ends: bool,
         split: &mut Option<crate::runtime::ime::InputSplit>,
     ) -> bool {
         use crate::runtime::ime::{self, InputSplit};
@@ -732,7 +752,7 @@ impl Strip<'_> {
         if split.is_some() {
             return true;
         }
-        if escape_after_release || self.ends_pass(ctx, viewport, batch, event) {
+        if ends {
             *split = Some(InputSplit::BeforeEvent(batch.place));
             return true;
         }
@@ -1088,7 +1108,9 @@ pub(crate) fn input_hook(
             let escape_after_release = released
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
-            if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
+            let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
+            let ends = split.is_none() && (escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read, &down));
+            if Strip::hold_later(ctx, viewport, &batch, &read, ends, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
@@ -1149,7 +1171,6 @@ pub(crate) fn input_hook(
                     visible = by_keys;
                 }
             }
-            let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                 pointer = Some(at);
             }

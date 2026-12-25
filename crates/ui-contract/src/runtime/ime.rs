@@ -759,6 +759,15 @@ pub(crate) fn editor_history(ctx: &Context, owner: Id) -> (bool, bool) {
     })
 }
 
+/// Whether the editor that owns the IME in `viewport` had something to undo, or to redo with `redo`, at its last report.
+/// False when a text field owns it.
+pub(crate) fn editor_has_step(ctx: &Context, viewport: ViewportId, redo: bool) -> bool {
+    with(ctx, viewport, |engine| {
+        let facts = engine.editor.as_ref().filter(|facts| engine.owner == Some(facts.owner));
+        facts.is_some_and(|facts| if redo { facts.can_redo } else { facts.can_undo })
+    })
+}
+
 /// Notes that the editor `owner` applied an input-method commit or deletion, which took its committed text from
 /// `before` to `after`. True when the tracker accepted the receipt: `owner` is the context it last observed and the
 /// stamps prove the change. Only the pass that applied the input notes it; a second pass of the frame gets no input

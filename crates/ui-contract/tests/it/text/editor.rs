@@ -13,7 +13,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::frame::{FrameInput, discard_pass, take_output};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{click, moved, press, release};
 use craft_ui::testing::text::ImeSeen;
 use craft_ui::testing::windows::FakeSystem;
@@ -1420,6 +1420,41 @@ fn each_undo_press_of_a_frame_takes_its_own_step() {
     }
     let mut rig = undo_rig(None);
     assert_eq!(in_one_frame(&mut rig, vec![undo(), undo()]).0, vec![undo_id.clone(), undo_id], "the app gets both presses too");
+}
+
+/// Of the Undo or Redo presses of one frame, the editor takes as many as it has steps, and the app's command runs for
+/// each press after the last step.
+#[trial]
+fn undo_and_redo_presses_past_the_last_step_of_the_editor_run_the_app_commands() {
+    let [undo_id, redo_id] = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let presses = |count: usize, press: fn() -> Event| {
+        std::iter::repeat_with(move || [press(), key_release(Key::Z, Modifiers::COMMAND)]).take(count).flatten().collect::<Vec<_>>()
+    };
+    let mut rig = undo_rig(Some(History::default()));
+    let typed = std::iter::once(Event::Text("b".into())).chain(presses(2, undo)).collect();
+    assert_eq!(in_one_frame(&mut rig, typed), (vec![undo_id.clone()], "a".to_owned()), "the second Undo after typing is the app's");
+    let redone = in_one_frame(&mut rig, presses(2, redo));
+    assert_eq!(redone, (vec![redo_id.clone()], "ab".to_owned()), "the second Redo is the app's");
+
+    assert_eq!(in_one_frame(&mut rig, vec![Event::Text("c".into())]), (Vec::new(), "abc".to_owned()), "a second step");
+    let undone = in_one_frame(&mut rig, presses(3, undo));
+    assert_eq!(undone, (vec![undo_id], "a".to_owned()), "the third Undo of two steps is the app's");
+    let redone = in_one_frame(&mut rig, presses(3, redo));
+    assert_eq!(redone, (vec![redo_id], "abc".to_owned()), "the third Redo of two steps is the app's");
+}
+
+/// The auto-repeats of a held Undo that arrive in one slow frame take their steps in that frame, so none is left to run
+/// after the key is released. A desktop window sends them as presses with no release between them and no repeat mark.
+#[trial]
+fn the_repeats_of_a_held_undo_in_one_frame_run_in_that_frame() {
+    for (how, repeat) in [("marked", key_repeat(Key::Z, Modifiers::COMMAND)), ("unmarked", undo())] {
+        let mut rig = undo_rig(Some(History::default()));
+        for typed in ["b", "c", "d"] {
+            in_one_frame(&mut rig, vec![Event::Text(typed.into())]);
+        }
+        rig.frame(vec![undo(), repeat.clone(), repeat]);
+        assert_eq!(*rig.doc().text.borrow(), "a", "the press and both {how} repeats take a step in the frame they arrive in");
+    }
 }
 
 /// A key pressed after an Undo in the frame of a commit is not the key that confirmed the commit: it waits with the Undo
