@@ -53,7 +53,7 @@ value or the one an earlier operation sent. `hpgl::encode_with` also takes an
   refused when an operation that leaves a speed, force or acceleration unset cuts in a later band
   before another operation sets it (`Error::BandSettings`).
 
-A program with registration marks has `registration_wait`: send the first part
+A Silhouette program with registration marks has `registration_wait`: send the first part
 (`Program::split_at_registration`), wait until the device reports the marks found
 (`parse_status` gives `Status::Ready`), then send the rest.
 
