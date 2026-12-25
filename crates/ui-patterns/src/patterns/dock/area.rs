@@ -2902,19 +2902,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
                     let revealing = dock_claim(edge).is_some();
                     let start = edge == DockEdge::Start;
-                    let within = if revealing {
+                    // Over the canvas a revealed dock claims no width, and it keeps to the host's bounds all the same.
+                    let side = if start { RevealEdge::Start } else { RevealEdge::End };
+                    let over_revealed = at.over && !body_only && at.shell.as_ref().is_some_and(|shell| shell.edge_revealed(side));
+                    let bounded = revealing || over_revealed;
+                    let within = if bounded {
                         at.reveal_bounds[usize::from(!start)].filter(|room| room.is_positive()).unwrap_or(split.rect)
                     } else {
                         split.rect
                     };
-                    let rect = if revealing { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
+                    let rect = if bounded { Rect::from_x_y_ranges(rect.x_range(), within.y_range()).intersect(within) } else { rect };
                     // A revealed dock the host's bounds leave no room for does not show, not even outside its layer.
-                    if revealing && !rect.is_positive() {
+                    if bounded && !rect.is_positive() {
                         continue;
                     }
                     leaves.push((path.clone(), rect));
                     if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
-                        shell.reveal_rect(&ctx, if start { RevealEdge::Start } else { RevealEdge::End }, rect);
+                        shell.reveal_rect(&ctx, side, rect);
                     }
                     if at.over {
                         // The groups' spots under the dock take no drop, and the area's edge bands run along the part
@@ -2948,6 +2952,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     } else {
                         self.dock(ui, split, &plan);
                     }
+                }
+                if at.over {
+                    // A group a dock covers whole leaves the bands no part to run along.
+                    leaves.retain(|(_, leaf)| leaf.is_positive());
                 }
                 register_bands(scene, &ctx, at.room, &leaves);
                 // The area's spots under a revealed dock take no drop: the layer above them takes it, or nothing does.
@@ -3074,6 +3082,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room).key(&mut key);
         at.frames.key(&mut key);
         at.reveal_bounds.key(&mut key);
+        [RevealEdge::Start, RevealEdge::End].map(|edge| at.shell.as_ref().is_some_and(|shell| shell.edge_revealed(edge))).key(&mut key);
         if let Some(root) = self.scene.layout.root.as_ref() {
             self.feed_node(&mut key, root, at.open.as_ref(), at.claim, at.over)?;
         }

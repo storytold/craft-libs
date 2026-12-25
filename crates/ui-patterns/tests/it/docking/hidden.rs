@@ -369,3 +369,70 @@ fn a_release_over_a_covering_dock_never_lands_in_the_covered_canvas() {
         }
     }
 }
+
+/// A revealed dock that lies over the canvas keeps to the room the host gives its edge (`DockArea::edge_reveal_bounds`);
+/// outside it the canvas takes the press.
+#[trial]
+fn a_revealed_dock_over_the_canvas_keeps_to_the_hosts_bounds() {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let bounds = room.with_min_y(120.0);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = ClickPanels(Rc::clone(&seen));
+        let config = DockConfig::default().overlay_edge_reveals(true).docks_over_canvas(true);
+        DockArea::new("Bounded reveal", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config)
+            .edge_reveal_bounds([None, Some(bounds)])
+            .show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
+    let dock = fixture.by_label("Revealed action").expect("the revealed dock shows").rect;
+    assert!(bounds.contains_rect(dock), "the dock {dock:?} keeps to {bounds:?}");
+    fixture.click_at(Pos2::new(dock.center().x, bounds.top() - 20.0)).settle();
+    fixture.click_at(dock.center()).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[CANVAS, LAYERS], "the canvas takes the press above the dock's room, the dock the one in it");
+}
+
+/// A dock over the canvas that covers a whole group beside the canvas keeps every release over it, also where the
+/// covered group ends: no edge band of the area starts there. At the start edge and mirrored at the end edge.
+#[trial]
+fn a_dock_that_covers_a_whole_group_takes_the_releases_where_that_group_ends() {
+    let size = Vec2::new(1200.0, 400.0);
+    for (edge, by) in [DockEdge::Start, DockEdge::End].into_iter().flat_map(|edge| [-8.0, -4.0, 0.0, 4.0, 8.0].map(|by| (edge, by))) {
+        let starts = edge == DockEdge::Start;
+        let covering = || vec![Column::new(vec![Group::new(vec![LAYERS], 0)]).with_width(420.0)];
+        let source = || vec![Column::new(vec![Group::new(vec![TOOLBAR], 0)])];
+        let (start, end) = if starts { (covering(), source()) } else { (source(), covering()) };
+        let (first, second, share) = if starts { (NAVIGATOR, CANVAS, 0.25) } else { (CANVAS, NAVIGATOR, 0.75) };
+        let groups = Node::split(Axis::X, SplitSize::Ratio(share), Node::tabs(vec![first], 0), Node::tabs(vec![second], 0));
+        let inner = Node::split(Axis::X, SplitSize::Ratio(0.7), groups, Node::dock(DockEdge::End, end));
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, start), inner);
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let shown = Rc::clone(&workspace);
+        let specs = Tracked::new(Specs);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panels = ClickPanels(Rc::default());
+            let config = DockConfig::default().docks_over_canvas(true);
+            DockArea::new("Covered group", Bind::bound(&mut *shown.borrow_mut()), &specs, &mut panels, config).show(ui);
+        });
+        fixture.room(size).settle();
+        let dock = fixture.by_label("Revealed action").expect("the covering dock shows").rect;
+        let canvas = fixture.by_label("Canvas action").expect("the canvas shows").rect;
+        let to = Pos2::new(if starts { canvas.left() } else { canvas.right() } + by, dock.center().y);
+        assert!(dock.contains(to), "{edge:?}: the covered group ends under the dock: {to:?} in {dock:?}");
+        let from = fixture.by_label("Panel 2").expect("the toolbar's tab shows").center();
+        fixture.drag_hold_at(from, to - from);
+        fixture.release_at(to).settle();
+        let workspace = workspace.borrow();
+        let layout = workspace.layout();
+        let covering = layout.dock_path(edge).expect("the covering dock stays");
+        match layout.place(&TOOLBAR) {
+            Some(craft_behavior::dock::PanelPlace::Dock { path, .. }) => assert_eq!(path, covering, "{edge:?} {by}: the toolbar joined the dock"),
+            place => panic!("{edge:?} {by}: the toolbar landed at {place:?}, not in the covering dock"),
+        }
+    }
+}
