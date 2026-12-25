@@ -30,6 +30,8 @@ craft_ui::words! {
     pub struct TextStylesWords {
         no_character_style: "textStyles.noCharacterStyle" = "No character style";
         row_tip: template "textStyles.rowTip" = "Click to apply, {key}-click to clear overrides, double-click for Style Options";
+        /// The tip without [`TextStylesPanel::alt_click_tip`].
+        row_tip_plain: "textStyles.rowTipPlain" = "Click to apply, double-click for Style Options";
         alt_key: "textStyles.altKey" = "Alt";
         select_text: "textStyles.selectText" = "Select text to apply a character style";
         clear_override: "textStyles.clearOverride" = "Clear Override";
@@ -56,6 +58,21 @@ pub enum TextStyleKind {
     Character,
     /// The Paragraph Styles panel.
     Paragraph,
+}
+
+/// Where Redefine is on offer while the text at the type target overrides nothing of its style
+/// ([`TextStylesPanel::redefine_unchanged`]). With overrides it is always on offer. The menu of a row redefines that
+/// row's style, which need not be the one at the target, so this never greys it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RedefineUnchanged {
+    /// On the footer button and in the panel menu.
+    #[default]
+    Everywhere,
+    /// In the panel menu only (and by its command); the footer button is disabled.
+    PanelMenu,
+    /// Neither on the button nor in the panel menu.
+    Nowhere,
 }
 
 /// A style in the list. Id 0 is the base style: "None" for character styles (shown dimmed, never deleted,
@@ -138,7 +155,7 @@ pub enum TextStyleAction {
     Duplicate(u64),
     /// Delete the selected row's style (never id 0).
     Delete(u64),
-    /// Style Options for a style: a double click or Enter on a row, or the footer button (not for character style 0
+    /// Style Options for a style: a double click on a row, or the footer button (not for character style 0
     /// unless it is a base style, [`TextStylesPanel::base_character_style`]).
     Options(u64),
     /// Duplicate with several rows highlighted: every highlighted style, in list order.
@@ -190,6 +207,7 @@ struct Facts {
     base: bool,
     target: bool,
     overridden: bool,
+    redefine_unchanged: RedefineUnchanged,
     current: Option<u64>,
     /// The row the footer acts on: the lead of the selection, else the current style.
     picked: Option<u64>,
@@ -198,12 +216,19 @@ struct Facts {
 }
 
 impl Facts {
-    /// The action of a footer button or menu command, `None` when its condition doesn't hold.
+    /// The action of the footer button of `command`: the command's own, but Redefine can ask for overrides here alone.
+    fn button_action(&self, command: TextStyleCommand) -> Option<TextStyleAction> {
+        let greyed = command == TextStyleCommand::Redefine && !self.overridden && self.redefine_unchanged != RedefineUnchanged::Everywhere;
+        if greyed { None } else { self.action(command) }
+    }
+
+    /// The action of a menu command, `None` when its condition doesn't hold.
     fn action(&self, command: TextStyleCommand) -> Option<TextStyleAction> {
         let editable = self.picked.filter(|id| *id != 0 || self.base);
         let several = self.selected.len() > 1;
         match command {
             TextStyleCommand::ClearOverride => (self.target && self.overridden).then_some(TextStyleAction::ClearOverride),
+            TextStyleCommand::Redefine if !self.overridden && self.redefine_unchanged == RedefineUnchanged::Nowhere => None,
             TextStyleCommand::Redefine => self.current.filter(|id| self.target && (*id != 0 || self.base)).map(TextStyleAction::Redefine),
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
             TextStyleCommand::Duplicate if several => Some(TextStyleAction::DuplicateHighlighted),
@@ -229,7 +254,10 @@ impl Facts {
     fn row_action(&self, row: u64, command: TextStyleCommand, applies: bool) -> Option<TextStyleAction> {
         match command {
             TextStyleCommand::ClearOverride => applies.then_some(TextStyleAction::apply(row, true)),
-            command => Facts { current: Some(row), picked: Some(row), ..self.clone() }.action(command),
+            command => {
+                let redefine_unchanged = RedefineUnchanged::Everywhere;
+                Facts { current: Some(row), picked: Some(row), redefine_unchanged, ..self.clone() }.action(command)
+            }
         }
     }
 }
@@ -272,8 +300,11 @@ const START_ACTIONS: usize = 2;
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
+/// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
+///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
-///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same commands under the same conditions.
+///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same
+///   commands under the same conditions, except where [`redefine_unchanged`](Self::redefine_unchanged) tells them apart.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
@@ -298,6 +329,19 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
+    /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
+    /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
+    /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
+    /// without it.
+    #[prop]
+    layer_clicks: bool,
+    /// The rows describe Alt-click as clearing the overrides, as it does without [`layer_clicks`](Self::layer_clicks). An
+    /// app that turns `layer_clicks` on for some targets turns this off for all of them. On by default.
+    #[prop]
+    alt_click_tip: bool,
+    /// Where Redefine is on offer while the text overrides nothing of its style.
+    #[prop]
+    redefine_unchanged: RedefineUnchanged,
     /// The list's text with no rows, passed to the collection's `empty` prop.
     #[prop(into)]
     empty: Option<Label>,
@@ -308,8 +352,8 @@ pub struct TextStylesPanel<'a> {
 
 impl TextStylesPanel<'_> {
     /// The panel menu's rows for the docking host's `DockPanels::panel_rows`: Clear Override, Redefine Style, a
-    /// separator, New Style, Duplicate Style, Delete Style, Style Options… and Select All Unused. Each row's enabled
-    /// state is the one the panel publishes every pass from the facts its footer uses.
+    /// separator, New Style, Duplicate Style, Delete Style, Style Options… and Select All Unused. The panel publishes
+    /// each row's enabled state every pass, from the facts its footer uses.
     pub fn panel_rows() -> Vec<PanelRow> {
         let command = |command: TextStyleCommand| PanelRow::Command(command.into());
         vec![
@@ -340,6 +384,9 @@ impl<'a> TextStylesPanel<'a> {
             text_selected: true,
             highlighting: false,
             base_character_style: false,
+            layer_clicks: false,
+            alt_click_tip: true,
+            redefine_unchanged: RedefineUnchanged::default(),
             empty: None,
             reveal: None,
         }
@@ -365,6 +412,9 @@ impl<'a> TextStylesPanel<'a> {
             text_selected,
             highlighting,
             base_character_style,
+            layer_clicks,
+            alt_click_tip,
+            redefine_unchanged,
             empty,
             reveal,
         } = self;
@@ -374,7 +424,7 @@ impl<'a> TextStylesPanel<'a> {
         let base = paragraph || base_character_style;
         let action = Cell::new(None::<TextStyleAction>);
         let hint = Cell::new(false);
-        let tip = words.row_tip.fill(&[("key", words.alt_key.as_str())]);
+        let tip = if alt_click_tip { words.row_tip.fill(&[("key", words.alt_key.as_str())]) } else { words.row_tip_plain.as_str().to_owned() };
         // The footer bar is a container of its own, so the list's id comes from here, not from either body.
         let list_id = ui.scope_id().with(("styles", kind, label.as_str()));
 
@@ -392,7 +442,7 @@ impl<'a> TextStylesPanel<'a> {
                     TextStyleCommand::New => ("plus", &words.new_style),
                     _ => ("trash", &words.delete),
                 };
-                let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.action(command).is_some());
+                let button = FooterAction::new(IconId::new(icon), text.clone()).enabled(facts.button_action(command).is_some());
                 match command {
                     TextStyleCommand::New => button
                         .takes_drops_disabled(true)
@@ -419,7 +469,7 @@ impl<'a> TextStylesPanel<'a> {
                     action.set(dropped);
                 }
             } else if let Some(command) = bar.picked.and_then(|at| FOOTER.get(at))
-                && let Some(found) = facts.action(*command)
+                && let Some(found) = facts.button_action(*command)
             {
                 action.set(Some(match found {
                     TextStyleAction::New { from_selection, .. } => TextStyleAction::new_style(from_selection, bar.mods.alt),
@@ -437,7 +487,8 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
-                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone() };
+                let picked = held.lead.or(current);
+                let facts = Facts { base, target, overridden, redefine_unchanged, current, picked, selected: held.items.clone() };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
@@ -472,6 +523,20 @@ impl<'a> TextStylesPanel<'a> {
                     Some(text) => list.empty(text.clone()),
                     None => list,
                 };
+                // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
+                // release, so a list that selects nothing in that pass leaves the selection as it is. Reading the pointer
+                // frame makes a memoized view around the panel run on every pointer move, so only `layer_clicks` reads it.
+                let clicked = layer_clicks.then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
+                // The first click into a window without focus can come before that window learns which keys are held: a click
+                // that names no modifier takes the held ones.
+                let by = clicked
+                    .as_ref()
+                    .map(|clicked| if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods })
+                    .unwrap_or_default();
+                let released = clicked.is_some_and(|clicked| clicked.release.is_some());
+                let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
+                let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
+                let list = if only_alt && released { list.select(SelectMode::None) } else { list };
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
                     let is_current = target && current == Some(*id);
@@ -493,10 +558,30 @@ impl<'a> TextStylesPanel<'a> {
 
                 let mods = craft_ui::runtime::pointer::mods(ui.ctx());
                 let alt = mods.alt;
-                let plain = !mods.shift && !mods.cmd;
+                // A key that goes down after a release which named modifiers does not change the click; a release that names
+                // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
+                // is no pointer click.
+                let by_pointer = released && shown_rows.activation_clicks > 0;
+                let shift_click = only_shift && by_pointer;
+                let plain = shift_click || (!mods.shift && !mods.cmd);
+                let alt = alt && !shift_click;
+                // The list selected nothing for an Alt-click, but a double click selects the row whose options it opens.
+                if only_alt
+                    && second
+                    && let Some(id) = events.iter().find_map(|event| match event {
+                        CollectionEvent::Activate(id) if *id != 0 || base => Some(*id),
+                        _ => None,
+                    })
+                {
+                    let picked =
+                        craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(held.clone()), Selection::single(id), label.as_str().into(), None);
+                    selection.reborrow().write(cx, &picked);
+                    ui.ctx().request_repaint();
+                }
                 for event in events {
                     match event {
                         CollectionEvent::Activate(id) if second && (id != 0 || base) => action.set(Some(TextStyleAction::Options(id))),
+                        CollectionEvent::Activate(_) if only_alt && by_pointer => {}
                         CollectionEvent::Activate(id) if target && (paragraph || text_selected) && plain => {
                             action.set(Some(TextStyleAction::apply(id, alt)));
                         }

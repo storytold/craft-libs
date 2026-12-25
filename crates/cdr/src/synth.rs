@@ -280,6 +280,55 @@ impl V {
         out
     }
 
+    /// A fill record of tiles (R89), of a version from 6: a two-color pattern when `colors` gives
+    /// the color of its 0 bits and of its 1 bits, otherwise a texture.
+    pub fn tiles(self, id: u32, t: Tile, colors: Option<[[u8; 12]; 2]>) -> Vec<u8> {
+        let tagged = self.0 >= 1300;
+        let record = |body: Vec<u8>| [&1300u32.to_le_bytes()[..], &(body.len() as u32).to_le_bytes(), &body].concat();
+        let mut tile = Vec::new();
+        for v in t.size {
+            tile.extend(v.to_le_bytes());
+        }
+        for v in [t.start[0], t.start[1], t.stagger] {
+            tile.extend(v.to_le_bytes());
+        }
+        tile.push(t.flags);
+        let (kind, body) = match colors {
+            Some(colors) => {
+                let mut body = t.picture.to_le_bytes().to_vec();
+                body.extend(tile);
+                body.push(0);
+                for c in &colors {
+                    if tagged {
+                        body.extend(properties(c, None));
+                    } else {
+                        body.extend(c);
+                    }
+                }
+                (7u16, if tagged { record(body) } else { [vec![0; 2], body].concat() })
+            }
+            None => {
+                let mut body = if tagged { Vec::new() } else { vec![0, 0, 0xfe, 0xff, 0xff, 0xff] };
+                body.extend(tile);
+                body.resize(body.len() + if tagged { 17 } else { 21 }, 0);
+                body.extend(t.picture.to_le_bytes());
+                if tagged {
+                    // A record tagged 1600 comes before the one with the tile.
+                    let mut inner = 1600u32.to_le_bytes().to_vec();
+                    inner.extend(16u32.to_le_bytes());
+                    inner.extend([0; 16]);
+                    inner.extend(record(body));
+                    body = record(inner);
+                }
+                (11, body)
+            }
+        };
+        let body = [&kind.to_le_bytes()[..], &body].concat();
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend(if tagged { record(body) } else { body });
+        out
+    }
+
     /// An outline record (R12) of `pen`, `color` and `dashes`.
     pub fn outline(self, id: u32, pen: Pen, color: &[u8; 12], dashes: &[u16]) -> Vec<u8> {
         let Pen { line_type, width, cap, join } = pen;
@@ -316,6 +365,68 @@ impl V {
         out.extend([0; 32]);
         out
     }
+
+    /// The [`V::outline`] record of `dashes` dashes with `ids` as its start and end arrowheads
+    /// (R12), from version 6.
+    pub fn arrowed(self, mut outline: Vec<u8>, dashes: usize, [start, end]: [u32; 2]) -> Vec<u8> {
+        let first_dash = outline.len() - 32 - 2 * dashes;
+        let at = first_dash + if self.0 >= 1300 { 20 } else { 22 };
+        outline[at..at + 4].copy_from_slice(&start.to_le_bytes());
+        outline[at + 4..at + 8].copy_from_slice(&end.to_le_bytes());
+        outline
+    }
+}
+
+/// An arrowhead record: an `arrw` chunk's (R96), or an `arrx` chunk's (R97) when `later`. `stop`
+/// and `points` (each with its type byte) are in outline widths, and `gap` bytes lie between the
+/// type bytes and the points.
+pub fn arrow(id: u32, later: bool, stop: f64, points: &[(f64, f64, u8)], gap: usize) -> Vec<u8> {
+    let units = |v: f64| (v * 127_000.0).round() as i32;
+    let mut out = id.to_le_bytes().to_vec();
+    out.extend(units(stop).to_le_bytes());
+    out.extend(vec![0; if later { 260 } else { 0 }]);
+    out.extend((points.len() as u16).to_le_bytes());
+    out.extend(((6 + points.len() + gap) as u16).to_le_bytes());
+    out.extend([0; 2]);
+    out.extend(points.iter().map(|p| p.2));
+    out.extend(vec![0; gap]);
+    for (x, y, _) in points {
+        out.extend(units(*x).to_le_bytes());
+        out.extend(units(*y).to_le_bytes());
+    }
+    out
+}
+
+/// The tile of a fill of tiles (R89): the id of its picture, its width and height as the file
+/// stores them, where the first tile starts, how far the next row or column moves, and its flags.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tile {
+    pub picture: u32,
+    pub size: [i32; 2],
+    pub start: [u16; 2],
+    pub stagger: u16,
+    pub flags: u8,
+}
+
+/// A `bmpf` chunk (R90) holding pattern `id`, `width` pixels wide, with `rows` of 1-bit pixels
+/// from the top.
+pub fn bmpf(id: u32, width: u32, rows: &[Vec<u8>]) -> Node {
+    let line = (width as usize).div_ceil(32) * 4;
+    let mut out = id.to_le_bytes().to_vec();
+    for v in [40, width, rows.len() as u32] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend([1, 0, 1, 0]);
+    for v in [0, (line * rows.len()) as u32, 0, 0, 0, 0] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend([0, 0, 0, 0, 0xff, 0xff, 0xff, 0]);
+    for row in rows {
+        let mut r = row.clone();
+        r.resize(line, 0);
+        out.extend(r);
+    }
+    chunk(b"bmpf", out)
 }
 
 /// An outline's line type (bit 0: none), width in points, cap and join.

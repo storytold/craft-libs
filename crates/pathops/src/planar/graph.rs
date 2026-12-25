@@ -241,7 +241,8 @@ pub(super) fn unshear(mut path: PathData, sorted: &[Point], tol: f64) -> PathDat
     path
 }
 
-pub(super) fn find(parent: &mut [usize], mut v: usize) -> usize {
+/// The root of `v` in the union-find forest `parent`, halving the paths it walks.
+pub(crate) fn find(parent: &mut [usize], mut v: usize) -> usize {
     while let Some(&p) = parent.get(v) {
         if p == v {
             break;

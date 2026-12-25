@@ -114,7 +114,13 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
     // the allocator, unzeroed; only `Secret`'s own copy would be covered. Wrapping both in
     // `Zeroizing` closes that gap. Destructuring `Stored` below moves `token` out whole, with no
     // clone and no second plain copy to forget about.
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|e| Error::Io(format!("couldn't read {} ({e})", path.display())))?);
+    // The buffer has room for all that is read, so it never moves and leaves a copy behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_BYTES as usize + 1));
+    match std::fs::File::open(path).and_then(|file| accounts::read_up_to(file, MAX_BYTES, &mut bytes)) {
+        Ok(true) => {}
+        Ok(false) => return Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be a session", path.display()))),
+        Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", path.display()))),
+    }
     let Stored { token, service, user, display, email } =
         serde_json::from_slice(&bytes).map_err(|e| Error::Malformed(format!("{} didn't parse ({e})", path.display())))?;
     let token = Zeroizing::new(token);

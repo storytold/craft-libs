@@ -434,6 +434,14 @@ impl PopupHandle {
         open_now(cx.core.memory, self.id) != began
     }
 
+    /// Whether [`end_popups`] closed the popup and its owner takes that close in this pass. A component that keeps which
+    /// of its popups is open in a value of its own clears the value here and opens nothing from it: the popup would else
+    /// open again from the value it still holds. [`bind_open`](Self::bind_open) does so itself. Valid in `update`.
+    pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool {
+        self.registered(cx.core);
+        overlay::close_ends(&cx.core.ctx, self.id)
+    }
+
     /// Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component
     /// queues. A change of the bound value since the last pass opens or closes the popup through the open slot; an
     /// open state that differs from the bound value is written to it. A value the bind refuses to take (a given one)

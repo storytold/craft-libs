@@ -655,8 +655,10 @@ pub fn start(
 /// lies behind another window of the app there ([`WindowHost::covered_at`]), takes nothing, and no tab there is
 /// selected by the drag resting on it. A window-wide target (`Pointer::window_drop_target`) takes a drop anywhere on its
 /// window, its frame included, and the one in the source's window also takes a drop outside every window of the app. Where
-/// the platform tells no window position (Wayland), targets take drops as they do without it. A source whose payload has
-/// targets in windows that overlap calls it once the session started.
+/// the platform tells no window position (Wayland), targets take drops as they do without it. A root over the desktop
+/// ([`WindowHost::set_root_over_desktop`]) counts as behind every other window, so its targets, those on its bars
+/// included, take nothing where another window of the app lies. A source whose payload has targets in windows that
+/// overlap calls it once the session started.
 pub fn front_window_only(ctx: &Context) {
     board(ctx, |board| {
         if let Some(session) = &mut board.session {

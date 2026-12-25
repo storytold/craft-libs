@@ -763,6 +763,31 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
 }
 
+/// storytold/photocraft#28397: the Brush's Flow and Smoothing, emptied and committed, keep their value and report the
+/// field's range once. Its Opacity and the other tools' fields keep their value and report nothing.
+#[trial]
+fn an_emptied_brush_flow_or_smoothing_keeps_its_value_and_reports_the_range() {
+    let cases = [
+        (PaintTool::Brush, "Flow", Some(1.0..=100.0)),
+        (PaintTool::Brush, "Smoothing", Some(0.0..=100.0)),
+        (PaintTool::Brush, "Opacity", None),
+        (PaintTool::Eraser, "Flow", None),
+        (PaintTool::Pencil, "Smoothing", None),
+    ];
+    for (tool, label, range) in cases {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.opacity = 0.5;
+            v.flow = 0.5;
+            v.smoothing.amount = 0.5;
+        });
+        type_into(&mut fixture, label, "");
+        let host = host.borrow();
+        assert_eq!(value_of(&host.values, label), 0.5, "{tool:?} {label}: keeps its value");
+        let reported: Vec<_> = host.alerts.iter().map(|alert| alert.range.clone()).collect();
+        assert_eq!(reported, Vec::from_iter(range), "{tool:?} {label}: what it reports");
+    }
+}
+
 /// storytold/photocraft#16807 and #16814: with `bar_fields` Opacity steps from 53 % by ten to 63 % on Shift+Up, takes
 /// no step from Page Up, and a drag on the field leaves it; without, Shift+Up goes to the next multiple of ten.
 #[trial]
