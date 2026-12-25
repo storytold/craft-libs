@@ -442,10 +442,11 @@ fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
 }
 
 /// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
-/// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
-/// are not objects, and neither is a guideline whose `loda` record and line read without damage. A record
-/// in a data stream (version 16 on) is not read for this, and its object counts. The second value
-/// says whether it holds such a guideline. Each chunk is looked at once.
+/// or a group past the depth limit, whose chunks were not read, or one that lost chunks that may
+/// have been objects to damage or a limit. Its own chunks (`spnd`, flags) are not objects, and
+/// neither is a guideline whose `loda` record and line read without damage. A record in a data
+/// stream (version 16 on) is not read for this, and its object counts. The second value says
+/// whether it holds such a guideline. Each chunk is looked at once.
 fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> (bool, bool) {
     let guideline = |list: &Chunk| {
         let mut warn = Vec::new();
@@ -458,7 +459,7 @@ fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> 
     let mut guidelines = false;
     let mut stack = vec![g];
     while let Some(c) = stack.pop() {
-        if ix.is_cut(c) {
+        if ix.is_cut(c) || ix.lost_objects(c) {
             return (true, guidelines);
         }
         for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
@@ -472,6 +473,23 @@ fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> 
         }
     }
     (false, guidelines)
+}
+
+/// Whether `objects` draw nothing: none at all, or only text without characters, 1-bit bitmaps
+/// whose pixels are all clear, and groups of these.
+fn draw_nothing(objects: &[Object]) -> bool {
+    let mut stack = vec![objects];
+    while let Some(objects) = stack.pop() {
+        for o in objects {
+            match o {
+                Object::Text(t) if t.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.text.is_empty()) => {}
+                Object::Image(i) if matches!(i.mono, Some(Mono { foreground: None, background: None })) => {}
+                Object::Group { objects, .. } => stack.push(objects),
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Whether a layer, group or object list is hidden (bit 0x01 of byte 1) or locked (bit 0x10 of
@@ -682,6 +700,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             around,
             partial: false,
         }];
+        // Whether a list walked lost objects while the file was indexed. They count as objects not
+        // mapped once the walk ends, so that a linked group they left empty still counts by kind.
+        let mut lost = false;
         loop {
             let Some(top) = stack.last_mut() else { return Vec::new() };
             let (here, outer, around) = (top.chunks, top.outer, top.around);
@@ -726,7 +747,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     }
                     Some(parent) if !done.group => parent.objects.extend(done.objects),
                     Some(_) => {}
-                    None => return done.objects,
+                    None => {
+                        self.dropped += usize::from(lost);
+                        return done.objects;
+                    }
                 }
                 continue;
             };
@@ -738,6 +762,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 self.clip_cut = true;
                 return Vec::new();
             }
+            lost |= c.id == crate::riff::LIST && !c.is_list(b"obj ") && !c.is_list(b"lgob") && ix.lost_objects(c);
             if c.is_list(b"obj ") {
                 let (dropped, misplaced) = (self.dropped, self.misplaced);
                 match self.object(c, guides, &outer, around) {
@@ -1265,8 +1290,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
     /// holds included. Either way the container stays, as a plain shape, and counts as a container
     /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
-    /// past the depth limit among them, whose unread contents count as left out. The
-    /// objects of a group left out at a limit count only with that container.
+    /// past the depth limit among them, whose unread contents count as left out, as do the objects
+    /// lost while the file was indexed. A container left with only objects that draw nothing
+    /// ([`draw_nothing`]) counts too when others were left out, and keeps them. The objects of a
+    /// group left out at a limit count only with that container.
     fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Around) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
@@ -1293,10 +1320,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let flags = state(ix, group);
         hide_guides(guides, mark, flags);
         hide_guides(guides, mark, container.flags);
+        if ix.lost_objects(group) {
+            self.dropped += 1;
+        }
+        if self.dropped > dropped && draw_nothing(&objects) {
+            self.left_out.emptied_clips += 1;
+        }
         if objects.is_empty() {
-            if self.dropped > dropped {
-                self.left_out.emptied_clips += 1;
-            }
             return Object::Shape(container);
         }
         let mut objects = objects;
