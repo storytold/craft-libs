@@ -1227,7 +1227,9 @@ impl FontsPanel {
                 Ok(Finished::Canceled) => {
                     announce(ctx, words.download_canceled.as_str(), Politeness::Polite);
                 }
-                Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
+                // The start-up copy has no family; a family's switch reports its failure with the family.
+                Err(e) if job.kind == Kind::SystemFonts && job.family.is_empty() => self.notice = Some(Problem::SystemFonts(e.0)),
+                Err(e) if job.kind == Kind::SystemFonts => self.record_system_font_change(key, Some(SystemFontChange::ChoiceFailed(e))),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
                     let mut faces = Vec::new();

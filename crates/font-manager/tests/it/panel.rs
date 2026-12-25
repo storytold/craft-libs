@@ -775,6 +775,168 @@ fn queued_installs_run_one_runner_in_request_order() {
     assert_eq!(rig.store.calls(), [Call::Install("Amiri".into()), Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
 }
 
+/// A host that drops the panel's runner while `refuse` is set, as when a thread can't start, and else keeps it for the
+/// test.
+#[derive(Default)]
+struct Refusing {
+    refuse: AtomicBool,
+    jobs: Deferred,
+}
+
+impl Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Task) {
+        if name == FACE_JOBS || !self.refuse.load(Ordering::SeqCst) {
+            self.jobs.spawn(name, job);
+        }
+    }
+}
+
+/// An install whose runner the host can't start fails with a Retry, and the retry runs.
+#[trial]
+fn an_install_the_host_cannot_start_fails_and_can_be_retried() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-runner", Arc::new(MemorySections::default()), jobs.clone());
+    // The start-up copy's runner.
+    jobs.jobs.runner()();
+    rig.allow();
+    rig.type_into("Search", "Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Install");
+    assert!(rig.present("Retry"), "the refused install failed: {:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy(), "nothing is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Retry");
+    assert!(rig.panel.borrow().is_busy(), "the retry is queued");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"));
+}
+
+/// A runner dropped after it was accepted ends every install that waited for it, and a later request starts another.
+#[trial]
+fn dropping_the_runner_fails_every_waiting_install() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-runner", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    // Amiri's, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(!rig.panel.borrow().is_busy(), "neither install is left queued");
+    assert!(rig.store.calls().is_empty());
+
+    rig.type_into("Search", "Hack");
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"));
+    assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::MakeAvailable("Hack".into())]);
+}
+
+/// An install that panics fails with a Retry, and the installs after it still run.
+#[trial]
+fn an_install_that_panics_leaves_the_queue_running() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panicking-install", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.store.fail_next_with(|| panic!("the install panics"));
+    // Amiri's, which panics, then Hack's.
+    rig.click("Install");
+    rig.click("Install");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.has_installed("Hack"), "the install after it ran");
+    assert!(!rig.panel.borrow().is_busy(), "the install that panicked has ended");
+    rig.type_into("Search", "Amiri");
+    assert!(rig.present("Retry"), "Amiri's install failed: {:?}", rig.shown_texts());
+}
+
+/// A panic after the store wrote the family's files still lists the family.
+#[trial]
+fn an_install_that_panics_after_writing_its_files_lists_the_family() {
+    let mut rig = setup("panic-after-write");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.after_next_install(|| panic!("the install panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.panel.borrow().is_busy());
+}
+
+/// A panic while the installed family is copied to the system fonts leaves it installed, with the copy to try again.
+#[trial]
+fn a_copy_that_panics_leaves_the_family_installed() {
+    let mut rig = setup("panic-in-copy");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.store.before_next_copy(|| panic!("the copy panics"));
+    rig.click("Install");
+    assert!(rig.has_installed("Hack"));
+    assert!(!rig.present("Retry"), "the install itself did not fail");
+    rig.open("Hack");
+    assert!(rig.present(COPY_STOPPED), "{:?}", rig.shown_texts());
+    rig.click("Make available to all apps");
+    assert!(rig.present("Available to all apps"));
+    assert!(!rig.present(COPY_STOPPED));
+}
+
+const COPY_STOPPED: &str = "Couldn't copy to your system's fonts folder: the background job stopped unexpectedly";
+
+/// A family's switch whose runner the host can't start reports it with the family until the switch succeeds.
+#[trial]
+fn a_switch_the_host_cannot_start_reports_it_with_the_family() {
+    let jobs = Arc::new(Refusing::default());
+    let mut rig = setup_jobs("refused-switch", Arc::new(MemorySections::default()), jobs.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    rig.open("Hack");
+
+    jobs.refuse.store(true, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    let failure = "Couldn't save where this family should be available: the background job couldn't start";
+    assert!(rig.present(failure), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().is_busy());
+
+    jobs.refuse.store(false, Ordering::SeqCst);
+    rig.click("Keep in Craft apps only");
+    jobs.jobs.runner()();
+    rig.fx.settle();
+    assert!(rig.present("Kept in Craft apps only"));
+    assert!(!rig.present(failure));
+}
+
+/// A download that panics after its Cancel ends as canceled, with no failure to retry.
+#[trial]
+fn a_canceled_install_that_panics_offers_install_again() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("panic-after-cancel", Arc::new(MemorySections::default()), deferred.clone());
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    let (download, hold) = rig.stop();
+    rig.store.fail_next_with(move || {
+        hold();
+        panic!("the download panics");
+    });
+    rig.click("Install");
+    let runner = rig.run(deferred.runner());
+    download.wait(&runner);
+    rig.click("Cancel");
+    download.release();
+    runner.join();
+    rig.fx.settle();
+    assert_eq!(canceled_announcements(&rig.fx), 1);
+    assert!(rig.present("Install"));
+    assert!(!rig.present("Retry"));
+}
+
 impl Rig {
     /// The names of the family cards on screen.
     fn cards(&self) -> Vec<String> {
