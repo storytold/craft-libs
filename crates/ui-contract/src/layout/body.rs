@@ -2954,6 +2954,17 @@ pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bo
     })
 }
 
+/// The child last placed under `env` ran past its cell of the `Grid` body that placed it: `content` is the cell's rect
+/// widened to where the child's content ends. Nothing outside a grid.
+pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) {
+    let Some(grid) = env.grid else { return };
+    pass_state::with::<Cursors, _>(ctx, |cursors| {
+        if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+            cursor.overhang(content);
+        }
+    });
+}
+
 fn column_id(grid: Id, index: usize) -> Id {
     sub(grid, ("column", index))
 }
@@ -3047,7 +3058,7 @@ fn run_grid<R>(
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
         // Only a measuring run sizes the grid from what its cells reach.
-        let surplus = cursor.as_ref().filter(|_| measure::active(&ctx)).map_or(0.0, GridCursor::surplus);
+        let surplus = cursor.as_ref().filter(|_| measure::active(&ctx)).map_or(0.0, |cursor| cursor.surplus(ui.min_rect()));
         let measured = cursor.map(|cursor| cursor.measured().clone()).unwrap_or_default();
         // Cells place from last pass's rows, so a measuring run's rows all start at the top: the grid reaches as far
         // down as the rows this pass measured, whichever pass it is.
@@ -3204,7 +3215,7 @@ fn run_grid<R>(
 }
 
 /// `rect`, what the cells of a grid's measuring sweep took, less the `surplus` its cells reach past where the real run
-/// places them (`GridCursor::surplus`). What a cell's own content adds past its cell stays.
+/// places them (`GridCursor::surplus`). What a cell's own content adds past its cell stays (`report_overhang`).
 fn without_surplus(mut rect: Rect, surplus: f32, rtl: bool) -> Rect {
     match rtl {
         true => rect.min.x += surplus,

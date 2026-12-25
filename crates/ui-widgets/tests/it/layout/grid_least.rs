@@ -193,6 +193,38 @@ fn what_follows_a_content_sized_grid_with_a_fill_column_keeps_to_the_room() {
     }
 }
 
+/// A block in a content-sized grid that is wider than the room keeps its whole extent, so what fills its width after the
+/// grid ends where the block ends, in both directions. The block runs past the cell of a column that gives way, or takes
+/// no cell. Regression: the grid measured narrower than the block by what its content column took off the fill column.
+#[trial]
+fn what_runs_past_the_cells_of_a_content_sized_grid_counts_whole() {
+    const GIVING: &[ColumnWidth] = &[ColumnWidth::fill(1.0).giving_way(), ColumnWidth::Content];
+    const ROOM: f32 = 500.0;
+    const IN_CELL: f32 = 600.0;
+    const OUTSIDE: f32 = 750.0;
+    let in_cell = |ui: &mut Ui| {
+        Stack::new().show(ui, |ui, _| {
+            ui.allocate_space(Vec2::new(IN_CELL, 10.0));
+        });
+        Text::new(LONG).show(ui);
+    };
+    let outside = |ui: &mut Ui| {
+        Text::new(WORD).show(ui);
+        NumberField::new(WORD, Bind::given(Some(10.0))).show(ui);
+        ui.allocate_space(Vec2::new(OUTSIDE, 10.0));
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (what, wide, (room, button)) in [
+            ("in a cell", IN_CELL, button_after(GIVING, ROOM, direction, in_cell)),
+            ("outside the cells", OUTSIDE, button_after(SIDE_AND_MAIN, ROOM, direction, outside)),
+        ] {
+            assert!((button.width() - wide).abs() <= SNAP, "{what}, {direction:?}: the button is as wide as the block: {button:?}");
+            let start = if direction == Direction::Rtl { button.right() - room.right() } else { button.left() - room.left() };
+            assert!(start.abs() <= SNAP, "{what}, {direction:?}: the button starts at the start of the room {room:?}: {button:?}");
+        }
+    }
+}
+
 /// A combo box narrows below its widest option, as a text field narrows below its text: in a grid of two fill columns
 /// too narrow for that option, the combo box and the field beside it share the line and stay inside the room.
 #[trial]

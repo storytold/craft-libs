@@ -93,8 +93,12 @@ pub struct GridCursor {
     cull_rows: Vec<f32>,
     /// The heights and gaps of completed rows that had no previous measurement.
     new_row_offset: f32,
-    /// How far from the start edge the farthest cell placed so far ends.
+    /// How far from the start edge the farthest cell placed so far ends, or the content of one (`overhang`).
     reached: f32,
+    /// How far from the start edge the cell last placed starts.
+    placed_at: f32,
+    /// How far from its start the content of each column's cells reaches where it runs past its cell; 0 where none does.
+    over: Vec<f32>,
     next: usize,
     measured: GridMeasure,
 }
@@ -164,6 +168,8 @@ impl GridCursor {
             cull_rows: Vec::new(),
             new_row_offset: 0.0,
             reached: 0.0,
+            placed_at: 0.0,
+            over: vec![0.0; placed.len()],
             next: 0,
             measured: GridMeasure::default(),
         }
@@ -206,19 +212,44 @@ impl GridCursor {
         (self.fills.iter().zip(measured).zip(shares)).any(|((fill, took), share)| *fill && *took > share + 0.5)
     }
 
-    /// How much farther the cells of this sweep reach than the cursor that places them from its measurements lays them
-    /// out. A sweep shares the room among the `Fill` columns before its cells widen the `Content` columns, so the cells
-    /// after those end past the room; the next cursor takes the `Content` widths off the shares. Zero without a column
-    /// that shares the room.
-    pub fn surplus(&self) -> f32 {
+    /// How much farther the cells of this sweep, and what runs past them (`overhang`), reach than the cursor that places
+    /// them from its measurements lays them out. A sweep shares the room among the `Fill` columns before its cells widen
+    /// the `Content` columns, so the cells after those end past the room; the next cursor takes the `Content` widths off
+    /// the shares. Zero without a column that shares the room, and where `taken`, what the sweep took with everything
+    /// placed in it, ends past all of them: what reaches that far is in no cell, and the next cursor does not move it.
+    /// What is in no cell and ends before the farthest cell does is not told apart from the cells.
+    pub fn surplus(&self, taken: Rect) -> f32 {
         let shares = self.columns.iter().any(|kind| matches!(kind, ColumnWidth::Fill { .. }));
         if !shares || !self.flow.rect().width().is_finite() {
             return 0.0;
         }
+        // Half a point: less than a pixel shows at any scale the box runs.
+        if self.end_of(taken) > self.reached + 0.5 {
+            return 0.0;
+        }
         let last = self.measured.clone().with_least(self.least.clone());
         let next = GridCursor::new(self.flow, &self.columns, self.gap, &last);
-        let gaps = self.gap.x * self.columns.len().saturating_sub(1) as f32;
-        (self.reached - next.widths.iter().sum::<f32>() - gaps).max(0.0)
+        let (mut start, mut end) = (0.0_f32, 0.0_f32);
+        for (width, over) in next.widths.iter().zip(&self.over) {
+            end = end.max(start + width.max(*over));
+            start += width + self.gap.x;
+        }
+        (self.reached - end).max(0.0)
+    }
+
+    /// The content of the cell last placed runs past it: `content` is the cell's rect widened to where the content ends.
+    pub fn overhang(&mut self, content: Rect) {
+        let Some(placed) = self.next.checked_sub(1) else { return };
+        let end = self.end_of(content);
+        self.reached = self.reached.max(end);
+        if let Some(over) = self.over.get_mut(placed % self.columns.len().max(1)) {
+            *over = over.max(end - self.placed_at);
+        }
+    }
+
+    /// How far from the start edge `rect` ends.
+    fn end_of(&self, rect: Rect) -> f32 {
+        if self.flow.is_rtl() { self.flow.start_x() - rect.left() } else { rect.right() - self.flow.start_x() }
     }
 
     /// The cell of the next child, whose measured size is `size`.
@@ -227,6 +258,7 @@ impl GridCursor {
         let place @ (column, row, start, _) = self.next_place();
         let cell = self.cell_at(size, place);
         self.reached = self.reached.max(start + cell.width());
+        self.placed_at = start;
         self.next += 1;
         self.measured.columns.resize(count, 0.0);
         if self.measured.rows.len() <= row {
@@ -518,13 +550,43 @@ mod tests {
                 cursor
             };
             let first = place(&GridMeasure::default());
-            assert_eq!(first.surplus(), 40.0, "the fill column took the room before the content column grew");
-            assert_eq!(place(first.measured()).surplus(), 0.0, "the next pass ends at the room");
+            assert_eq!(first.surplus(flow(rtl).span(0.0, 340.0)), 40.0, "the fill column took the room before the content column grew");
+            assert_eq!(place(first.measured()).surplus(flow(rtl).span(0.0, 300.0)), 0.0, "the next pass ends at the room");
         }
         let mut content = GridCursor::sized_by_content(flow(false), &pair, Vec2::ZERO, &GridMeasure::default());
         content.cell(Vec2::new(40.0, 10.0));
         content.cell(Vec2::new(72.0, 10.0));
-        assert_eq!(content.surplus(), 0.0, "columns sized by their cells share no room");
+        assert_eq!(content.surplus(flow(false).span(0.0, 112.0)), 0.0, "columns sized by their cells share no room");
+    }
+
+    /// The content that runs past a cell ends as far from the cell's start in the next pass: a column that starts where
+    /// it did keeps its content's end, one that moves takes the content along. What is in no cell does not move.
+    #[test]
+    fn the_surplus_leaves_what_runs_past_the_cells_where_the_next_pass_ends_it() {
+        let gap = Vec2::new(4.0, 0.0);
+        let columns = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+        for rtl in [false, true] {
+            let place = |over: [f32; 2]| {
+                let mut cursor = GridCursor::new(flow(rtl), &columns, gap, &GridMeasure::default());
+                for over in over {
+                    let start = cursor.next_place().2;
+                    cursor.cell(Vec2::new(40.0, 10.0));
+                    if over > 0.0 {
+                        cursor.overhang(flow(rtl).span(start, over));
+                    }
+                }
+                cursor
+            };
+            // The first pass places the cells at 0 and 300, the next one at 0 and 260.
+            let first = place([400.0, 0.0]);
+            assert_eq!(first.surplus(flow(rtl).span(0.0, 400.0)), 0.0, "the first column keeps its start, so its content ends at 400");
+            let near = place([320.0, 0.0]);
+            assert_eq!(near.surplus(flow(rtl).span(0.0, 340.0)), 20.0, "the last cell ended at 340, and the content still ends at 320");
+            let last = place([0.0, 100.0]);
+            assert_eq!(last.surplus(flow(rtl).span(0.0, 400.0)), 40.0, "the last column moves by 40 and its content with it");
+            let outside = place([0.0, 0.0]);
+            assert_eq!(outside.surplus(flow(rtl).span(0.0, 400.0)), 0.0, "what is in no cell ends at 400 in both passes");
+        }
     }
 
     /// The widths of one row of `columns` placed by `last`, read from the cells.
