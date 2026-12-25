@@ -3,7 +3,7 @@
 
 use craft_theme::Variant;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, FieldLayout, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, FieldLayout, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{
