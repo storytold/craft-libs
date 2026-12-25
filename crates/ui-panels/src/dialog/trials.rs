@@ -62,6 +62,21 @@ fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
 }
 
 #[trial]
+fn a_dialog_made_resizable_on_every_edge_has_no_default_least_size_but_one_it_is_given() {
+    let least = |dialog: Dialog<'static>| {
+        let mut min = None;
+        let _ = dialog.overlay(|overlay| {
+            min = Some(overlay.size_limits.min);
+            overlay
+        });
+        min
+    };
+    assert_eq!(least(Dialog::new("Grown")), Some(Vec2::new(240.0, 120.0)));
+    assert_eq!(least(Dialog::new("Grown").resizable(true)), Some(Vec2::ZERO));
+    assert_eq!(least(Dialog::new("Grown").overlay(|o| o.min_size(GIVEN_LEAST)).resizable(true)), Some(GIVEN_LEAST));
+}
+
+#[trial]
 fn a_footer_button_closes_the_dialog_by_its_role() {
     let run = |label: &str| {
         let seen = std::rc::Rc::new(Cell::new((None, None)));

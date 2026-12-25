@@ -2275,6 +2275,7 @@ fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
     let (least, _) = dialog_and_body(&fixture);
     assert!(least.width() > 0.0 && least.height() > 0.0, "the dialog keeps a size: {least:?}");
     assert!(least.width() < before.width() && least.height() < before.height(), "it shrank from {before:?} to {least:?}");
+    assert!(least.width() >= 240.0 - 0.5 && least.height() >= 120.0 - 0.5, "it stops at the default least size of 240x120: {least:?}");
     let ok = fixture.by_label("OK").expect("OK at the least size").rect;
     assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
 }

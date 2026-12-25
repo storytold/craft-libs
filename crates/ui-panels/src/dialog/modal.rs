@@ -293,8 +293,9 @@ impl<'a> Dialog<'a> {
         })
     }
 
-    /// Whether edge grips resize the dialog. A `Dialog::new` starts with grips on its sides and bottom; on puts them on
-    /// every edge and keeps the size the user leaves it at, saved with `remember`. A dialog shown in the window as a
+    /// Whether edge grips resize the dialog. A `Dialog::new` starts with grips on its sides and bottom and a least size
+    /// of 240x120; on puts grips on every edge, drops that default least size (a least size set with `overlay` stays)
+    /// and keeps the size the user leaves it at, saved with `remember`. A dialog shown in the window as a
     /// layer, with no size or position from its caller, opens from its content, up to the share of the window's height
     /// every dialog is capped at; the user may resize it past that. In an OS window of its own
     /// ([`viewport`](Self::viewport)), with no size or position from its caller, it opens at its content's size, which
@@ -304,8 +305,9 @@ impl<'a> Dialog<'a> {
     pub fn resizable(self, on: bool) -> Self {
         let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };
         self.overlay(|mut overlay| {
-            // The default least size bounds a resize; on a dialog without one it would widen a small window.
-            if !on && overlay.size_limits.min == LEAST {
+            // The default least size belongs to the default grips alone: with grips on every edge a dialog has the least
+            // size it had before (none), and a dialog without grips would be widened by it when small.
+            if overlay.size_limits.min == LEAST {
                 overlay.size_limits.min = Vec2::ZERO;
             }
             overlay.resizable(on).fit(fit)

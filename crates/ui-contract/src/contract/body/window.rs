@@ -305,7 +305,8 @@ impl Limits {
 
     /// `rect` with the edges `dx` and `dy` (-1: low edge, 1: high edge, 0: none) moved by `delta`, within the size
     /// limits and the bounds. The opposite edge stays. Where the bounds leave less than the least size from the edge
-    /// that stays, the bounds win.
+    /// that stays, the bounds win. Without bounds the room limits the edges, but a rect that already hangs past it
+    /// keeps the part that hangs.
     fn resized(&self, rect: Rect, dx: i8, dy: i8, delta: Vec2) -> Rect {
         let axis = |low: f32, high: f32, edge: i8, delta: f32, min: f32, max: f32, bounds: Option<(f32, f32)>| {
             let (bounds_low, bounds_high) = bounds.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
@@ -315,7 +316,9 @@ impl Limits {
                 _ => (low, high),
             }
         };
-        let bounds = self.bounds.or(self.room);
+        // The room only stops an edge from going further out: a layer that hangs past it (`DragBounds::TitleVisible`)
+        // keeps the part that hangs, so the room is taken to include the rect.
+        let bounds = self.bounds.or(self.room.map(|room| room.union(rect)));
         let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, self.min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
         let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))

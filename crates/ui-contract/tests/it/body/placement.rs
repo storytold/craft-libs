@@ -384,6 +384,42 @@ fn a_resized_layer_keeps_its_title_strip_inside_a_drag_past_the_window_edges() {
     assert!((further.min - moved.min).abs().max_elem() < SLACK, "the dialog stays where the rule keeps it: {moved:?} -> {further:?}");
 }
 
+/// A resizable dialog under `DragBounds::TitleVisible` that hangs past the window's bottom edge keeps the part that
+/// hangs when the user resizes it by its bottom grip: the edge is not pulled back to the window's edge.
+#[trial]
+fn a_resize_of_a_layer_hanging_past_the_window_keeps_the_part_that_hangs() {
+    const HANG: f32 = 4.0;
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::dialog().modeless().resizable(true).drag_bounds(DragBounds::TitleVisible);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).header(HeaderRegion::new().band(DragBand::Move));
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("hanging dialog").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let window = frames.ctx.content_rect();
+    let opened = shown.get();
+    let grab = header_of(opened);
+    pointer::drag(&mut frames, grab, Vec2::new(0.0, window.bottom() + HANG - opened.bottom()), &mut show);
+    frames.idle(3, &mut show);
+    let hanging = shown.get();
+    assert!(hanging.bottom() > window.bottom() + HANG - SLACK, "the dialog hangs past {window:?}: {hanging:?}");
+
+    // A grip press inside the window, on the part of the bottom grip the window shows; the drag goes out, past the room.
+    let grip = Pos2::new(hanging.center().x, window.bottom() - 1.0);
+    assert!(hanging.contains(grip), "the press is on the dialog: {hanging:?}");
+    pointer::drag(&mut frames, grip, Vec2::new(0.0, 10.0), &mut show);
+    frames.idle(3, &mut show);
+    let after = shown.get();
+    assert!(
+        (after.bottom() - hanging.bottom()).abs() < SLACK,
+        "the bottom edge is not pulled back to the window's edge: {hanging:?} -> {after:?} in {window:?}"
+    );
+}
+
 /// Where the layers of the Size trial hang from: with room above it and before it.
 const ANCHOR: Rect = Rect { min: Pos2::new(400.0, 300.0), max: Pos2::new(430.0, 320.0) };
 
