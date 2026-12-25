@@ -37,12 +37,11 @@ pub fn set_name(ser: &mut El, name: &str) -> Option<()> {
 pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
     let prefix = cache.prefix().to_string();
     // By index: searching the old points for each new one is quadratic. The index is a number, read
-    // as the chart reader does: `00` is the point `0`.
+    // as the chart reader does: `00` is the point `0`, no readable index is 0, and the last of two wins.
     let mut old: HashMap<usize, El> = HashMap::new();
     for pt in cache.children(Local("pt")) {
-        if let Some(idx) = pt.attr("idx").and_then(value::to_u32_lossy) {
-            old.entry(idx as usize).or_insert_with(|| pt.clone());
-        }
+        let idx = pt.attr_local("idx").and_then(value::to_u32_lossy).unwrap_or(0);
+        old.insert(idx as usize, pt.clone());
     }
     cache.children.retain(|n| !matches!(n, Node::El(e) if e.local() == "pt"));
     cache.child_mut(Local("ptCount"))?.set_attr("val", values.len());
@@ -52,7 +51,8 @@ pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
         .enumerate()
         .filter_map(|(i, value)| {
             let value = value.as_ref()?;
-            let mut pt = old.remove(&i).unwrap_or_else(|| El::new(prefixed(&prefix, "pt")).with_attr("idx", i));
+            let mut pt = old.remove(&i).unwrap_or_else(|| El::new(prefixed(&prefix, "pt")));
+            pt.set_attr("idx", i);
             // The point's prefix, not the cache's: a kept point may bind the cache's to another namespace.
             pt.children = vec![Node::El(El::new(prefixed(pt.prefix(), "v")).with_text(value.clone()))];
             Some(Node::El(pt))
@@ -141,6 +141,36 @@ mod tests {
         set_points(&mut cache, &texts(&[Some("5"), Some("6")])).unwrap();
         let points: Vec<_> = cache.children(Local("pt")).map(|pt| (pt.name.as_str(), pt.child(Local("v")).unwrap().name.as_str())).collect();
         assert_eq!(points, [("d:pt", "d:v"), ("c:pt", "c:v")]);
+    }
+
+    #[test]
+    fn a_point_without_a_readable_index_is_point_zero() {
+        for idx in ["", " idx=\"x\""] {
+            let mut cache = el(&format!("<c:numCache><c:ptCount val=\"1\"/><c:pt{idx} formatCode=\"0.0\"><c:v>1</c:v></c:pt></c:numCache>"));
+            set_points(&mut cache, &texts(&[Some("5")])).unwrap();
+            let point = cache.child(Local("pt")).unwrap();
+            assert_eq!((point.attr("idx"), point.attr("formatCode")), (Some("0"), Some("0.0")), "{idx}");
+        }
+    }
+
+    #[test]
+    fn of_two_points_with_one_index_the_last_is_kept() {
+        let mut cache = el(concat!(
+            "<c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\" formatCode=\"0%\"><c:v>1</c:v></c:pt>",
+            "<c:pt idx=\"00\" formatCode=\"0.0\"><c:v>2</c:v></c:pt></c:numCache>"
+        ));
+        set_points(&mut cache, &texts(&[Some("5")])).unwrap();
+        let formats: Vec<_> = cache.children(Local("pt")).map(|pt| pt.attr("formatCode")).collect();
+        assert_eq!(formats, [Some("0.0")]);
+    }
+
+    #[test]
+    fn a_kept_point_in_the_default_namespace_gets_an_unprefixed_value() {
+        let mut cache =
+            el(concat!("<c:numCache xmlns:c=\"urn:c\"><c:ptCount val=\"1\"/>", "<pt xmlns=\"urn:c\" idx=\"0\"><v>1</v></pt></c:numCache>"));
+        set_points(&mut cache, &texts(&[Some("5")])).unwrap();
+        let point = cache.child(Local("pt")).unwrap();
+        assert_eq!((point.name.as_str(), point.child(Local("v")).unwrap().name.as_str()), ("pt", "v"));
     }
 
     #[test]
