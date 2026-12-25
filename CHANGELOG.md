@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: an app can rule every list row
+
+- `list::RowRules::All`, set at the root (`RootEnv::values`), draws the divider rule between the rows of every list,
+  tree and table, over a filled toggle cell too. The options of a pick list take none. The default,
+  `RowRules::Layers`, keeps rules to the layer form (`ListRow::layer`), as before.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill

@@ -5658,21 +5658,43 @@ fn a_tab_waiting_in_a_list_with_nothing_picked_gives_way_to_a_click_on_another_r
     assert!(!opened, "the Tab opens no rename of the next row: {:?}", seen.borrow());
 }
 
-/// An app that rules every row gets a line under each row of a list, so each one reads apart. The layer form alone had
-/// lines before.
+/// Whether a thin line as wide as `row` lies along its bottom edge.
+fn ruled_under(shapes: &[egui::Shape], row: egui::Rect) -> bool {
+    shapes.iter().any(|shape| {
+        let line = shape.visual_bounding_rect();
+        line.height() <= 2.0 && line.width() >= row.width() - 2.0 && (line.center().y - row.bottom()).abs() <= 2.0
+    })
+}
+
+/// An app that rules every row gets a line between the rows of a list, so each one reads apart, and none under the
+/// last. The layer form alone had lines before.
 #[trial]
-fn ruled_rows_draw_a_line_under_each_row() {
+fn ruled_rows_draw_a_line_between_rows() {
     let (mut fixture, _) = rows_rig(Vec2::new(320.0, 200.0), |key| ListRow::new(NAMES[key]));
     fixture.root_value(craft_ui::list::RowRules::All);
     fixture.settle();
     let shapes = fixture.frame_shapes();
-    for name in &NAMES[..2] {
+    for (at, name) in NAMES[..3].iter().enumerate() {
         let row = fixture.by_label(name).expect("the row is exposed").rect;
-        let ruled = shapes.iter().any(|shape| {
-            let line = shape.visual_bounding_rect();
-            line.height() <= 2.0 && line.width() >= row.width() - 2.0 && (line.center().y - row.bottom()).abs() <= 2.0
-        });
-        assert!(ruled, "no line under {name}");
+        assert_eq!(ruled_under(&shapes, row), at < 2, "a line between rows only, at {name}");
+    }
+}
+
+/// The options of a pick list take no line from an app that rules every row.
+#[trial]
+fn ruled_rows_leave_the_options_of_a_pick_list_unruled() {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::options("Artboards").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).option());
+    });
+    fixture.root_value(craft_ui::list::RowRules::All);
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    for name in &NAMES[..2] {
+        let row = fixture.by_label(name).expect("the option is exposed").rect;
+        assert!(!ruled_under(&shapes, row), "a line under the option {name}");
     }
 }
 
@@ -5710,10 +5732,7 @@ fn a_ruled_rows_line_runs_over_a_filled_toggle_cell() {
         let rect = shape.visual_bounding_rect();
         rect.height() >= cell.height() - 1.0 && (rect.center() - cell.center()).length() <= 1.0 && rect.width() >= cell.width() - 1.0
     });
-    let ruled = shapes.iter().rposition(|shape| {
-        let line = shape.visual_bounding_rect();
-        line.height() <= 2.0 && line.width() >= row.width() - 2.0 && (line.center().y - row.bottom()).abs() <= 2.0
-    });
+    let ruled = shapes.iter().rposition(|shape| ruled_under(std::slice::from_ref(shape), row));
     let (Some(filled), Some(ruled)) = (filled, ruled) else { panic!("a fill {filled:?} and a line {ruled:?} under {cell:?}") };
     assert!(ruled > filled, "the line paints after the fill: line {ruled}, fill {filled}");
 }

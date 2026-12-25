@@ -402,7 +402,8 @@ pub enum RowRules {
     /// The rows of the layer form only (`ListRow::layer`).
     #[default]
     Layers,
-    /// Every row of a list, tree or table, so each one reads apart. The options of a pick list take none.
+    /// A rule between the rows of every list, tree and table, so each one reads apart: none under a collection's last
+    /// row, nor between a row and the sub-row that continues it. The options of a pick list take none.
     All,
 }
 
