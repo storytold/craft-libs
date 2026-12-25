@@ -32,6 +32,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   restart `Generator::unfinished` lists the pictures that are still being made or not saved.
 - No call repeats the paid request. When its answer is lost the job is `JobState::Unsure`, and
   `Generator::candidates` looks for the picture.
+- While the system does not give the file of a record, `Generator::submit` returns `NotSent::Record` and sends nothing,
+  and `Generator::adopt` returns an error of kind `Storage`. A damaged record holds up neither.
 - `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
   `made_picture_timeout`.
 

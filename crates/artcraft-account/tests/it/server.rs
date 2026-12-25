@@ -1,7 +1,9 @@
 //! A small HTTP server on a free port of this computer. It records every request.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// A broken test ends after this instead of never.
@@ -37,6 +39,8 @@ pub struct Server {
     /// Without a slash at the end.
     pub url: String,
     requests: Arc<Mutex<Vec<Recorded>>>,
+    listening: Arc<AtomicBool>,
+    listener: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Server {
@@ -45,13 +49,33 @@ impl Server {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (log, answer) = (Arc::clone(&requests), Arc::new(answer));
-        std::thread::spawn(move || {
+        let listening = Arc::new(AtomicBool::new(true));
+        let goes_on = Arc::clone(&listening);
+        let listener = std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if !goes_on.load(Ordering::SeqCst) {
+                    return;
+                }
                 let (log, answer) = (Arc::clone(&log), Arc::clone(&answer));
                 std::thread::spawn(move || serve(stream, &*answer, &log));
             }
         });
-        Self { url, requests }
+        Self { url, requests, listening, listener: Arc::new(Mutex::new(Some(listener))) }
+    }
+
+    /// Closes the address for new connections. An answer that is being given still arrives.
+    pub fn closer(&self) -> impl Fn() + Send + Sync + 'static {
+        let host = self.url.trim_start_matches("http://").to_owned();
+        let (listening, listener) = (Arc::clone(&self.listening), Arc::clone(&self.listener));
+        move || {
+            listening.store(false, Ordering::SeqCst);
+            // The listener looks at the flag when a connection comes.
+            let _ = TcpStream::connect(&host);
+            let listener = listener.lock().unwrap().take();
+            if let Some(listener) = listener {
+                listener.join().unwrap();
+            }
+        }
     }
 
     pub fn recorded(&self) -> Vec<Recorded> {
@@ -64,8 +88,9 @@ impl Server {
 
     /// An address nothing listens on.
     pub fn dead_url() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
+        let server = Self::start(|_| Reply::Raw(Vec::new()));
+        server.closer()();
+        server.url
     }
 }
 
