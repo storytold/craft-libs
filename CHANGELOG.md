@@ -847,6 +847,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
 
+### craft-ui-shell: a docked options bar's grip stands on the controls' line
+
+- The grip that leads a docked options bar is as tall as the bar, so its icon stands on the line of the bar's controls. It
+  stood at the top of the bar. A drag starts anywhere from the bar's start edge to the control after the grip, over the
+  bar's full height, and not only on the icon. A bar as tall as its content and a floating bar are unchanged.
+
 ### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
 
 - Text composed over a selection is shown in the selection's place from its first character on, in every text and number

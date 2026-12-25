@@ -8,7 +8,7 @@ pub(crate) mod stories;
 
 pub use self::dialogs::{ShellDialogsCx, WindowDialogs};
 use super::canvas_shell::slots as keys;
-use super::options_place::{FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
+use super::options_place::{DockedBarGrip, FloatingBar, FloatingBarGrip, FloatingOptionsBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout, layout_with_cover};
 use super::reveal::{Aim, Reveal, Tracking, clear_strips};
 use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
@@ -162,7 +162,16 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if !by_content {
         region.props = region.props.fixed_extent();
-        let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
+        let shown = region.show(ui, |ui, bcx| {
+            let bar = DockedBarGrip((key == keys::OPTIONS).then(|| ui.max_rect()));
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(bar);
+                },
+                |ui| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)),
+            )
+        });
         return (shown.output.response.rect, !ui.is_sizing_pass());
     }
     // A top or bottom slot's content fills its width and is as tall as it is; a rail's is as wide as it is. Only the

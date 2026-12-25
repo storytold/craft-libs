@@ -5,12 +5,12 @@ use super::canvas_shell::slots as keys;
 use super::words::ShellWords;
 use crate::contract::{
     Access, Bind, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount,
-    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Name, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::{Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
-use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
+use craft_behavior::{CursorIcon, CursorPriority, HitLevel, HitPriority, IconId, Metrics, PartKey, PressPhase, Sense};
 use craft_theme::Stateful;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
@@ -93,6 +93,14 @@ impl FloatingOptionsBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 
+/// The rect of the docked options bar a [`BarGrip`] leads, in a slot whose height the shell sets. A bar as tall as its
+/// content has none: a grip as tall as such a bar would set the height it reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct DockedBarGrip(pub(super) Option<Rect>);
+
+/// The part of a docked grip that takes the drag: the whole end of the bar the grip stands in.
+const STRIP: PartKey = PartKey::new("strip");
+
 /// The drop target over the body while an options bar is dragged: an edge band docks the bar there, a short room docks
 /// it at the nearer half, and anywhere else it floats under the pointer. Without `bottom_dock` only the top band docks it.
 pub(super) struct PlaceTarget {
@@ -162,10 +170,14 @@ pub struct BarGripStyle {
     /// The side and the ink colour of the grip icon.
     #[style(icon)]
     icon: IconLook,
+    /// How far past the grip a docked bar's drag strip runs: the space a bar keeps after its leading group.
+    after: f32,
 }
 
 /// The grip of an options bar: a drag on it starts a drag session that moves the bar and docks or floats it on the
-/// release.
+/// release. It is the first member of its bar. In a docked bar whose height the shell sets it is as tall as the bar, so
+/// its icon stands on the line of the bar's controls, and the drag starts anywhere from the bar's start edge to the
+/// control after the grip.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct BarGrip {
     #[common]
@@ -187,7 +199,6 @@ impl Default for BarGrip {
 
 impl Component for BarGrip {
     const ROLE: Role = Role::BUTTON;
-    const PARTS: bool = false;
     const STOPS: bool = false;
     const SHOWS_LABEL: bool = false;
     const INPUT: craft_behavior::Input = craft_behavior::Input::Pointer;
@@ -196,15 +207,41 @@ impl Component for BarGrip {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: BarGripStyleKey) -> BarGripStyle {
-        BarGripStyle { metrics: Metrics::new(), icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))) }
+        BarGripStyle {
+            metrics: Metrics::new(),
+            icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))),
+            after: cx.tokens.space.gap.tight,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.env.get::<FloatingBarGrip>().0.map_or_else(|| Vec2::splat(cx.style.icon.side), |(bar, strip_width)| vec2(strip_width, bar.height()))
+        if let Some((bar, strip_width)) = cx.env.get::<FloatingBarGrip>().0 {
+            return vec2(strip_width, bar.height());
+        }
+        let side = cx.style.icon.side;
+        vec2(side, cx.env.get::<DockedBarGrip>().0.map_or(side, |bar| bar.height().max(side)))
     }
 
     fn sense(&self) -> Sense {
         Sense::DRAG
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(bar) = cx.env.get::<DockedBarGrip>().0 else { return };
+        let mut strip = Rect::from_x_y_ranges(rect.x_range(), bar.y_range());
+        if cx.flow.is_rtl() {
+            strip.min.x -= cx.style.after;
+            strip.max.x = strip.max.x.max(bar.right());
+        } else {
+            strip.min.x = strip.min.x.min(bar.left());
+            strip.max.x += cx.style.after;
+        }
+        // An edge part, so the points outside the grip's own rect are the grip's too.
+        cx.part(STRIP, strip)
+            .sense(Sense::DRAG)
+            .priority(HitPriority::new(HitLevel::Edge, 0))
+            .exact_hit()
+            .pointer_only("the host docks and floats the bar by its `OptionsBarPlace`");
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -214,13 +251,15 @@ impl Component for BarGrip {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        if !matches!(cx.press().phase, PressPhase::Idle) {
+        // A docked bar's strip covers the grip, so it takes every press there.
+        let phase = cx.part_if_declared(STRIP).map_or(cx.press().phase, |strip| strip.press.phase);
+        if !matches!(phase, PressPhase::Idle) {
             cx.cursor(CursorIcon::Grab, CursorPriority::Part);
         }
-        if !matches!(cx.press().phase, PressPhase::DragStart { .. }) {
+        if !matches!(phase, PressPhase::DragStart { .. }) {
             return;
         }
-        let Some(start) = cx.press().phase.start() else { return };
+        let Some(start) = phase.start() else { return };
         if let Some((bar, _)) = cx.env.get::<FloatingBarGrip>().0 {
             cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size() }, DragPreview::None);
             return;
@@ -242,7 +281,7 @@ impl Component for BarGrip {
         }
         let mut spec = IconSpec::svg(IconId::new("grip"));
         spec.color = Some(cx.resolve(&cx.style.icon.color));
-        ui.draw().icon(cx.content_rect, &spec);
+        ui.draw().icon(Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.icon.side)), &spec);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

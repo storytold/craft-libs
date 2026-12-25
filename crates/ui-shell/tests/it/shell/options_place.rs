@@ -1,9 +1,11 @@
 //! The options bar's place: a drag of its grip docks or floats it on the release; Escape, a blur and a release outside
 //! the body leave it where it was.
 
+use craft_behavior::IconId;
 use craft_i18n::Direction;
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
@@ -31,6 +33,8 @@ struct Window {
     fixed_float: bool,
     wide_content: bool,
     padded_bar: bool,
+    /// The grip leads the bar as its leading group.
+    leading_grip: bool,
     scale: f32,
 }
 
@@ -43,12 +47,13 @@ impl Window {
             fixed_float: false,
             wide_content: false,
             padded_bar: false,
+            leading_grip: false,
             scale: 1.0,
         }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, scale } = self;
+        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, leading_grip, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
@@ -68,6 +73,12 @@ impl Window {
                     |_| None,
                     |ui, _, _: &mut ()| {
                         clip = ui.clip_rect();
+                        if *leading_grip {
+                            Bar::new("Options", BarKind::Options).leading(|ui, _| grip = BarGrip::new().show(ui).rect).show(ui, |ui, _| {
+                                content = IconButton::new(IconId::new("house")).label("Home").show(ui).rect;
+                            });
+                            return;
+                        }
                         let mut show_grip = |ui: &mut egui::Ui| {
                             grip = BarGrip::new().show(ui).rect;
                             let contents = if *wide_content {
@@ -194,6 +205,42 @@ fn without_the_bottom_dock_only_the_top_band_docks_the_options_bar() {
     let top = window.drop_at(to_top);
     assert!(!window.place.floating && !window.place.bottom, "the top band still docks the bar");
     assert!(top.options.expect("the bar shows in the top slot").bottom() <= top.body.top() + 0.5, "docked at the top, the bar is above the body");
+}
+
+/// photocraft#31317: the docked grip stood at the top of the bar, and only its icon's square took the drag.
+#[trial]
+fn a_docked_leading_grip_stands_on_the_controls_line_and_the_whole_end_of_the_bar_drags() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let window = || {
+            let mut window = Window { leading_grip: true, ..Window::new() };
+            window.frames.root(RootEnv::default().direction(direction));
+            window
+        };
+        let docked = window().settle();
+        let (bar, home) = (docked.options.expect("the bar shows in the top slot"), docked.content);
+        assert!((docked.grip.center().y - home.center().y).abs() < 1.0, "{direction:?}: the grip stands on the line of the controls");
+
+        // From the bar's start edge to just before the first control.
+        let (edge, inner) = match direction {
+            Direction::Rtl => (bar.right() - 1.0, home.right() + 1.0),
+            _ => (bar.left() + 1.0, home.left() - 1.0),
+        };
+        let drag = |from: Pos2| {
+            let mut window = window();
+            let to = window.settle().body.center();
+            for event in [moved(from), press(from), moved(from + vec2(0.0, 24.0)), moved(to)] {
+                window.pass(vec![event]);
+            }
+            window.drop_at(to);
+            window.place.floating
+        };
+        for x in [edge, docked.grip.center().x, inner] {
+            for y in [bar.top() + 2.0, bar.center().y, bar.bottom() - 2.0] {
+                assert!(drag(pos2(x, y)), "{direction:?}: a drag from ({x}, {y}) floats the bar");
+            }
+        }
+        assert!(!drag(home.center()), "{direction:?}: the first control keeps its presses");
+    }
 }
 
 #[trial]
