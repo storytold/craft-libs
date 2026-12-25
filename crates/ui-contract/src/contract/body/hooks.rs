@@ -2724,7 +2724,10 @@ impl BodyHooks<'_> {
         if !plan.is_open {
             return;
         }
-        let at = Rect::from_min_size(plan.regions.body.min, Vec2::INFINITY);
+        // Right to left the content starts at the right edge, which must be finite to give the content a width: the room
+        // is as wide as a scrolling region there, as the body's is (`regions`).
+        let width = if plan.rtl { crate::contract::MAX_EXTENT } else { f32::INFINITY };
+        let at = Rect::from_min_size(plan.regions.body.min, Vec2::new(width, f32::INFINITY));
         let mut footer_ui = plan.frame().region(ui, "footer", at);
         let share = plan.share(false);
         let (comp, core) = pass.split();

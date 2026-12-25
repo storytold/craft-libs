@@ -345,6 +345,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the footer under its buttons (vectorcraft#15057).
 - craft-ui-contract: a control of a footer that stands in a scrolling body (`FooterPlace::Body`) is scrolled into view
   when it takes the focus.
+- craft-ui-contract: a `Row` in a `Row` measured in a width without a bound no longer takes a NaN width, and a footer
+  that stands in the body is as wide as its content right to left too.
 
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 

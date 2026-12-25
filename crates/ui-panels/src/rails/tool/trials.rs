@@ -14,7 +14,7 @@ use crate::contract::Tracked;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout_components::{Row, Stack};
 use crate::menu::MenuIconScale;
-use crate::runtime::env::ThemeScope;
+use crate::runtime::env::{Direction, ThemeScope};
 use crate::style::StyleCx;
 use crate::testing::pointer::secondary;
 use crate::testing::pointer::{moved, wheel};
@@ -457,6 +457,22 @@ fn a_rail_of_commands_is_one_row_at_its_widest_step() {
         let (rail, measured) = (rect(fixture, "Tools"), seen.borrow().measured);
         assert!(near(rail.height(), measured.y), "the rail {rail:?} is as tall as it measures: {measured:?}");
     }
+}
+
+/// Right to left the row of a toolbar of commands is mirrored: the Edit Toolbar button stands at the right, the commands
+/// follow it to the left, and the row stands inside the rail with equal room on both sides.
+#[trial]
+fn a_row_of_commands_is_mirrored_right_to_left() {
+    let grid = commands_grid(1);
+    let (mut fixture, seen) =
+        command_rail(grid.width(grid.most), Vec::new(), |rail| rail.edit_toolbar("Edit Toolbar").footer_cells(COMMANDS.len()).footer_in_row());
+    fixture.direction(Direction::Rtl).settle();
+    assert!(seen.borrow().in_row, "the footer stands in the row");
+    let mirrored: Vec<&str> = COMMANDS.into_iter().rev().chain(["Edit Toolbar"]).collect();
+    assert!(one_line(&fixture, &mirrored), "the buttons run from the right on one line");
+    let (rail, last, first) = (rect(&fixture, "Tools"), rect(&fixture, COMMANDS[COMMANDS.len() - 1]), rect(&fixture, "Edit Toolbar"));
+    let (left, right) = (last.left() - rail.left(), rail.right() - first.right());
+    assert!(left >= 0.0 && near(left, right), "the row has equal room on both sides: {left} and {right}");
 }
 
 /// Footer cells give a rail columns of their own; only a rail that asks for it, at the width of every button, takes the
