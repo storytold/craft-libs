@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xfl: fill regions and stroke groups built in one pass over the edges
+
+- `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
+  style's segments in one pass, `fill_region_loops` chains a style's segments into loops and counts the loops that do
+  not return to their start (it adds no closing segment), `group_strokes` groups the stroked edges by style, and
+  `stroke_runs` splits their segments into continuous runs. An app that scanned every edge once per style no longer
+  has to.
+- The loops and runs come out in the same order as that per-style scan, so an app that builds its paths from them
+  draws the same outlines, apart from the curve case below.
+- Deliberate difference from the app-local copies this replaces: a curve whose ends round equal to 1/100 px but whose
+  control point is away from them is kept, since it has extent. Only segments whose every point rounds equal are
+  skipped.
+
 ### craft-ui-widgets: large document tabs are only taller
 
 - `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
@@ -16,6 +29,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   level stood two steps in, and a narrow list took part of the step from the deeper levels. In a narrow list the name
   is now cut before the indent narrows.
 - `TreeLeaves::NoDisclosure` gives a `List` of nested rows that never open or close the same layout.
+
+### craft-ui-patterns: `NamedPresetRow` keeps its icon buttons beside the picker in a narrow panel
+
+- With `NamedPresetStyle::Menu` the Manage presets button, and with `NamedPresetStyle::Icons` the Save and Delete
+  buttons, stay on the picker's line. The picker narrows and its name elides, where the buttons went to a second line.
+  They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
+- `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
+- The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
 
 ### craft-testkit: a loopback port a test can close and open again
 
@@ -35,6 +56,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ThreadJobs` gives each job's thread an explicit stack size, larger than the platform default, so a job that reads a
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
+
+### craft-svg: the nesting limit measures the markup in an entity's value as XML readers do
+
+- `guard::prescan` and `guard::deeper_than` hold the elements that a file's entities build to the nesting limit. An
+  entity whose tags do not balance, which XML does not allow as an element's content, is over the limit: `preflight`
+  and `tree` refuse a file that declares one with `TooDeep`.
+- `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
+  entities.
 
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
@@ -64,10 +93,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `secret::holds_secret` finds a binary secret key that comes after data of partial length, such as an encrypted
   message.
 
+### craft-svg: long styles are read in time that grows with their length
+
+- `vendor/simplecss` is a copy of simplecss 0.2.2 whose parser reads a long style sheet or `style` attribute in time
+  that grows with its length. A sheet keeps at most 4,000,000 rules and declarations, and `StyleSheet::truncated` tells
+  whether it left any out. An app gets it with
+  `simplecss = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` in its own `[patch.crates-io]`.
+- `tree::parse` and `tree::text` give `Error::Stylesheet` for a drawing whose style sheets hold more than that, instead
+  of a result with styles missing, and for one with too many sheets to put in order. The new
+  `tree::check_text` counts a style sheet of the caller's own too, and `craft_pdf::write::svg` uses it. An embedded SVG
+  left out for this counts in `ImageUsage::svg_resource_limit_images`.
+- `paths::import` and `tree` read a style sheet of many at-rules once.
+
 ### craft-svg: the checks before parsing read a damaged document type once
 
 - `guard::prescan` measures a file's document type once, so a damaged file does not make it read the same text again
   and again. `guard::prescan` also ends a comment, and `guard::too_wide` a processing instruction, where XML readers do.
+
+### craft-svg: the entity limits read entity names as XML readers do
+
+- `guard::entities_expand_past` and `guard::entity_holds_markup` end an entity's name where XML readers end it, so an
+  entity counts under the name that the file's references use. There is no API change.
 
 ### craft-pathops: an inset with Bevel joins keeps the shape
 
@@ -666,6 +712,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
 
+### craft-text: a canvas text editor's host can take Alt+Backspace and Alt+Delete
+
+- `TextEditorHost::alt_delete_keys` returns the host's `AltDeleteKeys`, which gets both keys with the selection. A host
+  without them keeps today's keys: a word delete on the Mac and nothing elsewhere.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
@@ -727,6 +778,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store, craft-font-manager: font previews load again after their threads could not start
+
+- `Previews::request` gives a request back as the new `PreviewError::NotStarted` when no thread of the pool can start,
+  and the next request tries again. Before, that request and every later one stayed queued until the app was restarted.
+- In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
+  Retry instead of no text. An update of the font sources that could not start shows the error too.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
