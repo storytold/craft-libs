@@ -436,6 +436,15 @@ impl StandardKind {
         })
     }
 
+    /// PdfCraft patch (107): the width the font dictionary's `/Widths` gives `code`, if it gives
+    /// one (not `/MissingWidth` or the standard font's).
+    pub(crate) fn explicit_width(&self, code: u8) -> Option<f32> {
+        match self.widths.get(usize::from(code)) {
+            Some(Width::Value(w)) => Some(*w),
+            _ => None,
+        }
+    }
+
     pub(crate) fn code_to_ps_name(&self, code: u8) -> Option<&str> {
         let bf = self.base_font;
 

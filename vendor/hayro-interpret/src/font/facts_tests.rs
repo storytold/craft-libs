@@ -588,7 +588,9 @@ fn a_truetype_fonts_facts_give_its_program_and_code_glyphs() {
 /// A simple font's facts give each code's `/ToUnicode` text and its text by the encoding apart
 /// (the strict text is the first, else the second), the outline of the glyph it draws from an
 /// embedded program, the width `/Widths` gives it, and the glyph's code. A standard font has no
-/// program to draw from and no explicit widths; a Type 3 or Type 0 glyph has no code here.
+/// program to draw from, and this one gives no widths; a Type 3 or Type 0 glyph has no code
+/// here. The standard font comes from the `embed-fonts` resolver.
+#[cfg(feature = "embed-fonts")]
 #[test]
 fn a_simple_fonts_facts_give_its_codes_text_outlines_and_widths() {
     let program = truetype(5, &[(65, 3), (66, 4)]);
@@ -630,6 +632,31 @@ fn a_simple_fonts_facts_give_its_codes_text_outlines_and_widths() {
     let type3 = &seen[3].facts;
     assert_eq!(type3.kind, FontKind::Type3);
     assert_eq!((type3.code, type3.encoding_text.is_some()), (None, false));
+}
+
+/// A font drawn with a standard-font stand-in still gives the widths its `/Widths` gives, and
+/// none where it gives none: not the stand-in's or the standard font's own. Both a Type 1 and
+/// a TrueType font dictionary without a program. The stand-ins come from the `embed-fonts`
+/// resolver.
+#[cfg(feature = "embed-fonts")]
+#[test]
+fn a_standard_fonts_facts_give_the_widths_its_dictionary_gives() {
+    let pdf = document(
+        "/F1 5 0 R /F2 6 0 R",
+        "BT /F1 10 Tf (A) Tj /F2 10 Tf (A) Tj ET",
+        &[
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 /LastChar 66                /Widths [600 0] >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 65                /Widths [610] >>"
+                .to_vec(),
+        ],
+    );
+    let seen = glyphs(&pdf);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].facts.kind, FontKind::Type1);
+    assert_eq!(seen[0].facts.code_width, Some(vec![Some(600.0), Some(0.0), None]));
+    assert_eq!(seen[1].facts.kind, FontKind::TrueType);
+    assert_eq!(seen[1].facts.code_width, Some(vec![Some(610.0), None, None]));
 }
 
 /// A Type 0 font over an identity CMap and `/CIDToGIDMap` with a TrueType program: its codes

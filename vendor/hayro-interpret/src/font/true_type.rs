@@ -222,7 +222,7 @@ impl TrueTypeFont {
                 Some(Width::Value(w)) => Some(*w),
                 _ => None,
             },
-            Kind::Standard(_) => None,
+            Kind::Standard(s) => s.explicit_width(c),
         };
         let embedded = matches!(self.kind, Kind::Embedded(_));
         let font = FontFacts {

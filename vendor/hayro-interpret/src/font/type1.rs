@@ -222,7 +222,7 @@ impl Type1Font {
         let encoding_text = |c: u8| self.encoding_text(c);
         let code_outline = |c: u8| self.embedded_outline(c);
         let code_width = |c: u8| match &self.1 {
-            Kind::Standard(_) => None,
+            Kind::Standard(s) => s.explicit_width(c),
             Kind::Type1(t) => explicit_width(&t.widths, c),
             Kind::Cff(f) => explicit_width(&f.widths, c),
         };
