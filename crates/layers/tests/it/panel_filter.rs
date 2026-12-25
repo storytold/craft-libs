@@ -851,3 +851,24 @@ fn the_library_button_lists_nothing_without_library_links() {
     assert!(rig.rows().is_empty(), "the stored library toggle lists nothing either");
     assert!(rig.fixture.by_label(NO_MATCHES).is_some());
 }
+
+/// A blend mode the tree disables for the layer (photocraft#31444) is greyed in the blend list and stays live in the Mode
+/// filter, as a layer may hold it already.
+#[trial]
+fn a_mode_the_blend_list_disables_stays_live_in_the_mode_filter() {
+    let mut rig = rig(|filter| filter.by = FilterBy::Mode);
+    rig.tree.borrow_mut().unavailable_modes = vec![String::from("multiply")];
+    rig.fixture.idle(3);
+    let press = |rig: &mut Rig, name: &str| {
+        let target = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} is not shown"));
+        rig.fixture.click(&target).idle(3);
+    };
+    press(&mut rig, "Blend Mode");
+    press(&mut rig, "Multiply");
+    assert!(rig.fixture.by_label("Multiply").is_some(), "a click on the greyed mode picks nothing, so the list stays open");
+    rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(rig.fixture.by_label("Multiply").is_none(), "Escape closes the list");
+    press(&mut rig, "Filter blend mode");
+    press(&mut rig, "Multiply");
+    assert_eq!(rig.filter.borrow().mode, "multiply", "the filter takes it");
+}

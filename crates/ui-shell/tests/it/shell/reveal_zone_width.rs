@@ -134,41 +134,41 @@ fn tab_in_standard_leaves_the_zones_free_and_shift_tab_the_end_one() {
 }
 
 #[trial]
-fn shift_tab_in_full_screen_flips_the_end_dock_alone() {
+fn shift_tab_in_full_screen_flips_the_docks_alone() {
     let mut windows = window();
     let mut mode = ScreenMode::FullScreen;
     let only = settled(&mut windows, &mut mode);
     let docks = |seen: &Seen| {
         let shell = seen.shell.as_ref().expect("the body sees its shell");
-        (shell.dock_visible(PaneEdge::Start), shell.dock_visible(PaneEdge::End), shell.floating_visible())
+        (shell.dock_visible(PaneEdge::Start), shell.dock_visible(PaneEdge::End), shell.dock_visible(PaneEdge::Bottom), shell.floating_visible())
     };
-    assert_eq!(docks(&only), (false, false, false), "full screen shows no dock");
+    assert_eq!(docks(&only), (false, false, false, false), "full screen shows no dock");
 
     let flipped = shift_tab(&mut windows, &mut mode);
-    assert_eq!(docks(&flipped), (false, true, false), "Shift+Tab shows the end dock alone");
+    assert_eq!(docks(&flipped), (true, true, true, false), "Shift+Tab shows every dock and no floating panel (storytold/photocraft#28305)");
     assert!(slot_keys(&flipped).is_empty(), "and no bar");
     assert_eq!(flipped.body, only.body, "the body keeps its rect");
-    assert_eq!(docks(&shift_tab(&mut windows, &mut mode)), (false, false, false), "Shift+Tab again hides it");
+    assert_eq!(docks(&shift_tab(&mut windows, &mut mode)), (false, false, false, false), "Shift+Tab again hides them");
 
     shift_tab(&mut windows, &mut mode);
     let all = tab(&mut windows, &mut mode);
-    assert_eq!(docks(&all), (true, true, true), "Tab while the dock shows alone shows everything");
+    assert_eq!(docks(&all), (true, true, true, true), "Tab while the docks show alone shows everything");
     assert_eq!(slot_keys(&all), ["title", "options"], "the bars included");
-    assert_eq!(docks(&tab(&mut windows, &mut mode)), (false, false, false), "Tab again hides everything");
+    assert_eq!(docks(&tab(&mut windows, &mut mode)), (false, false, false, false), "Tab again hides everything");
 
     tab(&mut windows, &mut mode);
     let without_dock = shift_tab(&mut windows, &mut mode);
-    assert_eq!(docks(&without_dock), (true, false, false), "Shift+Tab under the Tab reveal hides the end dock alone");
+    assert_eq!(docks(&without_dock), (true, false, false, false), "Shift+Tab under the Tab reveal hides the end dock alone");
     assert_eq!(slot_keys(&without_dock), ["title", "options"], "and the bars stay");
     request_chrome_toggle(&windows.ctx, ViewportId::ROOT, ChromeToggle::ShowPanels);
     let shown = settled(&mut windows, &mut mode);
-    assert_eq!(docks(&shown), (true, true, true), "ShowPanels brings the dock Shift+Tab hid back");
+    assert_eq!(docks(&shown), (true, true, true, true), "ShowPanels brings the dock Shift+Tab hid back");
     assert_eq!(slot_keys(&shown), ["title", "options"], "and keeps the bars the Tab reveal shows");
 
     mode = ScreenMode::Standard;
     settled(&mut windows, &mut mode);
     mode = ScreenMode::FullScreen;
-    assert_eq!(docks(&settled(&mut windows, &mut mode)), (false, false, false), "a screen-mode change ends the flip");
+    assert_eq!(docks(&settled(&mut windows, &mut mode)), (false, false, false, false), "a screen-mode change ends the flip");
 }
 
 #[trial]

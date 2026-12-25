@@ -20,9 +20,14 @@ pub struct Limits {
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
-    /// Points of all curves together. The objects and curve segments the reader measures to place
-    /// linked groups are counted apart, up to the same number; past it a linked group's matrix is
-    /// not applied, with a warning.
+    /// Points of all curves together, with those of each arrowhead that a line names counted once.
+    /// They count in the order the shapes are read, so an arrowhead leaves less for the curves
+    /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
+    /// warning. The objects and curve segments the reader measures to place linked groups are
+    /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
+    /// warning.
+    ///
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
@@ -42,7 +47,9 @@ pub struct Limits {
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub image_bytes: usize,
     /// Bytes of all bitmaps' decoded pixels and transparency masks together, counted as
-    /// `image_bytes` counts them, each bitmap once however many objects show it. Past them a
+    /// `image_bytes` counts them, each bitmap once however many objects show it or are filled with
+    /// it, and the pictures of pattern fills likewise. They count in the order the objects name
+    /// them, so big fills leave less for the bitmap objects after them. Past them a
     /// bitmap is left out, with the [`Warning::TooDeep`] warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
