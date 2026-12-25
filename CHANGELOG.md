@@ -507,6 +507,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
+
+- `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
+  or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the
+  top layer goes to it. Off, the default, Tab opens the field of the next renamable row and keeps the selection.
+- `List::rename_tab` and `Collection::rename_tab` say so for the rows of any list, with `RenameTab`.
+
 ### craft-layers, craft-ui-contract: a rename can ignore the Down arrow
 
 - With `LayersPanel::rename_ignores_down(true)`, the plain Down arrow does nothing in the name field: it stays open on its
@@ -1695,6 +1702,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
+  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
+  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
 - `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
   (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
   `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app

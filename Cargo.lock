@@ -5391,6 +5391,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-i18n",
+ "craft-keymap",
  "craft-platform",
  "craft-svg",
  "craft-theme",
