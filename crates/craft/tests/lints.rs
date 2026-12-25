@@ -5,6 +5,9 @@ use super::common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use syn::punctuated::Punctuated;
+use syn::{Meta, Token};
+
 /// The lints that keep a crate from stopping the app on a file it can't read.
 const NO_PANIC: [&str; 6] =
     ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic", "clippy::unimplemented", "clippy::todo", "clippy::unreachable"];
@@ -81,56 +84,24 @@ fn target_roots(manifest: &toml::Table, sources: &BTreeSet<String>) -> BTreeSet<
     roots
 }
 
-/// What follows the block comment that `source` starts with, past the comments nested in it. `None` when it doesn't end.
-fn after_block_comment(source: &str) -> Option<&str> {
-    let mut rest = source.strip_prefix("/*")?;
-    let mut depth = 1;
-    while depth > 0 {
-        let end = rest.find("*/")?;
-        match rest.find("/*").filter(|start| *start < end) {
-            Some(start) => {
-                depth += 1;
-                rest = &rest[start + 2..];
-            }
-            None => {
-                depth -= 1;
-                rest = &rest[end + 2..];
-            }
-        }
+/// Whether `meta` is a `deny` of every lint of [`NO_PANIC`], or a `cfg_attr(not(test), ...)` that holds one.
+fn denies_every_lint(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else { return false };
+    let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else { return false };
+    if list.path.is_ident("cfg_attr") {
+        let mut parts = parts.iter();
+        let outside_tests = |condition: &Meta| matches!(condition, Meta::List(not) if not.path.is_ident("not") && not.tokens.to_string() == "test");
+        return parts.next().is_some_and(outside_tests) && parts.any(denies_every_lint);
     }
-    Some(rest)
-}
-
-/// The attributes of the crate root `source`, without their brackets and white space: the `#![...]` before its first
-/// item, past any comments.
-fn root_attributes(source: &str) -> Vec<String> {
-    let mut attributes = Vec::new();
-    let mut rest = source.trim_start();
-    loop {
-        let after = if rest.starts_with("//") {
-            rest.split_once('\n').map(|(_, after)| after)
-        } else if rest.starts_with("/*") {
-            after_block_comment(rest)
-        } else {
-            rest.strip_prefix("#![").and_then(|attribute| attribute.split_once("]\n")).map(|(attribute, after)| {
-                attributes.push(attribute.split_whitespace().collect());
-                after
-            })
-        };
-        let Some(after) = after else { return attributes };
-        rest = after.trim_start();
-    }
+    let name = |lint: &Meta| Vec::from_iter(lint.path().segments.iter().map(|segment| segment.ident.to_string())).join("::");
+    let lints: BTreeSet<_> = parts.iter().map(name).collect();
+    list.path.is_ident("deny") && NO_PANIC.iter().all(|lint| lints.contains(*lint))
 }
 
 /// Whether the crate root `source` denies every lint of [`NO_PANIC`], outside its tests at least.
 fn denies_panics(source: &str) -> bool {
-    // A checkout on Windows can end the lines of a Rust source with CR LF.
-    root_attributes(&source.replace("\r\n", "\n")).iter().any(|attribute| {
-        attribute
-            .strip_prefix("deny(")
-            .or_else(|| attribute.strip_prefix("cfg_attr(not(test),deny("))
-            .is_some_and(|lints| NO_PANIC.iter().all(|lint| lints.trim_end_matches(')').split(',').any(|denied| denied == *lint)))
-    })
+    let root = syn::parse_file(source).unwrap_or_else(|e| panic!("a crate root does not parse: {e}"));
+    root.attrs.iter().any(|attribute| denies_every_lint(&attribute.meta))
 }
 
 /// A new crate denies panics from the start, in its library and in each of its programs, or is named in [`MAY_PANIC`].
@@ -181,6 +152,10 @@ fn a_crate_root_denies_panics_only_with_every_lint() {
     assert!(denies_panics(&format!("#![cfg_attr(\n    not(test),\n    deny({all})\n)]\n")));
     assert!(denies_panics(&format!("#![doc = include_str!(\"../README.md\")]\n/* A note. */\n#![deny({all})]\n")));
     assert!(denies_panics(&format!("//! Doc.\r\n#![deny({all})]\r\n")), "a checkout with CR LF");
+    assert!(denies_panics(&format!("#![deny({all})] // Damaged files.\n")), "a comment after it on its line");
+    assert!(denies_panics(&format!("#![forbid(unsafe_code)] #![deny({all})]")), "the last of two on one line, with no line after it");
+    assert!(!denies_panics(&format!("#![doc = r#\"x]\n#![deny({all})]\n\"#]\n")), "a string in an attribute denies nothing");
+    assert!(!denies_panics(&format!("#![cfg_attr(test, deny({all}))]\n")), "a denial for the tests alone");
     assert!(!denies_panics(&format!("#![deny({})]\n", NO_PANIC[1..].join(", "))), "one lint is missing");
     assert!(!denies_panics(&format!("// #![deny({all})]\n")), "a comment denies nothing");
     assert!(!denies_panics(&format!("/*\n#![deny({all})]\n*/\n")), "a block comment denies nothing");
