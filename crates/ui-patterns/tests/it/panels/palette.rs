@@ -935,23 +935,25 @@ fn the_docked_face_sends_a_picked_edit_command_to_the_window_not_its_search_fiel
         HelpEntry::new(EditCommands::Undo, "Undo").with_path(["Edit"]),
         HelpEntry::new(EditCommands::SelectAll, "Select All").with_path(["Edit"]),
         HelpEntry::new(EditCommands::Copy, "Copy").with_path(["Edit"]),
-        HelpEntry::new(EditCommands::Redo, "Redo").with_path(["Edit"]),
     ];
     let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, entries, None, None, true);
-    for command in [EditCommands::Undo, EditCommands::SelectAll, EditCommands::Copy] {
+    for command in [EditCommands::SelectAll, EditCommands::Copy] {
         fixture.command_state(command, CommandState::new());
     }
-    fixture.command_state(EditCommands::Redo, CommandState::new().enabled(false));
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
     fixture.settle();
     let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
 
-    // The field holds the caret and no selection: Copy is the app's to enable, Redo the app's to disable.
+    // The field holds the caret and no selection: Copy is the app's to enable. Once the user has typed, the field has an
+    // undo step of its own, so an Undo the app disabled lists disabled only when the rows follow the app, not the field.
     fixture.click_at(field).settle();
     fixture.type_text("copy").settle();
     assert!(!disabled(&fixture, "Copy"), "an app-enabled Copy lists enabled while the field has no selection");
     fixture.key(Key::A, Modifiers::COMMAND).settle();
-    fixture.type_text("redo").settle();
-    assert!(disabled(&fixture, "Redo"), "an app-disabled Redo lists disabled after typing");
+    fixture.type_text("undo").settle();
+    assert!(disabled(&fixture, "Undo"), "an app-disabled Undo lists disabled after typing");
+    fixture.command_state(EditCommands::Undo, CommandState::new());
+    fixture.settle();
 
     for (query, label, command) in [("undo", "Undo", EditCommands::Undo), ("select all", "Select All", EditCommands::SelectAll)] {
         open.set(true);
