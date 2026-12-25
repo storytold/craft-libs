@@ -368,6 +368,11 @@ pub(crate) fn stop_dragging(ctx: &Context) {
     ctx.stop_dragging();
 }
 
+/// Whether the window got the focus back this frame, as after a visit to another app.
+pub(crate) fn window_came_back(ctx: &Context) -> bool {
+    ctx.input(|input| input.events.iter().any(|event| matches!(event, Event::WindowFocused(true))))
+}
+
 /// One key event as the key stage reads it.
 pub(crate) enum KeyEvent {
     /// A key press, repeats included: the key as typed and everything the layout matcher reads.

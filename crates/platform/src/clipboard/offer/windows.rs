@@ -412,8 +412,27 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
 /// a read takes. No content is read.
 pub(super) fn formats(_state: &mut State) -> Vec<String> {
     let Ok(_open) = open() else { return Vec::new() };
+    names_of(EnumFormats::new().take(MAX_FORMATS))
+}
+
+/// What [`formats`] lists, when that is all the clipboard holds: `None` when it holds more than [`MAX_FORMATS`], or
+/// can't be opened, as while another app keeps it open.
+pub(super) fn lists_all() -> Option<Vec<String>> {
+    let _open = open().ok()?;
+    all_listed(EnumFormats::new()).map(|held| names_of(held.into_iter()))
+}
+
+/// All of `held`, or `None` when they are more than [`MAX_FORMATS`]. `held` is not asked again once it has ended: an
+/// ended `EnumFormats` starts over.
+pub(super) fn all_listed(held: impl Iterator<Item = u32>) -> Option<Vec<u32>> {
+    let listed: Vec<u32> = held.take(MAX_FORMATS + 1).collect();
+    (listed.len() <= MAX_FORMATS).then_some(listed)
+}
+
+/// The names and types of `formats`, while the clipboard is open.
+fn names_of(formats: impl Iterator<Item = u32>) -> Vec<String> {
     let mut names = Vec::new();
-    for format in EnumFormats::new().take(MAX_FORMATS) {
+    for format in formats {
         let name = raw::format_name_big(format);
         let mime = mime(format, name.as_deref());
         names.extend(name);

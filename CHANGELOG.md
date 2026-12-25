@@ -351,6 +351,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list's active one.
 - `WindowHost::focused` is new: whether a window has OS focus, without the position that `WindowHost::facts` needs.
 
+### craft-ui-contract, craft-platform: the right-click menu of a text field disables what the field can't do
+
+- Undo and Redo are disabled in the edit menu while the field has no step for them, as the native fields do. They were
+  enabled whenever the app's own Undo was, also in a field nobody had typed in. A shortcut, a toolbar or the menu bar
+  still runs the app's Undo when the field has no step.
+- Paste is disabled while the clipboard holds no text. The clipboard is asked when the menu opens, and
+  again when the window gets the focus back while it is open. Paste stays
+  enabled where that can't be known: in a browser, in an app that installs no clipboard (`InstallSpec::clipboard`), on
+  Linux, where the app that copied has to be asked and may not answer, and while another app keeps the Windows clipboard
+  open.
+- New: `Clipboard::lacks` and `ClipboardBackend::lacks`, whether the clipboard certainly holds none of some formats. A
+  backend whose `has` answers `false` when it can't look overrides `lacks` to return `false` then.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

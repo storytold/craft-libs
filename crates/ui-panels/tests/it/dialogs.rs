@@ -1256,6 +1256,43 @@ fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
 }
 
+/// A field's own edit menu answers for the field alone in a dialog that keeps a history of its own: Undo is disabled
+/// while the field has no step though the dialog has one, and enabled for the field's step though the dialog has none.
+#[trial]
+fn a_fields_edit_menu_leaves_the_dialogs_own_undo_out() {
+    for modeless in [false, true] {
+        let can_undo = Rc::new(Cell::new(true));
+        let shared = Rc::clone(&can_undo);
+        let name = Rc::new(RefCell::new(String::from("cat")));
+        let held = Rc::clone(&name);
+        let mut fixture = Fixture::new(move |ui| {
+            let dialog = Dialog::new("Filter");
+            let dialog = if modeless { dialog.modeless() } else { dialog };
+            dialog.show(ui, |ui, body| {
+                while body.take_step(shared.get(), false).is_some() {}
+                TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+        });
+        fixture.settle();
+        let field = fixture.by_label("Name").expect("the field shows").center();
+        fixture.click_at(field).settle();
+        let undo = |fixture: &mut Fixture| {
+            fixture.advance(1.0);
+            fixture.frame(vec![pointer::secondary(field, true)]).frame(vec![pointer::secondary(field, false)]).settle();
+            let undo = fixture.by_label("Undo").expect("the edit menu has Undo");
+            (!fixture.tree().is_disabled_key(undo.node), undo)
+        };
+        assert!(!undo(&mut fixture).0, "the dialog's step is not the field's (modeless: {modeless})");
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        can_undo.set(false);
+        fixture.type_text("s").settle();
+        let (enabled, row) = undo(&mut fixture);
+        assert!(enabled, "the field's step is enough (modeless: {modeless})");
+        fixture.click(&row).settle();
+        assert_eq!(*name.borrow(), "cat", "Undo takes the typing back (modeless: {modeless})");
+    }
+}
+
 /// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
 /// editor window's own Select All), not the document behind the window.
 #[trial]

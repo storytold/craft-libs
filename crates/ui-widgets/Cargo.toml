@@ -52,6 +52,7 @@ craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true, features = ["collate"] }
 craft-keymap = { workspace = true, features = ["egui"] }
+craft-platform = { workspace = true, features = ["clipboard"] }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 egui = { workspace = true }
