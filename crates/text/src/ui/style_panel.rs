@@ -514,7 +514,7 @@ impl<'a> TextStylesPanel<'a> {
                 });
                 // The list takes a click or a key before it draws its rows, so they can show another selection than
                 // `held`.
-                let mut drawn = held;
+                let mut drawn = held.clone();
                 for event in &shown_rows.events {
                     if let CollectionEvent::Selection { change, .. } = event {
                         drawn.apply(change.clone());
