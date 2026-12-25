@@ -14,6 +14,15 @@ use std::collections::{HashMap, HashSet};
 /// [`entities_expand_past`]: far more than the namespace entities drawing apps declare.
 pub const MAX_ENTITY_EXPANSION: usize = 16 << 20;
 
+/// The most declared names a reader may go through in all to find the entities a file refers to: it
+/// looks each reference up in the list of declarations from the start, also one whose value is
+/// empty. A real file with the 250 or so character entities of HTML may refer to them a million times.
+const MAX_ENTITY_COMPARISONS: usize = 1 << 28;
+
+/// The entities XML itself defines. A reader knows their characters and looks none of them up, also
+/// in a file that declares them.
+const PREDEFINED: [&str; 5] = ["amp", "lt", "gt", "quot", "apos"];
+
 /// How deep entities that refer to entities are followed (XML readers' own limits are lower).
 const MAX_NESTING: u32 = 16;
 
@@ -298,53 +307,74 @@ fn count_doctype_bytes(count: usize) {
     let _ = count;
 }
 
-/// The sum of `own` over the values that a reference to entity `name` expands to, references in its
-/// value followed: with a value's length, the bytes it expands to. With it, how many levels of
-/// entities that is, `name` the first (none when it isn't declared). None when the levels go on
-/// past [`MAX_NESTING`], `depth` of them being above `name`. Each value is read once: `memo` holds
-/// what the entities already followed come to.
+/// What a reference to an entity comes to ([`expanded`]); all zero for one that isn't declared.
+#[derive(Clone, Copy, Default)]
+struct Expansion {
+    /// The sum of `own` over the values it expands to.
+    sum: usize,
+    /// The references a reader looks up for it: itself and those in the values. None for one of
+    /// [`PREDEFINED`].
+    lookups: usize,
+    /// How many levels of entities it goes through, the one it names the first.
+    levels: u32,
+}
+
+/// What a reference to entity `name` comes to, references in its value followed: with a value's
+/// length for `own`, its sum is the bytes it expands to. None when the levels go on past
+/// [`MAX_NESTING`], `depth` of them being above `name`. Each value is read once: `memo` holds what
+/// the entities already followed come to.
 fn expanded<'a>(
     name: &'a str,
     entities: &HashMap<&'a str, Vec<&'a str>>,
     own: &impl Fn(&str) -> usize,
-    memo: &mut HashMap<&'a str, (usize, u32)>,
+    memo: &mut HashMap<&'a str, Expansion>,
     depth: u32,
-) -> Option<(usize, u32)> {
-    if let Some(&(sum, levels)) = memo.get(name) {
-        return (depth + levels <= MAX_NESTING).then_some((sum, levels));
+) -> Option<Expansion> {
+    if let Some(&known) = memo.get(name) {
+        return (depth + known.levels <= MAX_NESTING).then_some(known);
     }
-    let Some(values) = entities.get(name) else { return Some((0, 0)) };
+    let Some(values) = entities.get(name) else { return Some(Expansion::default()) };
     if depth >= MAX_NESTING {
         return None;
     }
-    let (mut most, mut below) = (0usize, 0u32);
+    let mut most = Expansion::default();
     for value in values {
-        let mut total = own(value);
+        let (mut sum, mut lookups) = (own(value), 1usize);
         for inner in references(value) {
-            let (sum, levels) = expanded(inner, entities, own, memo, depth + 1)?;
-            total = total.saturating_add(sum);
-            below = below.max(levels);
+            let inner = expanded(inner, entities, own, memo, depth + 1)?;
+            sum = sum.saturating_add(inner.sum);
+            lookups = lookups.saturating_add(inner.lookups);
+            most.levels = most.levels.max(inner.levels);
         }
-        most = most.max(total);
+        most.sum = most.sum.max(sum);
+        most.lookups = most.lookups.max(lookups);
     }
-    memo.insert(name, (most, below + 1));
-    Some((most, below + 1))
+    most.levels += 1;
+    if PREDEFINED.contains(&name) {
+        most.lookups = 0;
+    }
+    memo.insert(name, most);
+    Some(most)
 }
 
 /// Whether `total` and what every reference in `svg` to one of `entities` adds to it ([`expanded`])
-/// come to more than `most`. Entities that nest too deep add `usize::MAX`.
+/// come to more than `most`, or a reader looks up more than `most_lookups` references. Entities
+/// that nest too deep are past either limit, unless both are `usize::MAX`.
 fn references_add_past<'a>(
     svg: &'a str,
     entities: &HashMap<&'a str, Vec<&'a str>>,
     own: &impl Fn(&str) -> usize,
     mut total: usize,
     most: usize,
+    most_lookups: usize,
 ) -> bool {
     let mut memo = HashMap::new();
+    let mut lookups = 0usize;
     for name in references(svg) {
-        let Some((sum, _)) = expanded(name, entities, own, &mut memo, 0) else { return most < usize::MAX };
-        total = total.saturating_add(sum);
-        if total > most {
+        let Some(each) = expanded(name, entities, own, &mut memo, 0) else { return most.min(most_lookups) < usize::MAX };
+        total = total.saturating_add(each.sum);
+        lookups = lookups.saturating_add(each.lookups);
+        if total > most || lookups > most_lookups {
             return true;
         }
     }
@@ -358,13 +388,16 @@ fn has_overlong_name(entities: &HashMap<&str, Vec<&str>>) -> bool {
 }
 
 /// Whether the references to the entities `svg` declares expand to more than `most` bytes in
-/// all. False for a file that declares none.
+/// all, or are too many for the number of entities: a reader goes through the declarations for each
+/// reference, so the two numbers multiplied may come to 2^28 at most, however little the values
+/// hold. False for a file that declares none.
 pub fn entities_expand_past(svg: &str, most: usize) -> bool {
     let entities = declared(svg);
     if entities.is_empty() {
         return false;
     }
-    has_overlong_name(&entities) || references_add_past(svg, &entities, &|value: &str| value.len(), 0, most)
+    let most_lookups = MAX_ENTITY_COMPARISONS / entities.values().map(Vec::len).sum::<usize>().max(1);
+    has_overlong_name(&entities) || references_add_past(svg, &entities, &|value: &str| value.len(), 0, most, most_lookups)
 }
 
 /// Whether the document type of `svg` declares an entity whose value holds markup (a `<`). Such
@@ -416,7 +449,7 @@ pub fn too_wide(svg: &str, most: usize, most_work: usize) -> bool {
     }
     // Namespace entities, the usual ones, add nothing where they are referenced.
     let entities = leading_to_attributes(entities);
-    !entities.is_empty() && references_add_past(svg, &entities, &attribute_work, work, most_work)
+    !entities.is_empty() && references_add_past(svg, &entities, &attribute_work, work, most_work, usize::MAX)
 }
 
 /// The `entities` whose values have attributes, and those that refer to one of them, directly or
@@ -757,6 +790,43 @@ mod tests {
         let other = "<!ENTITY b \"<g x='1'/>\">";
         assert!(!wide(&declaring(&format!("<!ENTITY a '&a;'>{other}"), "&a;&b;")));
         assert!(wide(&declaring(&format!("<!ENTITY a '&a;&c;'><!ENTITY c '&b;'>{other}"), "&a;")));
+    }
+
+    #[test]
+    fn references_to_empty_entities_count_by_how_many_entities_are_declared() {
+        // Entities that nothing refers to, and the one or two that the file does.
+        let others = |count: usize, mark: &str| (0..count).map(|i| format!("<!ENTITY {mark}e{i} ''>")).collect::<String>();
+        let count = 1usize << 14;
+        let most = MAX_ENTITY_COMPARISONS / count;
+        for mark in ["", "% "] {
+            let entities = format!("{}<!ENTITY {mark}a ''>", others(count - 1, mark));
+            assert!(reads(&declaring(&entities, "&a;")), "{mark}");
+            assert!(!expansion_too_large(&declaring(&entities, &"&a;".repeat(most))), "{mark}");
+            assert!(expansion_too_large(&declaring(&entities, &"&a;".repeat(most + 1))), "{mark}");
+            // In attribute values as well, and with no limit on the bytes.
+            let quoted = declaring(&entities, &"<g id='&a;'/>".repeat(most + 1));
+            assert!(entities_expand_past(&quoted, usize::MAX), "{mark}");
+        }
+        // One name declared again and again counts each time, as a reader keeps every declaration.
+        let repeated = "<!ENTITY a ''>".repeat(count);
+        assert!(!expansion_too_large(&declaring(&repeated, &"&a;".repeat(most))));
+        assert!(expansion_too_large(&declaring(&repeated, &"&a;".repeat(most + 1))));
+        // Each reference to an entity that holds three others is four, on top of the three in the
+        // declaration, which count like any other text.
+        let nested = format!("{}<!ENTITY a ''><!ENTITY b '&a;&a;&a;'>", others(count - 2, ""));
+        let times = (most - 3) / 4;
+        assert!(!expansion_too_large(&declaring(&nested, &"&b;".repeat(times))));
+        assert!(expansion_too_large(&declaring(&nested, &"&b;".repeat(times + 1))));
+        // A few entities may be referred to that often. The characters XML names itself add
+        // nothing, declared or not.
+        assert!(!expansion_too_large(&declaring("<!ENTITY a ''>", &"&a;".repeat(most + 1))));
+        let characters = "&amp;&lt;&gt;&quot;&apos;".repeat(most + 1);
+        assert!(!expansion_too_large(&declaring(&repeated, &characters)));
+        let own = PREDEFINED.map(|name| format!("<!ENTITY {name} ''>")).concat();
+        assert!(!expansion_too_large(&declaring(&format!("{repeated}{own}"), &characters)));
+        // One that refers to itself doesn't end the count, also with no limit on the bytes.
+        let circular = format!("<!ENTITY z '&z;'>{repeated}");
+        assert!(entities_expand_past(&declaring(&circular, &"&a;".repeat(most + 1)), usize::MAX));
     }
 
     #[test]
