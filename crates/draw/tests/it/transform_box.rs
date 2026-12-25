@@ -954,9 +954,8 @@ fn a_rotate_only_reach_turns_the_box_from_beside_it() {
         let mut h = harness(BoxState::from_rect(RECT), |config| config.reach = TransformReach::rotate_only(38.0));
         // A quarter turn about the centre.
         let to = Point::new(centre.x - (from.y - centre.y), centre.y + (from.x - centre.x));
-        h.drag(from, to);
-        let quad = h.state.borrow().quad;
-        quad
+        drag(&mut h, from, to);
+        h.state().quad
     };
     let start = BoxState::from_rect(RECT).quad;
     for from in [Point::new(RECT.x1 + 20.0, centre.y), Point::new(centre.x, RECT.y1 + 20.0), Point::new(RECT.x1 + 15.0, RECT.y1 + 15.0)] {
