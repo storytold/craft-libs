@@ -935,6 +935,15 @@ impl<P: Pixel> Core<P> {
     }
 
     fn flush_minigop(&mut self, out: &mut Vec<Packet>) {
+        if self.buffer.is_some() {
+            // The inter complexity is measured against the picture before, and next to nothing for one that is shown
+            // twice. But a P frame refers to the picture before its B-frames, so what is new in any of them it has to
+            // code as well: left at nothing, the rate model takes the pictures like it for far too dear.
+            let most = self.pending.iter().map(|input| input.cplx.inter).max().unwrap_or(0);
+            for input in &mut self.pending {
+                input.cplx.inter = most;
+            }
+        }
         let Some(p) = self.pending.pop_back() else { return };
         let bs: Vec<(Input<P>, SliceType, bool)> = self.pending.drain(..).map(|b| (b, SliceType::B, false)).collect();
         self.encode_batch(vec![(p, SliceType::P, false)], out);
@@ -1133,12 +1142,15 @@ impl<P: Pixel> Core<P> {
 
     /// The finest QP a picture of type `st` is given: after one that was held back, only a little finer than that. The
     /// rate model takes the bits to go with the inverse of the quantiser, and a grainy picture takes far more than that
-    /// at a much finer one.
+    /// at a much finer one. A B-frame gets none finer than its P frame's: one that the P frame repeats takes no bits at
+    /// that, and at a finer one it takes a whole picture's to code what the P frame left out.
     fn finest(&self, st: SliceType) -> f64 {
-        match self.held_back[st as usize] {
+        let after_p = if st == SliceType::B { self.anchor_qp } else { f64::MIN };
+        let held_back = match self.held_back[st as usize] {
             Some((at, qp)) if self.coded_count - at <= 8 => qp - FINER,
             _ => f64::MIN,
-        }
+        };
+        held_back.max(after_p)
     }
 
     /// The QPY of a picture planned at `qpf`, and the offset of each macroblock's from it (none without `aq`).

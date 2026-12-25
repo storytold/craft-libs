@@ -197,6 +197,39 @@ fn a_buffer_with_room_to_spare_costs_no_quality() {
     }
 }
 
+/// Animation on twos, and film telecined by whole pictures: every other picture is the one before it again.
+#[test]
+fn pictures_shown_twice_cost_no_quality() {
+    let frames: Vec<Yuv> = (0..96).map(|t| synth(W, H, t / 2 * 2)).collect();
+    let vbr = RateControl::Vbr { target_kbps: 900, max_kbps: 1200 };
+    for (rate, keyint, two_pass, buffer) in [(RateControl::Cbr { kbps: 2000 }, 250, false, 2_000_000), (vbr, 24, true, 1_200_000)] {
+        let run = |buffer| {
+            let mut c = EncoderConfig { keyint, ..config(rate, buffer) };
+            if two_pass {
+                let first = EncoderConfig { pass: Pass::First, ..c.clone() };
+                c.pass = Pass::Second(encode(first, &frames).2.unwrap());
+            }
+            let (packets, recon, _) = encode(c, &frames);
+            let mean = recon.iter().zip(&frames).map(|(r, f)| psnr(&r.y, &f.y)).sum::<f64>() / frames.len() as f64;
+            (packets, mean)
+        };
+        let ((packets, quality), (_, own_quality)) = (run(Some(buffer)), run(None));
+        let max_kbps = if two_pass { 1200 } else { 2000 };
+        let need = needed(&packets, max_kbps);
+        assert!(need <= f64::from(buffer), "{rate:?}: needs {need:.0} bits of {buffer}");
+        assert!(quality > own_quality - 0.5, "{rate:?}: {quality:.2} dB, {own_quality:.2} dB without");
+        // a repeat finer than what it repeats would be coded as a picture of its own
+        let mut anchor = 0;
+        for p in &packets {
+            if p.frame_type == FrameType::B {
+                assert!(p.qp >= anchor, "{rate:?}: the B-frame at {} has QP {} after a P frame at {anchor}", p.pts, p.qp);
+            } else {
+                anchor = p.qp;
+            }
+        }
+    }
+}
+
 #[test]
 fn a_picture_too_large_at_the_coarsest_quantiser_is_written_at_it() {
     // noise at 12 kbit/s: a picture interval brings 62 bytes
