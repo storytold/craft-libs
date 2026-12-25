@@ -295,28 +295,3 @@ pub(super) fn frame_of(chrome: WindowChrome, captions: Option<Captions>) -> Fram
         _ => Frame::Native,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_modals_window_stands_above_the_others_while_the_app_is_active() {
-        let (modal, other) = (ViewportId::from_hash_of("modal"), ViewportId::from_hash_of("other"));
-        let active = AppState { away: false, modal: Some(modal), minimized: false };
-        let away = AppState { away: true, ..active };
-        for level in [WindowLevel::Normal, WindowLevel::Palette] {
-            assert_eq!(level.standing(modal, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
-            assert_ne!(level.standing(modal, away, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
-            assert_ne!(level.standing(other, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
-        }
-        for os in [Os::Windows, Os::Linux] {
-            for level in [WindowLevel::Normal, WindowLevel::Palette] {
-                assert_eq!(level.standing(modal, active, os).level, egui::WindowLevel::AlwaysOnTop);
-                assert_eq!(level.standing(modal, away, os).level, egui::WindowLevel::AlwaysOnBottom);
-            }
-        }
-        let in_main = AppState { modal: Some(ViewportId::ROOT), ..active };
-        assert_eq!(WindowLevel::Normal.standing(ViewportId::ROOT, in_main, Os::Mac).level, egui::WindowLevel::Normal);
-    }
-}

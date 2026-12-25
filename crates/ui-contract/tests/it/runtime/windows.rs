@@ -2302,6 +2302,72 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
 }
 
+/// A modal in a window of its own stands above the app's other windows while the app is active, whichever level its
+/// window opened at, and leaves the top once the app is away: for the bottom on Windows and Linux, as a palette does.
+/// No other window stands on top beside it, and a modal in the main window leaves that window at the level it is set
+/// to (#6023).
+#[trial]
+fn the_modals_window_stands_above_the_others_while_the_app_is_active() {
+    use craft_ui::runtime::windows::act;
+
+    let (on_top, bottom) = (Some(egui::WindowLevel::AlwaysOnTop), Some(egui::WindowLevel::AlwaysOnBottom));
+    let on = |os: Os| {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
+        windows.root_info(focus(true));
+        (windows, system)
+    };
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        for level in [WindowLevel::Normal, WindowLevel::Palette] {
+            let (windows, system) = on(os);
+            // The levels the modal's window and another window at `level` are built with once the app's state settled.
+            let settled = |active: bool| {
+                system.set_app_active(Some(active));
+                let frame = || {
+                    windows.frame(vec![], vec![], |ui| {
+                        Palette::new("other", Some(WindowSpec::tool().level(level))).show(ui, |_, _| {});
+                        let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog().level(level)));
+                        Modal { common: Common::new(), props }.label("modal").id_salt("modal").show(ui, |_, _| {});
+                    })
+                };
+                for _ in 0..8 {
+                    frame();
+                }
+                let out = frame();
+                (builder_titled(&out, "modal").1.window_level, builder_titled(&out, "other").1.window_level)
+            };
+            let (modal, other) = settled(true);
+            assert_eq!(modal, on_top, "{os:?}, {level:?}: the modal's window stands on top while the app is active");
+            let (away, _) = settled(false);
+            if os == Os::Mac {
+                assert_ne!(other, on_top, "{level:?}: no other window stands on top beside the modal's");
+                assert_ne!(away, on_top, "{level:?}: the modal's window leaves the top while the app is away");
+            } else {
+                assert_eq!(away, bottom, "{os:?}, {level:?}: away, the modal's window goes behind the other apps' windows");
+            }
+        }
+    }
+    let (windows, _) = on(Os::Mac);
+    let frame = |set: bool| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("in the main window").show(ui, |_, _| {});
+            if set {
+                act(ui.ctx(), ViewportId::ROOT, WindowAction::SetLevel(WindowLevel::Normal));
+            }
+        });
+        out.commands
+            .into_iter()
+            .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(_)))
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..8 {
+        frame(false);
+    }
+    let normal = (ViewportId::ROOT, ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+    assert_eq!(frame(true), [normal], "a modal in the main window leaves the main window at the level it is set to");
+}
+
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
 /// is restored, on Windows and Linux; a document window stays. On macOS a minimized main window leaves the app active,
 /// and its palettes stay.
