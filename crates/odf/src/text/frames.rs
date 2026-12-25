@@ -67,6 +67,8 @@ pub(super) struct Graphic {
     /// A picture's crop (`fo:clip`, §20.179): how much is cut off its top, right, bottom and
     /// left, in lengths of its original size.
     pub(super) clip: Option<[f32; 4]>,
+    /// A picture's mirroring (`style:mirror`): left to right, top to bottom.
+    pub(super) mirror: Option<(bool, bool)>,
     /// Text follows the object's outline (`style:wrap-contour`, §20.401), into its hollows or
     /// only along its outside (`style:wrap-contour-mode`, §20.402: `full` or `outside`).
     wrap_contour: Option<bool>,
@@ -92,6 +94,25 @@ fn clip_rect(v: &str) -> Option<[f32; 4]> {
         .collect::<Option<Vec<f32>>>()?;
     let [t, r, b, l]: [f32; 4] = parts.try_into().ok()?;
     Some([t, r, b, l].map(|v| v.clamp(0.0, MAX_LEN)))
+}
+
+/// A `style:mirror` value: `none`, or `horizontal` (left to right) and `vertical` (top to bottom),
+/// either or both. Mirroring on left or right pages only (`horizontal-on-odd`, `-on-even`) has no
+/// WordCraft form and is not read.
+fn mirror(v: &str) -> (bool, bool) {
+    let says = |k: &str| v.split_whitespace().any(|w| w == k);
+    (says("horizontal"), says("vertical"))
+}
+
+/// The `style:mirror` of a picture flipped left to right (`h`) or top to bottom (`v`); `none`
+/// for one that isn't, undoing its parent style's.
+pub(super) fn mirror_attr(h: bool, v: bool) -> &'static str {
+    match (h, v) {
+        (true, true) => " style:mirror=\"vertical horizontal\"",
+        (true, false) => " style:mirror=\"horizontal\"",
+        (false, true) => " style:mirror=\"vertical\"",
+        (false, false) => " style:mirror=\"none\"",
+    }
 }
 
 /// A frame's contour (§10.4.11 `draw:contour-polygon`: its `draw:points` in its `svg:viewBox`)
@@ -165,6 +186,7 @@ impl Graphic {
             markers: [s("draw:marker-start"), s("draw:marker-end")],
             stroke_width: get(a, "svg:stroke-width").and_then(length).filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 12.0)),
             clip: get(a, "fo:clip").and_then(clip_rect),
+            mirror: get(a, "style:mirror").map(mirror),
             wrap_contour: get(a, "style:wrap-contour").map(|v| v.trim() == "true"),
             vert: get(a, "loext:writing-mode").or_else(|| get(a, "style:writing-mode")).map(|m| {
                 use craft_wordmodel::props::{TextDirection, TextVert};
@@ -215,6 +237,7 @@ impl Graphic {
         self.stroke_color = self.stroke_color.or(parent.stroke_color);
         self.stroke_width = self.stroke_width.or(parent.stroke_width);
         self.clip = self.clip.or(parent.clip);
+        self.mirror = self.mirror.or(parent.mirror);
         self.wrap_contour = self.wrap_contour.or(parent.wrap_contour);
         self.vert = self.vert.or(parent.vert);
         fill(&mut self.contour_mode, &parent.contour_mode);

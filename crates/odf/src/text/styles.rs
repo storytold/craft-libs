@@ -1169,6 +1169,8 @@ pub(super) struct Styles {
     pub(super) defs: super::strokes::Defs,
     /// Date and time styles (`number:date-style`, `number:time-style`) as Word pictures.
     data_styles: HashMap<String, String>,
+    /// Memoized `frame_mirror` results per style name for the completed style map.
+    mirror_cache: std::cell::RefCell<HashMap<String, (bool, bool)>>,
 }
 
 impl Styles {
@@ -1185,6 +1187,7 @@ impl Styles {
     }
 
     pub(super) fn read(&mut self, xml: &[u8], auto_section_is_auto: bool) {
+        self.mirror_cache.get_mut().clear();
         let mut in_auto = false;
         let mut cur: Option<(String, StyleInfo)> = None;
         let mut in_default = false;
@@ -1638,6 +1641,40 @@ impl Styles {
     /// A graphic style's frame placement (whole chain).
     pub(super) fn graphic(&self, name: &str) -> super::frames::Graphic {
         self.chain(name).iter().filter_map(|(_, s)| s.graphic.as_ref()).fold(super::frames::Graphic::default(), |g, p| g.or(p))
+    }
+
+    /// A frame's mirroring (`style:mirror`) across its full graphic style chain (nearest explicit
+    /// value, including `none`), falling back to `<style:default-style style:family="graphic">`.
+    /// Results are memoized per style name so repeated frames reuse resolved chains in O(1).
+    pub(super) fn frame_mirror(&self, name: Option<&str>) -> (bool, bool) {
+        let default = self.default_graphic.mirror.unwrap_or_default();
+        let Some(name) = name else { return default };
+        let mut cache = self.mirror_cache.borrow_mut();
+        if let Some(&m) = cache.get(name) {
+            return m;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut path = Vec::new();
+        let mut cur = Some(name);
+        let resolved = loop {
+            let Some(n) = cur else { break default };
+            if let Some(&m) = cache.get(n) {
+                break m;
+            }
+            if !seen.insert(n) {
+                break default;
+            }
+            let Some(s) = self.map.get(n) else { break default };
+            path.push(n);
+            if let Some(m) = s.graphic.as_ref().and_then(|g| g.mirror) {
+                break m;
+            }
+            cur = s.parent.as_deref();
+        };
+        for n in path {
+            cache.insert(n.to_string(), resolved);
+        }
+        resolved
     }
 
     /// The graphic properties of drawing shape style `name` (none stated: the default style's),
