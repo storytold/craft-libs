@@ -102,6 +102,13 @@ struct Arrival {
     focus_gained: bool,
 }
 
+/// The key of a press, and the key that is down for it (`Stage::down`).
+#[derive(Clone, Copy)]
+struct Struck {
+    key: Key,
+    held: Option<Key>,
+}
+
 /// The key a typed `text` stands for: one character that names a key, or the US base key of a shifted character no key
 /// names (`~` is typed on Backtick).
 fn text_key(text: &str) -> Option<Key> {
@@ -698,21 +705,29 @@ impl Strip<'_> {
     /// Whether `read` is a repeat, or the text of one, of a key held since a modal layer opened or closed
     /// (`Stage::held_over`), with the app's own egui widget focused. egui counts a repeat as a press, so the Enter held
     /// on a closed dialog's button would press the app's button that has the focus again. A component's repeats are
-    /// dropped in `route`. Tab only moves the focus, so its repeats go on. `text_too` carries from a dropped press to
-    /// the text it typed, the next event.
-    fn holds_over(&self, held_over: &mut Vec<Key>, read: &KeyEvent, text_too: &mut bool) -> bool {
-        let after_dropped = std::mem::take(text_too);
+    /// dropped in `route`. Tab only moves the focus, so its repeats go on. As in `Strip::event`, a press of a key in
+    /// `down`, those down before the event, is a repeat: egui-winit marks none. `dropped` carries the key of a dropped
+    /// press to the text it typed, the next event. The web sends the text first: `next` is the press right after it.
+    fn holds_over(&self, held_over: &mut Vec<Key>, down: &[Key], next: Option<Struck>, read: &KeyEvent, dropped: &mut Option<Key>) -> bool {
+        let after = dropped.take();
+        let over = |held_over: &[Key], held: Option<Key>| self.foreign && held.is_some_and(|held| held_over.contains(&held) && down.contains(&held));
         match read {
             KeyEvent::Press { key, input, repeat, .. } => {
                 let held = input.physical.or(input.typed);
-                if !repeat {
+                if !repeat && held.is_none_or(|held| !down.contains(&held)) {
                     // pressed again: the hold is over, also for the repeats that come in this pass
                     held_over.retain(|over| Some(*over) != held);
                 }
-                *text_too = self.foreign && *repeat && *key != Key::Tab && held.is_some_and(|held| held_over.contains(&held));
-                *text_too
+                *dropped = (*key != Key::Tab && over(held_over, held)).then_some(*key);
+                dropped.is_some()
             }
-            KeyEvent::Text(_) => after_dropped,
+            KeyEvent::Text(text) => {
+                let typed = if text == " " { Some(Key::Space) } else { text_key(text) };
+                match next.filter(|next| typed == Some(next.key)) {
+                    Some(next) => over(held_over, next.held) || after == typed,
+                    None => after.is_some(),
+                }
+            }
             KeyEvent::Release { input } => {
                 held_over.retain(|over| Some(*over) != input.physical.or(input.typed));
                 false
@@ -1046,7 +1061,7 @@ pub(crate) fn input_hook(
         // chord is AltGr's, which is typing.
         let mut quiet_text = false;
         let mut deferred_text = false;
-        let mut over_text = false;
+        let mut dropped = None;
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -1062,12 +1077,13 @@ pub(crate) fn input_hook(
         // pass's events updates it for a release after it.
         let mut pointer = stage.pointer.or(latest_pointer);
         let ime_presses = std::mem::take(&mut stage.ime_presses);
-        let press_next: Vec<bool> = (0..events.len())
-            .map(|at| {
-                events.get(at + 1).is_some_and(|arrived| {
-                    matches!(raw_input::key_event(&arrived.event, os, latin, Mods::NONE), KeyEvent::Press { key, .. }
-                        if key.is_letter() || key.is_digit() || key.is_symbol() || key == Key::Space)
-                })
+        // The press after each event, when it can type text.
+        let next: Vec<Option<Struck>> = (0..events.len())
+            .map(|at| match raw_input::key_event(&events.get(at + 1)?.event, os, latin, Mods::NONE) {
+                KeyEvent::Press { key, input, .. } if key.is_letter() || key.is_digit() || key.is_symbol() || key == Key::Space => {
+                    Some(Struck { key, held: input.physical.or(input.typed) })
+                }
+                _ => None,
             })
             .collect();
         let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
@@ -1110,7 +1126,8 @@ pub(crate) fn input_hook(
             stage.textless_paste |=
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
             let ime_next = ime_presses.contains(&arrived.event);
-            let press_next = press_next.get(batch.place).copied().unwrap_or(false);
+            let next = next.get(batch.place).copied().flatten();
+            let press_next = next.is_some();
             let quiet = match &read {
                 KeyEvent::Press { key, input, .. } => {
                     let command_mod = input.mods.cmd || input.mods.ctrl;
@@ -1176,7 +1193,7 @@ pub(crate) fn input_hook(
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
-            let kept = !strip.holds_over(&mut stage.held_over, &read, &mut over_text)
+            let kept = !strip.holds_over(&mut stage.held_over, &down, next, &read, &mut dropped)
                 && strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);

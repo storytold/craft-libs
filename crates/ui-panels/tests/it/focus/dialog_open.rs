@@ -183,11 +183,26 @@ fn done_over_the_app(in_field: bool) -> (Rc<Behind>, Fixture, Option<egui::Id>) 
     (behind, fixture, widget)
 }
 
+/// How a platform sends a key that is held down.
+#[derive(Clone, Copy, Debug)]
+enum Sends {
+    /// Each auto-repeat is marked as one.
+    Marked,
+    /// An auto-repeat looks like a press, as egui-winit sends it: egui tells it by the key being down.
+    Unmarked,
+    /// Marked, with the typed text ahead of its key, as a browser sends it.
+    TextFirst,
+}
+
 /// The events of a press or an auto-repeat of `key`, with the text it types.
-fn stroke(key: Key, repeat: bool) -> Vec<Event> {
-    let event = if repeat { key_repeat(key, Modifiers::NONE) } else { key_press(key, Modifiers::NONE) };
-    let typed = (key == Key::Space).then(|| text(" "));
-    std::iter::once(event).chain(typed).collect()
+fn stroke(key: Key, repeat: bool, sends: Sends) -> Vec<Event> {
+    let marked = repeat && !matches!(sends, Sends::Unmarked);
+    let event = if marked { key_repeat(key, Modifiers::NONE) } else { key_press(key, Modifiers::NONE) };
+    let mut events: Vec<Event> = std::iter::once(event).chain((key == Key::Space).then(|| text(" "))).collect();
+    if matches!(sends, Sends::TextFirst) {
+        events.reverse();
+    }
+    events
 }
 
 /// A key held on the button that closes a dialog presses nothing behind it: its auto-repeats, which egui counts as
@@ -195,16 +210,17 @@ fn stroke(key: Key, repeat: bool) -> Vec<Event> {
 /// after the close on. The key's next press is the widget's again, also when it comes with the release in one frame.
 #[trial]
 fn a_key_held_on_a_closed_dialogs_button_reaches_nothing_behind_it() {
-    for (key, in_field, together) in [Key::Enter, Key::Space]
+    for (key, in_field, together, sends) in [Key::Enter, Key::Space]
         .into_iter()
         .flat_map(|key| [false, true].map(|field| (key, field)))
         .flat_map(|(key, field)| [false, true].map(|together| (key, field, together)))
+        .flat_map(|(key, field, together)| [Sends::Marked, Sends::Unmarked, Sends::TextFirst].map(|sends| (key, field, together, sends)))
     {
-        let case = format!("{key:?}, text field: {in_field}, released and pressed in one frame: {together}");
+        let case = format!("{key:?}, {sends:?}, text field: {in_field}, released and pressed in one frame: {together}");
         let (behind, mut fixture, widget) = done_over_the_app(in_field);
-        fixture.frame(stroke(key, false));
+        fixture.frame(stroke(key, false, sends));
         for _ in 0..40 {
-            fixture.frame(stroke(key, true));
+            fixture.frame(stroke(key, true, sends));
         }
         assert_eq!(behind.pressed.get(), 0, "{case}: the held key presses nothing");
         assert!(!behind.open.get(), "{case}: the press closes the dialog");
@@ -213,13 +229,13 @@ fn a_key_held_on_a_closed_dialogs_button_reaches_nothing_behind_it() {
 
         let release = key_release(key, Modifiers::NONE);
         if together {
-            fixture.frame(std::iter::once(release).chain(stroke(key, false)).collect());
+            fixture.frame(std::iter::once(release).chain(stroke(key, false, sends)).collect());
         } else {
             fixture.frame(vec![release]);
-            fixture.frame(stroke(key, false));
+            fixture.frame(stroke(key, false, sends));
         }
         if in_field {
-            fixture.frame(stroke(key, true));
+            fixture.frame(stroke(key, true, sends));
             let one = if key == Key::Space { " " } else { "\n" };
             assert_eq!(behind.typed.borrow().as_str(), one.repeat(2), "{case}: the next press and its repeat type");
         } else {
@@ -239,4 +255,23 @@ fn a_held_tab_goes_on_past_a_closed_dialog() {
     fixture.frame(vec![key_repeat(Key::Tab, Modifiers::NONE)]).idle(1);
     let next = egui_focused(fixture.ctx());
     assert!(next.is_some() && next != widget, "the repeat moves the focus on: {next:?}");
+}
+
+/// Text typed in the frame of a dropped repeat stays the field's: only the held key's own is dropped, whichever of the
+/// key and its text a platform sends first.
+#[trial]
+fn typing_beside_a_held_over_key_reaches_the_field() {
+    for sends in [Sends::Marked, Sends::Unmarked, Sends::TextFirst] {
+        for held_first in [true, false] {
+            let (behind, mut fixture, _) = done_over_the_app(true);
+            fixture.frame(stroke(Key::Space, false, sends)).idle(2);
+            let mut typed = vec![key_press(Key::X, Modifiers::NONE), text("x")];
+            if matches!(sends, Sends::TextFirst) {
+                typed.reverse();
+            }
+            let held = stroke(Key::Space, true, sends);
+            fixture.frame(if held_first { [held, typed].concat() } else { [typed, held].concat() });
+            assert_eq!(behind.typed.borrow().as_str(), "x", "{sends:?}, the held key first: {held_first}");
+        }
+    }
 }
