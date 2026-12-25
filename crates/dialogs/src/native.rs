@@ -7,7 +7,9 @@
 //!   the blocking `runModal` (`modal_future.rs:79-118`), the crash this crate exists to avoid, so
 //!   a sheet starts only with a parent in a running app ([`crate::macos::sheet_parent`]). Open and
 //!   Folder don't go through rfd at all on macOS: see [`crate::macos`].
-//! - Windows: the dialog runs on a thread rfd starts when the worker first polls the future.
+//! - Windows: Open and Folder run through rfd on its worker thread; Save uses `IFileSaveDialog`
+//!   directly on the worker thread so the chosen filter (`GetFileTypeIndex`) is reported in
+//!   [`Answer::Saved`].
 //! - Linux and the BSDs: the desktop portal (zenity as a fallback) works when the worker polls the
 //!   future; rfd's optional GTK3 backend runs on rfd's own GTK thread. A portal that cannot show
 //!   its dialog answers "nothing picked" at once, which reads like a cancel; [`timed`] tells the
@@ -94,6 +96,16 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
             }
         },
     };
+    #[cfg(target_os = "windows")]
+    if d.kind == Kind::Save {
+        let parent_hwnd = parent.and_then(|p| p.window_handle().ok()).and_then(|h| match h.as_raw() {
+            raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        });
+        let Some(worker) = worker(reply) else { return Shown::default() };
+        let _ = worker.send(Box::pin(async move { windows_save_file(d, hint.filter, parent_hwnd).into() }));
+        return Shown::default();
+    }
     let mut dialog = rfd::AsyncFileDialog::new();
     if let Some(title) = &d.title {
         dialog = dialog.set_title(title);
@@ -252,6 +264,100 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
     }));
 }
 
+/// Shows the native Windows `IFileSaveDialog` on the dialog worker thread so the selected file
+/// type (`GetFileTypeIndex`) is reported alongside the saved path.
+#[cfg(target_os = "windows")]
+fn windows_save_file(d: FileDialog, start: Option<usize>, parent_hwnd: Option<isize>) -> Answer {
+    use winsafe::prelude::{Handle, shell_IFileDialog, shell_IModalWindow, shell_IShellItem};
+    use winsafe::{self as w, co};
+
+    let run = || -> w::HrResult<Answer> {
+        let com = w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE)?;
+        // winsafe returns Ok(guard) for RPC_E_CHANGED_MODE, but COM failed to initialize STA and
+        // must not be unbalanced with a CoUninitialize call on drop.
+        if com.hr() == co::HRESULT::RPC_E_CHANGED_MODE {
+            std::mem::forget(com);
+            return Err(co::HRESULT::RPC_E_CHANGED_MODE);
+        }
+        let dialog = w::CoCreateInstance::<w::IFileSaveDialog>(&co::CLSID::FileSaveDialog, None::<&w::IUnknown>, co::CLSCTX::INPROC_SERVER)?;
+        let start = start.filter(|&at| at < d.filters.len()).unwrap_or(0);
+        let (default_ext, specs) = windows_filter_specs(&d.filters, start);
+        if let Some(ext) = default_ext.as_deref() {
+            dialog.SetDefaultExtension(ext)?;
+        }
+        dialog.SetFileTypes(&specs)?;
+        if !d.filters.is_empty() {
+            dialog.SetFileTypeIndex(u32::try_from(start + 1).unwrap_or(1))?;
+        }
+        if let Some(dir) = d.directory.as_deref().and_then(|p| p.to_str()) {
+            let dir = dir
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .unwrap_or_else(|| dir.strip_prefix(r"\\?\").unwrap_or(dir).to_string())
+                .replace('/', r"\");
+            if let Ok(item) = w::SHCreateItemFromParsingName::<w::IShellItem>(&dir, None::<&w::IBindCtx>) {
+                dialog.SetFolder(&item)?;
+            }
+        }
+        if let Some(name) = d.file_name.as_deref() {
+            dialog.SetFileName(name)?;
+        }
+        if let Some(title) = d.title.as_deref() {
+            dialog.SetTitle(title)?;
+        }
+        let owner = parent_hwnd.map(craft_win32::handle).unwrap_or(w::HWND::NULL);
+        if !dialog.Show(&owner)? {
+            return Ok(Answer::Cancelled);
+        }
+        let display = dialog.GetResult()?.GetDisplayName(co::SIGDN::FILESYSPATH)?;
+        // winsafe's WString::Display turns malformed UTF-16 into a "PARSING ERROR: ..." string
+        // instead of returning Err; never report that diagnostic as a saved filesystem path.
+        if display.starts_with("PARSING ERROR: ") {
+            return Ok(Answer::Unavailable(format!("Windows save dialog returned an unreadable path ({display})")));
+        }
+        let path = std::path::PathBuf::from(display);
+        let filter = chosen_filter_index(dialog.GetFileTypeIndex().ok(), d.filters.len());
+        Ok(Answer::Saved { path, filter })
+    };
+    match run() {
+        Ok(answer) => answer,
+        Err(hr) => Answer::Unavailable(format!("Windows save dialog failed: {hr}")),
+    }
+}
+
+/// Converts dialog filters into Windows `COMDLG_FILTERSPEC` pairs and the initial default
+/// extension (the starting filter's first non-glob suffix).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_filter_specs(filters: &[crate::Filter], start: usize) -> (Option<String>, Vec<(String, String)>) {
+    let default_ext = filters
+        .get(start)
+        .and_then(|filter| crate::filter::patterns(&filter.extensions, false).into_iter().find_map(|ext| crate::service::supported_suffix(&ext)));
+    let mut specs: Vec<(String, String)> = filters
+        .iter()
+        .map(|filter| {
+            let patterns = crate::filter::patterns(&filter.extensions, false);
+            let spec =
+                if patterns.is_empty() { "*.*".to_string() } else { patterns.iter().map(|ext| format!("*.{ext}")).collect::<Vec<_>>().join(";") };
+            (filter.name.clone(), spec)
+        })
+        .collect();
+    if specs.is_empty() {
+        specs.push(("All Files".to_string(), "*.*".to_string()));
+    }
+    (default_ext, specs)
+}
+
+/// Converts the 1-based index returned by `IFileDialog::GetFileTypeIndex` into a 0-based index
+/// into the request's filters, returning `None` when no filters were offered or the index is out
+/// of range.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn chosen_filter_index(one_based: Option<u32>, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    one_based.and_then(|index| usize::try_from(index).ok()).and_then(|index| index.checked_sub(1)).filter(|&index| index < count)
+}
+
 /// Starts a thread that waits for the dialog sent to it and answers through `reply`. `None` when
 /// the thread couldn't start; `reply` is then dropped, which answers Unavailable.
 fn worker(reply: Reply) -> Option<mpsc::Sender<Pending<DialogAnswer>>> {
@@ -283,5 +389,37 @@ fn block_on<F: Future>(future: F) -> F::Output {
             return output;
         }
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod windows_tests {
+    use craft_ui::testing::trial;
+
+    use super::{chosen_filter_index, windows_filter_specs};
+    use crate::Filter;
+
+    #[trial]
+    fn windows_save_filters_build_specs_and_map_one_based_indices() {
+        let filters = vec![Filter::new("PSD Document", &["psd", "psb"]), Filter::new("PNG", &["png"])];
+        let (default_ext, specs) = windows_filter_specs(&filters, 0);
+        assert_eq!(default_ext.as_deref(), Some("psd"));
+        assert_eq!(specs, vec![("PSD Document".into(), "*.psd;*.psb".into()), ("PNG".into(), "*.png".into())]);
+        let (second_ext, _) = windows_filter_specs(&filters, 1);
+        assert_eq!(second_ext.as_deref(), Some("png"));
+        assert_eq!(chosen_filter_index(Some(1), filters.len()), Some(0));
+        assert_eq!(chosen_filter_index(Some(2), filters.len()), Some(1));
+        assert_eq!(chosen_filter_index(Some(0), filters.len()), None);
+        assert_eq!(chosen_filter_index(Some(3), filters.len()), None);
+        assert_eq!(chosen_filter_index(None, filters.len()), None);
+
+        let (empty_default, empty_specs) = windows_filter_specs(&[], 0);
+        assert_eq!(empty_default, None);
+        assert_eq!(empty_specs, vec![("All Files".into(), "*.*".into())]);
+        assert_eq!(chosen_filter_index(Some(1), 0), None);
+
+        let (glob_default, glob_specs) = windows_filter_specs(&[Filter::new("All", &["*"])], 0);
+        assert_eq!(glob_default, None);
+        assert_eq!(glob_specs, vec![("All".into(), "*.*".into())]);
     }
 }

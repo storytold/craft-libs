@@ -294,7 +294,6 @@ pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
 
 /// The type of a Save suggesting `name`, as an index into `types` (each one's extensions): the one that lists the
 /// longest literal suffix of the name, with the first type winning ties. `None` when no type lists one.
-#[cfg(any(feature = "ui", target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) fn suggested_type<'a>(types: impl Iterator<Item = &'a [String]>, name: &str) -> Option<usize> {
     types
         .enumerate()
@@ -991,6 +990,12 @@ impl FilePanels {
         inner.forced.pop_front()
     }
 
+    /// The type a Windows Save panel starts on: the one of the whole suggested name. The other panels find it themselves.
+    fn start_type(request: &PickRequest) -> Option<usize> {
+        let name = request.file_name.as_deref().filter(|_| cfg!(windows))?;
+        suggested_type(request.filters.iter().map(|f| f.extensions.as_slice()), name)
+    }
+
     /// Queues the native panel of pick `id`.
     fn ask_panel(&mut self, id: PickId, request: &PickRequest) {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
@@ -999,9 +1004,10 @@ impl FilePanels {
         // whole name, extension included: a second panel opens only when the settled name differs from
         // the answered one, as after an edited extension or another type picked (see `finish`).
         let save = request.kind == PickKind::Save;
+        let sandboxed = (self.sandboxed)();
         let hint = SaveHint {
-            keeps_extension: save && (self.sandboxed)(),
-            filter: None,
+            keeps_extension: save && sandboxed,
+            filter: if save && !sandboxed { Self::start_type(request) } else { None },
             picked_type: save && self.request_extension_policy(request).picked_type,
         };
         self.dialogs.ask_save(dialog, hint, id);
@@ -1160,6 +1166,11 @@ impl FilePanels {
                     (Some(settled), _) => settled,
                     (None, Some(name)) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
+                        Self::settled_save_path(policy, &path, &asked, filter)
+                    }
+                    // The Windows panel shows the name without its extension, so an extension in the answer was typed.
+                    (None, None) if cfg!(windows) && from_panel && !in_document_portal(&path) => {
+                        let asked = PickRequest { file_name: self.file_dialog(&request, None).file_name, ..request.clone() };
                         Self::settled_save_path(policy, &path, &asked, filter)
                     }
                     (None, None) => Self::settled_save_path(policy, &path, &request, filter),
@@ -2498,5 +2509,40 @@ pub(crate) mod service_tests {
         assert_eq!(service.write(&present, b"data", WriteIntent::SaveAs), Ok(false));
         assert!(service.exists(&present));
         assert!(!service.exists(&missing));
+    }
+
+    // On Windows, a Save panel starts on the suggested name's type and compares the answer against
+    // the name shown to the panel (which omits a simple lowercase extension), so accepting a
+    // suggested name with capitals or a dotted stem keeps it, switching type updates it, and typing
+    // another known extension wins even if it matches the request's stripped extension.
+    #[cfg(windows)]
+    #[trial]
+    fn windows_save_starts_on_suggested_type_and_settles_against_shown_name() {
+        let scratch = scratch_dir("craft-dialogs-win-save");
+        let dir = scratch.path();
+        let req = |name: &str| PickRequest::save("export").file_name(name).filter("PNG", &["png"]).filter("JPEG", &["jpg", "jpeg"]);
+
+        // Accepting DSC_1234.JPG or v1.2 cover.jpg starts on JPEG (index 1) and keeps the file name;
+        // switching to PNG (index 0) on an untouched DSC_1234.JPG changes the extension to .png.
+        for (suggested, answer_name, expected_start, picked_filter, expected_name) in [
+            ("DSC_1234.JPG", "DSC_1234.JPG", Some(1), 1, "DSC_1234.JPG"),
+            ("v1.2 cover.jpg", "v1.2 cover.jpg", Some(1), 1, "v1.2 cover.jpg"),
+            ("DSC_1234.JPG", "DSC_1234.JPG", Some(1), 0, "DSC_1234.png"),
+            ("photo.jpg", "photo.jpg", Some(1), 1, "photo.jpg"),
+            // Panel opened with "three" (stripped); picking JPEG and typing "four.png" keeps .png.
+            ("three.png", "four.png", Some(0), 1, "four.png"),
+        ] {
+            std::fs::write(dir.join(answer_name), b"old").expect("existing target");
+            let (service, mut panels, log) = service_with(vec![Answer::Saved { path: dir.join(answer_name), filter: Some(picked_filter) }]);
+            let id = service.pick(req(suggested));
+            panels.pump(NONE);
+            assert_eq!(save_panel(&log, &panels, 0).2.filter, expected_start, "start filter for {suggested}");
+            assert_eq!(
+                answered(&service, id),
+                Picked::Saved { path: dir.join(expected_name), file_type: Some(picked_filter) },
+                "settled path for {suggested} -> {answer_name} (filter {picked_filter})"
+            );
+            let _ = std::fs::remove_file(dir.join(answer_name));
+        }
     }
 }
