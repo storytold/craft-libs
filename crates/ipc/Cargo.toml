@@ -11,8 +11,8 @@ repository.workspace = true
 # wasm32-unknown-unknown. Apps gate it by target. interprocess is pinned: the transport behavior is
 # what the tests were run against.
 [dependencies]
-getrandom = "0.2.15"
-interprocess = "=2.4.4"
+getrandom = "0.4.3"
+interprocess = "=2.4.11"
 # Calendar checks only.
 jiff.workspace = true
 serde.workspace = true
@@ -28,7 +28,7 @@ widestring = "1"
 
 [dev-dependencies]
 # Default features off: the tests read local schemas and need no network resolver.
-jsonschema = { version = "0.49.9", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 
 [lints]
 workspace = true
