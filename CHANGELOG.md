@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a number field can be typed as a plain number
+
+- `NumberField::plain_edit` (off by default): at rest the field shows the number with its unit, and an edit, or a step
+  in a field that applies on commit, starts from the number alone, so `+2` typed after it reads as a sum. A unit typed
+  by hand is still read, and the field's accessible value keeps the unit while it is edited.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill
