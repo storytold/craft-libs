@@ -642,6 +642,34 @@ fn a_distorted_box_scales_evenly_about_a_reference_point_anywhere() {
     let folded = BoxState::new([p(0.0, 150.0), p(100.0, 150.0), p(100.0, 100.0), p(0.0, 200.0)], p(20.0, 20.0));
     let half = folded.scaled_about_pivot(0.5, 0.5);
     assert!(half.quad.iter().zip(folded.quad).all(|(a, b)| near(*a, folded.pivot.midpoint(b))), "{half:?}");
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let press = folded.quad[0];
+    let dragged = drag(&folded, &folded, BoxPart::Corner(0), press, folded.pivot.midpoint(press), Mods::NONE, &rules);
+    assert!(dragged.quad.iter().zip(half.quad).all(|(a, b)| near(*a, b)), "{dragged:?}");
+}
+
+/// The sides of a distorted box lean against its axes, so the middle of an edge is off the axis through its own corner.
+#[test]
+fn a_drag_of_a_distorted_side_with_the_reference_point_on_it_scales_nothing_across_it() {
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let quad = [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 120.0), p(0.0, 100.0)];
+    let by = Vec2::new(3.0, -10.0);
+    for i in 0..4u8 {
+        let (a, b) = (quad[usize::from(i)], quad[(usize::from(i) + 1) % 4]);
+        for (pivot, far) in [(a, (i + 1) % 4), (b, i)] {
+            let start = BoxState::new(quad, pivot);
+            for mods in [Mods::NONE, Mods::SHIFT] {
+                let press = a.midpoint(b);
+                let edge = drag(&start, &start, BoxPart::Edge(i), press, press + by, mods, &rules);
+                assert_eq!(edge, start, "edge {i} about {pivot:?}");
+            }
+            // The other corner of the side: it scales along the side alone, so that side stays on its line.
+            let press = quad[usize::from(far)];
+            let corner = drag(&start, &start, BoxPart::Corner(far), press, press + by, Mods::SHIFT, &rules);
+            let across_kept = |q: Point, s: Point| if i % 2 == 0 { (q.y - s.y).abs() } else { (q.x - s.x).abs() } < 5.0;
+            assert!(corner.quad.iter().zip(quad).all(|(q, s)| across_kept(*q, s)), "corner {far} about {pivot:?}: {corner:?}");
+        }
+    }
 }
 
 /// A box distorted by one corner and one in perspective, the reference point at the centre.

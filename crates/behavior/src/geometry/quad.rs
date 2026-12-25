@@ -727,38 +727,49 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
 /// from it.
 fn scale_distorted(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     let q = &g.quad0;
-    let inverse = sides_frame(q, g.pivot0)?.inverse();
     // Seen from the reference point, along the box's sides.
-    let local = |at: Point| (inverse * at).to_vec2();
+    let inverse = sides_frame(q, g.pivot0).map(|frame| frame.inverse());
+    let local = |at: Point| inverse.map(|inverse| (inverse * at).to_vec2());
+    // Opposite sides need not be parallel, so a side can lean against its axis. A reference point on its line leaves
+    // nothing to scale against, though the side's middle or far corner is off the axis.
+    let on_line = |side: usize| {
+        let reach = rounding(q) + 1e-9 * q[side].distance(q[(side + 1) % 4]);
+        point_on_edge(q, side as u8, g.pivot0).distance(g.pivot0) <= reach
+    };
     let ratio = |to: f64, from: f64| if from.abs() > 1e-9 && (to / from).is_finite() { to / from } else { 1.0 };
     let (lo_u, lo_v) = (scale_floor(q, 0, min_side), scale_floor(q, 1, min_side));
     let lo = lo_u.max(lo_v);
     let (ku, kv) = match g.part {
         BoxPart::Corner(i) => {
-            let corner = q[usize::from(i) % 4];
+            let i = usize::from(i) % 4;
+            let corner = q[i];
             let to = corner + (p - g.start);
-            let (from_local, to_local) = (local(corner), local(to));
-            let (ku, kv) = (ratio(to_local.x, from_local.x), ratio(to_local.y, from_local.y));
-            if mods.shift {
-                (ku.max(lo_u), kv.max(lo_v))
-            } else {
+            if !mods.shift && !larger_axis {
                 let arm = corner - g.pivot0;
-                let k = if !larger_axis {
-                    ratio((to - g.pivot0).dot(arm), arm.hypot2())
-                } else if (ku - 1.0).abs() > (kv - 1.0).abs() {
-                    ku
-                } else {
-                    kv
-                };
-                let k = k.max(lo);
+                let k = ratio((to - g.pivot0).dot(arm), arm.hypot2()).max(lo);
                 (k, k)
+            } else {
+                let (from, to) = (local(corner)?, local(to)?);
+                // The corner's sides that run along each axis: 0 or 2, and 3 or 1.
+                let (along_u, along_v) = (if i < 2 { 0 } else { 2 }, if i == 0 || i == 3 { 3 } else { 1 });
+                let ku = if on_line(along_v) { 1.0 } else { ratio(to.x, from.x) };
+                let kv = if on_line(along_u) { 1.0 } else { ratio(to.y, from.y) };
+                if mods.shift {
+                    (ku.max(lo_u), kv.max(lo_v))
+                } else {
+                    let k = if (ku - 1.0).abs() > (kv - 1.0).abs() { ku } else { kv }.max(lo);
+                    (k, k)
+                }
             }
         }
         BoxPart::Edge(i) => {
             let i = usize::from(i) % 4;
+            if on_line(i) {
+                return Some(BoxState { quad: *q, pivot: g.pivot0 });
+            }
             // The middle of a side follows the pointer along its axis. Past the reference point only that axis flips.
             let middle = q[i].midpoint(q[(i + 1) % 4]);
-            let (from, to) = (local(middle), local(middle + (p - g.start)));
+            let (from, to) = (local(middle)?, local(middle + (p - g.start))?);
             if i % 2 == 0 {
                 let k = ratio(to.y, from.y);
                 if mods.shift { (1.0, k.max(lo_v)) } else { (k.max(lo).abs(), k.max(lo)) }
