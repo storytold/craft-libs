@@ -1,0 +1,18 @@
+[package]
+name = "bzip2-rs"
+version = "0.1.2"
+edition = "2018"
+license = "MIT OR Apache-2.0"
+description = "Pure Rust bzip2 decompressor (Craft borrowed-slice adapter)"
+repository = "https://github.com/paolobarbolini/bzip2-rs"
+
+[dependencies]
+crc32fast = "1.2.1"
+tinyvec = "1.1"
+
+[features]
+default = []
+nightly = ["rustc_1_40", "crc32fast/nightly"]
+rustc_1_37 = []
+rustc_1_40 = ["rustc_1_37", "tinyvec/rustc_1_40"]
+rustc_1_51 = []

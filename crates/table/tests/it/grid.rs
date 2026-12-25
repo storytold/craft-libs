@@ -1,0 +1,978 @@
+//! `CellGrid`: End mode, the fill handle, point mode, the rows a pass runs and the chrome over the cells.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use craft_behavior::{CellSelection, EditEvent, Mixed, PartKey, PartRef, ScrollPos};
+use craft_table::ui::{
+    CellAt, CellEdit, CellGrid, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex, SHEET_COLUMNS,
+    SHEET_ROWS, SheetGeometry,
+};
+use craft_ui::contract::PaintUi;
+use craft_ui::primitives::TextRun;
+use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
+use egui::{Event, ImeEvent, Key, Modifiers, Rect, Vec2};
+
+/// The default line sizes of the test sheet, points at 100 %.
+const ROW: f32 = 20.0;
+const COLUMN: f32 = 64.0;
+
+struct Sheet {
+    rows: LineIndex,
+    columns: LineIndex,
+    zoom: Rc<Cell<f32>>,
+}
+
+impl Sheet {
+    fn new(hidden_column: Option<u32>, zoom: Rc<Cell<f32>>) -> Self {
+        let custom: BTreeMap<u32, f32> = hidden_column.into_iter().map(|column| (column, 0.0)).collect();
+        Sheet { rows: LineIndex::new(&BTreeMap::new(), ROW, SHEET_ROWS), columns: LineIndex::new(&custom, COLUMN, SHEET_COLUMNS), zoom }
+    }
+}
+
+impl GridModel for Sheet {
+    fn rows(&self) -> &LineIndex {
+        &self.rows
+    }
+
+    fn columns(&self) -> &LineIndex {
+        &self.columns
+    }
+
+    fn last_used(&self) -> CellAt<u32> {
+        CellAt::new(9, 4)
+    }
+
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, zoom: f32) {
+        self.zoom.set(zoom);
+        ui.draw().text(rect, &TextRun::new(self.cell_text(cell)).elide());
+    }
+
+    fn cell_text(&self, cell: CellAt<u32>) -> String {
+        format!("{}", cell.row * 10 + cell.column)
+    }
+}
+
+struct Rig {
+    fixture: Fixture,
+    state: Rc<RefCell<GridState>>,
+    edits: Rc<RefCell<Vec<GridEdit>>>,
+    committed: Rc<RefCell<Vec<CellEdit>>>,
+    grid: Rc<Cell<Option<egui::Id>>>,
+    geometry: Rc<RefCell<Option<SheetGeometry>>>,
+}
+
+fn rig(hidden_column: Option<u32>, selection: CellSelection<u32>, zoom: f32) -> Rig {
+    rig_with(hidden_column, selection, zoom, |grid| grid)
+}
+
+/// A rig whose grid `configure` sets the props of.
+fn rig_with(hidden_column: Option<u32>, selection: CellSelection<u32>, zoom: f32, configure: impl Fn(CellGrid<'_>) -> CellGrid<'_> + 'static) -> Rig {
+    let state = Rc::new(RefCell::new(GridState::new(selection, zoom)));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let committed = Rc::new(RefCell::new(Vec::new()));
+    let seen_zoom = Rc::new(Cell::new(0.0));
+    let (shown_state, shown_edits, shown_zoom) = (state.clone(), edits.clone(), seen_zoom.clone());
+    let shown_committed = committed.clone();
+    let grid = Rc::new(Cell::new(None));
+    let shown_grid = grid.clone();
+    let geometry = Rc::new(RefCell::new(None));
+    let shown_geometry = geometry.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Sheet::new(hidden_column, shown_zoom.clone());
+        let mut state = shown_state.borrow().clone();
+        let out = configure(CellGrid::new("Sheet", &model, &mut state)).show_sheet(ui);
+        shown_grid.set(Some(out.collection.response.id));
+        *shown_geometry.borrow_mut() = Some(out.geometry);
+        *shown_state.borrow_mut() = state;
+        shown_edits.borrow_mut().extend(out.edits);
+        shown_committed.borrow_mut().extend(out.committed);
+    });
+    fixture.settle();
+    let target = fixture.node_of(grid.get().expect("the grid showed")).expect("the grid has a node");
+    fixture.access(AccessActionKind::Focus, &target);
+    fixture.settle();
+    Rig { fixture, state, edits, committed, grid, geometry }
+}
+
+impl Rig {
+    fn press(&mut self, key: Key, modifiers: Modifiers) {
+        self.fixture.key(key, modifiers);
+        self.fixture.idle(2);
+    }
+
+    fn active(&self) -> Option<CellAt<u32>> {
+        self.state.borrow().selection.active().copied()
+    }
+
+    fn take_edits(&self) -> Vec<GridEdit> {
+        self.edits.borrow_mut().drain(..).collect()
+    }
+
+    /// The rect of a pointer-only part, as the sensing step recorded it.
+    fn part_rect(&self, part: impl Into<PartRef>) -> Rect {
+        let id = self.grid.get().expect("the grid showed");
+        self.fixture.part_rect(id, part).expect("the part was sensed")
+    }
+
+    /// A click at the centre of `part` with `modifiers` held.
+    fn click_part(&mut self, part: impl Into<PartRef>, modifiers: Modifiers) {
+        let at = self.part_rect(part).center();
+        self.fixture.hold(modifiers).click_at(at).hold(Modifiers::NONE).idle(2);
+    }
+
+    /// An AccessKit request for a selection of the characters from `anchor` to `focus` of the text the open cell shows.
+    fn request_selection(&self, anchor: usize, focus: usize) -> Event {
+        let grid = self.fixture.node_of(self.grid.get().expect("the grid showed")).expect("the grid has a node");
+        let nodes = &self.fixture.tree().update().nodes;
+        let run = nodes.iter().find(|(_, node)| node.role() == Role::TextRun).map(|(id, _)| *id).expect("a text run");
+        let position = |character_index| TextPosition { node: run, character_index };
+        Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(grid.node.raw()),
+            data: Some(ActionData::SetTextSelection(TextSelection { anchor: position(anchor), focus: position(focus) })),
+        })
+    }
+
+    /// The cell under the screen point `at` in the last pass's geometry.
+    fn cell_under(&self, at: egui::Pos2) -> CellAt<u32> {
+        let geometry = self.geometry.borrow();
+        let geometry = geometry.as_ref().expect("the grid showed");
+        geometry.cell_at(geometry.mirror_pos(at))
+    }
+
+    fn drag_part(&mut self, part: impl Into<PartRef>, by: Vec2) {
+        let from = self.part_rect(part).center();
+        self.fixture.drag_at(from, by);
+    }
+}
+
+fn a1() -> CellSelection<u32> {
+    CellSelection::cell(CellAt::new(0, 0))
+}
+
+/// End alone only arms End mode; the next arrow jumps to the data edge, and Ctrl+End goes to the last used cell. End
+/// toggles the mode, and End then Home goes to the last used cell.
+#[trial]
+fn end_arms_a_jump_and_ctrl_end_goes_to_the_last_used_cell() {
+    let mut armed = rig(None, a1(), 1.0);
+    armed.press(Key::End, Modifiers::NONE);
+    assert_eq!(armed.active(), Some(CellAt::new(0, 0)), "End alone moves nothing");
+    armed.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(armed.active(), Some(CellAt::new(SHEET_ROWS - 1, 0)), "the arrow after End jumps to the data edge");
+    armed.press(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(armed.active(), Some(CellAt::new(SHEET_ROWS - 2, 0)), "the mode ends with that arrow");
+    armed.press(Key::End, Modifiers::COMMAND);
+    assert_eq!(armed.active(), Some(CellAt::new(9, 4)));
+
+    let mut twice = rig(None, a1(), 1.0);
+    twice.press(Key::End, Modifiers::NONE);
+    twice.press(Key::End, Modifiers::NONE);
+    twice.press(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(twice.active(), Some(CellAt::new(1, 0)), "End twice leaves the mode, so the arrow steps one row");
+
+    let mut homed = rig(None, a1(), 1.0);
+    homed.press(Key::End, Modifiers::NONE);
+    homed.press(Key::Home, Modifiers::NONE);
+    assert_eq!(homed.active(), Some(CellAt::new(9, 4)), "End then Home goes to the last used cell");
+}
+
+fn selected_block() -> CellSelection<u32> {
+    CellSelection::range(CellRange::cells(CellAt::new(1, 1), CellAt::new(2, 2)))
+}
+
+#[trial]
+fn the_fill_handle_drags_a_range() {
+    let mut rig = rig(None, selected_block(), 1.0);
+    rig.drag_part(PartKey::new("fill_handle"), Vec2::Y * (ROW * 1.5));
+    let fills: Vec<_> =
+        rig.take_edits().into_iter().filter_map(|edit| if let GridEdit::Fill { range, .. } = edit { Some(range) } else { None }).collect();
+    assert!(matches!(fills.first(), Some(EditEvent::Begin { .. })));
+    assert!(
+        matches!(fills.last(), Some(EditEvent::Commit { after, .. }) if after.rows().end() - after.rows().start() == 3),
+        "the handle sits on the block corner, so 1.5 rows down ends in the second row below: the range grows two rows"
+    );
+}
+
+#[trial]
+fn point_mode_inserts_an_absolute_reference() {
+    let mut rig = rig(None, CellSelection::cell(CellAt::new(5, 5)), 1.0);
+    rig.fixture.type_text("=");
+    rig.fixture.idle(2);
+    rig.press(Key::ArrowUp, Modifiers::NONE);
+    rig.press(Key::Enter, Modifiers::NONE);
+    assert!(rig.take_edits().iter().any(|edit| matches!(edit, GridEdit::BeginEdit { .. })));
+    let written = rig.committed.borrow().last().cloned();
+    assert_eq!(written, Some(CellEdit::new(CellAt::new(5, 5), "=$F$5")), "the arrow pointed at the cell above and Enter committed the formula");
+}
+
+/// Text composed in the open cell stands in the place of the selected text from its first character on, and cancelling
+/// the composition does not bring the selected text back.
+#[trial]
+fn composed_text_replaces_the_selection_in_the_open_cell() {
+    let cell = CellAt::new(5, 5);
+    for (ends_with, written) in [("x", "5x"), ("", "5")] {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let ime = |rig: &mut Rig, events: Vec<ImeEvent>| {
+            rig.fixture.frame(events.into_iter().map(Event::Ime).collect());
+            rig.fixture.idle(2);
+        };
+        let preedit = |text: &str| ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None };
+        ime(&mut rig, vec![preedit("x")]);
+        let shown: Vec<_> = rig.fixture.texts().iter().map(|painted| painted.text.clone()).filter(|text| text.contains('x')).collect();
+        assert_eq!(shown, ["5x"], "the cell while composing");
+        ime(&mut rig, vec![preedit(""), ImeEvent::Commit(ends_with.to_owned())]);
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(rig.committed.borrow().last(), Some(&CellEdit::new(cell, written)), "ended with {ends_with:?}");
+    }
+}
+
+/// How the cell or the window is left, for a message, and its events for a point in another cell.
+type Leaving<'a> = (&'a str, fn(egui::Pos2) -> Vec<Event>);
+
+/// Leaves the open cell with text composed over its last character by each of `endings`, the events of one frame for a
+/// press at a point in another cell, and checks that the composed text is kept as typed, in the selection's place, and
+/// goes into no other cell.
+fn check_leaving_a_composition(endings: [Leaving; 2]) {
+    let cell = CellAt::new(5, 5);
+    for (how, ending) in endings {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.frame(vec![pointer::moved(other)]);
+        rig.fixture.frame(vec![preedit("x")]);
+        rig.fixture.idle(2);
+        rig.fixture.frame(ending(other));
+        rig.fixture.frame(vec![pointer::release(other), Event::WindowFocused(true)]);
+        rig.fixture.idle(2);
+        assert_eq!(rig.committed.borrow().is_empty(), how == "the window", "only the window being left keeps the cell open: {how}");
+        // A second press elsewhere commits what is still open.
+        rig.fixture.click_at(other + egui::vec2(COLUMN, 0.0)).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, "5x")], "left by {how}");
+    }
+}
+
+#[trial]
+fn text_composed_in_the_open_cell_is_kept_when_the_cell_or_the_window_is_left() {
+    check_leaving_a_composition([
+        ("a press", |at| vec![pointer::press(at)]),
+        ("the window", |_| vec![Event::WindowFocused(false), Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]),
+    ]);
+}
+
+#[trial]
+fn text_composed_in_the_open_cell_is_kept_when_the_cell_and_the_window_are_left_in_one_frame() {
+    check_leaving_a_composition([
+        ("a press, then the window", |at| vec![pointer::press(at), Event::WindowFocused(false)]),
+        ("the window, then a press", |at| vec![Event::WindowFocused(false), pointer::press(at)]),
+    ]);
+}
+
+fn preedit(text: &str) -> Event {
+    Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })
+}
+
+fn commit(text: &str) -> Event {
+    Event::Ime(ImeEvent::Commit(text.to_owned()))
+}
+
+/// The frames for a point in the open cell and one in another cell, and the texts committed.
+type EndsOnce<'a> = (fn(egui::Pos2, egui::Pos2) -> Vec<Vec<Event>>, &'a [&'a str]);
+
+/// Sends each row's frames to the open cell, whose last character is selected: `frames` gives them for a point in the
+/// open cell and one in another cell. Then checks that nothing opened a cell, and what is committed once a press
+/// elsewhere closed what is still open.
+fn check_ends_once(rows: &[EndsOnce]) {
+    let cell = CellAt::new(5, 5);
+    for (frames, committed) in rows {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        // The cell holds "55".
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        let centre = |at| rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(at).center();
+        let other = centre(CellAt::new(2, 2));
+        let frames = frames(centre(cell), other);
+        rig.take_edits();
+        for events in &frames {
+            rig.fixture.frame(events.clone());
+            rig.fixture.idle(1);
+        }
+        for event in frames.iter().flatten() {
+            if let Event::PointerButton { pos, .. } = event {
+                rig.fixture.frame(vec![pointer::release(*pos)]);
+            }
+        }
+        rig.fixture.idle(2);
+        let opened = rig.take_edits().into_iter().filter(|edit| matches!(edit, GridEdit::BeginEdit { .. })).count();
+        assert_eq!(opened, 0, "a cell opened: {frames:?}");
+        rig.fixture.click_at(other + egui::vec2(COLUMN, 0.0)).idle(2);
+        let expected: Vec<_> = committed.iter().map(|text| CellEdit::new(cell, *text)).collect();
+        assert_eq!(*rig.committed.borrow(), expected, "{frames:?}");
+    }
+}
+
+/// A press ends the composition with its text kept: what the input method still sends for it goes into no cell.
+#[trial]
+fn a_late_commit_behind_a_press_goes_into_no_cell() {
+    check_ends_once(&[
+        (|_, other| vec![vec![preedit("x")], vec![pointer::moved(other), pointer::press(other), preedit(""), commit("x")]], &["5x"]),
+        (|_, other| vec![vec![preedit("x")], vec![pointer::moved(other), pointer::press(other)], vec![preedit("")], vec![commit("x")]], &["5x"]),
+    ]);
+}
+
+/// The same for a composition that starts in the press's own frame, on another cell and inside the open one.
+#[trial]
+fn a_late_commit_of_a_composition_started_beside_a_press_goes_into_no_cell() {
+    check_ends_once(&[
+        (|_, other| vec![vec![pointer::moved(other)], vec![preedit("x"), pointer::press(other)], vec![preedit(""), commit("x")]], &["5x"]),
+        (|open, _| vec![vec![pointer::moved(open)], vec![preedit("x"), pointer::press(open)], vec![preedit(""), commit("x")]], &["5x"]),
+    ]);
+}
+
+/// A commit in the frame of the key that closes the cell goes into that cell and opens none.
+#[trial]
+fn a_commit_beside_the_key_that_closes_the_cell_goes_into_that_cell() {
+    check_ends_once(&[
+        (|_, _| vec![vec![preedit("x")], vec![preedit(""), commit("x"), key_press(Key::Tab, Modifiers::NONE)]], &["5x"]),
+        (|_, other| vec![vec![pointer::moved(other)], vec![preedit("x")], vec![preedit(""), commit("x"), pointer::press(other)]], &["5x"]),
+    ]);
+}
+
+/// A press on another cell ends the composition for the input method too: text composed next goes into that cell, once.
+#[trial]
+fn text_composed_after_a_press_ended_a_composition_goes_into_the_pressed_cell() {
+    let (cell, pressed) = (CellAt::new(5, 5), CellAt::new(2, 2));
+    let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+    // The cell holds "55".
+    rig.press(Key::F2, Modifiers::NONE);
+    rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+    let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(pressed).center();
+    rig.fixture.frame(vec![pointer::moved(other)]);
+    let mut reset = None;
+    for events in [vec![preedit("x")], vec![pointer::press(other)], vec![pointer::release(other)], Vec::new()] {
+        reset = rig.fixture.frame(events).ime().and_then(|ime| ime.reset).or(reset);
+    }
+    let request_id = reset.expect("the input method is asked to drop its composition");
+    for events in [vec![Event::ImeResetCompleted { request_id }], vec![preedit("n")], vec![preedit(""), commit("n")]] {
+        rig.fixture.frame(events);
+    }
+    // An Enter right behind a commit is taken for the key that confirmed it.
+    rig.fixture.idle(2);
+    rig.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, "5x"), CellEdit::new(pressed, "n")]);
+}
+
+/// Composing text counts as typed when an arrow asks whether a formula waits for a reference.
+#[trial]
+fn an_arrow_while_composing_in_a_formula_reads_the_text_as_shown() {
+    let cell = CellAt::new(5, 5);
+    // Whether F2 opens the cell and the last typed character is selected, what is typed and composed, the arrow, what is
+    // typed behind it.
+    for (edit, typed, composed, arrow, behind, written) in
+        [(true, "=0", "7", Key::ArrowLeft, "9", "=97"), (false, "=", "7", Key::ArrowUp, "", "=7"), (false, "=1", "+", Key::ArrowUp, "", "=1+$F$5")]
+    {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        if edit {
+            // The cell holds "55".
+            rig.press(Key::F2, Modifiers::NONE);
+            rig.press(Key::Backspace, Modifiers::NONE);
+            rig.press(Key::Backspace, Modifiers::NONE);
+        }
+        rig.fixture.type_text(typed).idle(2);
+        if edit {
+            rig.press(Key::ArrowLeft, Modifiers::SHIFT);
+        }
+        rig.fixture.frame(vec![preedit(composed)]);
+        rig.fixture.idle(2);
+        rig.press(arrow, Modifiers::NONE);
+        rig.fixture.type_text(behind).idle(2);
+        rig.press(Key::Enter, Modifiers::NONE);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{composed:?} composed in {typed:?}");
+    }
+}
+
+/// A caret move or a selection while composing acts on the text as shown: the composition ends, its text in the cell once,
+/// also when the input method ends it or goes on with it in the same frame.
+#[trial]
+fn a_caret_move_or_a_selection_while_composing_in_the_open_cell_keeps_its_text_once() {
+    let cell = CellAt::new(5, 5);
+    let key = |key, modifiers| move |_: &Rig| vec![key_press(key, modifiers)];
+    let select = |anchor, focus| move |rig: &Rig| vec![rig.request_selection(anchor, focus)];
+    let copy_and_left = |_: &Rig| vec![Event::Copy, key_press(Key::ArrowLeft, Modifiers::NONE)];
+    let typed = |text: &'static str| move |_: &Rig| vec![Event::Text(text.to_owned())];
+    let copy_and_type = |_: &Rig| vec![Event::Copy, Event::Text("a".to_owned())];
+    let select_and_type = |rig: &Rig| vec![rig.request_selection(1, 0), Event::Text("a".to_owned())];
+    let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    // What is composed behind the "55" of the cell, the move or selection, what the input method sends behind it in the same
+    // frame, and in the next, and what the cell holds once "9" is typed.
+    type Row<'a> = (&'a str, &'a dyn Fn(&Rig) -> Vec<Event>, Vec<Event>, Vec<Event>, &'a str);
+    let rows: [Row; 18] = [
+        ("x", &key(Key::ArrowLeft, shift), vec![], vec![], "559"),
+        ("x", &key(Key::ArrowLeft, none), vec![], vec![], "559x"),
+        ("x", &key(Key::ArrowLeft, none), vec![preedit(""), commit("x")], vec![], "559x"),
+        ("x", &key(Key::ArrowLeft, none), vec![], vec![preedit(""), commit("x")], "559x"),
+        ("x", &copy_and_left, vec![preedit(""), commit("x")], vec![], "559x"),
+        ("x", &select(0, 0), vec![], vec![preedit(""), commit("x")], "955x"),
+        ("x", &select(0, 0), vec![commit("x")], vec![], "955x"),
+        ("x", &select(1, 0), vec![preedit(""), commit("x")], vec![], "95x"),
+        ("x", &select(0, 0), vec![preedit("xy")], vec![preedit(""), commit("xy")], "955xy"),
+        ("ka", &select(4, 4), vec![preedit(""), commit("か")], vec![], "55か9"),
+        ("ka", &select(3, 3), vec![preedit(""), commit("か")], vec![], "55か9"),
+        ("ka", &select(3, 1), vec![], vec![], "59a"),
+        // A typed text takes the composing text's place, as the web sends the end of a composition. What comes behind it is
+        // the next composition, unless something in front of it has ended this one.
+        ("x", &typed("x"), vec![], vec![commit("")], "55x9"),
+        ("x", &typed("a"), vec![preedit("xy")], vec![preedit(""), commit("xy")], "55axy9"),
+        ("x", &typed("a"), vec![preedit(""), commit("xy")], vec![], "55axy9"),
+        ("x", &copy_and_type, vec![preedit("xy")], vec![preedit(""), commit("xy")], "55axy9"),
+        ("x", &select_and_type, vec![preedit(""), commit("x")], vec![], "a95x"),
+        ("x", &select_and_type, vec![preedit("xy")], vec![preedit(""), commit("xy")], "a95xy"),
+    ];
+    for (row, (composed, acts, beside, behind, written)) in rows.into_iter().enumerate() {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.fixture.frame(vec![preedit(composed)]);
+        rig.fixture.idle(2);
+        let mut events = acts(&rig);
+        events.extend(beside);
+        rig.fixture.frame(events);
+        rig.fixture.frame(behind);
+        rig.fixture.idle(2);
+        rig.fixture.type_text("9").idle(2);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.click_at(other).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "row {row}");
+    }
+}
+
+/// A selection stays on its characters when the input method deletes text around the composing text in the same frame.
+#[trial]
+fn a_selection_beside_a_deletion_around_the_composing_text_stays_on_its_characters() {
+    let cell = CellAt::new(5, 5);
+    // "か" is composed between the two 5s of the cell and committed as "kana". The selection in the text as shown, how much
+    // is deleted before and after it, and what the cell holds once "9" is typed.
+    let rows = [
+        ((1, 0), (0, 0), "9kana5"),
+        ((1, 0), (1, 0), "9kana5"),
+        ((1, 1), (1, 0), "9kana5"),
+        ((0, 1), (0, 1), "9kana"),
+        ((2, 2), (0, 1), "5kana9"),
+        ((3, 2), (0, 1), "5kana9"),
+        ((3, 2), (1, 0), "kana9"),
+        ((3, 0), (1, 1), "9"),
+    ];
+    for ((anchor, focus), (before_chars, after_chars), written) in rows {
+        let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+        rig.press(Key::F2, Modifiers::NONE);
+        rig.press(Key::ArrowLeft, Modifiers::NONE);
+        rig.fixture.frame(vec![preedit("か")]);
+        rig.fixture.idle(2);
+        let select = rig.request_selection(anchor, focus);
+        let delete = Event::Ime(ImeEvent::DeleteSurrounding { before_chars, after_chars });
+        rig.fixture.frame(vec![select, delete, preedit(""), commit("kana")]);
+        rig.fixture.idle(2);
+        rig.fixture.type_text("9").idle(2);
+        let other = rig.geometry.borrow().as_ref().expect("the grid showed").cell_rect(CellAt::new(2, 2)).center();
+        rig.fixture.click_at(other).idle(2);
+        assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, written)], "{anchor}..{focus}, {before_chars} and {after_chars} deleted");
+    }
+}
+
+/// An arrow that leaves the cell ends the composition in its own frame: its text stays in that cell, and nothing the input
+/// method sends later goes into the next one.
+#[trial]
+fn an_arrow_that_leaves_the_cell_keeps_the_composed_text_in_it() {
+    let cell = CellAt::new(5, 5);
+    for typed in ["=", "=1", "7"] {
+        for key in [Key::ArrowRight, Key::ArrowUp, Key::PageDown] {
+            let mut rig = rig(None, CellSelection::cell(cell), 1.0);
+            rig.fixture.type_text(typed).idle(2);
+            rig.fixture.frame(vec![preedit("x")]);
+            rig.take_edits();
+            // Each in the very next frame.
+            for event in [key_press(key, Modifiers::NONE), preedit(""), commit("x")] {
+                rig.fixture.frame(vec![event]);
+            }
+            rig.fixture.idle(2);
+            assert!(rig.take_edits().is_empty(), "no other cell opens: {typed:?}, {key:?}");
+            assert_eq!(*rig.committed.borrow(), [CellEdit::new(cell, format!("{typed}x"))], "{typed:?}, {key:?}");
+        }
+    }
+}
+
+/// The column resizes among `edits`, as the column and the kind of event, in order.
+fn resize_steps(edits: Vec<GridEdit>) -> Vec<(u32, &'static str)> {
+    edits
+        .into_iter()
+        .filter_map(|edit| match edit {
+            GridEdit::ResizeColumn { column, width, .. } => Some((
+                column,
+                match width {
+                    EditEvent::Begin { .. } => "begin",
+                    EditEvent::Update { .. } => "update",
+                    EditEvent::Commit { .. } => "commit",
+                    EditEvent::Cancel { .. } => "cancel",
+                    _ => "other",
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// With headings off and `ColumnEdges::Cells`, a column's end edge over the cells resizes it as one gesture that Esc
+/// cancels; a press beside it selects the cell. With `ColumnEdges::Headers` the same drag only selects, and with
+/// headings on the header edge resizes.
+#[trial]
+fn a_cell_edge_resizes_its_column_in_a_sheet_without_headings() {
+    let edge = || PartKey::new("column_edge").at(1);
+    let headless = |edges: ColumnEdges| rig_with(None, a1(), 1.0, move |grid| grid.headings(false).column_edges(edges));
+
+    let mut cells = headless(ColumnEdges::Cells);
+    let from = cells.part_rect(edge()).center();
+    cells.drag_part(edge(), Vec2::X * 30.0);
+    let steps = resize_steps(cells.take_edits());
+    assert_eq!(steps.first(), Some(&(1, "begin")), "{steps:?}");
+    assert_eq!(steps.last(), Some(&(1, "commit")), "{steps:?}");
+    assert!(steps.contains(&(1, "update")) && steps.iter().all(|(column, _)| *column == 1), "{steps:?}");
+
+    cells.fixture.drag_hold_at(from, Vec2::X * 30.0);
+    cells.fixture.key(Key::Escape, Modifiers::NONE);
+    cells.fixture.release_at(from + Vec2::X * 30.0);
+    let steps = resize_steps(cells.take_edits());
+    assert_eq!(steps.first(), Some(&(1, "begin")), "{steps:?}");
+    assert!(steps.contains(&(1, "cancel")) && !steps.contains(&(1, "commit")), "Esc cancels the drag: {steps:?}");
+
+    let beside = from - Vec2::X * (COLUMN / 2.0);
+    cells.fixture.click_at(beside).idle(2);
+    assert_eq!(cells.active(), Some(cells.cell_under(beside)), "a press beside the edge selects the cell");
+    assert!(resize_steps(cells.take_edits()).is_empty(), "a press beside the edge resizes nothing");
+
+    let mut headers = headless(ColumnEdges::Headers);
+    headers.fixture.drag_at(from, Vec2::X * 30.0);
+    assert!(resize_steps(headers.take_edits()).is_empty(), "no edge over the cells with ColumnEdges::Headers");
+    assert_eq!(headers.active(), Some(headers.cell_under(from)), "the drag selects the cell instead");
+
+    let mut with_headings = rig(None, a1(), 1.0);
+    with_headings.drag_part(edge(), Vec2::X * 30.0);
+    let steps = resize_steps(with_headings.take_edits());
+    assert_eq!(steps.first(), Some(&(1, "begin")), "{steps:?}");
+    assert_eq!(steps.last(), Some(&(1, "commit")), "{steps:?}");
+}
+
+/// A drag whose only move arrives in its release's frame still resizes: the drag starts where the pointer already is.
+/// Esc on a running resize reports the width it started from.
+#[trial]
+fn an_edge_drag_moved_only_in_its_release_frame_resizes_and_esc_reports_the_start() {
+    let mut rig = rig(None, a1(), 1.0);
+    let from = rig.part_rect(PartKey::new("column_edge").at(1)).center();
+    let to = from + Vec2::X * 30.0;
+    rig.fixture.frame(vec![pointer::moved(from)]);
+    rig.fixture.frame(vec![pointer::press(from)]);
+    rig.fixture.frame(vec![pointer::moved(to), pointer::release(to)]);
+    rig.fixture.idle(2);
+    let widths = |edits: Vec<GridEdit>| {
+        edits.into_iter().find_map(|edit| match edit {
+            GridEdit::ResizeColumn { width: EditEvent::Commit { before: Mixed::Same(before), after, .. }, .. } => Some((before, after)),
+            _ => None,
+        })
+    };
+    let (before, after) = widths(rig.take_edits()).expect("the release commits a resize");
+    assert!(after > before, "the column grew by the drag: {before} -> {after}");
+
+    rig.fixture.drag_hold_at(from, Vec2::X * 30.0);
+    rig.fixture.key(Key::Escape, Modifiers::NONE);
+    rig.fixture.release_at(to);
+    let cancelled = rig.take_edits().into_iter().find_map(|edit| match edit {
+        GridEdit::ResizeColumn { width: EditEvent::Cancel { before, .. }, .. } => Some(before),
+        _ => None,
+    });
+    assert_eq!(cancelled, Some(Some(Mixed::Same(before))), "the cancel names the width the drag started from (the sheet keeps its widths)");
+}
+
+/// The test sheet, recording the rows whose cells it paints.
+struct Painted {
+    sheet: Sheet,
+    rows: Rc<RefCell<BTreeSet<u32>>>,
+}
+
+impl GridModel for Painted {
+    fn rows(&self) -> &LineIndex {
+        self.sheet.rows()
+    }
+
+    fn columns(&self) -> &LineIndex {
+        self.sheet.columns()
+    }
+
+    fn last_used(&self) -> CellAt<u32> {
+        self.sheet.last_used()
+    }
+
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, zoom: f32) {
+        self.rows.borrow_mut().insert(cell.row);
+        self.sheet.paint_cell(ui, rect, cell, zoom);
+    }
+
+    fn cell_text(&self, cell: CellAt<u32>) -> String {
+        self.sheet.cell_text(cell)
+    }
+}
+
+/// A pass runs only the rows in view: a row holds no stops and its height is exact, so no row out of view needs to
+/// run before it scrolls in.
+#[trial]
+fn a_pass_runs_only_the_rows_in_view() {
+    const ROOM: Vec2 = Vec2::new(400.0, 300.0);
+    let painted = Rc::new(RefCell::new(BTreeSet::new()));
+    let rows = painted.clone();
+    let state = RefCell::new(GridState::new(a1(), 1.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Painted { sheet: Sheet::new(None, Rc::new(Cell::new(1.0))), rows: rows.clone() };
+        let mut shown = state.borrow().clone();
+        CellGrid::new("Sheet", &model, &mut shown).show_sheet(ui);
+        *state.borrow_mut() = shown;
+    });
+    fixture.room(ROOM).settle();
+    painted.borrow_mut().clear();
+    fixture.idle(1);
+    let painted = painted.borrow();
+    assert!(painted.contains(&0), "the first row is in view");
+    let in_view = (ROOM.y / ROW).ceil() as u32;
+    assert!(painted.iter().all(|&row| row < in_view), "rows past the view ran: {painted:?}");
+}
+
+/// A short sheet, five rows of two columns, that records the rows it paints.
+struct Short {
+    rows: LineIndex,
+    columns: LineIndex,
+    painted: Rc<RefCell<BTreeSet<u32>>>,
+}
+
+impl GridModel for Short {
+    fn rows(&self) -> &LineIndex {
+        &self.rows
+    }
+
+    fn columns(&self) -> &LineIndex {
+        &self.columns
+    }
+
+    fn last_used(&self) -> CellAt<u32> {
+        CellAt::new(4, 1)
+    }
+
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, _zoom: f32) {
+        self.painted.borrow_mut().insert(cell.row);
+        ui.draw().text(rect, &TextRun::new(self.cell_text(cell)).elide());
+    }
+
+    fn cell_text(&self, cell: CellAt<u32>) -> String {
+        format!("{}", cell.row * 10 + cell.column)
+    }
+}
+
+/// A sheet with the natural height shows every row, though its room holds fewer, and owns no scroll: a sheet inside a
+/// scrolling dialog body (a chart's data) leaves the scrolling to the body.
+#[trial]
+fn a_sheet_with_the_natural_height_shows_every_row() {
+    const ROOM: Vec2 = Vec2::new(400.0, ROW * 2.0);
+    let painted = Rc::new(RefCell::new(BTreeSet::new()));
+    let rows = painted.clone();
+    let state = RefCell::new(GridState::new(a1(), 1.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: rows.clone() };
+        let mut shown = state.borrow().clone();
+        CellGrid::new("Sheet", &model, &mut shown).headings(false).natural_height(true).show_sheet(ui);
+        *state.borrow_mut() = shown;
+    });
+    fixture.room(ROOM).settle();
+    painted.borrow_mut().clear();
+    fixture.idle(1);
+    assert_eq!(painted.borrow().len(), 5, "every row is shown: {:?}", painted.borrow());
+}
+
+/// A sheet with the natural height in a form's custom row is measured at its full size: every row shows and a button
+/// under it stands inside the row, as in a chart's data dialog.
+#[trial]
+fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog};
+    use std::sync::{Arc, Mutex};
+
+    const ROWS: u32 = 5;
+    let state = Arc::new(Mutex::new(GridState::new(a1(), 1.0)));
+    let mut fixture = Fixture::new(move |ui| {
+        let state = state.clone();
+        let rows = vec![
+            Param::custom("data", "Data", move |ui, _, _| {
+                Stack::new()
+                    .show(ui, |ui, _| {
+                        let model = Short { rows: LineIndex::uniform(ROW, ROWS), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        CellGrid::new("Sheet", &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
+                        Button::new("Add Row").show(ui);
+                    })
+                    .output
+            })
+            .full_width(),
+        ];
+        let mut fields = DialogFields::new();
+        ParamDialog::new("chart", "Chart", rows).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.room(Vec2::new(1000.0, 800.0)).settle();
+    let sheet = fixture.by_label("Sheet").expect("the sheet").rect;
+    let add = fixture.by_label("Add Row").expect("the button").rect;
+    assert!(sheet.height() >= ROW * ROWS as f32 && sheet.width() >= COLUMN * 4.0, "the sheet takes its full size: {sheet:?}");
+    assert!(craft_ui::testing::relations::above(sheet, add), "the button stands under the sheet: {sheet:?} over {add:?}");
+    let dialog = fixture.by_label("Chart").expect("the dialog").rect;
+    assert!(craft_ui::testing::relations::inside(add, dialog), "the button is inside the dialog: {add:?} in {dialog:?}");
+}
+
+/// Alt+Enter and Ctrl+Enter open the active cell's editor, as F2 does.
+#[trial]
+fn alt_or_ctrl_enter_opens_the_active_cell() {
+    for modifiers in [Modifiers::ALT, Modifiers::CTRL] {
+        let mut rig = rig(None, a1(), 1.0);
+        rig.press(Key::Enter, modifiers);
+        assert!(rig.take_edits().iter().any(|edit| matches!(edit, GridEdit::BeginEdit { typed: None, .. })), "{modifiers:?}+Enter opens the editor");
+        assert_eq!(rig.active(), Some(CellAt::new(0, 0)), "{modifiers:?}+Enter does not advance");
+    }
+}
+
+/// Shift+click on a column header extends the current range from the anchor's column; Cmd+click adds the whole
+/// column as a new range.
+#[trial]
+fn header_shift_click_extends_and_cmd_click_adds_a_whole_line() {
+    let mut rig = rig(None, a1(), 1.0);
+    let column = |at: u64| PartKey::new("column_header").at(at);
+    rig.click_part(column(1), Modifiers::NONE);
+    rig.click_part(column(3), Modifiers::SHIFT);
+    let whole = (0..=SHEET_ROWS - 1, 1..=3);
+    {
+        let state = rig.state.borrow();
+        let ranges = state.selection.ranges();
+        assert_eq!(ranges.len(), 1, "Shift extends the one range: {ranges:?}");
+        assert_eq!((ranges[0].rows(), ranges[0].column_span()), whole, "columns B to D, whole");
+    }
+    rig.click_part(column(5), Modifiers::COMMAND);
+    let state = rig.state.borrow();
+    let ranges = state.selection.ranges();
+    assert_eq!(ranges.len(), 2, "Cmd adds a range: {ranges:?}");
+    assert_eq!((ranges[0].rows(), ranges[0].column_span()), whole, "the first range stays");
+    assert_eq!((ranges[1].rows(), ranges[1].column_span()), (0..=SHEET_ROWS - 1, 5..=5), "the new range is all of column F");
+}
+
+/// A pinch (Cmd/Ctrl with the wheel) over the grid zooms it about the pointer: the cell under the pointer stays there.
+#[trial]
+fn a_pinch_zooms_about_the_pointer() {
+    let mut rig = rig(None, a1(), 1.0);
+    let target = rig.fixture.node_of(rig.grid.get().expect("the grid showed")).expect("the grid has a node");
+    let at = target.rect.center();
+    let before = rig.cell_under(at);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    rig.fixture.frame(vec![pointer::zoom_wheel(40.0)]);
+    rig.fixture.idle(3);
+    let zoom = rig.state.borrow().zoom;
+    assert!(zoom > 1.0 && zoom <= 4.0, "the zoom grew within the sheet's range: {zoom}");
+    assert_eq!(rig.cell_under(at), before, "the cell under the pointer stays under it");
+}
+
+/// The cells a sheet painted, with the rect of each.
+type PaintedCells = Rc<RefCell<Vec<(CellAt<u32>, Rect)>>>;
+
+/// The test sheet with cells B3:C4 merged and the first row and column frozen, recording each cell it paints.
+struct Merged {
+    sheet: Sheet,
+    merges: [CellRange<u32>; 1],
+    painted: PaintedCells,
+}
+
+impl GridModel for Merged {
+    fn rows(&self) -> &LineIndex {
+        self.sheet.rows()
+    }
+
+    fn columns(&self) -> &LineIndex {
+        self.sheet.columns()
+    }
+
+    fn last_used(&self) -> CellAt<u32> {
+        self.sheet.last_used()
+    }
+
+    fn frozen(&self) -> (u32, u32) {
+        (1, 1)
+    }
+
+    fn merges(&self) -> &[CellRange<u32>] {
+        &self.merges
+    }
+
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, zoom: f32) {
+        self.painted.borrow_mut().push((cell, rect));
+        self.sheet.paint_cell(ui, rect, cell, zoom);
+    }
+
+    fn cell_text(&self, cell: CellAt<u32>) -> String {
+        self.sheet.cell_text(cell)
+    }
+}
+
+/// A merged cell paints once, over the whole of the rows and columns it spans, and none of the cells it covers paints.
+#[trial]
+fn a_merged_cell_paints_once_over_all_its_rows() {
+    let painted = Rc::new(RefCell::new(Vec::new()));
+    let seen = painted.clone();
+    let state = RefCell::new(GridState::new(a1(), 1.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let merges = [CellRange::cells(CellAt::new(2, 1), CellAt::new(3, 2))];
+        let model = Merged { sheet: Sheet::new(None, Rc::new(Cell::new(1.0))), merges, painted: seen.clone() };
+        let mut shown = state.borrow().clone();
+        CellGrid::new("Sheet", &model, &mut shown).show_sheet(ui);
+        *state.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    painted.borrow_mut().clear();
+    fixture.idle(1);
+    let painted = painted.borrow();
+    let merged: Vec<Rect> = painted.iter().filter(|(cell, _)| *cell == CellAt::new(2, 1)).map(|(_, rect)| *rect).collect();
+    let [rect] = merged.as_slice() else { panic!("the merged cell painted once, not {} times", merged.len()) };
+    let one = painted.iter().find(|(cell, _)| *cell == CellAt::new(1, 1)).map(|(_, rect)| *rect).expect("B2 painted");
+    assert!(rect.height() > one.height() * 1.5 && rect.width() > one.width() * 1.5, "the merged cell spans two rows and two columns");
+    let covered = [CellAt::new(2, 2), CellAt::new(3, 1), CellAt::new(3, 2)];
+    assert!(painted.iter().all(|(cell, _)| !covered.contains(cell)), "a covered cell painted: {painted:?}");
+}
+
+/// The filter buttons sit in their header cells, below the column letters, and the error tag stays out of the scroll
+/// bar: a press on the track where the tag would reach still pages the rows.
+#[trial]
+fn chrome_sits_in_its_cells_and_clear_of_the_scroll_bar() {
+    let geometry = Rc::new(RefCell::new(None));
+    let grid = Rc::new(Cell::new(None));
+    let state = Rc::new(RefCell::new(GridState::new(a1(), 1.0)));
+    let (seen_geometry, seen_grid, shown_state) = (geometry.clone(), grid.clone(), state.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Sheet::new(None, Rc::new(Cell::new(1.0)));
+        let filters = [ColumnFilter::new(CellAt::new(0, 0)), ColumnFilter::new(CellAt::new(0, 1)).filtered(true)];
+        let fixes = [Label::from("Ignore")];
+        let mut shown = shown_state.borrow().clone();
+        let out = CellGrid::new("Sheet", &model, &mut shown)
+            .filters(&filters)
+            .error_tag(CellProblem::new(CellAt::new(8, 3), "Number stored as text", &fixes))
+            .show_sheet(ui);
+        seen_grid.set(Some(out.collection.response.id));
+        *seen_geometry.borrow_mut() = Some(out.geometry);
+        *shown_state.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let sheet = geometry.borrow().clone().expect("the grid showed");
+    for column in [0, 1] {
+        let name = format!("{column} (Showing All)");
+        let filtered = format!("{column}: Filter applied");
+        let button = fixture.by_label(&name).or_else(|| fixture.by_label(&filtered)).expect("the filter button shows");
+        let cell = sheet.mirror_rect(sheet.cell_rect(CellAt::new(0, column)));
+        assert!(cell.contains_rect(button.rect), "filter button {column} {:?} sits in its header cell {cell:?}", button.rect);
+    }
+
+    // Narrow the grid until the scroll bar's track runs over the middle of the tag.
+    let id = grid.get().expect("the grid showed");
+    let track = fixture.part_rect(id, PartKey::new("items_scroll")).expect("the rows scroll");
+    let tag = fixture.by_label("Error checking options").expect("the tag shows in the wide grid").rect;
+    let width = tag.center().x + track.width() / 2.0 - sheet.rect().left();
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    let track = fixture.part_rect(id, PartKey::new("items_scroll")).expect("the rows scroll");
+    assert!(track.contains(tag.center()), "the track {track:?} runs over the tag's centre {:?}", tag.center());
+    let before = state.borrow().scroll;
+    fixture.click_at(tag.center()).idle(2);
+    assert!(state.borrow().scroll.y > before.y, "the press on the track paged the rows, the tag did not take it");
+}
+
+/// The row headers hold the digits of the last row the view shows: two at the top of a short view, whatever the data,
+/// and wider once the view scrolls down to row 100.
+#[trial]
+fn row_headers_widen_for_the_rows_the_view_shows() {
+    let mut rig = rig(None, a1(), 1.0);
+    rig.fixture.room(Vec2::new(400.0, 200.0)).settle();
+    let corner = PartKey::new("corner");
+    let top = rig.part_rect(corner);
+    rig.state.borrow_mut().scroll = ScrollPos { x: 0.0, y: f64::from(ROW) * 100.0 };
+    rig.fixture.settle();
+    let scrolled = rig.part_rect(corner);
+    assert!(scrolled.width() > top.width(), "the header strip widens for three digits: {} > {}", scrolled.width(), top.width());
+    let row = rig.cell_under(rig.geometry.borrow().as_ref().expect("the grid showed").cells().center());
+    assert!(row.row >= 99, "the view shows row 100, not {row:?}");
+}
+
+const PLAIN: Modifiers = Modifiers::NONE;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+/// The grid moves the caret by word with Cmd (Ctrl off macOS).
+const SHIFT_WORD: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+/// A text delete by word is Option+Backspace on macOS and Ctrl+Backspace elsewhere.
+const WORD: Modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::COMMAND };
+
+/// A cell's text, the keys pressed with the caret at its end, the letters typed then and the text committed.
+type CellTyping<'a> = (&'a str, &'a [(Key, Modifiers)], &'a str, &'a str);
+
+/// Runs each case in an open cell and checks what Enter commits.
+fn check_cell_typing(cases: &[CellTyping<'_>]) {
+    // A tiny window keeps the frames cheap. Each case opens the cell that the last Enter moved to.
+    let mut rig = rig(None, a1(), 1.0);
+    rig.fixture.room(Vec2::new(150.0, 80.0)).settle();
+    for (row, &(text, keys, typed, expected)) in (0..).zip(cases) {
+        // F2 opens the cell for caret keys; its own text goes first.
+        rig.fixture.key(Key::F2, PLAIN).key(Key::Backspace, WORD).type_text(text);
+        for &(key, modifiers) in keys {
+            rig.fixture.key(key, modifiers);
+        }
+        if !typed.is_empty() {
+            rig.fixture.type_text(typed);
+        }
+        rig.fixture.key(Key::Enter, PLAIN).idle(2);
+        let written = rig.committed.borrow().last().cloned();
+        assert_eq!(written, Some(CellEdit::new(CellAt::new(row, 0), expected)), "{text:?}, {keys:?}, then {typed:?}");
+    }
+}
+
+/// Shift+arrows that end where they began select nothing, also after a delete has shortened the text.
+#[trial]
+fn a_delete_after_shift_arrows_came_back_takes_one_character() {
+    use Key::{ArrowLeft, ArrowRight, Backspace};
+    check_cell_typing(&[
+        ("abcd", &[(ArrowRight, SHIFT), (Backspace, PLAIN)], "x", "abcx"),
+        ("abcd", &[(ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ab"),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowRight, SHIFT), (ArrowLeft, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ad"),
+    ]);
+}
+
+#[trial]
+fn word_and_forward_deletes_leave_no_selection_behind() {
+    use Key::{ArrowLeft, ArrowRight, Backspace, Delete};
+    check_cell_typing(&[
+        ("ab cd", &[(ArrowLeft, SHIFT_WORD), (ArrowRight, SHIFT_WORD), (Backspace, PLAIN), (Backspace, PLAIN)], "", "ab "),
+        ("ab cd", &[(ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Backspace, WORD), (Delete, PLAIN)], "", "ab "),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowLeft, PLAIN), (ArrowLeft, SHIFT), (ArrowRight, SHIFT), (Delete, PLAIN), (Backspace, PLAIN)], "x", "axd"),
+    ]);
+}
+
+#[trial]
+fn a_selection_in_an_open_cell_is_deleted_whole() {
+    use Key::{ArrowLeft, ArrowRight, Backspace, Delete};
+    check_cell_typing(&[
+        ("abcd", &[(ArrowLeft, SHIFT), (ArrowLeft, SHIFT), (Backspace, PLAIN), (Backspace, PLAIN)], "", "a"),
+        ("abcd", &[(ArrowLeft, PLAIN), (ArrowLeft, PLAIN), (ArrowRight, SHIFT), (Delete, PLAIN)], "x", "abxd"),
+    ]);
+}

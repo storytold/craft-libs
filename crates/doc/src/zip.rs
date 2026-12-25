@@ -8,13 +8,6 @@ use std::ops::Range;
 
 use crate::{Budget, Error, malformed};
 
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread has walked a central directory with [`Zip::find`] or
-    /// [`Zip::index`].
-    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 const LOCAL_SIG: u32 = 0x0403_4b50;
 const CENTRAL_SIG: u32 = 0x0201_4b50;
 const EOCD_SIG: u32 = 0x0605_4b50;
@@ -126,8 +119,6 @@ impl<'a> Zip<'a> {
     /// The first entry named `name`. Each call walks the central directory; for many lookups,
     /// use [`Zip::index`].
     pub(crate) fn find(&self, name: &str, control: Option<&crate::cancel::Control<'_>>) -> Result<Option<&Entry>, Error> {
-        #[cfg(test)]
-        SCANS.with(|n| n.set(n.get() + 1));
         for e in &self.entries {
             crate::cancel::check(control)?;
             if self.bytes.get(e.name.clone()) == Some(name.as_bytes()) {
@@ -140,16 +131,15 @@ impl<'a> Zip<'a> {
     /// Every entry by name, the first of each name as [`Zip::find`] gives it, built in one walk of
     /// the central directory.
     #[cfg(feature = "pcraft-pixels")]
-    pub(crate) fn index(&self) -> HashMap<&'a [u8], &Entry> {
-        #[cfg(test)]
-        SCANS.with(|n| n.set(n.get() + 1));
+    pub(crate) fn index(&self, control: Option<&crate::cancel::Control<'_>>) -> Result<HashMap<&'a [u8], &Entry>, Error> {
         let mut index = HashMap::with_capacity(self.entries.len());
         for e in &self.entries {
+            crate::cancel::check(control)?;
             if let Some(name) = self.bytes.get(e.name.clone()) {
                 index.entry(name).or_insert(e);
             }
         }
-        index
+        Ok(index)
     }
 
     /// The entry's bytes, decompressed and CRC-checked; their size is checked against `max` and

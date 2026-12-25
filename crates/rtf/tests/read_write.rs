@@ -448,3 +448,28 @@ fn damaged_files_do_not_panic() {
         }
     }
 }
+
+/// Whether a table runs right to left after an RTF round trip through the word model (RTF 1.9.1
+/// `\taprtl`, "Table direction is right to left").
+#[cfg(feature = "doc")]
+fn reopened_rtl(rtl: bool) -> bool {
+    use craft_wordmodel::{Block, Document, Table};
+    let mut doc = Document::from_text("");
+    let mut t = Table::new(2, 3, 400.0);
+    t.props.bidi_visual = rtl;
+    doc.body.push(std::sync::Arc::new(Block::Table(t)));
+    let back = craft_rtf::doc::import(craft_rtf::doc::export(&doc).as_bytes()).unwrap();
+    back.body.iter().find_map(|b| b.as_table()).expect("a table").props.bidi_visual
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_right_to_left_table_stays_right_to_left() {
+    assert!(reopened_rtl(true));
+}
+
+#[cfg(feature = "doc")]
+#[test]
+fn a_left_to_right_table_stays_left_to_right() {
+    assert!(!reopened_rtl(false));
+}
