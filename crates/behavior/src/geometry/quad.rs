@@ -828,7 +828,8 @@ pub struct Reading {
     pub skew_v: f64,
     /// Whether W and H are read with the opposite signs and the angle half a turn on.
     pub half_turn: bool,
-    /// Whether a typed angle or skew set it: the box keeps it while it is only moved, scaled or turned.
+    /// Whether a typed angle or skew set it: the box keeps the V skew while it is only moved, scaled or turned, and
+    /// the half turn while it is only moved.
     pub typed: bool,
 }
 
@@ -1007,7 +1008,8 @@ impl BoxState {
     ///
     /// A leaned or distorted box is read from its [corners](Self::corner_reading), whatever led to it. Two things keep
     /// what the host had: a box with square corners, whose angle shows as it was turned, and a box leaned by typed
-    /// fields that the drag only moved, scaled or turned.
+    /// fields that the drag only moved, scaled or turned. Of the last, a box only moved keeps the whole reading; one
+    /// turned or scaled keeps the V skew and the typed mark but not the half turn.
     pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading {
         let by = self.quad[0] - before.quad[0];
         let rounding = self.rounding() + before.rounding();
@@ -1018,8 +1020,12 @@ impl BoxState {
         if self.is_square_cornered() {
             return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
         }
-        if only_moved || (leaned_as_before && held.typed) {
+        if only_moved {
             return held;
+        }
+        if leaned_as_before && held.typed {
+            // Turned or scaled, a flip included: the corners say whether the sides are mirrored, so no half turn is kept.
+            return Reading { half_turn: false, ..held };
         }
         self.corner_reading(rect)
     }

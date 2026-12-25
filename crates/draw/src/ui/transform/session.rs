@@ -652,8 +652,12 @@ impl<W: TransformWarp> TransformSession<W> {
             direction
         };
         if !self.draft.state.is_square_cornered() {
-            self.draft.set_reading(self.draft.state.reading_after(before, held, self.draft.frame));
-            return;
+            let reading = self.draft.state.reading_after(before, held, self.draft.frame);
+            self.draft.set_reading(reading);
+            // A reading from the corners is final; a typed one goes on to the pair check below.
+            if !reading.typed {
+                return;
+            }
         }
         let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
         self.draft.half_turn_scales = self.paired_quarter_turn_readout
