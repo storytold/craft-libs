@@ -818,6 +818,62 @@ fn show_recent_brushes_round_trips_through_the_settings() {
     assert!(old.recent_row, "settings without the key show the row");
 }
 
+const NEWEST: u32 = 40;
+
+/// Two groups of 20 brushes, the second holding the newest one last.
+fn grouped_rows(_: &(), env: &Env) -> Vec<PresetRow<u32>> {
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
+    let brush = |key: u32| brush_row(key, format!("Brush {key}"), 1, 45.0, BrushCardParts::ALL, env, &paint);
+    let mut rows = vec![PresetRow::group(100, "First", 0)];
+    rows.extend((1..=20).map(brush));
+    rows.push(PresetRow::group(101, "Second", 0));
+    rows.extend((21..=NEWEST).map(brush));
+    rows
+}
+
+/// The app asks the open picker for a preset in a closed group below the visible rows (storytold/photocraft#28239): its
+/// group opens and it scrolls into view once, so the user can scroll away.
+#[trial]
+fn an_open_picker_scrolls_to_the_preset_the_app_asks_for_once() {
+    let mut state = BrushPickerState::new();
+    state.browser.toggled.insert(101);
+    let host = Rc::new(RefCell::new(Host { current: Some(1), state, picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, .. } = &mut *host;
+        let rows = PresetSource::new((), PresetFns::new(grouped_rows));
+        let values = BrushPickerValues::new(12.0, Some(1.0));
+        let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values).show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let newest = format!("Brush {NEWEST}, 45 px");
+    assert!(fixture.by_label(&newest).is_none(), "its group is closed");
+
+    host.borrow_mut().current = Some(NEWEST);
+    host.borrow_mut().state.reveal(NEWEST);
+    fixture.idle(5);
+    let popup = popover(&fixture);
+    let tile = fixture.by_label(&newest).expect("the preset shows").rect;
+    assert!(popup.contains_rect(tile), "{tile:?} is wholly in the picker {popup:?}");
+
+    fixture.frame(vec![Event::PointerMoved(tile.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    fixture.idle(30);
+    let after = fixture.by_label(&newest).map(|target| target.rect);
+    assert!(after.is_none_or(|after| after.min.y > tile.min.y), "the list scrolled away and stays there: {after:?}");
+}
+
 /// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
 /// from its field.
 fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
