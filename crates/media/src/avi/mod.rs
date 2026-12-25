@@ -536,7 +536,9 @@ impl<'a, S: ByteSource + ?Sized> Walker<'a, S> {
                 (self.block, self.block_at) = (block, at);
                 step = (step * 4).min(1 << 20);
             }
-            let bytes = self.block.get(held.unwrap_or(0)..).unwrap_or_default();
+            let held = self.block.get(held.unwrap_or(0)..).unwrap_or_default();
+            // a block read for the list around this one can go on behind its end: those zeros are not this list's to count
+            let bytes = held.get(..usize::try_from(to - at).unwrap_or(usize::MAX)).unwrap_or(held);
             if let Some(k) = bytes.iter().position(|b| *b != 0) {
                 let found = at + k as u64;
                 return Ok((found < to).then_some(found - ((found - start) & 1)));
@@ -604,9 +606,10 @@ pub fn open_with<S: ByteSource + ?Sized>(src: &S, opts: OpenOptions) -> Result<A
     // chunk tables from the best index
     let odml = !opts.ignore_odml && streams.iter().any(|s| !s.super_index.is_empty());
     let index = if odml && read_odml(src, &mut streams) {
-        // a recording cut off after its first RIFFs: the last one has no index yet
+        // a recording cut off after its first RIFFs: the last one has no index yet. An index that goes on behind
+        // it (the walk ended at a long gap) is no such recording's, and frames added now would come out of order.
         if let Some(&(_, from, to)) = movis.last()
-            && !streams.iter().flat_map(|s| &s.chunks).any(|c| (from..to).contains(&c.offset))
+            && !streams.iter().flat_map(|s| &s.chunks).any(|c| c.offset >= from)
         {
             scan_unindexed(&mut walker, &mut streams, &[(0, from, to)])?;
         }

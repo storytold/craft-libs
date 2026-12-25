@@ -849,6 +849,56 @@ fn a_recording_cut_off_in_a_later_riff_keeps_its_frames() {
     assert_eq!(f.read_chunk(&src, 0, 3).unwrap(), [7; 30]);
 }
 
+/// An index that goes on behind a gap too long to look through: the frames of a list before the gap that it
+/// leaves out are not put behind those after it.
+#[test]
+fn frames_are_not_added_behind_an_index_that_goes_on_after_them() {
+    let (_, at) = avi_odml([0, 0]);
+    let mut file = avi_odml(at).0;
+    let mut avix = b"AVIX".to_vec();
+    avix.extend(list(b"movi", &chunk(b"00dc", &[7; 30])));
+    let avix = chunk(b"RIFF", &avix);
+    // the first video entry of the index points behind the gap instead
+    let from = (file.len() + avix.len()) as u64;
+    let gap = from + 2 * MAX_ZEROS;
+    let entry = at[0] as usize + 8 + 24;
+    file[entry..entry + 4].copy_from_slice(&((gap + 8 - 100) as u32).to_le_bytes());
+    file.extend(avix);
+    let f = open(&Reserved::new(file, gap, chunk(b"00dc", &[9; 10]))).unwrap();
+    assert_eq!(f.index, IndexSource::OpenDml);
+    assert_eq!(f.streams[0].chunks.len(), 3);
+    assert!(f.streams[0].keyframes_known);
+}
+
+/// Zeros at the end of a short `rec ` list count once, not again as those of the list around it.
+#[test]
+fn zeros_behind_a_short_list_are_counted_once() {
+    // a frame and a few zeros in a list of its own, then zeros to the next one: the block that ends them goes on
+    // over the next list and into the zeros behind it
+    let one = [list(b"rec ", &[chunk(b"00dc", &[7; 8]), vec![0; 64]].concat()), vec![0; 60_000]].concat();
+    let count = 10;
+    let mut riff = b"AVI ".to_vec();
+    riff.extend(list(b"hdrl", &[chunk(b"avih", &[0; 56]), strl(true)].concat()));
+    riff.extend(list(b"movi", &one.repeat(count)));
+    let file = chunk(b"RIFF", &riff);
+    assert_eq!(open(&file).unwrap().streams[0].chunks.len(), count);
+    let mut walker = Walker::new(&file);
+    let (mut at, to) = (0, file.len() as u64);
+    let (_, size, data) = walker.next(&mut at, to).unwrap().unwrap();
+    let mut streams = open(&file).unwrap().streams;
+    clear(&mut streams);
+    let mut child = data + 4;
+    while let Some((id, len, from)) = walker.next(&mut child, data + size).unwrap() {
+        if id == *b"LIST" && fourcc(&read(&file, from, 4).unwrap(), 0) == *b"movi" {
+            walker.zeros = MAX_ZEROS;
+            scan(&mut walker, &mut streams, &|_| true, from + 4, from + len, 0).unwrap();
+        }
+    }
+    assert_eq!(streams[0].chunks.len(), count);
+    let spent = MAX_ZEROS - walker.zeros;
+    assert!(spent <= count as u64 * (64 + 60_000), "{spent} bytes counted");
+}
+
 /// Zeros behind a finished file do not use up what its header list needs: one with a gap between its
 /// chunks keeps its streams and their formats.
 #[test]
