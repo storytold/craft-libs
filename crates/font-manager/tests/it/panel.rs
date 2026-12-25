@@ -718,6 +718,35 @@ fn injected_source_changes_and_restricted_updates_are_refused() {
     assert!(rig.present(ONLY_THE_USER));
 }
 
+/// An update of the sources whose job the host drops unrun, as when its thread can't start, says why until one succeeds.
+#[trial]
+fn a_source_update_the_host_drops_says_so_and_can_be_repeated() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = setup_jobs("dropped-source-update", Arc::new(MemorySections::default()), deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    let panel = Rc::clone(&rig.panel);
+    rig.fx = Fixture::new(move |ui| {
+        FontSources::new(&mut panel.borrow_mut()).show(ui);
+    });
+    rig.fx.in_room(Room::Window).host(host_with(Arc::new(MemorySections::default()), deferred.clone())).settle();
+
+    rig.click("Update sources");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+    assert!(!rig.panel.borrow().fetching_sources());
+
+    rig.click("Update sources");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(!rig.present(NOT_STARTED));
+    assert!(!rig.panel.borrow().fetching_sources());
+}
+
+const NOT_STARTED: &str = "the background job couldn't start";
+
 #[trial]
 fn host_settings_update_preserves_panel_state_and_persists() {
     let sections = Arc::new(MemorySections::default());
@@ -2129,6 +2158,26 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     rig.fx.settle();
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")), "reopening reads the notice automatically");
     assert!(!rig.present(ONLY_THE_USER));
+}
+
+/// A read of a NOTICE that the host drops unrun, as when its thread can't start, fails with a Retry.
+#[trial]
+fn a_notice_read_the_host_drops_can_be_retried() {
+    let deferred = Arc::new(Deferred::default());
+    let mut rig = notice_rig("notice-dropped", deferred.clone());
+    // The start-up copy's runner.
+    deferred.runner()();
+    rig.allow();
+    rig.open("Noticed");
+    drop(deferred.runner());
+    rig.fx.settle();
+    assert!(rig.present(NOT_STARTED), "{:?}", rig.shown_texts());
+
+    rig.click("Retry");
+    deferred.runner()();
+    rig.fx.settle();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed")));
+    assert!(!rig.present(NOT_STARTED));
 }
 
 #[trial]

@@ -43,6 +43,7 @@ use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
+use crate::panel::reply::{Reply, STOPPED};
 use crate::panel::samples;
 use crate::panel::subsets::Subsets;
 
@@ -807,14 +808,12 @@ impl FontsPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         let installer = Arc::clone(&self.installer);
         self.sources_job = Some(rx);
-        let wake = self.jobs.waker();
+        let reply = Reply::new(tx, self.jobs.waker());
         jobs::spawn(
             host,
             "font-sources",
             self.jobs.guarded(injected, false, move |refused| {
-                let result = (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes());
-                let _ = tx.send(result);
-                wake.wake();
+                reply.run(|| (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes()));
             }),
         );
     }
@@ -848,8 +847,12 @@ impl FontsPanel {
                 self.sources_job = None;
                 self.notice = Some(Problem::OnlyTheUser);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.sources_job = None,
+            Err(TryRecvError::Empty) => {}
+            // The job answers also when it could not run.
+            Err(TryRecvError::Disconnected) => {
+                self.sources_job = None;
+                self.source_message = Some((true, STOPPED.to_owned()));
+            }
         }
     }
 
