@@ -107,17 +107,18 @@ fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState,
 
                 let (out, replace) = if recording {
                     let prompt = recording_text(env, state);
-                    (Some(ChordRecorder::new(prompt.clone(), true, prompt).id_salt("replace").take_focus(false).show(ui)), false)
+                    let recorder = ChordRecorder::new(prompt.clone(), true, prompt).id_salt("replace").take_focus(false);
+                    (Some(env.keyed(recorder, &format!("detail.replace.{index}")).show(ui)), false)
                 } else {
                     let name = words.replace_chord_for_label.fill(&[("chord", &text), ("label", &label)]);
                     let icon = IconSpec::svg(craft_behavior::IconId::new("pencil"));
-                    let button = IconButton::new(icon).id_salt("replace").label(name.clone()).tooltip(name).show(ui);
-                    (None, clicked(&button))
+                    let button = IconButton::new(icon).id_salt("replace").label(name.clone()).tooltip(name);
+                    (None, clicked(&env.keyed(button, &format!("detail.replace.{index}")).show(ui)))
                 };
                 let name = words.remove_chord_from_label.fill(&[("chord", &text), ("label", &label)]);
                 let icon = IconSpec::svg(craft_behavior::IconId::new("close"));
-                let button = IconButton::new(icon).id_salt("remove").label(name.clone()).tooltip(name).show(ui);
-                Some((out, replace, clicked(&button)))
+                let button = IconButton::new(icon).id_salt("remove").label(name.clone()).tooltip(name);
+                Some((out, replace, clicked(&env.keyed(button, &format!("detail.remove.{index}")).show(ui))))
             })
             .inner
             .flatten();
@@ -162,13 +163,16 @@ fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState,
     context(ui, env, state, command);
     holders(ui, env, state);
     Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(words.assign.clone()).id_salt("assign").enabled(state.field.is_some()).show(ui)) {
+        let assign = Button::new(words.assign.clone()).id_salt("assign").enabled(state.field.is_some());
+        if clicked(&env.keyed(assign, "detail.assign").show(ui)) {
             state.assign_field(env);
         }
-        if clicked(&Button::new(words.use_default.clone()).id_salt("useDefault").enabled(DialogState::can_use_default(env, command)).show(ui)) {
+        let default = Button::new(words.use_default.clone()).id_salt("useDefault").enabled(DialogState::can_use_default(env, command));
+        if clicked(&env.keyed(default, "detail.useDefault").show(ui)) {
             state.use_default(env, command);
         }
-        if clicked(&Button::new(words.clear.clone()).id_salt("clear").enabled(!bindings.is_empty()).show(ui)) {
+        let clear = Button::new(words.clear.clone()).id_salt("clear").enabled(!bindings.is_empty());
+        if clicked(&env.keyed(clear, "detail.clear").show(ui)) {
             state.clear(env, command);
         }
     });
@@ -193,7 +197,8 @@ pub(super) fn new_shortcut(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut
     if let Some(mut typed) = state.typing.clone() {
         let take_focus = state.typing_focus;
         let out = Field::new(title.clone()).id_salt("shortcuts.type").show(ui, |ui, _| {
-            let field = TextField::new(title.clone(), Bind::bound(&mut typed)).placeholder("Cmd+Shift+K").id_salt("type").show(ui);
+            let field = TextField::new(title.clone(), Bind::bound(&mut typed)).placeholder("Cmd+Shift+K").id_salt("type");
+            let field = env.keyed(field, "detail.type").show(ui);
             if take_focus {
                 focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
             }
@@ -236,8 +241,8 @@ pub(super) fn new_shortcut(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut
     Text::new(title).show(ui);
     let shown_row = Row::new()
         .show(ui, |ui, _| {
-            let out = ChordRecorder::new(name.clone(), recording, shown.clone()).id_salt("new").show(ui);
-            let type_more = clicked(&Link::new(words.type_more.clone()).id_salt("typeMore").show(ui));
+            let out = env.keyed(ChordRecorder::new(name.clone(), recording, shown.clone()).id_salt("new"), "detail.new").show(ui);
+            let type_more = clicked(&env.keyed(Link::new(words.type_more.clone()).id_salt("typeMore"), "detail.typeMore").show(ui));
             (out, type_more)
         })
         .inner;
@@ -276,7 +281,8 @@ fn context(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState, command: &Comman
     let entries: Vec<Entry<Option<Scope>>> = contexts.iter().map(|scope| Entry::new(scope.clone(), name(scope))).collect();
     let mut context = state.context.clone();
     Field::new(words.context.clone()).id_salt("shortcuts.context").show(ui, |ui, _| {
-        Select::new(words.context.clone(), Bind::bound(&mut context), &entries).id_salt("context").show(ui);
+        // (`<dialog>.context` is the header's Show select.)
+        env.keyed(Select::new(words.context.clone(), Bind::bound(&mut context), &entries).id_salt("context"), "detail.context").show(ui);
     });
     if context != state.context {
         state.set_context(env, context);
@@ -300,7 +306,7 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
             Some(scope) if Some(scope) != home.as_ref() => words.label_scope.fill(&[("label", &label), ("scope", &scope_name(env, scope))]),
             _ => label,
         };
-        if super::warn_link(ui, text, "holder", n) {
+        if super::warn_link(ui, env, text, ("holder", n), &format!("detail.holder.{n}")) {
             go = Some(holder.command.clone());
         }
     }
@@ -309,7 +315,7 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         let home = env.keymap.bindable(&holder.command).map(|b| b.scope.clone()).unwrap_or_else(Scope::app);
         let scope = scope_name(env, holder.binding.scope_or(&home));
         let text = words.label_scope_both_work.fill(&[("label", &label), ("scope", &scope)]);
-        if clicked(&Link::new(text).id_salt(("shadow", n)).show(ui)) {
+        if clicked(&env.keyed(Link::new(text).id_salt(("shadow", n)), &format!("detail.shadow.{n}")).show(ui)) {
             go = Some(holder.command.clone());
         }
     }

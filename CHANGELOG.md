@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: automation keys for more parts of the Keyboard Shortcuts window
+
+In a keyed dialog, scripts, tests and apps can now point at these controls, each under the dialog's key:
+
+- the detail pane: `detail.replace.<n>` and `detail.remove.<n>` for the shortcut at place `n`, from 0, `detail.new`,
+  `detail.type`, `detail.typeMore`, `detail.assign`, `detail.useDefault`, `detail.clear`, `detail.holder.<n>`,
+  `detail.shadow.<n>` and `detail.context`; the command lists use `detail.assign` and `detail.remove` for their buttons;
+- the answers: `prompt.resetAll`, `prompt.delete`, `prompt.save`, `prompt.dontSave`, `prompt.cancel`, `conflict.takeIt`,
+  `conflict.takeAndGo`, `conflict.keepBoth`, `conflict.undo`, `message.goToConflict`, `message.undo`,
+  `pending.takeAndGo`, `pending.undo` and `accept`;
+- the form for a new or renamed set: `setForm.name`, `setForm.basedOn`, `setForm.ok`, `setForm.cancel`;
+- the drawn keyboard: the toggles above the keys, `mods.<Mod>`, then `assignKey` and `keyHolder.<n>`;
+- the search by key: `searchKey` and, while it records, `searchRecorder`;
+- the table's add buttons: `add.<command>`, `addHold.<command>`, `addClick.<command>`;
+- the link under the table that shows the clashes: `clashes`.
+
+Existing keys are unchanged, and nothing changes on screen.
+
 ### craft-xfl: fill regions and stroke groups built in one pass over the edges
 
 - `edges::Edge` holds an `<Edge>`'s fill styles, stroke style and segments. `collect_fill_segments` gathers every fill

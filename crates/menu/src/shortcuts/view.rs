@@ -214,12 +214,13 @@ pub(super) fn recording_text(env: &Env<'_>, state: &DialogState) -> String {
     }
 }
 
-/// A link led by the warning icon: a problem the user can follow to its cause. The words carry no glyph.
-pub(super) fn warn_link(ui: &mut Ui, text: String, salt: &'static str, n: usize) -> bool {
+/// A link led by the warning icon, keyed as the dialog's part `part`: a problem the user can follow to its cause. The
+/// words carry no glyph.
+pub(super) fn warn_link(ui: &mut Ui, env: &Env<'_>, text: String, salt: (&'static str, usize), part: &str) -> bool {
     let mut followed = false;
     Row::new().show(ui, |ui, _| {
         Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).show(ui);
-        followed = clicked(&Link::new(text.clone()).tone(Tone::Warn).id_salt((salt, n)).show(ui));
+        followed = clicked(&env.keyed(Link::new(text.clone()).tone(Tone::Warn).id_salt(salt), part).show(ui));
     });
     followed
 }

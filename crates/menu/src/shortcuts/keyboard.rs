@@ -716,7 +716,9 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
             Text::new(layout.clone()).show(ui);
             for &m in mods_shown(platform) {
                 let mut on = m.get(mods);
-                ToggleButton::new(mod_name(say, m, mac), Bind::bound(&mut on)).id_salt(("shortcuts.mod", m.glyph())).show(ui);
+                // The toggle above the keys; the modifier's own cap is `<dialog>.mod.<Mod>`.
+                let toggle = ToggleButton::new(mod_name(say, m, mac), Bind::bound(&mut on)).id_salt(("shortcuts.mod", m.glyph()));
+                env.keyed(toggle, &format!("mods.{}", m.key_word())).show(ui);
                 if on != m.get(mods) {
                     toggled = Some(m);
                 }
@@ -787,8 +789,8 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
             ),
             None => words.select_a_command_first.as_str().to_owned(),
         };
-        let button = Button::new(words.assign_to_selected.clone()).id_salt("shortcuts.assignKey").enabled(selected.is_some()).tooltip(tip).show(ui);
-        if clicked(&button) {
+        let button = Button::new(words.assign_to_selected.clone()).id_salt("shortcuts.assignKey").enabled(selected.is_some()).tooltip(tip);
+        if clicked(&env.keyed(button, "assignKey").show(ui)) {
             *assign = true;
         }
     }
@@ -805,7 +807,8 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
             let text = say.trigger(&holder.holder.binding.trigger, platform);
             let shade = if *chord == current { craft_ui::display::Shade::Normal } else { craft_ui::display::Shade::Muted };
             Text::new(text).shade(shade).id_salt(("shortcuts.keyChord", at)).show(ui);
-            if clicked(&craft_ui::buttons::Link::new(holder_text(say, env.keymap, holder)).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
+            let link = craft_ui::buttons::Link::new(holder_text(say, env.keymap, holder)).id_salt(("shortcuts.keyHolder", at));
+            if clicked(&env.keyed(link, &format!("keyHolder.{at}")).show(ui)) {
                 *go = Some(holder.holder.command.clone());
             }
         });

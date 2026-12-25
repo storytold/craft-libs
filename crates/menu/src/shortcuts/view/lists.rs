@@ -183,10 +183,12 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     // A chord the command already holds is not assigned twice.
     let assignable = state.field.as_ref().is_some_and(|field| !env.keymap.bindings(&command).contains(&field.binding));
     Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(words.assign.clone()).id_salt("assign").enabled(assignable).show(ui)) {
+        let assign = Button::new(words.assign.clone()).id_salt("assign").enabled(assignable);
+        if clicked(&env.keyed(assign, "detail.assign").show(ui)) {
             state.assign_field(env);
         }
-        if clicked(&Button::new(words.remove.clone()).id_salt("remove").enabled(pick.is_some()).show(ui)) {
+        let remove = Button::new(words.remove.clone()).id_salt("remove").enabled(pick.is_some());
+        if clicked(&env.keyed(remove, "detail.remove").show(ui)) {
             state.remove_picked(env);
         }
     });
