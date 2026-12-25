@@ -2,15 +2,18 @@
 
 use craft_behavior::{IconId, Mixed};
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Contrast, Mode, Rgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min};
+use craft_theme::{
+    ColorToken, Contrast, CustomVariant, Mode, Rgba, States, ThemeId, Variant, VariantLook, builtins, contrast_ratio, non_text_contrast_min, over,
+};
 use craft_ui::buttons::{ActiveLook, Arrangement, Button, ControlPlace, IconButton, SplitButton, SwitchMeaning, SwitchTones, ToggleButton};
 use craft_ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::style::{StyleCx, SurfaceKind};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::epaint::RectShape;
-use egui::{Rect, Shape, Ui};
+use egui::{CornerRadius, Rect, Shape, Ui};
+use std::sync::Arc;
 
 const NAME: &str = "Export";
 const FILLED: Variant = Variant::look(Emphasis::Filled, Tone::Neutral);
@@ -81,6 +84,60 @@ fn the_edge_shows_in_a_theme_with_faint_button_edges() {
     }
 }
 
+/// A theme's translucent button edge is judged by the color it makes on the panel.
+#[trial]
+fn the_edge_shows_in_a_theme_with_translucent_button_edges() {
+    let mut theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.vectorcraft-modern").expect("a built-in theme").clone();
+    theme.id = ThemeId::parse("test.translucent-edge").expect("a theme id");
+    let edge_color = Rgba([255, 255, 255, 0x40]);
+    theme.pins.dark.colors.insert(ColorToken::LineButtonEdge, edge_color);
+    let mut own = Fixture::new(|ui| {
+        let _ = Button::new(NAME).variant(Variant::PRIMARY).show(ui);
+    });
+    own.root(RootEnv::new().library_theme(Arc::new(theme))).theme(Mode::Dark, Contrast::High).settle();
+    let color = Env::of_root(own.ctx()).tokens.color;
+    assert_eq!(color.line.button_edge, edge_color, "the theme's own edge is translucent");
+    let (rects, bounds) = rects(&mut own);
+    let at = edge(&rects, bounds).unwrap_or_else(|| panic!("an edge: {rects:?}"));
+    let line = Rgba::from(rects[at].stroke.color);
+    for ground in [color.surface.panel, color.surface.raised] {
+        let ratio = contrast_ratio(over(line, ground), ground);
+        assert!(ratio >= non_text_contrast_min(Contrast::High), "{line:?} on {ground:?}: {ratio}");
+    }
+}
+
+/// A button whose look has a translucent fill and no edge shows the on look's edge once it is on, and none before.
+#[trial]
+fn a_translucent_button_shows_the_on_looks_edge_only_while_on() {
+    const PALE: CustomVariant = CustomVariant::new::<craft_ui::buttons::button::ButtonStyleKey>("test.pale", |tokens| {
+        let (fill, text) = (Rgba([255, 255, 255, 40]), tokens.color.text.normal);
+        VariantLook::new(States::new(fill, fill, fill, fill), States::new(text, text, text, tokens.color.text.disabled))
+    });
+    for selected in [true, false] {
+        let mut pale = Fixture::new(move |ui| {
+            let _ = Button::new(NAME).variant(Variant::Custom(PALE)).popup(PopupKind::Menu).selected(selected).show(ui);
+        });
+        pale.theme_id(ThemeId::parse("craft.vectorcraft-modern").expect("a theme id")).theme(Mode::Dark, Contrast::High).settle();
+        let (rects, bounds) = rects(&mut pale);
+        assert_eq!(edge(&rects, bounds).is_some(), selected, "selected {selected}: {rects:?}");
+    }
+}
+
+/// An icon-only ghost toggle that is on shows its bounds at high contrast, and has no edge at standard contrast.
+#[trial]
+fn an_icon_only_ghost_toggle_has_an_edge_at_high_contrast_alone() {
+    for (contrast, shown) in [(Contrast::High, true), (Contrast::Standard, false)] {
+        let mut on = fixture(Mode::Dark, contrast, |ui| {
+            let toggle = ToggleButton::new(NAME, Bind::given(true)).icon(IconId::new("copy")).icon_only();
+            let _ = toggle.variant(Variant::GHOST).active_look(ActiveLook::Solid).show(ui);
+        });
+        let (rects, bounds) = rects(&mut on);
+        let at = edge(&rects, bounds);
+        assert_eq!(at.is_some(), shown, "{contrast:?}: {rects:?}");
+        assert!(at.is_none_or(|at| shows(&on, Rgba::from(rects[at].stroke.color))), "{contrast:?}: {rects:?}");
+    }
+}
+
 /// A button whose fill stands out while off shows the on look's edge once it is on.
 #[trial]
 fn a_bare_button_that_is_on_shows_the_on_looks_edge() {
@@ -144,7 +201,8 @@ fn a_split_buttons_hovered_part_leaves_the_edge() {
         split.frame(vec![moved(at.left_top() + egui::vec2(6.0, 6.0))]).advance(1.0).settle();
         let (rects, bounds) = rects(&mut split);
         let edge = edge(&rects, bounds).unwrap_or_else(|| panic!("{arrangement:?}: an edge: {rects:?}"));
-        assert_inside(&rects[edge + 1..], rects[edge].rect.shrink(rects[edge].stroke.width), &format!("{arrangement:?}"));
+        let outline = &rects[edge];
+        assert_inside(&rects[edge + 1..], (outline.rect, outline.corner_radius), outline.stroke.width, &format!("{arrangement:?}"));
     }
 }
 
@@ -175,12 +233,31 @@ fn a_split_buttons_divider_is_not_the_added_edge() {
     }
 }
 
-/// Asserts that the opaque fills of `parts`, at least one, lie in `inside`.
+/// Asserts that the opaque fills of `parts`, at least one, lie inside an edge `depth` points deep around the rectangle
+/// and corners `outer`, and that a fill in a corner of the edge follows its inner curve to within a point.
 #[track_caller]
-fn assert_inside(parts: &[RectShape], inside: Rect, who: &str) {
+fn assert_inside(parts: &[RectShape], (outer, corners): (Rect, CornerRadius), depth: f32, who: &str) {
+    let inside = outer.shrink(depth);
     let fills: Vec<_> = parts.iter().filter(|rect| rect.fill.a() == u8::MAX).collect();
     assert!(!fills.is_empty(), "{who}: the hovered part has a fill");
     assert!(fills.iter().all(|fill| inside.expand(0.01).contains_rect(fill.rect)), "{who}: {fills:?} in {inside:?}");
+    let mut in_corners = 0;
+    for fill in fills {
+        let (rect, own) = (fill.rect, fill.corner_radius);
+        for (at, corner, own, whole) in [
+            (rect.left_top(), inside.left_top(), own.nw, corners.nw),
+            (rect.right_top(), inside.right_top(), own.ne, corners.ne),
+            (rect.left_bottom(), inside.left_bottom(), own.sw, corners.sw),
+            (rect.right_bottom(), inside.right_bottom(), own.se, corners.se),
+        ] {
+            if at.distance(corner) < 0.5 {
+                in_corners += 1;
+                let inner = (f32::from(whole) - depth).max(0.0);
+                assert!((inner - 0.02..=inner + 1.0).contains(&f32::from(own)), "{who}: radius {own} beside an inner curve of {inner}: {fill:?}");
+            }
+        }
+    }
+    assert!(in_corners > 0, "{who}: a fill reaches a corner of {inside:?}");
 }
 
 /// A bevel shows a button's bounds, so no line covers it: not on a plain button, one that opens a popup or a toggle
@@ -217,5 +294,5 @@ fn a_bevelled_split_buttons_hovered_part_leaves_the_bevel() {
     split.frame(vec![moved(bounds.left_top() + egui::vec2(6.0, 6.0))]).advance(1.0).settle();
     let (rects, bounds) = rects(&mut split);
     // The button's own face is the first rectangle; the parts' fills are over it.
-    assert_inside(&rects[1..], bounds.shrink(bevel), "Classic");
+    assert_inside(&rects[1..], (bounds, rects[0].corner_radius), bevel, "Classic");
 }

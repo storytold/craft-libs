@@ -408,7 +408,8 @@ impl<T: Value + 'static> SplitButton<'_, T> {
     fn fill_part(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect, corners: CornerRadius, color: StyleColor) {
         let shape = if cx.style.fill_inside {
             let inside = cx.style.surface.content_rect(&ui.env.tokens, &cx.root_state(), cx.rect, cx.response.ctx.pixels_per_point());
-            PaintShape::Rect(rect.intersect(inside), corners - ((cx.rect.width() - inside.width()) / 2.0).round() as u8)
+            // Rounded down: a corner tighter than the edge's inner curve would lie over the edge.
+            PaintShape::Rect(rect.intersect(inside), corners - ((cx.rect.width() - inside.width()) / 2.0 + 0.01).floor() as u8)
         } else {
             PaintShape::Rect(rect, corners)
         };

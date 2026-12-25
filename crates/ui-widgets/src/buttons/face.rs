@@ -11,7 +11,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Contrast, Flags, Rgba, Stateful, States, Variant, contrast_ratio, identifiable_outline, non_text_contrast_min,
+    Contrast, Flags, Rgba, Stateful, States, Variant, contrast_ratio, identifiable_outline, non_text_contrast_min, over,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -412,7 +412,8 @@ fn edged(cx: &StyleCx<'_>, mut parts: VariantParts) -> VariantParts {
     {
         let grounds = grounds(cx);
         let shown = |line: StyleColor| {
-            let line = Rgba::from(line.egui());
+            // A translucent line shows as the color it makes on the panel, and that color is what has to stand out.
+            let line = over(Rgba::from(line.egui()), grounds[0]);
             cx.color(identifiable_outline(line, line, &grounds, true))
         };
         edge.off = States::new(shown(edge.off.rest), shown(edge.off.hover), shown(edge.off.pressed), edge.off.disabled);
@@ -482,10 +483,12 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
         look = look.kind_on(SurfaceKind::Pressed);
     }
     look.fill = off.fill.clone().on(on.fill.off);
-    // At high contrast the on look's edge shows on a button whose bare fill stands out by itself while off: until it is
-    // on, its edge is in its fill's color.
-    let bare = off.edge.is_none() && shows_bounds(cx) && off.fill.off.rest.egui().a() == u8::MAX;
-    let own = off.edge.clone().or_else(|| (bare && on.edge.is_some()).then(|| off.fill.clone()));
+    // At high contrast the on look's edge shows on a button without an edge while off. Until it is on, the edge is in the
+    // color of an opaque fill, and clear around a translucent one, which a line in its color would darken.
+    let bare = off.edge.is_none() && on.edge.is_some() && shows_bounds(cx);
+    let own = off.edge.clone().or_else(|| {
+        bare.then(|| if off.fill.off.rest.egui().a() == u8::MAX { off.fill.clone() } else { Stateful::new(cx.color(Rgba::TRANSPARENT)) })
+    });
     if own.is_some() {
         look.border_width = cx.tokens.stroke.thin;
     }

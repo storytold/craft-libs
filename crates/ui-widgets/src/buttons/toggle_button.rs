@@ -41,7 +41,8 @@ pub struct ToggleButtonStyle {
 /// A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface
 /// draws pressed in. A click flips the value; AccessKit reports the button toggled. An `icon_only` button looks like an
 /// `IconButton`: its icon on a ghost square, the accent plate while on, and the label as its accessible name.
-/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has no edge.
+/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has an edge
+/// at high contrast alone.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ToggleButton<'a> {
     #[common]
@@ -229,7 +230,8 @@ impl Component for ToggleButton<'_> {
             };
             icon = face.glyph;
             let mut surface = face.surface;
-            if ghost {
+            // At high contrast the on plate keeps the edge of its look, which shows its bounds.
+            if ghost && (cx.contrast() == craft_theme::Contrast::Standard || on.edge.is_none()) {
                 surface.border = None;
             }
             (surface, face.metrics)
