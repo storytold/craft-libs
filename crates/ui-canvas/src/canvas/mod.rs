@@ -621,6 +621,21 @@ impl<'a> Canvas<'a> {
         moved
     }
 
+    /// Gives `view` this pass's rect, and fits the document in it on its first show or while the canvas is
+    /// [`fitted`](Self::fitted).
+    fn place_view(&self, cx: &mut Cx<'_, Self>, view: &mut CanvasView, pixels_per_point: f32, scheme: &ZoomScheme) {
+        let area = cx.content_rect;
+        if area.width() > 0.0 && area.height() > 0.0 {
+            let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
+            view.rect = area;
+            if (never_shown || self.fitted)
+                && let Some(document) = self.target(cx)
+            {
+                ViewCommands::FitOnScreen.apply(view, &document, None, pixels_per_point, scheme);
+            }
+        }
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease. `wheel` is the pass's wheel share the view reads, unless the tool took it (`update`).
@@ -632,16 +647,7 @@ impl<'a> Canvas<'a> {
         let document = self.document_bounds().unwrap_or(DocRect::ZERO);
         let scheme = cx.env.get::<ZoomScheme>();
         let mut view = given;
-        let area = cx.content_rect;
-        if area.width() > 0.0 && area.height() > 0.0 {
-            let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
-            view.rect = area;
-            if (never_shown || self.fitted)
-                && let Some(document) = self.target(cx)
-            {
-                ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
-            }
-        }
+        self.place_view(cx, &mut view, pixels_per_point, &scheme);
         let at_start = view;
         // The pass clock. A later pass of the same frame reads the same time, so the glide and the autoscroll move the
         // view only in the pass that receives the frame's time.
