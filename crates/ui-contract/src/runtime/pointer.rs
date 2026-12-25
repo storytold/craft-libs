@@ -857,6 +857,14 @@ pub fn press_state(ctx: &Context) -> PressState {
     })
 }
 
+/// Whether a press starts, is open or ends in the running pass. A tracked input (`Input::Press`). The part that takes a
+/// press belongs to the component around it, so a component that would show its content from another place waits until
+/// this is false: moved before, the content loses its press.
+pub fn press_running(ctx: &Context) -> bool {
+    let state = press_state(ctx);
+    state.press.is_some() || state.release.is_some() || !state.buttons.is_empty() || press_captured(ctx)
+}
+
 /// Where the primary press of the running pass started. A tracked input (`Input::Press`): a layer's dismissal decides by
 /// it, so a memoized view that shows a layer runs on a press anywhere, and a pointer move leaves it alone.
 pub(crate) fn primary_press(ctx: &Context) -> Option<Pos2> {

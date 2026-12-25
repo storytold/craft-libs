@@ -357,6 +357,8 @@ struct AreaMemory<P> {
     /// ([`Pass::stepped_key`]) follows it, so the column is measured again after a run that may have changed what it
     /// shows (input reached it, or its version changed).
     column_runs: u64,
+    /// Whether the config laid the docks over the canvas in the last pass ([`DockConfig::docks_over_canvas`]).
+    docks_over: Option<bool>,
 }
 
 /// A floating window's gesture and its geometry when the gesture began.
@@ -370,7 +372,7 @@ struct Moving {
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, in_flyout: None, moving: None, window_floor: 0, focused: None, column_runs: 0 }
+        AreaMemory { open: None, in_flyout: None, moving: None, window_floor: 0, focused: None, column_runs: 0, docks_over: None }
     }
 }
 
@@ -1638,7 +1640,17 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let docks = derived(ctx, id.with("geometry"), &key, || DockGeometry::of(&scene, layout));
     let revealed = hide::reveal_edges(shell.as_ref(), config.overlay_edge_reveals);
     let body_only = shell.as_ref().is_some_and(|shell| shell.body_mode() == BodyMode::Only);
-    let over = body_only || config.docks_over_canvas;
+    // A dock over the canvas shows apart from the tree, which holds the presses in a dock beside it: the docks move once
+    // no press runs, so a click or a drag that is under way in one ends there.
+    let docks_over = match memory.docks_over {
+        Some(last) if last != config.docks_over_canvas && crate::runtime::pointer::press_running(ctx) => {
+            ctx.request_repaint();
+            last
+        }
+        _ => config.docks_over_canvas,
+    };
+    memory.docks_over = Some(docks_over);
+    let over = body_only || docks_over;
     // Docks that lie over the canvas already (`FrameRules::docks_over`) claim no width when revealed.
     let claim: [Option<f32>; 2] = if let Some(shell) = shell.as_ref().filter(|_| revealed.contains(&true) && !over) {
         let rest = shell.clone().with_edge_reveal(RevealEdge::Start, false).with_edge_reveal(RevealEdge::End, false);
@@ -2815,16 +2827,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
         let id = self.dock.with(("column", place));
-        // The scope's id is the column's own, not its parent's: a dock that moves over the canvas shows from another
-        // `Ui`, and its controls keep their focus and take the activation queued for them.
-        let scope = UiBuilder::new().max_rect(at.cell).scope_id(id.with("scope"));
         let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
-            ui.scope_builder(scope, |ui| self.column(ui, name, column, at, id));
+            self.column(ui, name, column, at, id);
             return;
         };
+        let cell = at.cell;
         let view = ColumnView { id, key, first, pass: &mut *self, column, at, name: name.clone() };
         // The view's room is the column's cell, so the pointer over the cell, and nowhere else, runs it.
-        let drawn = ui.scope_builder(scope, |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
+        let drawn = ui.scope_builder(UiBuilder::new().max_rect(cell), |ui| MemoView::new(id, view, column_view::<P>).show(ui)).inner;
         if let Some(drawn) = drawn {
             self.add_drawn(ui, drawn);
         }

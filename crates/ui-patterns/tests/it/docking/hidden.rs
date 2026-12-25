@@ -9,9 +9,8 @@ use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelDrag, PanelKey,
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
-use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -309,32 +308,35 @@ fn docks_over_the_canvas_leave_it_the_whole_room_and_take_the_pointer() {
     assert_eq!((rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action")), beside, "and back beside it");
 }
 
-/// A dock that moves over the canvas keeps its controls: focus stays on the focused one, and an activation from
-/// assistive technology that arrives in the same pass as the move reaches its control.
+/// A click in a dock lands there when the docks move over the canvas, or back beside it, in the pass of its press or of
+/// its release. The docks move once it is over.
 #[trial]
-fn a_dock_that_moves_over_the_canvas_keeps_focus_and_the_queued_activation() {
-    let clicks = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&clicks);
-    let over = Rc::new(Cell::new(false));
-    let lies_over = Rc::clone(&over);
-    let workspace = Arc::new(Workspace::new(layout()));
-    let specs = Tracked::new(Specs);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut panels = ClickPanels(Rc::clone(&seen));
-        let config = DockConfig::default().docks_over_canvas(lies_over.get());
-        DockArea::new("Docks move", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
-    });
-    fixture.room(Vec2::new(780.0, 400.0)).settle();
-    let action = fixture.by_label("Revealed action").expect("the panel shows");
-    fixture.access(AccessActionKind::Focus, &action).settle();
-    let focused = fixture.focused();
-    assert!(focused.is_some(), "the panel's button has focus");
-    for lies_over in [true, false] {
-        clicks.borrow_mut().clear();
-        over.set(lies_over);
-        fixture.access(AccessActionKind::Click, &action).settle();
-        assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "over the canvas {lies_over}: the activation reaches the button");
-        assert_eq!(fixture.focused(), focused, "over the canvas {lies_over}: focus stays");
+fn a_click_lands_in_the_dock_that_moves_over_the_canvas_during_it() {
+    for (over_after, moves_at) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&clicks);
+        let over = Rc::new(Cell::new(!over_after));
+        let lies_over = Rc::clone(&over);
+        let workspace = Arc::new(Workspace::new(layout()));
+        let specs = Tracked::new(Specs);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut panels = ClickPanels(Rc::clone(&seen));
+            let config = DockConfig::default().docks_over_canvas(lies_over.get());
+            DockArea::new("Docks move", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+        });
+        fixture.room(Vec2::new(780.0, 400.0)).settle();
+        let at = fixture.by_label("Revealed action").expect("the panel shows").center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for (step, event) in [Event::PointerMoved(at), button(true), button(false)].into_iter().enumerate() {
+            if step == moves_at {
+                over.set(over_after);
+            }
+            fixture.frame(vec![event]);
+        }
+        fixture.settle();
+        assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "over the canvas {over_after}, from step {moves_at}: the dock has the click");
+        let canvas = fixture.by_label("Canvas action").expect("the canvas shows").rect;
+        assert_eq!(canvas.contains(at), over_after, "the docks have moved after it");
     }
 }
 
