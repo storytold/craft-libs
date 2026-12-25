@@ -215,8 +215,9 @@ pub struct CropTool {
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
     /// The frames before and after the bar's last swap ([`swap_frame`](Self::swap_frame)), so the next one gives
-    /// the first back, and the document they are on.
-    swapped: Option<(CropDocKey, CropBox, CropBox)>,
+    /// the first back, and the document and canvas size they are on. A resized canvas, a refit and a Reset end the
+    /// sequence.
+    swapped: Option<(CropDocKey, Size, CropBox, CropBox)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -476,14 +477,19 @@ impl CropTool {
         }
         let event = self.session.set(next, false, &self.step);
         self.synced = None;
+        self.swapped = None;
         Some(CropEvent::Frame(event))
     }
 
     /// The bar's swap button swapped the two sides of the ratio or of W x H x Resolution
     /// ([`CropRatioChange::swapped`](super::CropRatioChange::swapped)); `settings` are the swapped ones. A frame that
-    /// is the largest one of the ratio in the canvas becomes the largest one of the swapped ratio there; any other
-    /// frame is turned about its centre, also past the canvas, so it never gets smaller. A second swap gives the
-    /// first frame back. One box step, and what [`refit`](Self::refit) returns.
+    /// is the largest one of the ratio in the canvas (or in the selection's bounds) becomes the largest one of the
+    /// swapped ratio there; any other frame is turned about its centre, also past the canvas, so it never gets smaller.
+    /// With Delete Cropped Pixels on ([`CropSettings::delete_pixels`]) the turned frame stays inside the canvas, as the
+    /// frame does for a drag and for X: an upright frame is cut to the canvas first, so it can get smaller; a turned
+    /// one that would reach past it is fitted inside the frame instead. A second swap gives the first frame back (while
+    /// that option is on, only a first frame inside the canvas), until the canvas is resized, a refit or a Reset
+    /// replaces the frame or another document is shown. One box step, and what [`refit`](Self::refit) returns.
     pub fn swap_frame(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
         self.end_nudges();
         let (Some(frame), Some(ratio), false) = (self.session.frame(), settings.ratio_value(document, units), self.dragging) else {
@@ -498,14 +504,21 @@ impl CropTool {
         if fits(&frame) {
             return self.refit(settings, document, units, false);
         }
+        // Delete Cropped Pixels may have been switched on since the frame before was held: it is given back only inside the canvas.
+        let bounded = settings.delete_pixels.then(|| document.canvas());
         let next = match self.swapped {
-            Some((key, before, after)) if key == document.key && after == frame && fits(&before) => before,
+            Some((key, size, before, after))
+                if key == document.key
+                    && size == document.size
+                    && after == frame
+                    && fits(&before)
+                    && bounded.is_none_or(|canvas| inside(&before, canvas)) =>
+            {
+                before
+            }
             _ => match untouched_swap(&frame, ratio, document) {
                 Some(next) => next,
-                None => {
-                    let turned = frame.swapped();
-                    CropBox::new(fitted_ratio(turned.rect, ratio)?, turned.angle)
-                }
+                None => turned_swap(&frame, ratio, bounded)?,
             },
         };
         self.session.show_frame();
@@ -513,7 +526,7 @@ impl CropTool {
         self.session.ratio_base(false);
         let event = self.session.set(next, false, &self.step);
         self.synced = None;
-        self.swapped = Some((document.key, frame, next));
+        self.swapped = Some((document.key, document.size, frame, next));
         Some(CropEvent::Frame(event))
     }
 
@@ -528,6 +541,8 @@ impl CropTool {
         let (next, _) = default_box(document, settings.ratio_value(document, units))?;
         let event = self.session.reset(next, &self.step);
         self.synced = None;
+        // The frame a Reset makes starts a new sequence of swaps: it never gives back a frame from before it.
+        self.swapped = None;
         Some(CropEvent::Frame(event))
     }
 
@@ -684,16 +699,38 @@ impl CropTool {
     }
 }
 
-/// The largest upright frame of `ratio` in `document`'s canvas, where `frame` is the largest one of the ratio before the
-/// swap (`1 / ratio`) there. `None` for a frame that was moved, drawn or turned.
+/// The largest upright frame of `ratio` in `document`'s canvas or in its selection's bounds, where `frame` is the
+/// largest one of the ratio before the swap (`1 / ratio`) there. `None` for a frame that was moved, drawn or turned.
 fn untouched_swap(frame: &CropBox, ratio: f64, document: &CropDocument) -> Option<CropBox> {
-    let rect = frame.rect.abs();
-    let fitted = fitted_ratio(document.canvas(), 1.0 / ratio)?;
-    let same = (fitted.origin() - rect.origin()).hypot() < 1e-3 && (fitted.size() - rect.size()).to_vec2().hypot() < 1e-3;
-    if frame.angle != 0.0 || !same {
+    if frame.angle != 0.0 {
         return None;
     }
-    fitted_ratio(document.canvas(), ratio).map(CropBox::upright)
+    let rect = frame.rect.abs();
+    let (selection, _) = default_box(document, None)?;
+    [document.canvas(), selection.rect].into_iter().find_map(|room| {
+        let fitted = fitted_ratio(room, 1.0 / ratio)?;
+        let same = (fitted.origin() - rect.origin()).hypot() < 1e-3 && (fitted.size() - rect.size()).to_vec2().hypot() < 1e-3;
+        if same { fitted_ratio(room, ratio).map(CropBox::upright) } else { None }
+    })
+}
+
+/// The turned `frame` lies inside `bounds`, give or take a rounding error.
+fn inside(frame: &CropBox, bounds: craft_behavior::kurbo::Rect) -> bool {
+    let (t, b) = (frame.turned_bounds(), bounds.abs());
+    t.x0 >= b.x0 - 1e-6 && t.y0 >= b.y0 - 1e-6 && t.x1 <= b.x1 + 1e-6 && t.y1 <= b.y1 + 1e-6
+}
+
+/// `frame` turned about its centre with `ratio` fitted inside the turned rect. With `bounds` (the canvas, while Delete
+/// Cropped Pixels is on) the result stays inside them: an upright frame is fitted inside the turned rect cut to
+/// `bounds`, a turned one is kept only when its turned bounds are inside; else `frame` is fitted to `ratio` inside
+/// itself, which does not leave the room it had.
+fn turned_swap(frame: &CropBox, ratio: f64, bounds: Option<craft_behavior::kurbo::Rect>) -> Option<CropBox> {
+    let turned = frame.swapped();
+    let Some(bounds) = bounds else { return Some(CropBox::new(fitted_ratio(turned.rect, ratio)?, turned.angle)) };
+    let room = if frame.angle == 0.0 { turned.rect.abs().intersect(bounds.abs()) } else { turned.rect };
+    fitted_ratio(room, ratio)
+        .and_then(|rect| CropBox::new(rect, turned.angle).within(bounds, true, true))
+        .or_else(|| Some(CropBox::new(fitted_ratio(frame.rect, ratio)?, frame.angle)))
 }
 
 /// The Crop tool for one pass of the host ([`CropTool::pass`]).

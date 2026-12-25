@@ -152,25 +152,37 @@ fn w_with_the_other_decimal_mark_keeps_its_leading_number_and_resolution_still_g
 struct Swap {
     settings: CropSettings,
     tool: CropTool,
+    document: CropDocument,
+}
+
+/// What a click on the swap button does to the frame of a case.
+#[derive(Clone, Copy, Debug)]
+enum Swaps {
+    /// The untouched frame is the largest one of the swapped ratio in the room (the canvas or the selection's bounds).
+    Fills(Rect),
+    /// The frame is turned about its centre, also past the canvas, and never gets smaller.
+    Turns,
+    /// The frame is turned about its centre and kept inside the canvas (Delete Cropped Pixels).
+    Stays,
 }
 
 #[trial]
 fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_back() {
     // photocraft#32929: each click fitted the swapped ratio inside the frame, which got smaller every time.
-    let host = Rc::new(RefCell::new(Swap { settings: CropSettings::default(), tool: CropTool::new() }));
-    let shown = Rc::clone(&host);
     let canvas = Size::new(800.0, 500.0);
     let document = CropDocument::new(CropDocKey::new(1), canvas, 72.0);
+    let host = Rc::new(RefCell::new(Swap { settings: CropSettings::default(), tool: CropTool::new(), document }));
+    let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let units = Env::of(ui).units();
         let mut held = shown.borrow_mut();
-        let Swap { settings, tool } = &mut *held;
+        let Swap { settings, tool, document } = &mut *held;
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let Some(change) = CropBar::new(settings, &document).show(ui).ratio else { return };
+            let Some(change) = CropBar::new(settings, document).show(ui).ratio else { return };
             if change.swapped {
-                tool.swap_frame(settings, &document, &units);
+                tool.swap_frame(settings, document, &units);
             } else {
-                tool.refit(settings, &document, &units, change.editing);
+                tool.refit(settings, document, &units, change.editing);
             }
         });
     });
@@ -178,14 +190,25 @@ fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_ba
     (size.width, size.height) = (Some(CropLength::new(300.0, UnitKind::Pixels)), Some(CropLength::new(200.0, UnitKind::Pixels)));
     let fitted = CropBox::upright(Rect::new(200.0, 0.0, 600.0, 500.0));
     let moved = CropBox::upright(Rect::new(40.0, 0.0, 790.0, 500.0));
-    // The frame, its ratio, and whether the frame is the untouched one the ratio fitted to the canvas.
-    for (ratio, frame, untouched) in
-        [(CropRatio::sides(4.0, 5.0), fitted, true), (CropRatio::sides(3.0, 2.0), moved, false), (CropRatio::Size, moved, false)]
-    {
+    let selection = Rect::new(50.0, 100.0, 450.0, 400.0);
+    let in_selection = CropBox::upright(Rect::new(130.0, 100.0, 370.0, 400.0));
+    let canvas_rect = canvas.to_rect();
+    // The ratio, the frame, Delete Cropped Pixels, the selection, and what the click does.
+    let cases = [
+        (CropRatio::sides(4.0, 5.0), fitted, true, None, Swaps::Fills(canvas_rect)),
+        (CropRatio::sides(4.0, 5.0), in_selection, true, Some(selection), Swaps::Fills(selection)),
+        (CropRatio::sides(3.0, 2.0), moved, false, None, Swaps::Turns),
+        (CropRatio::Size, moved, false, None, Swaps::Turns),
+        (CropRatio::sides(3.0, 2.0), moved, true, None, Swaps::Stays),
+        (CropRatio::Size, moved, true, None, Swaps::Stays),
+    ];
+    for (ratio, frame, delete_pixels, selection, swaps) in cases {
         {
             let mut host = host.borrow_mut();
             host.settings.ratio = ratio;
             host.settings.size = size.clone();
+            host.settings.delete_pixels = delete_pixels;
+            host.document = host.document.selection(selection);
             host.tool.crop_to(frame);
         }
         fixture.settle();
@@ -196,13 +219,25 @@ fn the_swap_button_uses_the_space_there_is_and_a_second_click_gives_the_frame_ba
         };
         let once = click();
         let (was, now) = (frame.rect.size(), once.rect.size());
+        let inside = |room: Rect| {
+            let r = once.rect;
+            r.x0 >= room.x0 - 1e-6 && r.y0 >= room.y0 - 1e-6 && r.x1 <= room.x1 + 1e-6 && r.y1 <= room.y1 + 1e-6
+        };
         assert!((now.width / now.height - was.height / was.width).abs() < 1e-6, "{ratio:?}: the ratio is swapped, got {once:?}");
-        assert!(now.area() >= was.area() - 1e-6, "{ratio:?}: the frame never gets smaller, got {once:?}");
-        if untouched {
-            assert!((now.height - canvas.height).abs() < 1e-6, "{ratio:?}: the untouched frame fills the canvas again, got {once:?}");
-        } else {
-            assert!((once.center() - frame.center()).hypot() < 1e-6, "{ratio:?}: turned about its centre, got {once:?}");
+        match swaps {
+            Swaps::Fills(room) => {
+                assert!(inside(room), "{swaps:?}: the frame stays in its room, got {once:?}");
+                assert!((now.height - room.height()).abs() < 1e-6, "{swaps:?}: the untouched frame fills its room again, got {once:?}");
+            }
+            Swaps::Turns => {
+                assert!(now.area() >= was.area() - 1e-6, "{ratio:?}: the frame never gets smaller, got {once:?}");
+                assert!((once.center() - frame.center()).hypot() < 1e-6, "{ratio:?}: turned about its centre, got {once:?}");
+            }
+            Swaps::Stays => {
+                assert!(inside(canvas_rect), "{ratio:?}: Delete Cropped Pixels keeps the frame inside the canvas, got {once:?}");
+                assert!((once.center() - frame.center()).hypot() < 1e-6, "{ratio:?}: turned about its centre, got {once:?}");
+            }
         }
-        assert_eq!(click(), frame, "{ratio:?}: the second click gives the frame back");
+        assert_eq!(click(), frame, "{swaps:?}: the second click gives the frame back");
     }
 }
