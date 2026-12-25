@@ -2714,8 +2714,8 @@ impl Returning {
             Self::Bar(_) => {
                 focus::give_back_bar(ctx);
             }
-            Self::Stop((id, part)) => {
-                focus::request(ctx, part.map_or(focus::FocusTarget::Id(id), |part| focus::FocusTarget::Part(id, part)));
+            Self::Stop(stop) => {
+                focus::return_to(ctx, stop);
             }
         }
     }

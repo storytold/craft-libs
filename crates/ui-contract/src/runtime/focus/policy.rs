@@ -31,8 +31,9 @@ pub enum Initial {
     Control,
     /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
     /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
-    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
-    /// restoring scope gives the focus back to.
+    /// restored with nothing focused, or shown again with the shell's panels, leaves it. Only a stop that had the
+    /// keyboard is the scope's opener, which a restoring scope gives the focus back to; a press that focuses a control
+    /// in the scope leaves it with none, other than the document canvas or a control on it.
     KeyboardControl,
     /// The stop registered as the default.
     Default,

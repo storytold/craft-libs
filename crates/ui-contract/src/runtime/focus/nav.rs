@@ -339,6 +339,52 @@ impl State {
         self.focus_stop_from(rec, FocusOrigin::Request)
     }
 
+    /// [`focus_stop`](Self::focus_stop) for a stop that gets back the focus something opened from it took: it is still
+    /// a pressed one when a press had focused it (`State::pressed`).
+    pub(super) fn give_back(&mut self, rec: StopRec) -> Vec<Act> {
+        self.focus_stop_from(rec, FocusOrigin::Returned)
+    }
+
+    /// Keeps `State::pressed` over a move of the focus onto `rec` that `origin` made.
+    fn note_reached(&mut self, rec: &StopRec, origin: FocusOrigin) {
+        match origin {
+            FocusOrigin::Press => self.note_pressed(rec),
+            FocusOrigin::Request | FocusOrigin::Open => self.pressed.retain(|pressed| *pressed != rec.stop.key()),
+            FocusOrigin::Returned | FocusOrigin::Removal => {}
+        }
+    }
+
+    /// Notes that a press reached the stop `rec`, and drops the noted stops that neither pass shows. A floating tool
+    /// window around it (`Initial::KeyboardControl`) forgets its opener: the user left that stop for the window, so the
+    /// window gives the focus back to nothing as it hides or closes. The document canvas is still given the focus back.
+    pub(super) fn note_pressed(&mut self, rec: &StopRec) {
+        let key = rec.stop.key();
+        let mut pressed = std::mem::take(&mut self.pressed);
+        pressed.retain(|known| *known != key && self.find_stop(*known).is_some());
+        pressed.push(key);
+        self.pressed = pressed;
+        let mut at = rec.scope;
+        while let Some(id) = at {
+            let Some(scope) = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id)) else { return };
+            at = scope.parent;
+            let window = scope.policy.initial == Initial::KeyboardControl;
+            if window && !scope.opener.and_then(|opener| self.find_stop(opener)).is_some_and(|opener| self.on_canvas(&opener)) {
+                for scopes in [&mut self.scopes, &mut self.last_scopes] {
+                    if let Some(scope) = scopes.get_mut(&id) {
+                        scope.opener = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `rec` is the document canvas or a control in its arena (`Stop::arena`). The root that holds the focus does
+    /// not tell: a text field on the canvas has its own, and controls beside the canvas can share the one it sits in.
+    fn on_canvas(&self, rec: &StopRec) -> bool {
+        let on = |canvas: &StopRec| canvas.stop.id == rec.stop.id || rec.stop.arena == Some(canvas.stop.id);
+        self.stops.iter().chain(&self.last_stops).any(|canvas| canvas.stop.keys.chrome_key && on(canvas))
+    }
+
     /// [`focus_stop`](Self::focus_stop) with what moved focus there. A row that takes the focus back from its removed
     /// child is not revealed: nothing chose to show it.
     fn focus_stop_from(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
@@ -377,9 +423,10 @@ impl State {
         let stop = &rec.stop;
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
+            self.note_reached(&rec, origin);
             self.arrived = Some((self.frame, stop.key(), origin));
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
-            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open | FocusOrigin::Returned);
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
@@ -712,7 +759,8 @@ impl State {
         None
     }
 
-    pub(super) fn apply_target(&mut self, target: FocusTarget) -> Vec<Act> {
+    /// Moves the focus to `target`; `origin` says whether a request asks for it or the target gets it back.
+    pub(super) fn apply_target(&mut self, target: FocusTarget, origin: FocusOrigin) -> Vec<Act> {
         let key = match target {
             FocusTarget::Id(id) => (id, None),
             FocusTarget::Part(id, part) => (id, Some(part)),
@@ -728,7 +776,7 @@ impl State {
             None => self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.id == key.0).cloned(),
         });
         match found {
-            Some(rec) => self.focus_stop(rec),
+            Some(rec) => self.focus_stop_from(rec, origin),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
             None => {
                 self.revealed = Some(key);
@@ -1304,8 +1352,8 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
-    if let Some(target) = state.pending.take() {
-        acts.extend(state.apply_target(target));
+    if let Some((target, origin)) = state.pending.take() {
+        acts.extend(state.apply_target(target, origin));
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
@@ -1348,7 +1396,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     }
     if acts.is_empty() {
         acts = match state.restored_focus(focused) {
-            Some(rec) => state.focus_stop(rec),
+            Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
     }

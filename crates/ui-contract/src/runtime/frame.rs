@@ -826,10 +826,14 @@ fn queue_toggle(ctx: &Context, viewport: ViewportId, toggle: ChromeToggle) {
 /// focus for. A shell calls it once in each pass, so its window toggles in the pass the key went down.
 #[doc(hidden)]
 pub fn take_chrome_toggles(ctx: &Context, viewport: ViewportId, window: &WindowKey) -> Vec<ChromeToggle> {
-    pass_state::with::<FrameState, _>(ctx, |state| {
+    let toggles: Vec<ChromeToggle> = pass_state::with::<FrameState, _>(ctx, |state| {
         let wanted = |pending: &PendingToggle| pending.viewport == viewport && pending.window.as_ref().is_none_or(|aimed| aimed == window);
         measure::take_queued(ctx, &mut state.toggles, wanted).into_iter().map(|pending| pending.toggle).collect()
-    })
+    });
+    if !toggles.is_empty() {
+        focus::note_chrome_toggled(ctx);
+    }
+    toggles
 }
 
 /// The held input, the runtime's request to end the viewport's egui drag, the clock of its running pass and the theme of

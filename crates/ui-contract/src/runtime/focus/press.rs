@@ -110,6 +110,13 @@ impl State {
             Some(pressed) => self.stop_of_focus().is_some_and(|focused| focused.stop.key() == pressed.stop.key()),
             None => at.target.is_some() && at.target == self.focus_now,
         };
+        // The focus does not move, but the user reaches the stop with the pointer now. A press that egui alone puts on the
+        // focused widget is on the stop only where the widget is the stop: an arena's root also takes the presses beside
+        // its members.
+        let of_stop = |stop: &super::StopRec| stop.stop.root == stop.stop.id || winner.is_some_and(|winner| winner.owner == stop.stop.id);
+        if on_focused && let Some(stop) = self.stop_of_focus().filter(of_stop) {
+            self.note_pressed(&stop);
+        }
         let text_rec = self.stop_of_focus().filter(|stop| stop.stop.text);
         let text_stop = text_rec.as_ref().map(|stop| stop.stop.id);
         let held = !on_focused && text_rec.as_ref().is_some_and(|stop| stop.stop.keys.holds_drafts) && (at.over_focus || self.press.holds(&at.under));

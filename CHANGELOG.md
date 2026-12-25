@@ -113,6 +113,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   registered with `AppIcons::with_fills` is left out of the pointer painted in the window, as it is of the cursor image.
 - An icon with no plain white, whose unclassed parts are all white, or with a pale `accent` part looks the same as before.
 
+### craft-ui-contract: Tab hides and shows the panels after a flyout closes or the panels come back
+
+- With `RootEnv::tab_toggles_chrome`, a control that a press had focused still leaves Tab to the panels after a flyout,
+  a menu or the menu bar gave it the focus back. Tab went on to the next control of the panel. A control the keyboard
+  reached still passes the focus on.
+- A floating window that shows again with the shell's panels takes no focus. It took the focus from the document canvas.
+  A window the app opens with a key still takes it.
+- A press on a control in a floating window that takes the focus makes hiding or closing that window give the focus back
+  to the canvas or to nothing, no longer to another control the focus was on before.
+
 ### craft-ui-contract: a window's focus is known on Wayland
 
 - A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
