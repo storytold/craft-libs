@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: a plot node pressed beside its middle does not jump to the pointer
+
+- A drag of a `ResponsePlot` node keeps the distance between the pointer and the node's middle from the press on. The
+  node used to jump so that its middle was under the pointer, which changed the frequency and level by up to half its
+  hit square before the drag moved anything.
+
 ### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
 
 - Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just

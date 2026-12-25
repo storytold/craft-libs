@@ -262,6 +262,25 @@ fn a_node_drag_on_a_log_axis_reports_frequency_and_db_in_one_gesture() {
     assert!(rig.events.borrow()[0].is_empty(), "a click proposes nothing");
 }
 
+/// A node pressed beside its middle moves by what the pointer moved, as one pressed in the middle does.
+#[trial]
+fn a_node_pressed_off_its_middle_does_not_jump_to_the_pointer() {
+    let dragged = |off: egui::Vec2| {
+        let mut rig = Rig::new();
+        let press = rig.node("Peak").center() + off;
+        rig.fixture.drag_hold_at(press, vec2(30.0, -20.0));
+        let held = rig.value(0);
+        rig.fixture.release_at(press + vec2(30.0, -20.0)).settle();
+        assert_eq!(rig.value(0), held, "letting go moves nothing");
+        held
+    };
+    let middle = dragged(egui::Vec2::ZERO);
+    for off in [vec2(5.0, 0.0), vec2(-4.0, 6.0)] {
+        let beside = dragged(off);
+        assert!(near(beside.0 / middle.0, 1.0, 1e-4) && near(beside.1, middle.1, 1e-3), "pressed {off:?} beside: {beside:?} and {middle:?}");
+    }
+}
+
 /// A double click reports once and moves nothing; a wheel turn over a node counts for that node and leaves the value
 /// and the other node alone.
 #[trial]
