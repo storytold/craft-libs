@@ -313,6 +313,37 @@ fn a_dialog_moved_up_the_stack_in_a_pass_takes_the_next_escape() {
     assert_eq!(host.borrow_mut().take::<Modal<4>>(), Some(DialogResult::Cancel), "the dialog on top of the stack takes the Escape");
 }
 
+/// The first dialog of a shared id finishes in a frame's last pass, after it was shown, and the next dialog of that id
+/// moves above a modal. It stacks there in that pass, so the next Escape reaches it, and one Escape closes one dialog.
+#[trial]
+fn a_dialog_that_takes_over_a_shown_id_takes_the_next_escape() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown, again) = (Rc::clone(&host), Rc::clone(&rerun));
+    let mut fixture = Fixture::new(move |ui| {
+        if again.get() && ui.ctx().current_pass_index() == 1 {
+            shown.borrow_mut().get_mut::<Modal<1>>().expect("the first dialog is open").finish = true;
+        }
+        shown.borrow_mut().run(ui);
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the first dialog finishes in the second pass");
+        }
+    });
+    let id = host.borrow_mut().open(Modal::<1>::new("shared", "First"));
+    let modal = host.borrow_mut().open(Modal::<3>::new("modal", "Between"));
+    host.borrow_mut().open(Modal::<4>::new("shared", "Moved up"));
+    host.borrow_mut().open(Modal::<5>::new("shared", "Last"));
+    fixture.idle(6);
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    rerun.set(false);
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), [modal, id]);
+    fixture.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(host.borrow().is_open::<Modal<3>>(), "the modal under the moved dialog stays open");
+    assert_eq!(host.borrow_mut().take::<Modal<4>>(), Some(DialogResult::Cancel), "the dialog on top of the stack takes the Escape");
+    assert!(host.borrow().is_open::<Modal<5>>(), "the same Escape does not close the dialog that follows it");
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
