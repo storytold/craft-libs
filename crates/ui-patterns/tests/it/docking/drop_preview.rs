@@ -2,9 +2,11 @@
 
 use super::Numbered;
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, WindowColumn, float_drop};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
+use craft_ui::docking::{
+    DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, GroupDrag, PanelSpec, PanelSpecs, WindowColumn, float_drop,
+};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release};
@@ -54,9 +56,13 @@ fn bed() -> Bed {
 }
 
 fn bed_on(root: Node<usize>) -> Bed {
+    bed_with(root, Numbered)
+}
+
+fn bed_with(root: Node<usize>, specs: impl PanelSpecs<usize> + 'static) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
     let shown: Shown = Rc::default();
-    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(Numbered));
+    let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
@@ -96,6 +102,18 @@ fn drop_tab(bed: &mut Bed, panel: usize, to: Pos2) -> DropMark {
 /// Presses the tab of `panel` and drags it to `to`, holding the button there.
 fn hold_tab_at(bed: &mut Bed, panel: usize, to: Pos2) {
     let from = tab(bed, panel).center();
+    hold_at(bed, from, to);
+}
+
+/// Presses the empty room of the strip over the group of `panel` and drags the group to `to`, holding the button there.
+fn hold_group_at(bed: &mut Bed, panel: usize, to: Pos2) {
+    let (group, tab) = (group_rect(bed, panel), tab(bed, panel));
+    hold_at(bed, Pos2::new((tab.right() + group.right()) / 2.0, tab.center().y), to);
+    assert!(drag::active::<GroupDrag<usize>>(bed.fixture.ctx()).is_some(), "the strip's empty room drags the group");
+}
+
+/// Presses `from` and drags to `to`, holding the button there.
+fn hold_at(bed: &mut Bed, from: Pos2, to: Pos2) {
     bed.fixture.frame(vec![moved(from)]);
     bed.fixture.frame(vec![press(from)]);
     for step in 1..=4 {
@@ -204,6 +222,117 @@ fn a_tab_dropped_on_a_strip_at_the_layouts_top_edge_joins_its_group_and_the_edge
     let DropMark::Region { area: row, line: None, .. } = mark else { panic!("the top edge marks the row a drop adds: {mark:?}") };
     assert!((row.width() - area.width()).abs() <= SLACK, "the edge drop takes the full width {area:?}: {row:?}");
     assert!(group_rect(&bed, 1).width() >= area.width() - SLACK, "the panel went to a full-width row on top");
+}
+
+/// The panels of `canvases` are canvases, which take frames beside them when `splits`.
+#[derive(PlainData)]
+struct Canvas {
+    canvases: &'static [usize],
+    splits: bool,
+}
+
+impl PanelSpecs<usize> for Canvas {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if self.canvases.contains(panel) { spec.canvas() } else { spec }
+    }
+
+    fn permissions(&self, panel: &usize) -> Permissions {
+        if self.canvases.contains(panel) { Permissions::PROTECTED.accepts_splits(self.splits) } else { Permissions::ALL }
+    }
+}
+
+/// The canvas beside the frame of `[4, 5]`, over the row of `[2, 3]`.
+fn canvas_over_a_row(splits: bool) -> Bed {
+    let above = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::tabs(vec![4, 5], 0));
+    bed_with(Node::split(Axis::Y, SplitSize::Ratio(0.7), above, Node::tabs(vec![2, 3], 0)), Canvas { canvases: &[1], splits })
+}
+
+fn is_docked(bed: &Bed, panel: usize) -> bool {
+    let workspace = bed.workspace.borrow();
+    !workspace.layout().floating.iter().any(|window| window.contains(&panel))
+}
+
+/// storytold/photocraft#28296: the boundary between the canvas and the row under it takes a panel as a row between
+/// them, as wide as the canvas and with its room from the canvas; the row's own strip still joins its tabs.
+#[trial]
+fn a_tab_dropped_on_the_boundary_under_the_canvas_makes_a_row_above_the_one_there() {
+    let mut bed = canvas_over_a_row(true);
+    let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
+    let boundary = |canvas: Rect| Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
+    let mark = drop_tab(&mut bed, 5, boundary(canvas));
+    let DropMark::Region { area, line: None, .. } = mark else { panic!("the boundary marks the row the drop adds: {mark:?}") };
+    let placed = group_rect(&bed, 5);
+    assert!(same(area, placed), "the mark {area:?} is the rect of the new row {placed:?}");
+    assert!((placed.width() - canvas.width()).abs() <= SLACK, "as wide as the canvas {canvas:?}: {placed:?}");
+    assert!(placed.top() >= group_rect(&bed, 1).bottom() && placed.bottom() <= row.top() + SLACK, "between the canvas and the row: {placed:?}");
+    assert!(same(group_rect(&bed, 2), row), "the row below keeps its place: {row:?}");
+
+    // The top row's group on its own boundary stays where it is and does not float.
+    let kept = bed.workspace.borrow().layout().clone();
+    let to = boundary(group_rect(&bed, 1));
+    hold_group_at(&mut bed, 5, to);
+    assert!(drag::mark(bed.fixture.ctx()).is_none(), "a drop that moves nothing shows no mark");
+    bed.fixture.frame(vec![release(to)]);
+    bed.fixture.settle();
+    assert_eq!(*bed.workspace.borrow().layout(), kept);
+
+    let strip = tab(&bed, 3);
+    drop_tab(&mut bed, 5, Pos2::new(strip.right() + 20.0, strip.center().y));
+    assert_eq!(group_rect(&bed, 5), group_rect(&bed, 2), "the row's strip takes the panel as a tab");
+    assert!(same(group_rect(&bed, 1), canvas), "the canvas takes the room of the row that went");
+}
+
+/// The lower of two rows dropped on the boundary under the canvas goes above the other, which keeps its height whatever
+/// the unit of the split over it.
+#[trial]
+fn a_lower_row_moved_to_the_boundary_under_the_canvas_leaves_the_other_row_its_height() {
+    for size in [SplitSize::Ratio(0.5), SplitSize::FixedFirst(180.0), SplitSize::FixedSecond(150.0)] {
+        let above = Node::split(Axis::Y, size, Node::tabs(vec![1], 0), Node::tabs(vec![2, 3], 0));
+        let mut bed = bed_with(Node::split(Axis::Y, SplitSize::Ratio(0.75), above, Node::tabs(vec![4], 0)), Canvas { canvases: &[1], splits: true });
+        let (canvas, row) = (group_rect(&bed, 1), group_rect(&bed, 2));
+        drop_tab(&mut bed, 4, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
+        let kept = group_rect(&bed, 2);
+        assert!(group_rect(&bed, 4).bottom() <= kept.top() + SLACK, "the moved row is above the other");
+        assert!((kept.height() - row.height()).abs() <= SLACK, "{size:?}: the other row keeps its height: {row:?} -> {kept:?}");
+    }
+}
+
+/// With two canvases side by side, the one with a row under it takes a row there, though the other comes first.
+#[trial]
+fn a_second_canvas_with_a_row_under_it_takes_a_row_on_its_boundary() {
+    let right = Node::split(Axis::Y, SplitSize::Ratio(0.6), Node::tabs(vec![6], 0), Node::tabs(vec![2, 3], 0));
+    let rest = Node::split(Axis::X, SplitSize::Ratio(0.6), right, Node::tabs(vec![4, 5], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![1], 0), rest);
+    let mut bed = bed_with(root, Canvas { canvases: &[1, 6], splits: true });
+    let (canvas, row) = (group_rect(&bed, 6), group_rect(&bed, 2));
+    drop_tab(&mut bed, 5, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
+    let placed = group_rect(&bed, 5);
+    assert!(placed.top() >= group_rect(&bed, 6).bottom() && placed.bottom() <= row.top() + SLACK, "between that canvas and its row: {placed:?}");
+    // A drop on the canvas's own bottom zone halves it instead.
+    assert!(placed.height() * 2.0 < group_rect(&bed, 6).height(), "the canvas keeps most of its room: {placed:?}");
+}
+
+/// The group of the one row under the canvas dropped on its own boundary stays, and a canvas that takes no frames
+/// beside it takes none there either: the release floats the panel, as elsewhere over that canvas.
+#[trial]
+fn the_only_row_stays_on_its_boundary_and_a_canvas_without_splits_takes_no_row_there() {
+    let mut bed = bed_with(
+        Node::split(Axis::Y, SplitSize::Ratio(0.7), Node::tabs(vec![1], 0), Node::tabs(vec![2], 0)),
+        Canvas { canvases: &[1], splits: true },
+    );
+    let kept = bed.workspace.borrow().layout().clone();
+    let canvas = group_rect(&bed, 1);
+    let to = Pos2::new(canvas.center().x, canvas.bottom() - 1.0);
+    hold_group_at(&mut bed, 2, to);
+    bed.fixture.frame(vec![release(to)]);
+    bed.fixture.settle();
+    assert_eq!(*bed.workspace.borrow().layout(), kept);
+
+    let mut bed = canvas_over_a_row(false);
+    let canvas = group_rect(&bed, 1);
+    drop_tab(&mut bed, 5, Pos2::new(canvas.center().x, canvas.bottom() - 1.0));
+    assert!(!is_docked(&bed, 5));
 }
 
 /// A tab dropped at the window edge beside a start dock makes a new outer column there: the band centred on the

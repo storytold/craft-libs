@@ -50,6 +50,40 @@ fn transform_bar_host_slot_follows_fields_before_existing_extra_and_warp_switch(
     assert!(added.rect.right() <= warp.rect.left());
 }
 
+/// Typing the same numbers puts the reference point the zero's distance further along than from the document's origin.
+#[trial]
+fn typed_x_and_y_count_from_the_position_zero() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_behavior::kurbo::Point;
+    use egui::{Key, Modifiers};
+
+    let typed = |zero: Point| {
+        let session = Rc::new(RefCell::new(TransformSession::<()>::new(Rect::new(0.0, 0.0, 200.0, 100.0))));
+        let shown = Rc::clone(&session);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TransformBar::new("Transform", &shown.borrow(), Bind::given(TransformSettings::default())).position_zero(zero).show(ui);
+            for edit in out.edits {
+                let _ = shown.borrow_mut().apply(edit, 0.0);
+            }
+        });
+        fixture.window(egui::vec2(2400.0, 900.0)).settle();
+        for (label, value) in [("X position", "70"), ("Y position", "45")] {
+            let field = fixture.by_label(label).expect("a position field");
+            fixture.click(&field);
+            fixture.key(Key::A, Modifiers::COMMAND);
+            fixture.type_text(value);
+            fixture.key(Key::Enter, Modifiers::NONE);
+            fixture.idle(3);
+        }
+        session.borrow().state().pivot
+    };
+    let zero = Point::new(40.0, 10.0);
+    let moved = typed(zero) - typed(Point::ZERO);
+    assert!((moved - zero.to_vec2()).hypot() < 1e-6, "{moved:?}");
+}
+
 #[trial]
 fn transform_bar_host_slot_does_not_replace_the_warp_phase_fields() {
     let fixture = fixture(true, true);
