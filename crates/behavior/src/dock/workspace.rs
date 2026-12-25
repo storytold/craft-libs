@@ -152,23 +152,25 @@ impl<P> Workspace<P> {
     }
 
     /// Notes the heights a renderer drew the docked groups at in the dock area `by`: the whole tree's (`area`), the room
-    /// between two rows and each panel's group, with the least height the group is drawn at. Closing a row below the
-    /// canvas then gives its height to the canvas, and reopening it takes that height back; not while several areas draw
-    /// clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones of this
-    /// workspace share the note.
+    /// between two rows and each panel's group, with the least and the most height the group is drawn at. Closing a row
+    /// below the canvas then gives its height to the canvas, and reopening it takes that height back; not while several
+    /// areas draw clones of this workspace, each at heights of its own. Not an edit: the revision stays, and the clones
+    /// of this workspace share the note until one gets another arrangement.
     #[doc(hidden)]
-    pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, f32)>)
+    pub fn note_row_heights(&self, by: u64, area: f32, gap: f32, groups: Vec<(P, f32, [f32; 2])>)
     where
         P: Clone,
     {
-        let least = groups.iter().map(|(panel, _, least)| (panel.clone(), *least)).collect();
+        let limits = groups.iter().map(|(panel, _, limits)| (panel.clone(), *limits)).collect();
         let groups = groups.into_iter().map(|(panel, height, _)| (panel, height)).collect();
-        self.rows.set(by, RowHeights { area, gap, groups, least });
+        self.rows.set(by, RowHeights { area, gap, groups, limits });
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
     pub(super) fn with_layout(mut self, layout: Layout<P>) -> Self {
         self.layout = layout;
+        // The heights noted are of the arrangement it had.
+        self.rows = RowNote::default();
         self.touch();
         self
     }
@@ -237,6 +239,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         proposed.validate()?;
         let Workspace { layout, hidden, floated, .. } = proposed;
         (self.layout, self.hidden, self.floated) = (layout, hidden, floated);
+        self.rows = RowNote::new(self.rows.get().map(|heights| heights.renamed(from, &to)));
         self.touch();
         Ok(())
     }
@@ -621,6 +624,9 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let before = self.clone();
         self.reconcile_parts(registered, permissions, default);
         if *self != before {
+            // The clones this workspace came from keep the heights of their own arrangement.
+            self.rows =
+                RowNote::new(self.rows.get().map(|heights| self.layout.root.as_ref().map_or_else(|| heights.clone(), |root| heights.redrawn(root))));
             self.touch();
         }
     }
@@ -789,10 +795,12 @@ fn rename_in_column<P>(column: &mut Column<P>, swap: &impl Fn(&mut P)) {
     column.groups.iter_mut().for_each(|group| group.panels.iter_mut().for_each(swap));
 }
 
-/// Applies `swap` to the panels a location names: its anchor, its siblings and the tab it goes before.
+/// Applies `swap` to the panels a location names: its anchor, its siblings, the rows that grew into its room and the tab
+/// it goes before.
 fn rename_in_location<P>(location: &mut Location<P>, swap: &impl Fn(&mut P)) {
     location.anchor.iter_mut().for_each(swap);
     location.sibling.iter_mut().for_each(swap);
+    location.grown.iter_mut().for_each(|(panel, _)| swap(panel));
     if let DockPlacement::Tab { before: Some(panel) } = &mut location.placement {
         swap(panel);
     }

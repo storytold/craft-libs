@@ -802,16 +802,22 @@ enum HostPart {
 }
 
 impl<'s, P: Clone + Eq + Hash> Scene<'s, P> {
-    /// The least height the docked group `node` is drawn at: its panels' least heights with the strips it shows.
-    fn least_height(&self, node: &Node<P>) -> f32 {
+    /// The least and the most height the docked group `node` is drawn at: its panels' limits with the strips it shows.
+    fn height_limits(&self, node: &Node<P>) -> [f32; 2] {
         let least = |panel: &P| self.spec(panel).limits.min.y.max(self.sizes.least_pane);
+        let most = |panel: &P| self.spec(panel).limits.max.map_or(f32::INFINITY, |max| max.y);
         match node {
             Node::Tabs { panels, .. } => {
                 let bare = matches!(&panels[..], [only] if self.spec(only).canvas);
-                panels.iter().map(least).fold(0.0, f32::max) + if bare { 0.0 } else { self.sizes.strip }
+                let strip = if bare { 0.0 } else { self.sizes.strip };
+                let low = panels.iter().map(least).fold(0.0, f32::max);
+                [low + strip, panels.iter().map(most).fold(low, f32::max) + strip]
             }
-            Node::Stack { entries, .. } => entries.iter().map(|entry| self.sizes.strip + if entry.open { least(&entry.panel) } else { 0.0 }).sum(),
-            _ => 0.0,
+            Node::Stack { entries, .. } => {
+                let low = entries.iter().map(|entry| self.sizes.strip + if entry.open { least(&entry.panel) } else { 0.0 }).sum();
+                [low, f32::INFINITY]
+            }
+            _ => [0.0, f32::INFINITY],
         }
     }
 
@@ -2930,7 +2936,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
             // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
             let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
-            let mut heights: Vec<(P, f32, f32)> = Vec::new();
+            let mut heights: Vec<(P, f32, [f32; 2])> = Vec::new();
             // In body-only mode what is revealed starts below the revealed bars that cover the body, not under them.
             let room = at.shell.as_ref().filter(|_| body_only).map(ShellCx::reveal_room);
             let groups = split.group_frames::<P>();
@@ -2938,8 +2944,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             for (anchor, rect) in groups {
                 let Some(place) = scene.layout.place(&anchor) else { continue };
                 let Some(node) = scene.layout.node_of(&place) else { continue };
-                let least = scene.least_height(node);
-                heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), rect.height(), least)));
+                let limits = scene.height_limits(node);
+                heights.extend(tree_panels(node).into_iter().map(|panel| (panel.clone(), rect.height(), limits)));
                 if let PanelPlace::Node(path) = &place {
                     leaves.push((path.clone(), rect));
                     // A group over the canvas shows after it, as a dock over the canvas does.

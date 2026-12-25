@@ -1114,7 +1114,12 @@ fn a_closed_row_below_the_canvas_gives_its_height_to_the_canvas() {
     for (name, root) in [("above", nested_above), ("below", nested_below)] {
         for (closed, left) in [(2, heights[1]), (3, heights[0])] {
             let mut workspace = Workspace::new(Layout::new(Some(root.clone()), Vec::new()));
-            workspace.note_row_heights(0, area, gap, vec![(1, 440.0, 120.0), (2, heights[0], 60.0), (3, heights[1], 60.0)]);
+            workspace.note_row_heights(
+                0,
+                area,
+                gap,
+                vec![(1, 440.0, [120.0, f32::INFINITY]), (2, heights[0], [60.0, f32::INFINITY]), (3, heights[1], [60.0, f32::INFINITY])],
+            );
             workspace.apply(Action::close(closed), false, permissions).unwrap();
             assert!((height_left(&workspace) - left).abs() < 0.01, "{name}: closing {closed} leaves {}", height_left(&workspace));
             let saved = serde_json::to_string(&workspace).unwrap();
@@ -1170,7 +1175,7 @@ fn drawn_heights(workspace: &Workspace<u32>) -> Vec<(u32, f32)> {
 
 /// Notes the heights the groups are drawn at, with at least 120 for the canvas and 60 for a row.
 fn note(workspace: &Workspace<u32>) {
-    let groups = drawn_heights(workspace).into_iter().map(|(panel, height)| (panel, height, if panel == 1 { 120.0 } else { 60.0 }));
+    let groups = drawn_heights(workspace).into_iter().map(|(panel, height)| (panel, height, [if panel == 1 { 120.0 } else { 60.0 }, f32::INFINITY]));
     workspace.note_row_heights(0, ROW_AREA, ROW_GAP, groups.collect());
 }
 
@@ -1190,7 +1195,17 @@ fn drawn_height(workspace: &Workspace<u32>, panel: u32) -> f32 {
 fn reopening_the_other_tab_of_a_closed_row_keeps_the_rows_heights() {
     for (name, root) in row_nestings(tabs(&[2, 4], 0), tabs(&[3], 0)) {
         let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
-        workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 440.0, 120.0), (2, 160.0, 60.0), (4, 160.0, 60.0), (3, 196.0, 60.0)]);
+        workspace.note_row_heights(
+            0,
+            ROW_AREA,
+            ROW_GAP,
+            vec![
+                (1, 440.0, [120.0, f32::INFINITY]),
+                (2, 160.0, [60.0, f32::INFINITY]),
+                (4, 160.0, [60.0, f32::INFINITY]),
+                (3, 196.0, [60.0, f32::INFINITY]),
+            ],
+        );
         workspace.apply(Action::close(4), false, row_permissions).unwrap();
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         workspace.set_visible(4, true, None, false, row_permissions).unwrap();
@@ -1206,9 +1221,19 @@ fn reopening_the_other_tab_of_a_closed_row_keeps_the_rows_heights() {
 fn reopening_a_row_after_the_remaining_row_was_resized_keeps_both_heights() {
     for (name, root) in row_nestings(tabs(&[2], 0), tabs(&[3], 0)) {
         let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
-        workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 440.0, 120.0), (2, 160.0, 60.0), (3, 196.0, 60.0)]);
+        workspace.note_row_heights(
+            0,
+            ROW_AREA,
+            ROW_GAP,
+            vec![(1, 440.0, [120.0, f32::INFINITY]), (2, 160.0, [60.0, f32::INFINITY]), (3, 196.0, [60.0, f32::INFINITY])],
+        );
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
-        workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, ROW_AREA - ROW_GAP - 300.0, 120.0), (3, 300.0, 60.0)]);
+        workspace.note_row_heights(
+            0,
+            ROW_AREA,
+            ROW_GAP,
+            vec![(1, ROW_AREA - ROW_GAP - 300.0, [120.0, f32::INFINITY]), (3, 300.0, [60.0, f32::INFINITY])],
+        );
         workspace.set_visible(2, true, None, false, row_permissions).unwrap();
         for (panel, height) in [(1, ROW_AREA - 2.0 * ROW_GAP - 460.0), (2, 160.0), (3, 300.0)] {
             assert!((drawn_height(&workspace, panel) - height).abs() < 0.01, "{name}: {panel} is {} high", drawn_height(&workspace, panel));
@@ -1266,7 +1291,7 @@ fn a_row_reopened_in_a_smaller_window_leaves_the_canvas_its_least_height() {
         note(&workspace);
         workspace.apply(Action::close(2), false, row_permissions).unwrap();
         // The other row takes most of the window, as when the window got lower.
-        workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 180.0, 120.0), (3, 620.0, 60.0)]);
+        workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 180.0, [120.0, f32::INFINITY]), (3, 620.0, [60.0, f32::INFINITY])]);
         workspace.set_visible(2, true, None, false, row_permissions).unwrap();
         // 676 is left for 160 and 620.
         let share = 676.0 / 780.0;
@@ -1295,7 +1320,12 @@ fn heights_drawn_by_two_areas_resize_no_row() {
     let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
     let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
     note(&workspace);
-    workspace.clone().note_row_heights(1, 404.0, ROW_GAP, vec![(1, 218.0, 120.0), (2, 60.0, 60.0), (3, 118.0, 60.0)]);
+    workspace.clone().note_row_heights(
+        1,
+        404.0,
+        ROW_GAP,
+        vec![(1, 218.0, [120.0, f32::INFINITY]), (2, 60.0, [60.0, f32::INFINITY]), (3, 118.0, [60.0, f32::INFINITY])],
+    );
     workspace.apply(Action::close(2), false, row_permissions).unwrap();
     assert_heights(&workspace, &[(1, 440.0), (3, 360.0)], "closed");
 }
@@ -1332,4 +1362,62 @@ fn three_rows_closed_and_reopened_in_any_order_keep_their_heights() {
             }
         }
     }
+}
+
+/// A row at its greatest height takes none of the room a closed group leaves, so the reopen takes nothing back from it.
+#[test]
+fn a_row_at_its_greatest_height_keeps_it_when_its_neighbour_reopens() {
+    let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    let (open, full) = ([60.0, f32::INFINITY], [60.0, 196.0]);
+    workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 440.0, [120.0, f32::INFINITY]), (2, 160.0, open), (3, 196.0, full)]);
+    workspace.apply(Action::close_group(2), false, row_permissions).unwrap();
+    workspace.note_row_heights(0, ROW_AREA, ROW_GAP, vec![(1, 604.0, [120.0, f32::INFINITY]), (3, 196.0, full)]);
+    workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+    assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (3, 196.0)], "reopened");
+}
+
+/// A row that grew into a closed row's room gives it back under a new name too.
+#[test]
+fn a_renamed_row_gives_a_reopened_row_its_room_back() {
+    let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    note(&workspace);
+    workspace.apply(Action::close_group(2), false, row_permissions).unwrap();
+    workspace.rename(&3, 99).unwrap();
+    workspace.set_visible(2, true, None, false, row_permissions).unwrap();
+    assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (99, 196.0)], "reopened");
+}
+
+/// When a reopened row does not fit, the rows below the canvas give way, not a row above it.
+#[test]
+fn a_row_above_the_canvas_keeps_its_height_when_a_reopened_row_does_not_fit() {
+    let lower = Node::split(Axis::Y, SplitSize::FixedSecond(200.0), tabs(&[1], 0), tabs(&[3], 0));
+    let root = Node::split(Axis::Y, SplitSize::FixedFirst(600.0), tabs(&[2], 0), lower);
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    workspace.note_row_heights(
+        0,
+        1204.0,
+        ROW_GAP,
+        vec![(1, 396.0, [120.0, f32::INFINITY]), (2, 600.0, [60.0, f32::INFINITY]), (3, 200.0, [60.0, f32::INFINITY])],
+    );
+    workspace.apply(Action::close(3), false, row_permissions).unwrap();
+    note(&workspace);
+    workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+    assert_heights(&workspace, &[(1, 120.0), (2, 600.0), (3, 76.0)], "reopened");
+}
+
+/// A reconciled clone drawn with fewer panels leaves the workspace it came from its own heights.
+#[test]
+fn heights_drawn_for_a_reconciled_clone_do_not_replace_the_originals() {
+    let (_, root) = row_nestings(tabs(&[2], 0), tabs(&[3], 0)).into_iter().next_back().unwrap();
+    let mut workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+    note(&workspace);
+    let mut fewer = workspace.clone();
+    fewer.reconcile(|panel| *panel != 3, row_permissions, &workspace);
+    note(&fewer);
+    workspace.apply(Action::close(3), false, row_permissions).unwrap();
+    assert_heights(&workspace, &[(1, 640.0), (2, 160.0)], "closed");
+    workspace.set_visible(3, true, None, false, row_permissions).unwrap();
+    assert_heights(&workspace, &[(1, 440.0), (2, 160.0), (3, 196.0)], "reopened");
 }
