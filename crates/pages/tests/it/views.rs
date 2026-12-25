@@ -3463,8 +3463,9 @@ fn a_restored_right_to_left_view_keeps_offset_zero_while_its_pages_load() {
         s.zoom = 2.0;
     });
     let Rig { mut fixture, state, .. } = rig(6, start);
-    state.borrow_mut().offset.0 = 0.0;
+    state.borrow_mut().offset = (0.0, 200.0);
     fixture.settle();
+    assert!(state.borrow().offset.1 > 0.0, "precondition: the saved view is scrolled down");
     let saved = serde_json::to_string(&*state.borrow()).expect("the state serialises");
     let restored: PageViewState = serde_json::from_str(&saved).expect("the state restores");
     let count = Rc::new(Cell::new(0));

@@ -1580,10 +1580,10 @@ impl Pending {
         let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
         let offset = (want.0.clamp(xs.0, xs.1), want.1.clamp(ys.0, ys.1));
         // A pass with no pages places nothing: the pages that arrive later still open where reading begins. A place the
-        // state already carries (a restored one) stays while the pass leaves the offset where it is.
+        // state already carries (a restored one) stays while the pass leaves the horizontal offset where it is.
         if count > 0 {
             state.placed = true;
-        } else if offset != state.offset {
+        } else if offset.0 != state.offset.0 {
             state.placed = false;
         }
         state.offset = offset;
