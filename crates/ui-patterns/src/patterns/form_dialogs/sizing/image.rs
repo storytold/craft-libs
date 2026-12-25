@@ -1,19 +1,27 @@
 //! `ImageSize`: the Image Size dialog.
 
-use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
+use super::{Kit, LENGTH_UNITS, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
 use crate::patterns::form_dialogs::TypedSide;
 use crate::pickers::Select;
-use crate::runtime::env::{ColumnSize, Label, UnitKind};
-use crate::runtime::focus::Initial;
+use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
+use crate::runtime::focus::{self, Initial};
 use crate::runtime::{keys, overlay};
 use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
 use egui::Ui;
 use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+craft_ui::words! {
+    struct NoiseWords {
+        reduce_noise: "sizing.reduceNoise" = "Reduce Noise";
+    }
+}
 
 /// What Image Size answers with at OK.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,9 +42,14 @@ pub struct ImageSizeResult {
     /// Whether the resolution differs from the opening one. The opening resolution is held to the dialog's range, so
     /// while this is `false` the app keeps the document's own resolution, which may lie outside it.
     pub resolution_changed: bool,
+    /// Opted-in noise reduction, 0..=100, only when resampling with Preserve Details.
+    /// `None` for existing callers, other methods and Resample off.
+    pub noise: Option<u8>,
     /// The width or height the user typed, while the size it made stands ([`LinkedSize::typed`]): an app that records
     /// the step keeps that side (or a percentage) rather than both sides of this image's new size.
     pub typed: Option<TypedSide>,
+    /// The accepted edit and its original constraint, even if the link changed before OK.
+    pub accepted_typed: Option<TypedSide>,
     /// Whether Constrain Proportions linked the sides at OK (always, with Resample off).
     pub linked: bool,
 }
@@ -44,16 +57,88 @@ pub struct ImageSizeResult {
 /// What Image Size reports: its response, how it closed and the [`ImageSizeResult`] at OK.
 pub type ImageSizeOutput = SizingOutput<ImageSizeResult>;
 
-/// The values Image Size edits: the linked size, the Resample method and Scale Styles. The app builds them when it
-/// opens the dialog and keeps them in the binding the dialog edits.
+/// The values Image Size edits: the linked size, the Resample method, Scale Styles and the opted-in noise reduction.
+/// The app builds them when it opens the dialog and keeps them in the binding the dialog edits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
+    noise: Option<u8>,
+    physical: LastPhysical,
+}
+
+/// The physical length the sides showed last, which turning Resample off switches pixels and percent to. It is a
+/// memory of the dialog, not a value it shows: the clones the dialog makes of its values (the copy a pass edits, the
+/// opening values Reset puts back, the undo steps) share one memory, so a change to it is never lost with a copy and
+/// Reset and undo leave it. It takes no part in equality, which compares what the dialog shows.
+#[derive(Clone, Debug)]
+struct LastPhysical(Arc<Mutex<UnitChoice>>);
+
+#[derive(Clone, Copy, Debug)]
+struct UnitChoice {
+    unit: UnitKind,
+    revision: u64,
+}
+
+impl UnitChoice {
+    fn select(&mut self, unit: UnitKind) {
+        self.unit = unit;
+        // Choosing the current unit again still supersedes an earlier choice.
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+impl LastPhysical {
+    fn new(unit: UnitKind) -> Self {
+        LastPhysical(Arc::new(Mutex::new(UnitChoice { unit, revision: 0 })))
+    }
+
+    fn snapshot(&self) -> Option<UnitChoice> {
+        self.0.lock().ok().map(|choice| *choice)
+    }
+
+    /// The unit remembered; Inches if the memory cannot be read.
+    fn get(&self) -> UnitKind {
+        self.snapshot().map_or(UnitKind::Inches, |choice| choice.unit)
+    }
+
+    /// Remembers `unit` when it is a physical length.
+    fn note(&self, unit: UnitKind) {
+        if is_physical(unit)
+            && let Ok(mut remembered) = self.0.lock()
+        {
+            remembered.select(unit);
+        }
+    }
+}
+
+impl PartialEq for LastPhysical {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Whether `unit` is a physical length the width and height can show: a length unit of the rows other than pixels
+/// and percent.
+fn is_physical(unit: UnitKind) -> bool {
+    !matches!(unit, UnitKind::Pixels | UnitKind::Percent) && LENGTH_UNITS.contains(&unit)
 }
 
 impl ImageSizeValues {
+    /// Remembers the shared unit when it is a physical length.
+    fn note_unit(&self) {
+        self.physical.note(self.size.unit());
+    }
+
+    /// The physical unit turning Resample off switches pixels and percent to until the sides show another (the unit
+    /// used last, which the app keeps); Inches without one. A kind that is not a physical length is ignored.
+    #[must_use]
+    pub fn physical_unit(self, unit: UnitKind) -> Self {
+        self.physical.note(unit);
+        self
+    }
+
     /// The document's column size (the Units preference's column width and gutter): the Width row offers Columns,
     /// converted through it. Without one the row offers no Columns.
     #[must_use]
@@ -72,7 +157,9 @@ impl ImageSizeValues {
             resample: self.size.is_resampling().then_some(self.method),
             scale_styles: self.scale_styles,
             resolution_changed: self.size.resolution_changed(),
+            noise: self.active_noise(),
             typed: self.size.typed(),
+            accepted_typed: self.size.accepted_typed(),
             linked: self.size.is_linked(),
         }
     }
@@ -80,7 +167,25 @@ impl ImageSizeValues {
     /// The values for a document of `size` pixels, at 72 pixels per inch, in pixels, resampling automatically with
     /// Scale Styles on.
     pub fn new(size: PixelSize) -> Self {
-        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true }
+        ImageSizeValues {
+            size: LinkedSize::new(size),
+            method: Resample::Automatic,
+            scale_styles: true,
+            noise: None,
+            physical: LastPhysical::new(UnitKind::Inches),
+        }
+    }
+
+    /// Opt into a Reduce Noise row for Preserve Details. Existing callers have no row or JSON
+    /// field. The opening percentage is capped at 100; the automation setter validates strictly.
+    #[must_use]
+    pub fn noise_reduction(mut self, percent: u8) -> Self {
+        self.noise = Some(percent.min(100));
+        self
+    }
+
+    fn active_noise(&self) -> Option<u8> {
+        self.noise.filter(|_| self.size.is_resampling() && self.method == Resample::PreserveDetails)
     }
 
     /// The resolution the document opens with, in pixels per inch.
@@ -101,6 +206,7 @@ impl ImageSizeValues {
     #[must_use]
     pub fn unit(mut self, unit: UnitKind) -> Self {
         self.size.set_unit(unit);
+        self.note_unit();
         self
     }
 
@@ -147,13 +253,16 @@ impl SizeForm for ImageSizeValues {
 }
 
 /// Image Size: the width, height and resolution with a unit each, the chain that keeps the proportions, Resample with
-/// its method list and Scale Styles, over a readout of the file size and the dimensions.
+/// its method list and Scale Styles, over a readout of the file size and the dimensions. An opt-in Reduce Noise row
+/// ([`ImageSizeValues::noise_reduction`]) appears under Resample while Resample is on with Preserve Details.
 ///
 /// - Keys: Tab walks the fields, Enter is OK unless a field owns it, Escape cancels. Holding Alt turns Cancel into
 ///   Reset, which restores the values from when the dialog opened and keeps the dialog open. Ctrl/Cmd+Z steps the
 ///   dialog's own settings.
 /// - With Resample off the pixel count is fixed: the width and height in pixels or percent are disabled, and a
-///   physical size changes the resolution.
+///   physical size changes the resolution. Turning the checkbox off switches them to the physical unit shown last
+///   ([`LinkedSize::check_resampling`]); Pixels is greyed in their unit menus, and the method and Dimensions are
+///   greyed.
 /// - OK is refused while a side is under 1 or over `MAX_DOCUMENT_SIDE` pixels.
 /// - Values: the `values` binding holds them; the app builds them with [`ImageSizeValues::new`] when it opens the
 ///   dialog.
@@ -188,7 +297,7 @@ impl<'a> ImageSize<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> ImageSizeOutput {
         let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held } = self;
-        let kit = Kit::new(ui);
+        let kit = Kit::new(ui).resample_off_greys_pixels();
         let entries = Resample::entries(kit.words(), &methods);
         let first_method = entries.first().and_then(|entry| entry.value().copied());
 
@@ -213,11 +322,21 @@ impl<'a> ImageSize<'a> {
                 } else {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
+                // An unfocused dialog enters the size fields on Tab. Keep the options menu in the cycle
+                // after the dimensions without moving its button from the Image Size readout.
+                let fields = ui.scope_id().with("image-size-fields");
+                if initial_focus == Initial::Keep {
+                    focus::reserve_slot(ui.ctx(), fields);
+                }
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
-                kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
+                // Without resampling the pixel dimensions cannot change, so their line is greyed.
+                kit.readout_enabled(ui, &words.dimensions, kit.dimensions(now), tone, state.size.is_resampling());
                 kit.refusal(ui, now);
-                kit.sides(ui, &mut state.size);
-                kit.resolution(ui, &mut state.size);
+                focus::fill_slot(&ui.ctx().clone(), fields, || {
+                    kit.sides(ui, &mut state.size);
+                    state.note_unit();
+                    kit.resolution(ui, &mut state.size);
+                });
 
                 if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
                     let owner = ui.scope_id().with("resample-keys");
@@ -236,15 +355,31 @@ impl<'a> ImageSize<'a> {
                 Row::new().id_salt("resample-row").show(ui, |ui, _| {
                     let on = Checkbox::new(Bind::given(state.size.is_resampling())).label(words.resample.clone()).id_salt("resample").show(ui);
                     if let Some(on) = on.value().copied() {
-                        state.size.resampling(on);
+                        state.size.check_resampling(on, state.physical.get());
                     }
-                    if state.size.is_resampling() {
-                        let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries).id_salt("method").show(ui);
-                        if let Some(method) = picked.value().copied() {
-                            state.method = method;
-                        }
+                    // Greyed, not hidden, while Resample is off: it keeps the method it returns to.
+                    let resampling = state.size.is_resampling();
+                    let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries)
+                        .id_salt("method")
+                        .enabled(resampling)
+                        .show(ui);
+                    if let (true, Some(method)) = (resampling, picked.value().copied()) {
+                        state.method = method;
                     }
                 });
+                if let Some(noise) = state.active_noise() {
+                    let label = Env::of(ui).words::<NoiseWords>().reduce_noise.clone();
+                    Field::new(label.clone()).id_salt("reduce-noise").show(ui, |ui, _| {
+                        let shown = SliderField::new(label.clone(), Bind::given(f64::from(noise)), 0.0..=100.0)
+                            .step(1.0)
+                            .unit("%")
+                            .layout(SliderFieldLayout::Inline)
+                            .show(ui);
+                        if let Some(value) = shown.value().filter(|value| value.is_finite()) {
+                            state.noise = Some(value.round().clamp(0.0, 100.0) as u8);
+                        }
+                    });
+                }
             },
             ImageSizeValues::result,
         )
@@ -387,6 +522,7 @@ impl StackDialog for HostedImageSize {
 
     /// `width`, `height`, `unit` and `widthUnit` (as the size rows show them), `resolution`, `resolutionUnit`,
     /// `resample` (the method, `null` while Resample is off), `constrain` and `scaleStyles`.
+    /// `noise` is present only for opted-in Preserve Details with Resample on.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let values = &self.values;
         let mut fields = size_json(&values.size);
@@ -395,19 +531,32 @@ impl StackDialog for HostedImageSize {
         fields.insert("resample".into(), json!(values.size.is_resampling().then_some(values.method)));
         fields.insert("constrain".into(), json!(values.size.is_linked()));
         fields.insert("scaleStyles".into(), json!(values.scale_styles));
+        if let Some(noise) = values.active_noise() {
+            fields.insert("noise".into(), json!(noise));
+        }
         Some(serde_json::Value::Object(fields))
     }
 
     /// Sets a field through the setter its row calls. The chain and Scale Styles refuse as inactive while their
-    /// rows are disabled; `resample` takes a method the dialog lists or `null` (Resample off).
+    /// rows are disabled; `resample` takes a method the dialog lists or `null` (Resample off). `noise` (only after
+    /// [`ImageSizeValues::noise_reduction`]) takes a whole percent from 0 to 100 and refuses as inactive unless
+    /// Resample is on with Preserve Details; without the opt-in it is an unknown field.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         let methods = (self.build)(Bind::bound(&mut self.values)).methods;
         let values = &mut self.values;
         if let Some(done) = set_size_json(&mut values.size, field, &value) {
+            values.note_unit();
             return done;
         }
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
+            "noise" if values.noise.is_some() => {
+                if values.active_noise().is_none() {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                let percent = value.as_u64().filter(|percent| *percent <= 100).ok_or_else(rejects)?;
+                values.noise = Some(percent as u8);
+            }
             "resolution" => {
                 let number = value.as_f64().ok_or_else(rejects)?;
                 values.size.set_resolution(number);
@@ -439,6 +588,40 @@ impl StackDialog for HostedImageSize {
                 values.scale_styles = on;
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        // JSON deliberately omits inactive noise. Restoring just the visible fields would
+        // therefore keep a hidden draft changed by an earlier field of a refused batch.
+        let before = self.values.clone();
+        // Clones share unit memory across undo and reset. Stage changes privately so a refusal
+        // never writes through that shared handle over a change made by another clone.
+        self.values.physical = LastPhysical::new(before.physical.get());
+        let mut staged_revision = 0;
+        let mut pending = None;
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.values = before;
+                return Err(refusal);
+            }
+            // The builder can update another clone between fields. Remember which shared
+            // choice this field superseded. Any accepted size field (width and height too) re-notes
+            // the dialog's current unit, which bumps the staged revision when that unit is physical.
+            if let Some(staged) = self.values.physical.snapshot()
+                && staged.revision != staged_revision
+            {
+                staged_revision = staged.revision;
+                pending = before.physical.snapshot().map(|shared| (shared.revision, staged.unit));
+            }
+        }
+        self.values.physical = before.physical;
+        if let Some((revision, unit)) = pending
+            && let Ok(mut shared) = self.values.physical.0.lock()
+            && shared.revision == revision
+        {
+            shared.select(unit);
         }
         Ok(())
     }

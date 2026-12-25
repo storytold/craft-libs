@@ -50,7 +50,7 @@ impl PointerLooks {
                                     }
                                     None => ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
                                 };
-                                Picture::new(name, hasher.finish(), &image).extent(PictureSize::DevicePixels).show(ui);
+                                Picture::new(name, hasher.finish(), image).extent(PictureSize::DevicePixels).show(ui);
                                 Text::new(format!("{scale}×")).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
                             });
                         }

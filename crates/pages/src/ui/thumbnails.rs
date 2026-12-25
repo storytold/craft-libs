@@ -232,6 +232,7 @@ pub struct PageThumbnails<'a> {
     paper: DataColor,
     editable: bool,
     zoom: Option<&'a mut f64>,
+    size_row_sizing: Sizing,
     caption: CaptionPlace,
     sections: &'a [ThumbnailSection],
     marks: Option<&'a dyn Fn(usize) -> ThumbnailMarks>,
@@ -259,6 +260,7 @@ impl<'a> PageThumbnails<'a> {
             paper,
             editable: true,
             zoom: None,
+            size_row_sizing: Sizing::default(),
             caption: CaptionPlace::Below,
             sections: &[],
             marks: None,
@@ -367,6 +369,13 @@ impl<'a> PageThumbnails<'a> {
         self
     }
 
+    /// How the size row uses the available width of the strip.
+    #[must_use]
+    pub fn size_row_sizing(mut self, sizing: Sizing) -> Self {
+        self.size_row_sizing = sizing;
+        self
+    }
+
     /// Where page labels go (default [`CaptionPlace::Below`], Acrobat; [`CaptionPlace::Start`] is PowerPoint's number
     /// at the left).
     #[must_use]
@@ -409,6 +418,7 @@ impl<'a> PageThumbnails<'a> {
             paper,
             editable,
             zoom,
+            size_row_sizing,
             caption,
             sections,
             marks,
@@ -431,7 +441,7 @@ impl<'a> PageThumbnails<'a> {
 
         let mut zoom = zoom;
         if !organize && let Some(zoom) = zoom.as_deref_mut() {
-            ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).show(ui);
+            ThumbnailSlider::new(words.size.clone(), Bind::bound(zoom), THUMBNAIL_ZOOM).sizing(size_row_sizing).show(ui);
         }
         // The side is the width a tile's picture is measured and drawn at: Organize's tiles take the card thumbnail (their
         // cells are the grid's portrait frame), and the strip's cell is the card thumbnail times the zoom, so the zoomed

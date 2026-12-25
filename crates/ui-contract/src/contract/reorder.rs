@@ -165,6 +165,18 @@ pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl F
     Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
 }
 
+/// Where a copy of the subtree at row `root` lands beside it, for a pointer over the subtree: before it above the middle of
+/// its first row, else after its last row.
+pub(crate) fn gap_beside(outline: &dyn NavOutline, root: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
+    let (parent, depth, first) = (parent_of(outline, root), outline.depth(root), row_rect(root));
+    if at.y < first.center().y {
+        return TreeGap { insert: root, parent, mark: tree_line(first, rtl, step, depth, first.min.y) };
+    }
+    let after = (root + 1..outline.len()).find(|&below| outline.depth(below) <= depth).unwrap_or(outline.len());
+    let last = row_rect(after - 1);
+    TreeGap { insert: after, parent, mark: tree_line(last, rtl, step, depth, last.max.y) }
+}
+
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
 /// shallower than `depth`.
 fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<usize> {
@@ -175,8 +187,9 @@ fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<
 /// allows a center drop takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
 /// bottom half, the drop lands before or after the row at the row's depth. Below the last row of a group the pointer's
 /// indent picks the depth, between the row's own and the next row's. The bottom of an open row whose children follow
-/// lands at its first child; the bottom of a closed or childless row that allows a center drop, with deeper rows under it
-/// (its own parts), lands inside it.
+/// lands at its first child, marked on the whole row when its own parts ([`NavOutline::is_part`]) come before its
+/// children; the bottom of a closed or childless row that allows a center drop, with deeper rows under it (its own
+/// parts), lands inside it.
 pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
     let allows_center_drop = outline.allows_center_drop(over);
     let depth = outline.depth(over);
@@ -194,13 +207,21 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     if next > depth && (outline.has_children(over) || allows_center_drop) {
         // A closed row, or a row with no children, shows none of its children, so the deeper rows under it are its own
         // parts (a layer's effects): the line would sit above them, and the drop goes into the row as over its middle.
-        let mark = if shows_children { line(row.max.y, depth + 1) } else { DropMark::Into(row) };
+        // An open row whose parts come first marks itself the same way, as the line would sit between it and its parts.
+        let mark = if shows_children && !outline.is_part(over + 1) { line(row.max.y, depth + 1) } else { DropMark::Into(row) };
         return TreeGap { insert: over + 1, parent: Some(over), mark };
     }
     let lead = if rtl { row.max.x - at.x } else { at.x - row.min.x };
     let picked = if step > 0.0 { (lead.max(0.0) / step).floor() as usize } else { depth };
     let landed = picked.clamp(next.min(depth), depth);
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
+}
+
+/// Where a drop in the empty space below the last row of a tree lands, `last` being that row's rect: at the end of the
+/// top level, whatever the pointer's indent, marked across the whole width under the last row
+/// (`ReorderRule::below_rows_at_top_level`). The last row's own bottom edge still goes through [`tree_gap_at`].
+pub fn tree_gap_past_end(outline: &dyn NavOutline, last: Rect, rtl: bool, step: f32) -> TreeGap {
+    TreeGap { insert: outline.len(), parent: None, mark: tree_line(last, rtl, step, 0, last.max.y) }
 }
 
 /// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root

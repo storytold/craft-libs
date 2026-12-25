@@ -3,20 +3,21 @@
 
 use std::collections::BTreeSet;
 
-use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
+use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
-    Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy, Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
+use craft_ui::runtime::pointer::RecordedClick;
 
 use super::keyboard::KeyboardState;
+use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
-use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
+use super::{CellEdit, ClickCells, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
 pub(crate) struct Env<'e> {
@@ -39,6 +40,26 @@ pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) +
 }
 
 impl Env<'_> {
+    /// A built-in set's displayed label, or the stored name for all other sets.
+    pub(crate) fn set_label(&self, name: &str) -> String {
+        if self.sets.as_ref().is_some_and(|(profiles, builtins)| !profiles.sets().contains_key(name) && Profiles::is_builtin(name, builtins))
+            && let Some(label) = self.options.builtin_set_labels.get(name).filter(|label| !label.trim().is_empty())
+        {
+            return label.clone();
+        }
+        name.to_owned()
+    }
+
+    /// The same collision-resolved label used by the main set picker.
+    pub(crate) fn shown_set_label(&self, name: &str) -> String {
+        self.sets
+            .as_ref()
+            .and_then(|(profiles, builtins)| {
+                super::sets::picker_labels(self, &profiles.names(builtins), None).into_iter().find(|(key, _)| key == name).map(|(_, label)| label)
+            })
+            .unwrap_or_else(|| self.set_label(name))
+    }
+
     /// The automation key of the dialog's part `part`, when the dialog has a key.
     pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
         self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
@@ -92,6 +113,9 @@ pub(crate) enum Target {
     /// A row's hold cell: the chord recorded becomes a hold that replaces the hold `old`, or adds one when `None`.
     /// Commits at once.
     HoldCell { command: CommandRef, old: Option<Binding> },
+    /// A row's Mouse cell ([`ClickCells::Column`](super::ClickCells::Column)): the click recorded replaces the click
+    /// `old`, or adds one when `None`. Commits at once.
+    ClickCell { command: CommandRef, old: Option<Binding> },
     /// An existing binding in the detail pane. Commits a replacement in the binding's scope.
     Detail { command: CommandRef, old: Binding },
     /// The detail pane's New Shortcut field: the chord waits for Assign.
@@ -105,9 +129,11 @@ pub(crate) enum Target {
 impl Target {
     pub(crate) fn command(&self) -> Option<&CommandRef> {
         match self {
-            Target::Cell { command, .. } | Target::HoldCell { command, .. } | Target::Detail { command, .. } | Target::Field { command } => {
-                Some(command)
-            }
+            Target::Cell { command, .. }
+            | Target::HoldCell { command, .. }
+            | Target::ClickCell { command, .. }
+            | Target::Detail { command, .. }
+            | Target::Field { command } => Some(command),
             Target::Search | Target::Code { .. } => None,
         }
     }
@@ -123,7 +149,7 @@ impl Target {
     /// A single press waits for a second one ([`Options::double_press`]) only where a double press means something:
     /// a hold or a code takes the chord alone.
     fn takes_double(&self) -> bool {
-        !self.is_hold() && !matches!(self, Target::Code { .. })
+        !self.is_hold() && !matches!(self, Target::Code { .. } | Target::ClickCell { .. })
     }
 }
 
@@ -134,6 +160,9 @@ pub(crate) struct Recording {
     pub waiting: Option<(Trigger, f64)>,
     /// The recorder field has been shown since the recording began, so it took key focus.
     pub started: bool,
+    /// A click cell refused a press of more than [`Click::MAX_INPUTS`](craft_keymap::Click::MAX_INPUTS) inputs and
+    /// still waits for a button.
+    pub too_many: bool,
 }
 
 /// [`CellEdit::Pending`]: the chord pressed into a row's shortcut cell, waiting there to be committed.
@@ -322,6 +351,17 @@ enum Phase {
     Closed,
 }
 
+/// Where the area shown came from, which says what happens when Show does not list it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AreaFrom {
+    /// Not picked from Show yet, or Show had no entry to move to: the next entry Show has is taken.
+    Nowhere,
+    /// An entry of Show. When it goes, the dialog moves to another one.
+    Show,
+    /// [`DialogState::go_to`] a command outside every entry: it stays until the user picks an entry.
+    GoTo,
+}
+
 /// The dialog's state between frames. Keep it while [`is_open`](Self::is_open) is true.
 #[derive(Clone, Debug)]
 pub struct DialogState {
@@ -334,6 +374,7 @@ pub struct DialogState {
     pub(crate) reveal: bool,
     pub(crate) areas: Vec<AreaEntry>,
     pub(crate) area: AreaId,
+    area_from: AreaFrom,
     pub(crate) filter: Filter,
     pub(crate) query: String,
     /// Match Case is ticked ([`Options::match_case`]).
@@ -341,11 +382,19 @@ pub struct DialogState {
     /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
     pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
+    /// The menus of an entry listed as a tree ([`Area::tree`](super::Area::tree)) opened while no search is typed: they
+    /// start closed. With a search typed every menu over a hit shows open, and `collapsed` holds the ones closed.
+    pub(crate) tree_open: BTreeSet<String>,
+    /// The header opened or closed last, which keeps the table's lead while the rows under it come and go.
+    pub(crate) toggled: Option<String>,
     /// The detail pane's Context: `None` is the command's home scope.
     pub(crate) context: Option<Scope>,
     pub(crate) recording: Option<Recording>,
     /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
     pub(crate) pending: Option<PendingCell>,
+    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass or when a chord was put
+    /// into the cell since. It stays while the row is on screen after the rules took it out of Show.
+    cell_in_show: Option<CommandRef>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
     conflict_revision: u64,
@@ -361,6 +410,9 @@ pub struct DialogState {
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
+    /// With a line per shortcut, the binding of the selected line: the line is found by it while the binding stays,
+    /// so a shortcut an undo brings back above it doesn't move the selection to another shortcut. `None`: by `chip`.
+    pub(crate) chip_binding: Option<Binding>,
     /// The row of the selected command's current keys picked for Remove in [`Layout::CommandLists`].
     pub(crate) keys_pick: Option<usize>,
     /// Typed entry in the detail pane, and the parse error shown under it.
@@ -379,6 +431,13 @@ pub struct DialogState {
     /// A press still waiting in a shortcut cell was refused when the cell was left (focus moved away, another row was
     /// selected): the next OK stays open to show why. A new recording drops it.
     pub(crate) left_refused: bool,
+    // ---- Report mode ([`ShortcutsPage`](super::ShortcutsPage)) ----
+    /// The write functions report each edit instead of making it: the host owns the keymap and applies the edits.
+    reporting: bool,
+    /// The edits reported since the page last drained them, in the order they were made.
+    reported: Vec<ShortcutEdit>,
+    /// Reset All was pressed since the page last drained the reports.
+    reset_reported: bool,
 }
 
 impl Default for DialogState {
@@ -399,14 +458,18 @@ impl DialogState {
             reveal: false,
             areas: Vec::new(),
             area: AreaId::All,
+            area_from: AreaFrom::Nowhere,
             filter: Filter::All,
             query: String::new(),
             match_case: false,
             query_by_key: false,
             collapsed: BTreeSet::new(),
+            tree_open: BTreeSet::new(),
+            toggled: None,
             context: None,
             recording: None,
             pending: None,
+            cell_in_show: None,
             field: None,
             conflict: None,
             conflict_revision: 0,
@@ -418,6 +481,7 @@ impl DialogState {
             outcome: None,
             last_change: None,
             chip: 0,
+            chip_binding: None,
             keys_pick: None,
             typing: None,
             typing_focus: false,
@@ -428,7 +492,33 @@ impl DialogState {
             set: None,
             holds_shown: false,
             left_refused: false,
+            reporting: false,
+            reported: Vec::new(),
+            reset_reported: false,
         }
+    }
+
+    /// Puts the state in report mode for good: no write function edits the keymap or the edit session any more, each
+    /// reports what it would do for [`take_reports`](Self::take_reports) instead.
+    pub(crate) fn report_edits(&mut self) {
+        self.reporting = true;
+    }
+
+    /// The edits reported since the last call, in order, and whether Reset All was pressed; nothing stays for the next
+    /// call, so a pass reports only what it did.
+    pub(crate) fn take_reports(&mut self) -> (Vec<ShortcutEdit>, bool) {
+        (std::mem::take(&mut self.reported), std::mem::take(&mut self.reset_reported))
+    }
+
+    /// Reports `to` for `command` in report mode.
+    fn report_edit(&mut self, command: &CommandRef, to: BindingEdit) {
+        self.reported.push(ShortcutEdit { command: command.clone(), to });
+    }
+
+    /// A chord pressed into a shortcut cell waits there for Accept. Report mode has no Accept, so its chords never
+    /// wait.
+    fn holds_pending(&self, env: &Env) -> bool {
+        !self.reporting && env.options.cell_edit == CellEdit::Pending
     }
 
     /// Opens on the app tab whose [`DialogTab`](super::DialogTab) id is `tab`; an id no tab has opens on Keyboard
@@ -483,6 +573,9 @@ impl DialogState {
 
     /// Selects a command and scrolls to it, as when the dialog opens from "Edit Shortcut…".
     pub fn select(&mut self, command: &CommandRef) {
+        if self.selected.as_ref() != Some(command) {
+            self.chip_binding = None;
+        }
         self.selected = Some(command.clone());
         self.reveal = true;
         self.context = None;
@@ -498,6 +591,17 @@ impl DialogState {
 
     // ---- Frame ----
 
+    /// Each pass that shows the dialog: [`begin`](Self::begin), then what the app's rules and options changed since the
+    /// last pass. A call from outside a pass begins only, since it may come without the options the dialog shows with.
+    pub(crate) fn begin_shown(&mut self, env: &mut Env) {
+        self.begin(env);
+        if self.phase == Phase::Open {
+            let area = self.area.clone();
+            self.sync_areas(env);
+            self.leave_gone_cell(env, self.area != area);
+        }
+    }
+
     /// The first frame: snapshot for Cancel, the keymap's holds as the setting says, an edit session, the Show entries.
     pub(crate) fn begin(&mut self, env: &mut Env) {
         if self.phase != Phase::New {
@@ -510,17 +614,85 @@ impl DialogState {
         }
         self.opened = Some(Opened { profiles: env.sets.as_ref().map(|(p, _)| (**p).clone()), overrides: env.keymap.overrides().clone(), holds });
         self.session = Some(EditSession::begin(env.keymap));
-        self.areas = rows::areas(env.keymap, env.options, env.text);
-        // Without All Commands in Show, the dialog opens on the area that lists the selected command, else the first.
-        if !self.areas.iter().any(|area| area.id == self.area) {
-            let listed = |id: &AreaId| self.areas.iter().any(|area| area.id == *id);
-            let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
-            let home = selected.map(|b| rows::area_of(&self.areas, b, env.options)).filter(listed);
-            if let Some(area) = home.or_else(|| self.areas.first().map(|area| area.id.clone())) {
-                self.area = area;
-            }
-        }
+        self.sync_areas(env);
         self.sync_set(env);
+    }
+
+    /// Reads the Show entries. When Show does not list the shown area, because the dialog opens without All Commands in
+    /// Show or because the area's entry went, the dialog moves to the area that lists the selected command, else the
+    /// first. A page has no Show to come back with, so it stays on the area it shows once Show has listed that one; a
+    /// page that opened while Show had no entry takes the first entry Show gets.
+    fn sync_areas(&mut self, env: &Env) {
+        self.areas = rows::areas(env.keymap, env.options, env.text);
+        if self.shows_entry() {
+            self.area_from = AreaFrom::Show;
+            return;
+        }
+        match self.area_from {
+            AreaFrom::GoTo => return,
+            AreaFrom::Show if self.reporting => return,
+            AreaFrom::Show | AreaFrom::Nowhere => {}
+        }
+        let selected = self.selected.as_ref().and_then(|command| env.keymap.bindable(command));
+        let home = selected.and_then(|b| self.areas.iter().find(|area| rows::lists(&area.id, b, env.options)));
+        // The selected command's row is somewhere else in the area it moved to, maybe in a closed group.
+        if home.is_some() {
+            self.reveal = true;
+            self.collapsed.clear();
+        }
+        match home.or(self.areas.first()) {
+            Some(area) => {
+                self.area = area.id.clone();
+                self.area_from = AreaFrom::Show;
+            }
+            None => self.area_from = AreaFrom::Nowhere,
+        }
+    }
+
+    /// Whether the shown area is an entry of Show.
+    fn shows_entry(&self) -> bool {
+        self.areas.iter().any(|area| area.id == self.area)
+    }
+
+    /// Whether an entry of Show lists `command`.
+    fn shows_command(&self, env: &Env, command: &CommandRef) -> bool {
+        env.keymap.bindable(command).is_some_and(|b| self.areas.iter().any(|area| rows::lists(&area.id, b, env.options)))
+    }
+
+    /// Ends the recording in a row's cell, as leaving the cell does, once the dialog `moved` to another area or the
+    /// app's options took that cell out of the shown one: the cell is gone, so it cannot report that it lost focus. A
+    /// chord that waits in a row the rules took out of every area of Show and off the screen is dropped: no cell could
+    /// show what committing it does.
+    fn leave_gone_cell(&mut self, env: &mut Env, moved: bool) {
+        let lists = |area: &AreaId, command: &CommandRef| env.keymap.bindable(command).is_some_and(|b| rows::lists(area, b, env.options));
+        let click_column = env.options.clicks == ClickCells::Column;
+        let gone = match self.recording.as_ref().map(|recording| &recording.target) {
+            // A click has its chip in the Mouse column while there is one.
+            Some(Target::Cell { command, old }) => {
+                moved || !lists(&self.area, command) || click_column && old.as_ref().is_some_and(|old| old.trigger.is_click())
+            }
+            Some(Target::HoldCell { command, .. }) => moved || !lists(&self.area, command),
+            Some(Target::ClickCell { command, .. }) => moved || !lists(&self.area, command) || !click_column,
+            _ => false,
+        };
+        let target = self.pending.as_ref().map(|pending| &pending.target).or(self.recording.as_ref().map(|recording| &recording.target));
+        let cell = target.and_then(Target::command);
+        let in_show = cell.filter(|command| self.shows_command(env, command)).cloned();
+        // A command that no entry listed before either (`AreaFrom::GoTo`) keeps its chord when the user moves on.
+        let left_show = in_show.is_none() && cell.is_some() && self.cell_in_show.as_ref() == cell;
+        let on_screen = cell.is_some_and(|command| lists(&self.area, command));
+        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command)) || left_show && !on_screen;
+        // One that the rules took out of Show loses its chord when its row leaves the screen, so it is remembered.
+        if !(left_show && on_screen) {
+            self.cell_in_show = in_show;
+        }
+        if gone {
+            self.stop_pending_recording(env);
+            self.stop_recording();
+        }
+        if lost {
+            self.pending = None;
+        }
     }
 
     /// When a single press waiting for its second press commits, for the view to ask a repaint at.
@@ -547,6 +719,7 @@ impl DialogState {
             area: &self.area,
             filter: self.filter,
             collapsed: &self.collapsed,
+            opened: &self.tree_open,
         };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
@@ -558,7 +731,7 @@ impl DialogState {
             self.selected = Some(command.clone());
             self.context = None;
             self.field = None;
-            self.chip = 0;
+            self.set_chip(0);
             // The command's first key, as in Word; a command without keys has nothing at that row.
             self.keys_pick = Some(0);
             self.typing = None;
@@ -568,6 +741,7 @@ impl DialogState {
 
     pub(crate) fn set_area(&mut self, area: AreaId) {
         self.area = area;
+        self.area_from = AreaFrom::Show;
     }
 
     pub(crate) fn set_filter(&mut self, filter: Filter) {
@@ -583,10 +757,14 @@ impl DialogState {
         self.match_case = on;
     }
 
-    pub(crate) fn toggle_group(&mut self, name: &str) {
-        if !self.collapsed.remove(name) {
-            self.collapsed.insert(name.to_string());
+    /// Opens or closes a group header by its key: one that starts closed (a tree's menu while no search is typed) in
+    /// `tree_open`, the others in `collapsed`.
+    pub(crate) fn toggle_group(&mut self, key: &str, starts_closed: bool) {
+        let set = if starts_closed { &mut self.tree_open } else { &mut self.collapsed };
+        if !set.remove(key) {
+            set.insert(key.to_string());
         }
+        self.toggled = Some(key.to_string());
     }
 
     /// Selects a command and shows its row: area All (or, when Show does not list All, the first listed area that holds
@@ -595,11 +773,30 @@ impl DialogState {
         self.select_row(command);
         self.keys_pick = None;
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
+        self.area_from = if self.shows_entry() { AreaFrom::Show } else { AreaFrom::GoTo };
         self.query.clear();
         self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
+        self.open_menus_over(env, command);
         self.reveal = true;
+    }
+
+    /// Picks the selected command's chip `n` for Enter and Delete, by its place.
+    pub(crate) fn set_chip(&mut self, n: usize) {
+        self.chip = n;
+        self.chip_binding = None;
+    }
+
+    /// In a tree, opens the menus over `command` so its row shows, with or without a search typed; the other menus keep
+    /// their state.
+    pub(crate) fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
+        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
+        for depth in 1..path.len() {
+            let key = rows::tree_key(&path[..depth]);
+            self.collapsed.remove(&key);
+            self.tree_open.insert(key);
+        }
     }
 
     /// The Context entries for a command: its home scope (`None`, shown as Default), Application,
@@ -654,7 +851,7 @@ impl DialogState {
             self.last_change = None;
             self.select_row(command);
         }
-        self.recording = Some(Recording { target, waiting: None, started: false });
+        self.recording = Some(Recording { target, waiting: None, started: false, too_many: false });
     }
 
     pub(crate) fn stop_recording(&mut self) {
@@ -688,16 +885,47 @@ impl DialogState {
         }
     }
 
+    /// Feeds the button presses a click cell took ([`Target::ClickCell`]) to the recorder: a click commits, a press of
+    /// too many inputs is refused and the cell waits on, and a plain primary press outside a gesture's row ends the
+    /// recording (the press went on to the control under the pointer).
+    pub(crate) fn feed_clicks(&mut self, env: &mut Env, clicks: &[RecordedClick]) {
+        let layout = craft_keymap::Layout::new();
+        for click in clicks {
+            let Some(rec) = &mut self.recording else { return };
+            let Target::ClickCell { command, .. } = &rec.target else { return };
+            let plain_binds = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
+            match self.recorder.click(&layout, click.mods, &click.held, click.button, plain_binds) {
+                ClickRecorded::Click(recorded) => self.commit_recorded(env, Trigger::Click(recorded)),
+                ClickRecorded::TooMany => rec.too_many = true,
+                _ => self.stop_recording(),
+            }
+        }
+    }
+
     /// Feeds captured presses to the recorder.
     pub(crate) fn feed(&mut self, env: &mut Env, chords: &[Chord], now: f64) {
         for &chord in chords {
             self.tick(env, now);
+            let holds_pending = self.holds_pending(env);
             let Some(rec) = &mut self.recording else { return };
+            // A click cell takes keys only to stop: Escape, and Delete or Backspace, which remove the click it records
+            // over when that is an alternate, not the command's first shortcut.
+            if let Target::ClickCell { command, old } = &rec.target {
+                let (command, old) = (command.clone(), old.clone());
+                if chord.mods.is_none() && matches!(chord.key, Key::Delete | Key::Backspace) {
+                    self.stop_recording();
+                    if let Some(old) = old
+                        && env.keymap.bindings(&command).first().is_some_and(|first| *first != old)
+                    {
+                        self.remove(env, &command, &old);
+                    }
+                } else if chord.mods.is_none() && chord.key == Key::Escape {
+                    self.stop_recording();
+                }
+                continue;
+            }
             // A cell with pending edits takes Enter and Escape, with or without modifiers, as commit and revert.
-            if env.options.cell_edit == CellEdit::Pending
-                && matches!(rec.target, Target::Cell { .. })
-                && matches!(chord.key, Key::Enter | Key::Escape)
-            {
+            if holds_pending && matches!(rec.target, Target::Cell { .. }) && matches!(chord.key, Key::Enter | Key::Escape) {
                 if let Some((trigger, _)) = rec.waiting.take() {
                     self.commit_recorded(env, trigger);
                 }
@@ -738,21 +966,30 @@ impl DialogState {
                 self.query = env.chord_text(&trigger);
                 self.query_by_key = true;
             }
-            Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
+            Target::Cell { command, old } if self.holds_pending(env) => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
-            Target::HoldCell { command, old } => self.commit_cell(env, &command, old, Trigger::hold(trigger.chord)),
-            Target::Field { command } => self.set_field(env, command, trigger),
-            Target::Code { code } => {
-                if trigger.chord.mods.is_none() {
-                    self.answer_code(env, code, Some(trigger.chord.key.name().to_owned()));
-                } else {
-                    self.refuse(word!(env, press_a_key_without_modifiers));
+            Target::HoldCell { command, old } => {
+                if let Some(chord) = trigger.chord() {
+                    self.commit_cell(env, &command, old, Trigger::hold(chord));
                 }
             }
+            Target::ClickCell { command, old } => {
+                if trigger.is_click() {
+                    self.commit_cell(env, &command, old, trigger);
+                }
+            }
+            Target::Field { command } => self.set_field(env, command, trigger),
+            Target::Code { code } => match trigger.chord() {
+                Some(chord) if chord.mods.is_none() => self.answer_code(env, code, Some(chord.key.name().to_owned())),
+                _ => self.refuse(word!(env, press_a_key_without_modifiers)),
+            },
             Target::Detail { command, old } => {
                 if self.selected.as_ref() == Some(&command) && env.keymap.bindings(&command).contains(&old) {
-                    let trigger = if old.trigger.is_hold() { Trigger::hold(trigger.chord) } else { trigger };
+                    let trigger = match trigger.chord() {
+                        Some(chord) if old.trigger.is_hold() => Trigger::hold(chord),
+                        _ => trigger,
+                    };
                     self.commit_cell(env, &command, Some(old), trigger);
                 }
             }
@@ -776,7 +1013,7 @@ impl DialogState {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
@@ -789,14 +1026,24 @@ impl DialogState {
         let holders = editor::holders(env.keymap, &command, &binding);
         let text = if holders.is_empty() {
             env.options.pending_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding))
-        } else if env.options.conflicts == ConflictMode::Keep {
-            // Accept keeps the chord where it is too (`commit_pending`).
-            Some(fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders))))
         } else {
-            Some(fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders))))
+            let used = if env.options.conflicts == ConflictMode::Keep {
+                // Accept keeps the chord where it is too (`commit_pending`).
+                fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            } else {
+                fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            };
+            // The app's own warning for the chord goes on its own lines under the conflict.
+            let note = env.options.conflict_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding));
+            Some(match note {
+                Some(note) => format!("{used}\n{note}"),
+                None => used,
+            })
         };
+        // Use Default opens a cell that no pass has seen yet.
+        self.cell_in_show = self.shows_command(env, &command).then(|| command.clone());
         let target = Target::Cell { command, old };
-        self.recording = Some(Recording { target: target.clone(), waiting: None, started: true });
+        self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
         self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });
     }
 
@@ -810,7 +1057,7 @@ impl DialogState {
         if self.recording.is_none()
             && let Some(p) = &self.pending
         {
-            self.recording = Some(Recording { target: p.target.clone(), waiting: None, started: true });
+            self.recording = Some(Recording { target: p.target.clone(), waiting: None, started: true, too_many: false });
         }
     }
 
@@ -819,7 +1066,7 @@ impl DialogState {
     /// that press was refused (the refusal shows, and no chord waits any more).
     pub(crate) fn stop_pending_recording(&mut self, env: &mut Env) -> bool {
         let mut refused = false;
-        if env.options.cell_edit == CellEdit::Pending
+        if self.holds_pending(env)
             && let Some(rec) = self.recording.as_mut().filter(|r| matches!(r.target, Target::Cell { .. }))
             && let Some((trigger, _)) = rec.waiting.take()
         {
@@ -1002,7 +1249,7 @@ impl DialogState {
         self.message = None;
         let binding = stored(env, command, binding);
         let chord = env.chord_text(&binding.trigger);
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
@@ -1010,6 +1257,11 @@ impl DialogState {
             && let Err(text) = accept(b, &binding)
         {
             self.refuse(text);
+            return;
+        }
+        // The host owns the keymap and its conflicts: it takes the chord from its holders as it applies the edit.
+        if self.reporting {
+            self.report_edit(command, BindingEdit::Set { old, to: binding });
             return;
         }
         let holders = editor::holders(env.keymap, command, &binding);
@@ -1057,6 +1309,10 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
+        if old.is_none() && env.keymap.bindings(command).len() >= env.options.binding_cap() {
+            self.refuse_chord(assign_error(env, &AssignError::TooMany), chord);
+            return None;
+        }
         let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
         let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
@@ -1230,6 +1486,10 @@ impl DialogState {
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
+        if self.reporting {
+            self.report_edit(command, BindingEdit::Remove(binding.clone()));
+            return;
+        }
         let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
         let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
@@ -1249,6 +1509,11 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
+        if self.reporting {
+            self.message = None;
+            self.report_edit(command, BindingEdit::Clear);
+            return;
+        }
         self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
@@ -1256,17 +1521,38 @@ impl DialogState {
     /// (its add cell when it has no key) as a pressed one would, with the warning when another command holds it; Accept
     /// gives the command its defaults and takes the chord from that command. Otherwise the defaults come back at once.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
+        if self.reporting {
+            self.message = None;
+            self.report_edit(command, BindingEdit::Default);
+            return;
+        }
         let defaults = env.keymap.default_bindings(command);
-        if env.options.cell_edit == CellEdit::Pending
+        if self.holds_pending(env)
             && env.options.editable
             && let [default] = defaults.as_slice()
+            && !default.trigger.is_click()
         {
             self.message = None;
-            let old = env.keymap.bindings(command).first().cloned();
+            let old = env.keymap.bindings(command).into_iter().find(|binding| !binding.trigger.is_click());
             self.hold_binding(env, command.clone(), old, default.clone(), true);
             return;
         }
-        self.edit_command(env, command, |s, km| s.reset(km, command));
+        // A gesture's default clicks are its own: restoring them takes them from the commands that hold them now, in
+        // the same step.
+        let gesture = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
+        self.edit_command(env, command, |s, km| {
+            s.edit(km, |km| {
+                let mut changed = km.reset(command);
+                if gesture {
+                    for binding in km.bindings(command).into_iter().filter(|binding| binding.trigger.is_click()) {
+                        for holder in editor::holders(km, command, &binding) {
+                            changed |= km.remove(&holder.command, &holder.binding);
+                        }
+                    }
+                }
+                changed
+            })
+        });
     }
 
     /// Whether Use Default does anything.
@@ -1279,7 +1565,13 @@ impl DialogState {
         self.prompt = Some(Prompt::ResetAll);
     }
 
-    fn reset_all(&mut self, env: &mut Env) {
+    /// Restores every default: the dialog's answer to Reset All…, and the page's Reset All, which reports at once.
+    pub(crate) fn reset_all(&mut self, env: &mut Env) {
+        if self.reporting {
+            self.message = None;
+            self.reset_reported = true;
+            return;
+        }
         self.edit(env, |s, km| {
             let before = km.overrides().clone();
             s.reset_all(km);
@@ -1697,7 +1989,7 @@ impl DialogState {
         let (name, heading) = match env.sets.as_ref() {
             Some((p, b)) => {
                 let name = p.active_name(b).to_string();
-                let heading = fill!(env, title_set, ("title", &title), ("set", &name));
+                let heading = fill!(env, title_set, ("title", &title), ("set", &env.shown_set_label(&name)));
                 (name, heading)
             }
             None => (title.clone(), title),
@@ -1835,7 +2127,7 @@ fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap
 fn assign_error(env: &Env, e: &AssignError) -> String {
     match e {
         AssignError::Reserved(t) => fill!(env, chord_is_reserved_by_the_system, ("chord", &env.chord_text(t))),
-        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &MAX_BINDINGS.to_string())),
+        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &env.options.binding_cap().to_string())),
         AssignError::UnknownScope(s) => fill!(env, the_scope_scope_is_unknown, ("scope", s.as_str())),
         AssignError::Full => word!(env, too_many_shortcuts_are_assigned),
         AssignError::Unstorable { command, trigger } => {

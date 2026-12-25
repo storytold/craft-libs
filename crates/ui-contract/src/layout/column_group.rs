@@ -3,6 +3,7 @@
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
+use crate::runtime::replay;
 use craft_behavior::ColumnKey;
 use egui::{Context, Id, Ui, Vec2};
 use std::collections::HashMap;
@@ -525,6 +526,11 @@ pub fn report_beyond(ctx: &Context, columns: &[ColumnKey], past: f32) {
 fn shared_width(ctx: &Context, group: Id, column: &ColumnKey, content: f32) -> f32 {
     let (so_far, depth) = report_width(ctx, group, column, content).map_or((content, None), |(width, depth)| (width, Some(depth)));
     let width = column_width(ctx, group, column).map_or(so_far, |found| found.max(so_far));
+    // A real run's read is an input of the memoized views around it: a view whose column has another width runs.
+    // A measuring run reads widths still in flux, which its measure keys on instead.
+    if !crate::runtime::measure::active(ctx) {
+        replay::note_column(ctx, || replay::ColumnRead::new(sub(group, column), width));
+    }
     // The rows' measures depend on the width as well as on their room: a sweep that has seen only some of the labels
     // gives a narrower one.
     match depth {

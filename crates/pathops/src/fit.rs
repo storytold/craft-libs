@@ -2,6 +2,8 @@
 //! tangents, then reparameterise with Newton steps, then split near the worst point" approach from
 //! Graphics Gems, written from the published description).
 
+use std::borrow::Cow;
+
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveDeriv, ParamCurveNearest, Point, Vec2};
 
 /// Maximum Newton reparameterisation rounds per fit.
@@ -146,14 +148,22 @@ struct Piece {
     t1: Vec2,
 }
 
-fn dedup(pts: &[Point]) -> Vec<Point> {
+fn dedup(pts: &[Point]) -> Cow<'_, [Point]> {
+    // Up to the first rejected point every adjacent point was also the last retained point.
+    let Some(before_duplicate) = pts.windows(2).position(|w| {
+        let d = w[0].distance(w[1]);
+        d <= 1e-12 || d.is_nan()
+    }) else {
+        return Cow::Borrowed(pts);
+    };
     let mut v: Vec<Point> = Vec::with_capacity(pts.len());
-    for &p in pts {
+    v.extend_from_slice(&pts[..=before_duplicate]);
+    for &p in &pts[before_duplicate + 1..] {
         if v.last().is_none_or(|q: &Point| q.distance(p) > 1e-12) {
             v.push(p);
         }
     }
-    v
+    Cow::Owned(v)
 }
 
 /// Fits `all[start..=end]`, splitting a piece in two until each piece is within `tol`. A piece of
@@ -233,9 +243,7 @@ fn fit_single_tol(pts: &[Point], t0: Vec2, t1: Vec2, tol: f64) -> (CubicBez, f64
         if best_err <= tol {
             break;
         }
-        for (i, ui) in u.iter_mut().enumerate() {
-            *ui = newton(&best, pts[i], *ui);
-        }
+        reparameterize(&best, pts, &mut u);
         let c = generate(pts, &u, t0, t1);
         let (e, s) = max_error(pts, &c, &u);
         if e < best_err {
@@ -266,9 +274,7 @@ fn fit_single_within(pts: &[Point], mut u: Vec<f64>, t0: Vec2, t1: Vec2, give_up
     }
     let mut best_u = u.clone();
     for _ in 0..MAX_REPARAM {
-        for (i, ui) in u.iter_mut().enumerate() {
-            *ui = newton(&best, pts[i], *ui);
-        }
+        reparameterize(&best, pts, &mut u);
         let c = generate(pts, &u, t0, t1);
         let (e, s) = max_error(pts, &c, &u);
         if e < best_err {
@@ -378,19 +384,24 @@ fn max_error(pts: &[Point], c: &CubicBez, u: &[f64]) -> (f64, usize) {
     (e, idx)
 }
 
-fn newton(c: &CubicBez, p: Point, t: f64) -> f64 {
+/// Take one Newton step per parameter using the same fitted curve and its derivatives.
+fn reparameterize(c: &CubicBez, pts: &[Point], u: &mut [f64]) {
     let d1 = c.deriv();
     let d2 = d1.deriv();
-    let q = c.eval(t) - p;
-    let q1 = d1.eval(t).to_vec2();
-    let q2 = d2.eval(t).to_vec2();
-    let num = q.dot(q1);
-    let den = q1.dot(q1) + q.dot(q2);
-    if den.abs() < 1e-12 {
-        return t;
+    for (i, t) in u.iter_mut().enumerate() {
+        let q = c.eval(*t) - pts[i];
+        let q1 = d1.eval(*t).to_vec2();
+        let q2 = d2.eval(*t).to_vec2();
+        let num = q.dot(q1);
+        let den = q1.dot(q1) + q.dot(q2);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let nt = *t - num / den;
+        if nt.is_finite() {
+            *t = nt.clamp(0.0, 1.0);
+        }
     }
-    let nt = t - num / den;
-    if nt.is_finite() { nt.clamp(0.0, 1.0) } else { t }
 }
 
 /// Is the cubic (within `tol`) a straight line from p0 to p3 with handles inside the chord?
@@ -420,6 +431,20 @@ pub(crate) fn sample(c: &CubicBez, n: usize, out: &mut Vec<Point>, include_start
 mod tests {
     use super::*;
     use craft_geom::{Anchor, PathData, SubPath};
+
+    #[test]
+    fn dedup_borrows_distinct_points_and_compares_to_the_last_retained_sample() {
+        let distinct = [Point::ZERO, Point::new(1.0, 0.0), Point::new(2.0, 0.0)];
+        let deduped = dedup(&distinct);
+        assert!(matches!(&deduped, Cow::Borrowed(_)));
+        assert_eq!(deduped.as_ref(), &distinct);
+
+        let close = [0.0, 0.5e-12, 1.2e-12, 1.6e-12, 2.4e-12].map(|x| Point::new(x, 0.0));
+        assert_eq!(dedup(&close).as_ref(), &[close[0], close[2], close[4]]);
+
+        let nonfinite = [Point::ZERO, Point::new(f64::NAN, 0.0), distinct[2]];
+        assert_eq!(dedup(&nonfinite).as_ref(), &[nonfinite[0], nonfinite[2]]);
+    }
 
     #[test]
     fn fits_a_cubic_exactly() {
