@@ -299,7 +299,7 @@ impl<'a> Guides<'a> {
     fn show_readout(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, at: Pos2, along: Axis, position: f64) {
         let words = cx.words::<CanvasControlWords>();
         let (ruler, zero) = space.rulers().across(along);
-        let digits = (*ruler.kind.decimals().end()).max(1);
+        let digits = ruler.readout_decimals(0..=(*ruler.kind.decimals().end()).max(1));
         if self.readout == GuideReadout::FromCentre
             && let Some(bounds) = self.bounds
         {
@@ -312,8 +312,8 @@ impl<'a> Guides<'a> {
             };
             if let Some((negative, positive)) = sides {
                 let units = cx.env.units();
-                let distance = ruler.format(&units, offset.abs(), 0.0, 0..=digits);
-                let text = if distance == ruler.format(&units, 0.0, 0.0, 0..=digits) {
+                let distance = ruler.format(&units, offset.abs(), 0.0, digits.clone());
+                let text = if distance == ruler.format(&units, 0.0, 0.0, digits) {
                     words.at_centre.as_str().to_owned()
                 } else {
                     let sentence = if offset < 0.0 { negative } else { positive };
@@ -323,7 +323,7 @@ impl<'a> Guides<'a> {
                 return;
             }
         }
-        let value = ruler.format(&cx.env.units(), position, zero, 0..=digits);
+        let value = ruler.format(&cx.env.units(), position, zero, digits);
         let label = if along == Axis::Y { &words.x } else { &words.y };
         readout(cx, at, &[(Label::from(label.as_str().to_owned()), value)]);
     }

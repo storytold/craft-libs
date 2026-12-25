@@ -2,14 +2,15 @@
 
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{Axis, CancelReason, CanvasView};
-use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft_behavior::{Axis, CancelReason, CanvasView, RulerUnits, Ticks};
+use craft_ui::canvas::{Canvas, CanvasTool, Guide, GuideKey, RulerText, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
 use craft_ui::canvas_controls::{CanvasControlWords, GuideDragLine, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::style::{DataColor, StyleColor};
-use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
+use craft_ui::testing::{Fixture, ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -294,6 +295,39 @@ fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from
             "the final pass paints one readout for the held drag: {text:?}"
         );
     }
+}
+
+/// A dragged guide's readout writes the host's decimals when its ruler sets them, and the unit's own otherwise.
+#[trial]
+fn a_dragged_guides_readout_follows_the_hosts_decimals() {
+    let millimetres = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
+    let digits = |text: RulerText| {
+        let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0)]));
+        let shown = Rc::clone(&guides);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = view_at(1.0)(ui.available_rect_before_wrap());
+            let id = tool_fixture::canvas_id("Document");
+            let _ = Canvas::new("Document").id(id).view(view).rulers(text, text).show(ui, |ui, cx| {
+                let _ = Guides::new("Guides", id, Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
+            });
+        });
+        fixture.room(Vec2::new(700.0, 500.0)).settle();
+        fixture.frame(vec![pointer::moved(pos2(200.0, 300.0))]);
+        fixture.frame(vec![pointer::press(pos2(200.0, 300.0))]);
+        // Control turns snapping off, so the guide lands where the pointer is.
+        fixture.hold(Modifiers::CTRL);
+        fixture.frame(vec![pointer::moved(pos2(250.0, 300.0))]);
+        fixture.frame(vec![pointer::moved(pos2(300.0, 300.0))]);
+        let painted = fixture.texts();
+        let value = painted.iter().find_map(|run| run.text.strip_suffix("mm")).unwrap_or_else(|| panic!("no readout in millimetres"));
+        // The decimal mark is the system's: a comma on a German one.
+        value.trim().rsplit_once(['.', ',']).map_or(0, |(_, rest)| rest.len())
+    };
+    assert_eq!(digits(millimetres), 2, "the unit's own digits");
+    assert_eq!(digits(millimetres.with_value_decimals(4)), 4);
+    assert_eq!(digits(millimetres.with_value_decimals(1)), 1);
+    assert_eq!(digits(millimetres.with_value_decimals(0)), 0);
+    assert_eq!(digits(millimetres.with_value_decimals(usize::MAX)), 17, "a huge request is cut, not a panic");
 }
 
 /// A drag with `mods` held from `from` to `to`.

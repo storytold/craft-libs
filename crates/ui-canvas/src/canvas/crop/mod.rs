@@ -426,7 +426,7 @@ fn size_row(cx: &Cx<'_, CropOverlay<'_>>, space: &CanvasSpace, (w, h): (f64, f64
     let units = cx.env.units();
     let (x, _) = space.rulers().across(Axis::Y);
     let (y, _) = space.rulers().across(Axis::X);
-    let text = |ruler: crate::canvas::RulerText, v: f64| ruler.format(&units, v, 0.0, 0..=*ruler.kind.decimals().end());
+    let text = |ruler: crate::canvas::RulerText, v: f64| ruler.format(&units, v, 0.0, ruler.readout_decimals(0..=*ruler.kind.decimals().end()));
     vec![(Label::from(words.crop_width.as_str().to_owned()), text(x, w)), (Label::from(words.crop_height.as_str().to_owned()), text(y, h))]
 }
 

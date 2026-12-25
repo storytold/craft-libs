@@ -654,8 +654,8 @@ pub struct RulerText {
     pub units: RulerUnits,
     /// What the unit counts, which gives its spelling and default decimals.
     pub kind: UnitKind,
-    /// The digits after the decimal mark [`format_value`](Self::format_value) writes, when the host sets them; `None`
-    /// keeps the unit's own (at least one).
+    /// The digits after the decimal mark a value or a readout writes ([`format_value`](Self::format_value), a dragged
+    /// guide, a crop's size), when the host sets them; `None` keeps the unit's own. At most 17 are written.
     pub value_decimals: Option<usize>,
 }
 
@@ -680,8 +680,9 @@ impl RulerText {
         Self { units, kind, value_decimals: None }
     }
 
-    /// This text with `decimals` digits after the decimal mark in [`format_value`](Self::format_value), in place of the
-    /// most digits of the unit's kind: one for millimetres reads `35.3 mm` where the unit's own two read `35.28 mm`.
+    /// This text with `decimals` digits after the decimal mark in values and readouts
+    /// ([`value_decimals`](Self::value_decimals)), in place of the digits of the unit's kind: one for millimetres reads
+    /// `35.3 mm` where the unit's own two read `35.28 mm`.
     #[must_use]
     pub const fn with_value_decimals(mut self, decimals: usize) -> Self {
         self.value_decimals = Some(decimals);
@@ -698,8 +699,14 @@ impl RulerText {
     /// tenths (PhotoCraft's `X: 103.2 px`), other units at the digits of their kind, or at
     /// [`value_decimals`](Self::value_decimals) when the host sets them.
     pub fn format_value(&self, numbers: &Units, position: f64, zero: f64) -> String {
-        let digits = self.value_decimals.unwrap_or_else(|| (*self.kind.decimals().end()).max(1));
-        self.format(numbers, position, zero, digits..=digits)
+        let most = (*self.kind.decimals().end()).max(1);
+        self.format(numbers, position, zero, self.readout_decimals(most..=most))
+    }
+
+    /// The digits a value or a readout writes: exactly the host's when it sets them, else `unset`.
+    pub(crate) fn readout_decimals(&self, unset: RangeInclusive<usize>) -> RangeInclusive<usize> {
+        // Digits past what an `f64` holds say nothing, and a huge precision would panic the formatter.
+        self.value_decimals.map_or(unset, |digits| digits.min(17)..=digits.min(17))
     }
 
     /// The number a ruler prints at the tick `value` (ruler units from the zero point) of labelled step `step`, with
