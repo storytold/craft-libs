@@ -14,7 +14,7 @@ use craft_behavior::nav::{NavShape, StepResult, ValueAxes, ValueSteps, step_valu
 use craft_behavior::{Flow, IconId, Metrics, PartKey, Roving, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Rgba, Stateful, States, variant::Tone};
-use egui::{Rect, Vec2};
+use egui::{CornerRadius, Rect, Vec2};
 
 const STAR: PartKey = PartKey::new("star");
 
@@ -34,8 +34,8 @@ const DIGITS: [Chord; 6] = [
 pub struct RatingStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The failure tint behind the stars of an invalid rating: the status pair `bad.bg` and `bad.fg` read on each
-    /// other where `bad.fg` alone need not read on the surface the rating sits on.
+    /// The failure tint behind the stars of an invalid rating: the status pair `bad.soft` and `bad.text` read on each
+    /// other where `bad.text` alone need not read on the surface the rating sits on.
     #[style(surface)]
     surface: Option<SurfaceLook>,
     #[style(focus)]
@@ -108,7 +108,7 @@ impl Component for Rating<'_> {
         let text = &cx.tokens.color.text;
         let bad = cx.tone(Tone::Bad);
         let ink = |rest| Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(text.disabled))).when(Flags::INVALID, bad);
-        let tint = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::INVALID, cx.color(cx.tokens.color.status.bad.bg));
+        let tint = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::INVALID, cx.color(cx.tokens.color.status.bad.soft));
         RatingStyle {
             metrics,
             surface: Some(SurfaceLook::new(tint).radius(cx.surface(SurfaceKind::Well).radius)),
@@ -196,6 +196,8 @@ impl Component for Rating<'_> {
             let icon = Rect::from_center_size(cell.center(), Vec2::splat(look.side));
             draw.icon(icon, &IconSpec::svg(IconId::new(name)).color(cx.resolve(&look.color)));
         }
+        // The stars take the presses, not the row, so the pipeline draws no outline around a disabled one.
+        draw.disabled_outline(cx.rect, cx.style.surface.as_ref().map_or(CornerRadius::ZERO, |surface| surface.radius), cx.state());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<u8> {

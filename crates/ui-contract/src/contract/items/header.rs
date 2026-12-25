@@ -12,8 +12,8 @@ use crate::contract::{
     Collection, Common, Component, Cx, DragPreview, DropMark, DropTarget, Focus as _, MeasureCx, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, WordSetCx as _,
 };
-use crate::primitives::{DataMode, DataWidth, PaintShape};
-use crate::primitives::{IconSpec, TextRun};
+use crate::primitives::{DataMode, DataWidth, PaintShape, Wrap};
+use crate::primitives::{IconSpec, TextRun, has_icon};
 use crate::runtime::access::items::{HeaderCell, report_header};
 use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
@@ -108,21 +108,35 @@ pub struct RowToggle {
     pub cell: Id,
     /// The whole key the host gave the cell, in place of `<row key>.<part>`; `None` without one.
     pub key: Option<std::sync::Arc<str>>,
+    /// Whether the row shows a tooltip over the cell: the collection's node for the cell is then hinted, as a part with
+    /// a tooltip is.
+    pub tipped: bool,
 }
 
 /// The toggle cells of one row this pass, by column.
 #[derive(Clone, Default)]
-struct ToggleNames(std::sync::Arc<[RowToggle]>);
+pub(super) struct ToggleNames {
+    names: std::sync::Arc<[RowToggle]>,
+    pub(super) band: Option<Rect>,
+}
+
+impl RowToggle {
+    /// Records the row's toggle cells. A row that shares its columns between lines gives
+    /// the band occupied by the switches, in the same coordinates as its cells.
+    pub fn record(ctx: &Context, item: Id, names: Vec<Self>, band: Option<Rect>) {
+        crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames { names: names.into(), band });
+    }
+}
 
 /// Records the toggle cells of the row `item`, for the collection's cell nodes of the same pass. A row that has none
 /// records an empty list.
 #[doc(hidden)]
 pub fn put_toggle_names(ctx: &Context, item: Id, names: Vec<RowToggle>) {
-    crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames(names.into()));
+    RowToggle::record(ctx, item, names, None);
 }
 
-fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<std::sync::Arc<[RowToggle]>> {
-    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names")).map(|ToggleNames(names)| names)
+pub(super) fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
+    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names"))
 }
 
 /// The id the widest cell of the `Content` column `key` of the collection `id` is recorded under.
@@ -164,6 +178,8 @@ struct Cell {
     grip: Option<Rect>,
     /// The remove control's rect inside the cell, for a column with one.
     remove: Option<Rect>,
+    /// The tooltip the cell's part shows: the column's tip or the default words of what the cell does.
+    tip: Option<Label>,
 }
 
 #[derive(Default)]
@@ -306,37 +322,40 @@ impl Header {
         }
     }
 
-    /// Reads the widest cell of each `Content` and `Fill` column the items' measure recorded in this pass under the
-    /// collection `id`.
+    /// Reads the widest cell of each `Content`, `Even` and `Fill` column the items' measure recorded in this pass under
+    /// the collection `id`; every `Even` column takes the widest of theirs.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
             .iter()
             .map(|spec| {
-                if !matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }) {
+                if !(spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. })) {
                     return 0.0;
                 }
                 layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
             })
             .collect();
+        let kinds: Vec<ColumnWidth> = self.specs.iter().map(|spec| spec.width).collect();
+        craft_behavior::grid::even_out(&kinds, &mut self.content);
     }
 
-    /// Whether some column takes the width of its widest cell.
+    /// Whether some column takes its width from its cells (`Content` or `Even`).
     pub(super) fn has_content_columns(&self) -> bool {
-        self.specs.iter().any(|spec| matches!(spec.width, ColumnWidth::Content))
+        self.specs.iter().any(|spec| spec.width.from_cells())
     }
 
-    /// The `Content` columns with their keys, in display order.
+    /// The `Content` and `Even` columns with their keys, in display order.
     pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
-        self.specs.iter().enumerate().filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content)).map(|(at, spec)| (at, &spec.key))
+        self.specs.iter().enumerate().filter(|(_, spec)| spec.width.from_cells()).map(|(at, spec)| (at, &spec.key))
     }
 
-    /// The columns whose widest cell the items' measure records, `Content` and `Fill`, with their keys, in display order.
+    /// The columns whose widest cell the items' measure records, `Content`, `Even` and `Fill`, with their keys, in
+    /// display order.
     pub(super) fn measured_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
         self.specs
             .iter()
             .enumerate()
-            .filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }))
+            .filter(|(_, spec)| spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. }))
             .map(|(at, spec)| (at, &spec.key))
     }
 
@@ -345,7 +364,9 @@ impl Header {
     pub(super) fn label_width(&self, ui: &Ui, env: &crate::runtime::env::EnvView<'_>, at: usize) -> f32 {
         let Some(spec) = self.specs.get(at).filter(|_| self.height > 0.0) else { return 0.0 };
         let text = env.resolve(&spec.header).as_str().to_owned();
-        HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key)).measure_in(ui, Proposal::Ideal).x
+        let mut label = HeaderText::new(Label::from(text), self.inset, self.sort_of(&spec.key));
+        label.header_icon = spec.header_icon.clone();
+        label.measure_in(ui, Proposal::Ideal).x
     }
 
     /// The width the columns take side by side with nothing to share: a fixed column its width, a `Content` column its
@@ -357,7 +378,7 @@ impl Header {
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
-                ColumnWidth::Content => wide.max(self.min),
+                ColumnWidth::Content | ColumnWidth::Even => wide.max(self.min),
                 _ => self.min,
             })
             .sum();
@@ -376,7 +397,7 @@ impl Header {
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
-                ColumnWidth::Fill { .. } => wide.max(self.min),
+                ColumnWidth::Even | ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
             .sum();
@@ -401,9 +422,9 @@ impl Header {
         })
     }
 
-    /// Each column's alignment and whether its figures are tabular, in display order.
-    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool)> {
-        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular)).collect()
+    /// Each column's alignment, whether its figures are tabular, and how its text is cut, in display order.
+    pub(super) fn aligns(&self) -> Vec<(ColumnKey, ColumnAlign, bool, Wrap)> {
+        self.specs.iter().map(|spec| (spec.key.clone(), spec.align, spec.tabular, spec.elide)).collect()
     }
 
     /// The toggle columns that have a key, with the key.
@@ -415,11 +436,16 @@ impl Header {
     /// the row's node. Its name is the one the row's cell gave, else the column's header text, else its icon's name,
     /// resolved in `env`. `None` when the row recorded its toggle cells and has none in this column: the collection
     /// reports no node there.
-    pub(super) fn toggle_cell(&self, ctx: &Context, item: Id, key: &ColumnKey, env: &crate::runtime::env::EnvView<'_>) -> Option<RowToggle> {
-        let recorded = recorded_toggle_names(ctx, item);
-        let mut cell = match &recorded {
-            Some(cells) => cells.iter().find(|cell| cell.column == *key).cloned()?,
-            None => RowToggle { column: key.clone(), name: String::new(), mixed: false, check_box: false, cell: item, key: None },
+    pub(super) fn toggle_cell(
+        &self,
+        recorded: Option<&ToggleNames>,
+        item: Id,
+        key: &ColumnKey,
+        env: &crate::runtime::env::EnvView<'_>,
+    ) -> Option<RowToggle> {
+        let mut cell = match recorded {
+            Some(cells) => cells.names.iter().find(|cell| cell.column == *key).cloned()?,
+            None => RowToggle { column: key.clone(), name: String::new(), mixed: false, check_box: false, cell: item, key: None, tipped: false },
         };
         if !cell.name.is_empty() {
             return Some(cell);
@@ -445,11 +471,11 @@ impl Header {
 
     /// Step 7: one focusable part per column, a resize grip at the end edge of each resizable one, and the group. The
     /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
-    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, lane: f32) {
         self.cells.clear();
         self.headless = false;
         if self.height <= 0.0 {
-            self.headless_parts(pcx, offset);
+            self.headless_parts(pcx, offset, lane);
             return;
         }
         let area = pcx.content_rect;
@@ -481,7 +507,8 @@ impl Header {
             let part = if hosted { part } else { part.focusable() };
             let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
             // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
-            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+            let tip = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable));
+            if let Some(tip) = tip.clone() {
                 part.tooltip(tip);
             }
             let mut grip_rect = None;
@@ -514,7 +541,7 @@ impl Header {
                     .tooltip(remove.name.clone());
                 place
             });
-            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove });
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove, tip });
         }
         let room = shown(flow.rect());
         self.room = (room.width() > 0.0).then_some(room);
@@ -534,14 +561,15 @@ impl Header {
     /// Step 7 with the header row off: a resizable column keeps its resize grip, a full-height one at its end edge
     /// over the rows, with the same part, drag and events as the header's. The columns have no header parts, so they
     /// take no focus; the `Resize` command works on the first resizable column while the collection holds focus.
-    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, lane: f32) {
         self.view = None;
         self.room = None;
         if !self.specs.iter().any(|spec| spec.resizable) {
             return;
         }
         self.headless = true;
-        let area = pcx.content_rect;
+        let mut area = pcx.content_rect;
+        area.max.y -= lane;
         let grip = scroll_bar_thickness(pcx.tokens);
         let rtl = pcx.flow.is_rtl();
         let widths = self.widths(area.width());
@@ -571,7 +599,7 @@ impl Header {
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
-            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove: None });
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove: None, tip: None });
         }
     }
 
@@ -979,6 +1007,7 @@ impl Header {
                 env.derive_local(|scoped| {
                     scoped.arena = None;
                     if hosted {
+                        scoped.sweep_group = None;
                         scoped.row = Some(group);
                     }
                 }),
@@ -987,6 +1016,7 @@ impl Header {
                 .resizable
                 .then(|| HeaderEdge { state: cx.core.part_state(GRIP.at(cell.hash)), keyed: self.memory.resizing.as_ref() == Some(&spec.key) });
             let mut label = HeaderText::new(Label::from(text), self.inset, sort).id(sub(id, ("header_text", cell.hash)));
+            label.header_icon = spec.header_icon.clone();
             label.lead = comp.header_lead(&spec.key, cx.style).max(0.0);
             label.edge = edge;
             label.align = spec.align;
@@ -1012,11 +1042,12 @@ impl Header {
         let focused = self.focused(cx);
         let headers = if self.headless { &[][..] } else { &self.cells[..] };
         let names: Vec<String> = headers.iter().map(|cell| cx.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
+        let tips: Vec<Option<String>> = headers.iter().map(|cell| cell.tip.as_ref().map(|tip| cx.env.resolve(tip).as_str().to_owned())).collect();
         let cells: Vec<HeaderCell<'_>> = headers
             .iter()
-            .zip(&names)
+            .zip(names.iter().zip(&tips))
             .enumerate()
-            .map(|(at, (cell, name))| HeaderCell {
+            .map(|(at, (cell, (name, tip)))| HeaderCell {
                 part: HEADER.at(cell.hash),
                 key_part: self.specs[cell.spec].key_part(),
                 name,
@@ -1024,6 +1055,7 @@ impl Header {
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
                 active: focused == Some(at),
                 sort: self.sort_of(&self.specs[cell.spec].key),
+                tip: tip.as_deref(),
             })
             .collect();
         // The cells and remove controls show only in the header's view, as `paint` clips them.
@@ -1179,6 +1211,8 @@ struct HeaderText<'a> {
     /// Whether the label is its own AccessKit node. The header row's label is not: its `ColumnHeader` sub-node carries
     /// the name.
     node: bool,
+    /// An optional icon shown instead of the header text when available.
+    header_icon: Option<IconId>,
     /// The column's alignment: an end-aligned column's label and sort mark end at the cell's end, over its cells.
     align: ColumnAlign,
     /// The collection's own component for the cell: the cell shows it in place of a label and a sort mark.
@@ -1195,8 +1229,19 @@ impl HeaderText<'static> {
 
 impl HeaderText<'_> {
     fn new(text: Label, inset: f32, sort: Option<bool>) -> Self {
-        HeaderText { common: Common::new(), inset, lead: 0.0, sort, edge: None, node: false, align: ColumnAlign::Start, field: None, remove: None }
-            .label(text)
+        HeaderText {
+            common: Common::new(),
+            inset,
+            lead: 0.0,
+            sort,
+            edge: None,
+            node: false,
+            header_icon: None,
+            align: ColumnAlign::Start,
+            field: None,
+            remove: None,
+        }
+        .label(text)
     }
 
     /// The label on one line, cut with an ellipsis when its column is narrower than the text.
@@ -1262,8 +1307,9 @@ impl Component for HeaderText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
+        let width = self.header_icon.as_ref().filter(|icon| has_icon(icon)).map_or(line.x, |_| cx.style.mark);
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
-        Vec2::new(self.lead + line.x + mark + 2.0 * self.inset, line.y)
+        Vec2::new(self.lead + width + mark + 2.0 * self.inset, line.y)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1279,16 +1325,21 @@ impl Component for HeaderText<'_> {
         let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
         let ink = if self.sort.is_some() { cx.style.sorted } else { cx.style.ink };
         let run = self.run(cx.core.resolved.label).color(ink);
+        let header_icon = self.header_icon.as_ref().filter(|icon| has_icon(icon));
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An
         // end-aligned column puts the two at the cell's end.
         let mark = self.sort.map(|descending| (descending, cx.style.mark, cx.style.gap));
         // The remove control sits at the cell's end: the label and the mark keep clear of it.
         let width = inner.rect().width() - self.remove.map_or(0.0, |remove| remove.rect.width());
         let room = (width - mark.map_or(0.0, |(_, side, gap)| side + gap)).max(0.0);
-        let label = ui.draw().layout(&run, room).size().x.min(room);
+        let label = if header_icon.is_some() { cx.style.mark.min(room) } else { ui.draw().layout(&run, room).size().x.min(room) };
         let lead = if self.align == ColumnAlign::End { room - label } else { 0.0 };
         let (text, rest) = Flow::new(inner.span(lead, width - lead), rtl).take_start(label);
-        ui.draw().text(text, &run);
+        if let Some(icon) = header_icon {
+            ui.draw().icon(text, &IconSpec::svg(icon.clone()).color(ink));
+        } else {
+            ui.draw().text(text, &run);
+        }
         if let Some((descending, side, gap)) = mark {
             let slot = Flow::new(rest.span(gap, side), rtl);
             let id = IconId::new(if descending { "arrow_down" } else { "arrow_up" });

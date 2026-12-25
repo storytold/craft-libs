@@ -91,7 +91,7 @@ impl Component for FaceRuns {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: FaceRunsStyleKey) -> FaceRunsStyle {
-        FaceRunsStyle { metrics: Metrics::new(), ink: cx.color(cx.tokens.color.text.normal), baseline: cx.color(cx.tokens.color.accent.solid) }
+        FaceRunsStyle { metrics: Metrics::new(), ink: cx.color(cx.tokens.color.text.normal), baseline: cx.color(cx.tokens.color.accent.indicator) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

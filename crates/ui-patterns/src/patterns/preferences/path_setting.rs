@@ -22,6 +22,9 @@ pub struct PathSettingOutput {
     pub changed: bool,
     /// Browse filed this pick through the host's file service this pass.
     pub browsing: Option<PickId>,
+    /// The path the host's file service answered, on the pass the answer arrived, also when it is the path the draft
+    /// already holds and `changed` stays false.
+    pub picked: Option<String>,
 }
 
 impl Outcome for PathSettingOutput {
@@ -61,6 +64,7 @@ impl<'a> PathSetting<'a> {
         let PathSetting { label, key, draft, request, placeholder } = self;
         let mut changed = false;
         let mut browsing = None;
+        let mut picked = None;
         let shown = Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
             let before: String = draft.get(key).unwrap_or_default();
             let mut row = PathRow::new(label.clone(), Bind::given(before.clone())).pick(request.clone());
@@ -77,6 +81,7 @@ impl<'a> PathSetting<'a> {
                     _ => None,
                 })
                 .next_back();
+            picked = row.picked.clone();
             if let Some(after) = typed.or(row.picked)
                 && after != before
             {
@@ -84,6 +89,6 @@ impl<'a> PathSetting<'a> {
                 changed = true;
             }
         });
-        PathSettingOutput { response: shown.output, changed, browsing }
+        PathSettingOutput { response: shown.output, changed, browsing, picked }
     }
 }

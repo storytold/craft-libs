@@ -26,6 +26,13 @@ pub mod diagnostics;
 pub mod dialog_outcome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
+#[cfg(feature = "drag-out")]
+pub mod drag_out;
+#[cfg(all(test, feature = "drag-out"))]
+mod drag_out_tests;
+pub mod home;
+#[cfg(test)]
+mod home_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod libs;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -47,8 +54,6 @@ pub mod pacing;
 mod pick_budget;
 #[cfg(test)]
 mod pick_budget_tests;
-#[cfg(feature = "pointer")]
-pub mod pointer;
 #[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
 #[cfg(feature = "screen")]

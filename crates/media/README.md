@@ -167,7 +167,9 @@ let bytes = mp4.read_sample(&file, v, key)?;    // raw sample (AVCC/HVCC length-
   start frame.
 - `Mp4File`: brands, `is_quicktime`, movie `timescale`/`duration`, `tracks`, `metadata`, `fragmented`,
   `fragment_count`, `chpl_chapters` (Nero `udta/chpl`). `read_chapters(src)` returns the chapter list:
-  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`.
+  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`. `read_creation_time(src)`
+  returns the movie's creation time (`mvhd`) in seconds since 1904, as stored; `None` for 0.
+  `read_track_creation_time(src, track_id)` returns that of the track with this `id` (`mdhd`, else `tkhd`).
 - `Track`: `id`, `kind` (Video/Audio/Timecode/Subtitle/Other), `handler`, `timescale`, `duration`,
   `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
   `edits`, `edit_offset`, `references` (`tref`), `sdtp`, `sample_groups` (`sbgp`+`sgpd`, raw), `pcm_chunked`.
@@ -224,11 +226,39 @@ fields, and `HevcSps::picture_size` is the picture size inside the conformance w
 the wrong type, an empty one, one longer than 65,535 bytes or a length size other than 1, 2 or 4 is
 an error.
 
+`avc_sps_with_colour(sps, colour)` returns an H.264 SPS with a `ColourDescription` (H.273 code points and
+the range) in its VUI, for encoders that write none. A description the SPS already has is replaced, and
+the rest of the SPS is kept. A NAL unit of another type, an SPS that is cut short, has data after its last
+field or uses a reserved `pic_order_cnt_type`, and one of the withdrawn profile 144 are errors.
+
 Video entries also parse `colr` (`nclx`/`nclc`/ICC), `pasp`, `clap`, `fiel`, `gama` and `btrt` into
 `VideoParams`, and QuickTime's `logs` box into `VideoParams::log_transfer_function`: the CoreMedia log
 transfer-function identifier (`com.apple.rec2020.apple-log` for Apple Log), kept as text whatever
 curve it names. It is non-empty UTF-8 without NUL of at most 255 bytes; anything else, or a second
 `logs` box, reads as unknown, and the writer refuses an identifier the reader would not accept. Audio entries parse QuickTime sound description v0/v1/v2 into `AudioParams`.
+
+#### Stereoscopic 3D (`st3d`)
+
+A video entry's `st3d` box, from the
+[Spherical Video V2 RFC](https://github.com/google/spatial-media/blob/8ddbd944c709291422b5a79bcb10539ce8145c22/docs/spherical-video-v2-rfc.md#stereoscopic-3d-video-box-st3d),
+is read into `VideoParams::stereo_mode`: the `stereo_mode` byte as the file holds it. The RFC
+defines 0 monoscopic, 1 top-bottom (left eye on top), 2 left-right (left eye on the left), 3
+stereo-custom (the layout is described elsewhere, for example one mesh per eye) and 4 right-left
+(right eye on the left), and reserves the other values; a reserved value is kept as read, and
+what it means is not guessed. Matroska's `StereoMode` is `matroska::VideoInfo::stereo_mode`, in
+[RFC 9559](https://www.rfc-editor.org/rfc/rfc9559)'s numbering; craft-media does not convert one
+numbering into the other.
+
+- The box is a version 0 FullBox. A box of another version is ignored, flags are not read, and
+  bytes after `stereo_mode` are skipped, as ISO/IEC 14496-12 (4.2.2) asks of a reader.
+- A box too short to hold `stereo_mode`, or a second `st3d` box in the entry (the RFC allows
+  zero or one), reads as `None`, never as an error.
+- The box is read wherever it is among the entry's children; the RFC's placement (after the
+  codec configuration, before `clap` and `pasp`) is a rule for writers.
+- The writer puts it back as a version 0, flags 0 FullBox after the codec configuration (and the
+  Dolby Vision configuration), before the descriptive boxes, where ffmpeg writes it too, so a
+  remux keeps the mark. The `SampleEntry` constructors leave it `None`; an encode that copies a
+  demuxed entry's `VideoParams` and changes how the frame holds the views must change it too.
 
 #### Dolby Vision
 
@@ -326,8 +356,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
 - Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, the Dolby Vision configuration, `colr`, `pasp`, `clap`,
-  `fiel`, `gama` and `btrt`.
+  entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
+  `clap`, `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.
@@ -338,6 +368,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
 - A file starts at the writer's position: chunk offsets count from there.
 - Timecode: `add_timecode_track(video, TimecodeConfig, start_frame)` adds a `tmcd` track (with `gmhd`)
   and a `tref/tmcd` link from the video track.
+- `set_creation_time` on either writer sets the creation and modification times in `mvhd` and every
+  `tkhd` and `mdhd`; on `FragmentedWriter`, before the first fragment. They are 0, unknown, without it.
 - `WriterOptions::metadata` writes `©xxx` text atoms to `udta`.
 - `WriterOptions::chapters` (`Chapter { start, title }`, starts in the movie timescale) writes a chapter
   list in both forms players read: a QuickTime chapter track (a disabled `text` track with `gmhd`,

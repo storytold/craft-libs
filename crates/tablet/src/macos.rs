@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use craft_appkit::tablet::{MonitorError, TabletFields, TabletMonitor};
 
 use crate::appkit::{RawEvent, State, event_mask};
-use crate::pen::Update;
 use crate::w3c::deliver;
 use crate::{Error, Sample};
 
@@ -26,12 +25,17 @@ impl Monitor {
     /// its button-ups no call. It runs on the main thread, and a panic in it is contained. Call on the main thread, before or after
     /// the event loop starts; elsewhere this returns [`Error::Unavailable`].
     pub fn install(callback: impl Fn(Option<Sample>) + 'static) -> Result<Self, Error> {
+        Self::install_readings(move |reading| callback(reading.map(|reading| reading.sample)))
+    }
+
+    /// [`Monitor::install`] with evidence from the same device/proximity mapping.
+    pub fn install_readings(callback: impl Fn(Option<crate::Reading>) + 'static) -> Result<Self, Error> {
         let state = RefCell::new(State::default());
         let monitor = TabletMonitor::install(event_mask(), move |fields| {
             // The borrow ends before the callback runs, so an event it dispatches (a nested run loop, `sendEvent`)
             // reaches the monitor again and is mapped; `try_borrow_mut` only guards the mapping itself.
-            let update = state.try_borrow_mut().map(|mut st| st.handle(&raw(fields)));
-            if let Ok(Update::Set(sample)) = update {
+            let update = state.try_borrow_mut().map(|mut st| st.handle_reading(&raw(fields)));
+            if let Ok(crate::ReadingUpdate::Set(sample)) = update {
                 deliver(&callback, sample);
             }
         })

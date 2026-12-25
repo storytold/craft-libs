@@ -1,8 +1,9 @@
-//! `Common`, `Props`, `Resolved` and `Tooltip` (chapter 3).
+//! `Common`, `Props` and `Resolved` (chapter 3).
 
 use super::{IdSource, Internal, Meta, Sizing};
 use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
+use crate::runtime::tip::Tooltip;
 use crate::style::GlyphRole;
 use craft_behavior::DocKey;
 use craft_theme::{ControlSize, Variant};
@@ -30,6 +31,8 @@ pub struct Common {
     /// Step 16 reads it into `Access` for the label-scope patch (`described_by` instead of `labelled_by`).
     pub(crate) keeps_name: bool,
     pub(crate) access_key: Option<char>,
+    /// The character of the label the access key sits on (`Props::access_key_at`).
+    pub(crate) access_at: Option<usize>,
     pub(crate) default_stop: bool,
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     pub(crate) doc_key: Option<DocKey>,
@@ -78,6 +81,7 @@ impl Common {
             command: None,
             keeps_name: false,
             access_key: None,
+            access_at: None,
             default_stop: false,
             focus_request: None,
             doc_key: None,
@@ -210,6 +214,16 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// [`access_key`](Props::access_key), on the character `at` of the label: a control that shows its own label
+    /// after it (a check box) underlines that character while Alt is held, never on macOS. Where the character there
+    /// does not type the letter (a translated label), the first that does takes the underline.
+    fn access_key_at(mut self, key: char, at: usize) -> Self {
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = Some(at);
+        self
+    }
+
     /// A leaf is an instance of `scope` while it holds key focus: commands of `scope` reach it and the items it
     /// shows. Containers and collections take the scope as their own `command_scope` prop.
     fn command_scope(mut self, scope: CommandScope) -> Self
@@ -222,9 +236,13 @@ pub trait Props: Meta + Sized {
 
     /// The component's horizontal axis keeps its left-to-right order under a right-to-left interface: a time axis, a
     /// ruler, a document view. The component sits where its parent's flow puts it (mirrored); its own content flow,
-    /// keys and roving order, the components inside it, and its access node do not mirror. A container declares it on
-    /// the one part of its content that is such an axis, and its other parts mirror. A layer opened from inside it (a
-    /// popover, a bar, a menu) mirrors as the interface does.
+    /// keys and roving order, its scrub drags and directional icons, the components and faces inside it, and its access
+    /// node do not mirror. A face or a collection's member that declares it keeps that order too. A container that
+    /// scrolls shows the left of its content at offset zero, and its header, end region and scroll bars keep that order
+    /// too. A labeled one lines up with the rows around it: its label, the places of its header and end region and the side of
+    /// its vertical bar mirror, and the order inside each region does not. When only part of a larger component is such
+    /// an axis, the nested component that is the axis declares it, and the rest of the larger component mirrors. A layer
+    /// opened from inside it (a popover, a bar, a menu) follows the interface unless the layer declares its own.
     fn ltr_axis(mut self) -> Self {
         self.common_mut(Internal::new()).ltr_axis = true;
         self
@@ -331,91 +349,14 @@ impl Resolved<'_> {
         self.sizing
     }
 
+    /// The letter that activates the component from the keyboard (`Props::access_key`), if any.
+    pub const fn access_key(&self) -> Option<char> {
+        self.access_key
+    }
+
     /// The text of the component's own tooltip as the tooltip shows it: its disabled text while the component is
     /// disabled. `None` when the component has no tooltip.
     pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String> {
         self.tooltip.map(|tooltip| super::tooltip::resolve_spec(env, tooltip.spec(), self.enabled))
-    }
-}
-
-/// A tooltip: one type for components and parts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tooltip(Box<TooltipSpec>);
-
-/// What a tooltip shows and when.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TooltipSpec {
-    /// The text.
-    pub text: Label,
-    /// The text shown while the control is disabled; the control then stays focusable.
-    pub disabled_text: Option<Label>,
-    /// Where it appears.
-    pub at: TooltipAt,
-    /// When it appears.
-    pub when: TooltipWhen,
-}
-
-/// Where a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipAt {
-    /// Below the control.
-    Control,
-    /// At the pointer.
-    Pointer,
-}
-
-/// When a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipWhen {
-    /// After the hover delay.
-    Hover,
-    /// At once.
-    Now,
-}
-
-impl TooltipSpec {
-    /// A tooltip of `text` under the control, after the hover delay.
-    pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover }
-    }
-
-    /// The text shown while the control is disabled.
-    pub fn disabled_text(mut self, text: impl Into<Label>) -> Self {
-        self.disabled_text = Some(text.into());
-        self
-    }
-
-    /// Where it appears.
-    pub const fn at(mut self, at: TooltipAt) -> Self {
-        self.at = at;
-        self
-    }
-
-    /// When it appears.
-    pub const fn when(mut self, when: TooltipWhen) -> Self {
-        self.when = when;
-        self
-    }
-}
-
-impl From<TooltipSpec> for Tooltip {
-    fn from(spec: TooltipSpec) -> Self {
-        Tooltip(Box::new(spec))
-    }
-}
-
-impl<T: Into<Label>> From<T> for Tooltip {
-    fn from(text: T) -> Self {
-        Tooltip(Box::new(TooltipSpec::new(text)))
-    }
-}
-
-impl Tooltip {
-    /// What the tooltip shows and when.
-    pub fn spec(&self) -> &TooltipSpec {
-        &self.0
     }
 }

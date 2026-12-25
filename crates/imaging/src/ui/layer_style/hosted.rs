@@ -6,13 +6,12 @@ use std::sync::{Arc, LazyLock};
 use craft_behavior::{Metrics, Sense};
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::Srgba;
-use craft_ui::choice::SwatchMetrics;
 use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, DisabledLook, Entry, MeasureCx, PaintUi, Props as _, Role, Sampler as _, Show as _,
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::patterns::presets::PresetSource;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -22,8 +21,9 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Context, Rect, Response, Ui, Vec2};
 
 use super::contour::ContourSampler;
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
-use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
+use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput, PatternPickerFn};
 use crate::layer_style::{
     Contour, EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
@@ -48,12 +48,27 @@ pub enum LayerStyleAsk {
     /// A contour thumbnail was clicked: the app opens a [`ContourEditorDialog`](super::ContourEditorDialog) as a child
     /// of this dialog and answers with [`HostedLayerStyle::set_contour`].
     EditContour(ContourRequest),
+    /// A gradient thumbnail was clicked (with [`HostedLayerStyle::gradient_dialog`]): the app opens its Gradient Editor
+    /// as a child of this dialog and answers OK with [`HostedLayerStyle::set_gradient`]; Cancel leaves the gradient.
+    EditGradient(GradientRequest),
+    /// A gradient presets request from a gradient field's gear menu or New button.
+    Gradient(GradientAction),
 }
 
 impl LayerStyleOutput {
     /// The asks of this pass, in the order [`LayerStyleAsk`] lists them.
     fn asks(self) -> impl Iterator<Item = LayerStyleAsk> {
-        let LayerStyleOutput { pick_color, apply_style, make_default, reset_to_default, contour_action, edit_contour, .. } = self;
+        let LayerStyleOutput {
+            pick_color,
+            apply_style,
+            make_default,
+            reset_to_default,
+            contour_action,
+            edit_contour,
+            edit_gradient,
+            gradient_action,
+            ..
+        } = self;
         [
             pick_color.map(LayerStyleAsk::PickColor),
             apply_style.map(LayerStyleAsk::ApplyStyle),
@@ -61,24 +76,44 @@ impl LayerStyleOutput {
             reset_to_default.map(LayerStyleAsk::ResetToDefault),
             contour_action.map(LayerStyleAsk::Contour),
             edit_contour.map(LayerStyleAsk::EditContour),
+            edit_gradient.map(LayerStyleAsk::EditGradient),
+            gradient_action.map(LayerStyleAsk::Gradient),
         ]
         .into_iter()
         .flatten()
     }
 }
 
+/// What [`HostedLayerStyle`] answers at OK: the style to apply and the Name field's text.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LayerStyleAnswer {
+    /// The style the dialog was left with: the app applies it to the layer.
+    pub style: LayerStyle,
+    /// The Name field's text at OK; `None` when the dialog showed no Name field ([`HostedLayerStyle::name`]). The app
+    /// renames the layer when the text is not empty and differs from the layer's name.
+    pub name: Option<String>,
+}
+
+impl LayerStyleAnswer {
+    /// The answer of a dialog left with `draft`.
+    fn of(draft: &LayerStyleDraft) -> Self {
+        LayerStyleAnswer { style: draft.style.clone(), name: draft.name.clone() }
+    }
+}
+
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
-/// The style of the preview swatch: a square across the width of the button column, at least as tall as a colour
-/// swatch.
+/// The style of the square preview under the dialog buttons.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The least side of the square.
+    /// The side of the framed square.
     side: f32,
+    gap: f32,
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -117,11 +152,15 @@ impl Component for PreviewSwatch<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
-        PreviewSwatchStyle { metrics: Metrics::new(), side: SwatchMetrics::of(cx).side }
+        let gap = cx.tokens.space.gap.tight;
+        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
+        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.picture_size(cx.style.side, f32::INFINITY, |width| width)
+        // The footer measures height before the button labels settle its width. A wider label must
+        // not grow the square past the height the footer reserved on its first pass.
+        cx.picture_size(cx.style.side, cx.style.side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -129,7 +168,9 @@ impl Component for PreviewSwatch<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        (self.paint)(&ui.content_painter(cx), cx.rect, self.draft);
+        let painter = ui.content_painter(cx);
+        let inside = painter.plot_frame(cx.rect).shrink(cx.style.gap);
+        (self.paint)(&painter, inside, self.draft);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -139,14 +180,15 @@ impl Component for PreviewSwatch<'_> {
 
 /// The Layer Style dialog the [`DialogHost`](craft_ui::dialog::DialogHost) owns: the [`LayerStyleDialog`] body over a
 /// draft the host keeps, in a form dialog with OK and Cancel beside the body (Alt turns Cancel into Reset) and the
-/// Preview box under them. Style edits and view changes go into the draft; what the page asks of the app waits in
-/// [`take_asks`](Self::take_asks). It answers with the draft's style at OK.
+/// Preview box under them. Style edits, view changes and the Name field's text go into the draft; what the page asks of
+/// the app waits in [`take_asks`](Self::take_asks). It answers at OK with a [`LayerStyleAnswer`]: the draft's style
+/// and, with a [`name`](Self::name), the Name field's text.
 ///
 /// ```ignore
-/// host.open(HostedLayerStyle::new("Layer Style", LayerStyleDraft::new(style), channels).blend_modes(modes));
+/// host.open(HostedLayerStyle::new("Layer Style", LayerStyleDraft::new(style), channels).name(layer_name).blend_modes(modes));
 /// // each pass: preview from host.get::<HostedLayerStyle>().map(HostedLayerStyle::draft);
 /// // answer host.get_mut::<HostedLayerStyle>().take_asks();
-/// if let Some(DialogResult::Ok(style)) = host.take::<HostedLayerStyle>() { commit(style) }
+/// if let Some(DialogResult::Ok(answer)) = host.take::<HostedLayerStyle>() { commit(answer.style, answer.name) }
 /// ```
 pub struct HostedLayerStyle {
     id: DialogId,
@@ -154,15 +196,22 @@ pub struct HostedLayerStyle {
     open: bool,
     draft: LayerStyleDraft,
     channel_names: Vec<String>,
+    blend_if_names: Option<Vec<String>>,
+    blend_if_entries: Option<Vec<Entry<usize>>>,
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
+    group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
+    gradient_groups: Vec<GradientPresetGroup>,
+    gradient_dialog: bool,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -186,15 +235,22 @@ impl HostedLayerStyle {
             open: true,
             draft,
             channel_names,
+            blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: Vec::new(),
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
+            gradient_groups: Vec::new(),
+            gradient_dialog: false,
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -204,6 +260,20 @@ impl HostedLayerStyle {
             #[cfg(feature = "screen-testing")]
             facts: craft_ui::testing::StoryOutput::default(),
         }
+    }
+
+    /// [`LayerStyleDialog::blend_if_names`].
+    #[must_use]
+    pub fn blend_if_names(mut self, names: Vec<String>) -> Self {
+        self.blend_if_names = Some(names);
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_entries`].
+    #[must_use]
+    pub fn blend_if_entries(mut self, entries: Vec<Entry<usize>>) -> Self {
+        self.blend_if_entries = Some(entries);
+        self
     }
 
     /// [`LayerStyleDialog::specs`].
@@ -237,6 +307,20 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
         self.patterns = Some(patterns);
+        self
+    }
+
+    /// [`LayerStyleDialog::pattern_picker`].
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// [`LayerStyleDialog::group_titles`].
+    #[must_use]
+    pub fn group_titles(mut self, titles: HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
         self
     }
 
@@ -275,11 +359,40 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::gradient_groups`].
+    #[must_use]
+    pub fn gradient_groups(mut self, groups: Vec<GradientPresetGroup>) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// [`LayerStyleDialog::gradient_dialog`]: the app answers [`LayerStyleAsk::EditGradient`].
+    #[must_use]
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
+        self
+    }
+
     /// The painter of the preview swatch: `paint` draws the draft's style into the swatch rect. Without one the footer
     /// has no swatch.
     #[must_use]
     pub fn preview_thumb(mut self, paint: impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static) -> Self {
         self.preview_thumb = Some(Arc::new(paint));
+        self
+    }
+
+    /// Shows the Name field above the effect list on every page, holding `name` (the layer's): the draft's
+    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`].
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.draft.name = Some(name.into());
         self
     }
 
@@ -314,6 +427,11 @@ impl HostedLayerStyle {
         self.user_contours = contours;
     }
 
+    /// The gradient presets, after the app changed them for a [`LayerStyleAsk::Gradient`].
+    pub fn set_gradient_groups(&mut self, groups: Vec<GradientPresetGroup>) {
+        self.gradient_groups = groups;
+    }
+
     /// What the dialog asked of the app since the last call, in order.
     pub fn take_asks(&mut self) -> Vec<LayerStyleAsk> {
         std::mem::take(&mut self.asks)
@@ -328,31 +446,43 @@ impl HostedLayerStyle {
     pub fn set_contour(&mut self, key: &str, contour: Contour) -> bool {
         LayerStyleDialog::set_contour(&mut self.draft, key, contour)
     }
+
+    /// Answers a [`LayerStyleAsk::EditGradient`]: [`LayerStyleDialog::set_gradient`] on the draft.
+    pub fn set_gradient(&mut self, key: &str, stops: GradientStops) -> bool {
+        LayerStyleDialog::set_gradient(&mut self.draft, key, stops)
+    }
 }
 
 impl StackDialog for HostedLayerStyle {
-    type Result = LayerStyle;
+    type Result = LayerStyleAnswer;
 
     fn id(&self) -> DialogId {
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<LayerStyle>> {
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<LayerStyleAnswer>> {
         let HostedLayerStyle {
             id,
             label,
             open,
             draft,
             channel_names,
+            blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             styles,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -391,12 +521,27 @@ impl StackDialog for HostedLayerStyle {
                 let mut body = LayerStyleDialog::new(label.clone(), draft, channel_names.as_slice())
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
-                    .gradient_presets(gradient_presets.as_slice());
+                    .gradient_presets(gradient_presets.as_slice())
+                    .gradient_groups(gradient_groups.as_slice())
+                    .gradient_dialog(*gradient_dialog)
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
+                if let Some(names) = blend_if_names.as_deref() {
+                    body = body.blend_if_names(names);
+                }
+                if let Some(entries) = blend_if_entries.as_deref() {
+                    body = body.blend_if_entries(entries);
+                }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    body = body.pattern_picker(adjust);
+                }
+                if let Some(titles) = group_titles.as_ref() {
+                    body = body.group_titles(titles);
                 }
                 if let Some(sampler) = *sampler {
                     body = body.sampler(sampler);
@@ -416,7 +561,8 @@ impl StackDialog for HostedLayerStyle {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
                 }
                 out.apply_view(draft);
-                if let Some(style) = out.edit.value() {
+                // A cancelled proposal (Escape in an open list, during a drag) puts back the style it started from.
+                if let Some(style) = out.edit.landed() {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {
@@ -455,7 +601,7 @@ impl StackDialog for HostedLayerStyle {
         {
             *alert_return = None;
         }
-        let accepted = shown.accepted.map(|draft| DialogResult::Ok(draft.style));
+        let accepted = shown.accepted.map(|draft| DialogResult::Ok(LayerStyleAnswer::of(&draft)));
         accepted.or(shown.closed.map(|_| DialogResult::Cancel))
     }
 
@@ -467,8 +613,8 @@ impl StackDialog for HostedLayerStyle {
         Some(KEY)
     }
 
-    fn confirm(&mut self, _: &Context) -> Option<LayerStyle> {
-        Some(self.draft.style.clone())
+    fn confirm(&mut self, _: &Context) -> Option<LayerStyleAnswer> {
+        Some(LayerStyleAnswer::of(&self.draft))
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -479,7 +625,12 @@ impl StackDialog for HostedLayerStyle {
         };
         let effects: Vec<_> =
             self.draft.style.effects.iter().map(|e| serde_json::json!({ "id": e.id.key(), "kind": e.kind.key(), "on": e.on })).collect();
-        Some(serde_json::json!({ "page": page, "preview": self.draft.preview, "effects": effects }))
+        let mut fields = serde_json::json!({ "page": page, "preview": self.draft.preview, "effects": effects });
+        // The Name field is listed only while the dialog shows it.
+        if let (Some(name), Some(fields)) = (&self.draft.name, fields.as_object_mut()) {
+            fields.insert("name".to_owned(), serde_json::Value::String(name.clone()));
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -500,6 +651,7 @@ impl StackDialog for HostedLayerStyle {
                         }
                     }
                 }
+                self.draft.end_left_pattern_drag();
                 Ok(())
             }
             "preview" => {
@@ -507,11 +659,26 @@ impl StackDialog for HostedLayerStyle {
                 self.draft.preview = on;
                 Ok(())
             }
-            "editContour" => {
+            // The Name field takes text only while the dialog shows it; without it `name` is no field of this dialog.
+            "name" if self.draft.name.is_some() => {
+                let Some(text) = value.as_str() else { return rejected() };
+                self.draft.name = Some(text.to_owned());
+                Ok(())
+            }
+            "editContour" | "editGradient" => {
                 let id = value.get("effect").and_then(serde_json::Value::as_str).and_then(EffectId::from_key);
                 let key = value.get("key").and_then(serde_json::Value::as_str);
                 let (Some(id), Some(key)) = (id, key) else { return rejected() };
+                // The ask comes only with `gradient_dialog`: a host that did not opt in does not answer it.
+                if field == "editGradient" && !self.gradient_dialog {
+                    return rejected();
+                }
                 let Some(instance) = self.draft.style.effect(id) else { return rejected() };
+                let listed = self.specs.as_ref().map(|specs| specs.iter().any(|spec| spec.kind == instance.kind));
+                // The page draws no controls for a kind the app's specs leave out: its gradient has no field to edit.
+                if field == "editGradient" && listed == Some(false) {
+                    return rejected();
+                }
                 let owned;
                 let spec = match self.specs.as_ref().and_then(|specs| specs.iter().find(|spec| spec.kind == instance.kind)) {
                     Some(spec) => spec,
@@ -520,15 +687,28 @@ impl StackDialog for HostedLayerStyle {
                         &owned
                     }
                 };
-                if !spec.field(key).is_some_and(|f| matches!(f.kind, FieldKind::Contour { .. })) {
+                let gradient = field == "editGradient";
+                let kind_fits =
+                    |kind: &FieldKind| if gradient { matches!(kind, FieldKind::Gradient) } else { matches!(kind, FieldKind::Contour { .. }) };
+                if !spec.field(key).is_some_and(|f| kind_fits(&f.kind)) {
                     return rejected();
                 }
                 let shown = instance.params.over(&spec.defaults);
-                let contour = match shown.get(key) {
-                    Some(StyleValue::Contour(contour)) => contour.clone(),
-                    _ => Contour::linear(),
+                let request = format!("{}/{key}", id.key());
+                let ask = if gradient {
+                    let stops = match shown.get(key) {
+                        Some(StyleValue::Gradient(stops)) => stops.clone(),
+                        _ => GradientStops::default(),
+                    };
+                    LayerStyleAsk::EditGradient(GradientRequest::new(request, stops))
+                } else {
+                    let contour = match shown.get(key) {
+                        Some(StyleValue::Contour(contour)) => contour.clone(),
+                        _ => Contour::linear(),
+                    };
+                    LayerStyleAsk::EditContour(ContourRequest::new(request, contour))
                 };
-                self.asks.push(LayerStyleAsk::EditContour(ContourRequest::new(format!("{}/{key}", id.key()), contour)));
+                self.asks.push(ask);
                 Ok(())
             }
             "effects" => Err(FieldRefusal::ReadOnly.message(field)),

@@ -2,15 +2,15 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, POPOVER_PAD, Pad, Props as _, Role, SaveKey,
-    Trigger,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, NoValue, Outcome, Overlay, POPOVER_PAD,
+    Pad, Props as _, Role, SaveKey, Trigger,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{CancelRule, Metrics, Mixed, Sense};
-use egui::{Pos2, Response};
+use egui::{Pos2, Response, Ui};
 
 /// The style of a popover: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -32,7 +32,7 @@ pub struct PopoverOutput {
     /// fade, while the closed popover's body still runs.
     pub open: bool,
     /// A press landed outside the popover, its opener and the popups opened from it while an
-    /// `Outside::Keep` rule kept it open: the caller decides whether that closes it.
+    /// `Outside::Keep` or `Outside::Ask` rule kept it open: the caller decides whether that closes it.
     pub pressed_outside: bool,
 }
 
@@ -68,8 +68,9 @@ impl Outcome for PopoverOutput {
 /// - Focus moves into the popover on open, to [`initial_focus`](Popover::initial_focus) or the first stop.
 /// - Popups opened from the body (selects, menus, other popovers) belong to the popover: a press in one is not
 ///   outside, and a close closes them.
-/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
-///   [`remember`](Popover::remember).
+/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one, or as wide as the panel it
+///   opens in ([`fill_panel`](Popover::fill_panel)); a [resizable](Popover::resizable) popover saves the size the user
+///   leaves it at under [`remember`](Popover::remember).
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Popover<'a> {
@@ -79,13 +80,17 @@ pub struct Popover<'a> {
     props: ContainerProps,
     open: Bind<'a, bool>,
     closed: Option<CloseReason>,
+    header: Option<HeaderFn<'a>>,
 }
+
+/// The closure that fills a popover's header region.
+type HeaderFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 impl<'a> Popover<'a> {
     /// A popover named `label`, open while `open` is true.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>) -> Self {
         let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).mount(Mount::Layer(Overlay::popover()));
-        Popover { common: Common::new(), props, open, closed: None }.label(label)
+        Popover { common: Common::new(), props, open, closed: None, header: None }.label(label)
     }
 
     /// The popover has no surface and no padding of its own: its content (a `Bar` with `surface(SurfaceKind::Floating)`)
@@ -110,7 +115,8 @@ impl<'a> Popover<'a> {
         self
     }
 
-    /// The control the popover hangs from. The popover closes when the opener is no longer shown.
+    /// The control the popover hangs from. The popover closes when the opener is no longer shown, unless its
+    /// [`dismiss`](Self::dismiss) rules leave out an opener out of view.
     #[must_use]
     pub fn opened_by(self, opener: &Response) -> Self {
         self.overlay(|overlay| overlay.opened_by(opener, Trigger::Manual))
@@ -122,6 +128,14 @@ impl<'a> Popover<'a> {
     #[must_use]
     pub fn max_width(self, role: crate::contract::LeastWidth) -> Self {
         self.overlay(|overlay| overlay.most_width(role))
+    }
+
+    /// Makes a popover opened in a panel as wide as the panel, `space.pad.regular` in from each side, whatever its
+    /// content and [`max_width`](Popover::max_width) ask for: a filter list that holds rows of chips. It does nothing
+    /// outside a panel or on a [resizable](Popover::resizable) popover.
+    #[must_use]
+    pub fn fill_panel(self) -> Self {
+        self.overlay(|overlay| overlay.fill_panel(true))
     }
 
     /// Whether edge grips resize the popover. The size the user leaves it at is saved under
@@ -139,6 +153,15 @@ impl<'a> Popover<'a> {
         })
     }
 
+    /// A header region filled by `header`, a move handle over a rule: the popover becomes movable, and
+    /// `cx.request_close()` in the header closes it with `CloseReason::Requested`.
+    #[must_use]
+    pub fn header(mut self, header: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).rule(true));
+        self.header = Some(Box::new(header));
+        self.overlay(|overlay| overlay.movable(true))
+    }
+
     /// Hangs the popover from `at`, a point in the parent's layer space, instead of from an opener.
     #[must_use]
     pub fn at_point(self, at: Pos2) -> Self {
@@ -151,7 +174,8 @@ impl<'a> Popover<'a> {
         self.overlay(|overlay| overlay.anchor(Anchor::Pointer))
     }
 
-    /// Replaces the close rules the popover starts with, for callers that close it themselves: `Outside::Keep` with
+    /// Replaces the close rules the popover starts with, for callers that close it themselves: `Outside::Ask` (or
+    /// `Outside::Keep`, whose outside presses stay a canvas tool's) with
     /// [`PopoverOutput::pressed_outside`], or no close when the focus leaves.
     #[must_use]
     pub fn dismiss(self, dismiss: Dismiss) -> Self {
@@ -232,6 +256,12 @@ impl Container for Popover<'_> {
 
     fn closed(&mut self, why: CloseReason) {
         self.closed.get_or_insert(why);
+    }
+
+    fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(header) = self.header.as_mut() {
+            header(ui, cx);
+        }
     }
 }
 

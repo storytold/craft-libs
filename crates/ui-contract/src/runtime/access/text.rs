@@ -52,7 +52,7 @@ pub(crate) struct TextFacts {
     pub editable: bool,
     /// The text part is disabled (its component may not be): the owner's node stands for the part and says so.
     pub disabled: bool,
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     /// The anchor and focus as a line index and a byte offset in the line.
     pub selection: Option<(TextPos, TextPos)>,
 }

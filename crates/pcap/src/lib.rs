@@ -933,10 +933,71 @@ fn dns_name(msg: &[u8], mut off: usize, allow_compression: bool) -> Option<(Stri
     None
 }
 
+/// Render opaque RDATA bytes so that distinct wire values stay distinct: printable ASCII as
+/// itself, every other byte escaped. Decoding them as UTF-8 instead would turn distinct bytes
+/// into the same replacement character.
+fn escaped_text(bytes: &[u8]) -> String {
+    bytes.iter().flat_map(|b| std::ascii::escape_default(*b)).map(char::from).collect()
+}
+
+/// Invisible format characters (Unicode category Cf) and the line and paragraph separators, which
+/// can reorder or hide text where a value is shown (bidi overrides, zero-width characters). The
+/// zero-width joiner and non-joiner stay readable: emoji sequences and several scripts need them.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'
+        | '\u{0600}'..='\u{0605}'
+        | '\u{061C}'
+        | '\u{06DD}'
+        | '\u{070F}'
+        | '\u{0890}'..='\u{0891}'
+        | '\u{08E2}'
+        | '\u{180E}'
+        | '\u{200B}'
+        | '\u{200E}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}'
+        | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}'
+        | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Like `escaped_text`, but `'` and `"` stay as themselves and valid UTF-8 text stays readable
+/// (RFC 6763 §6.5): TXT values are not quoted in the output, so only `\` and bytes that are not
+/// part of valid UTF-8 need escaping to keep distinct records distinct. Control characters stay
+/// escaped byte by byte, as `escaped_text` writes them, so a value never carries one raw.
+fn escaped_txt(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' {
+                out.push_str("\\\\");
+            } else if c.is_control() || is_invisible_format(c) {
+                let mut utf8 = [0; 4];
+                for &b in c.encode_utf8(&mut utf8).as_bytes() {
+                    out.extend(std::ascii::escape_default(b).map(char::from));
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        for &b in chunk.invalid() {
+            out.extend(std::ascii::escape_default(b).map(char::from));
+        }
+    }
+    out
+}
+
 /// Decode discovery and authentication records whose domain names prohibit compression.
 fn discovery_answer(kind: u16, rd: &[u8]) -> Option<String> {
     let r = Reader::new(rd);
-    let text = |b: &[u8]| b.iter().flat_map(|v| std::ascii::escape_default(*v)).map(char::from).collect::<String>();
     let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
     match kind {
         39 => dns_name(rd, 0, false).filter(|(_, after, _)| *after == rd.len()).map(|(name, _, _)| name),
@@ -957,14 +1018,14 @@ fn discovery_answer(kind: u16, rd: &[u8]) -> Option<String> {
         }
         256 => {
             let target = rd.get(4..).filter(|s| !s.is_empty())?;
-            Some(format!("{} {} \"{}\"", r.u16_be(0)?, r.u16_be(2)?, strip_userinfo(&text(target))))
+            Some(format!("{} {} \"{}\"", r.u16_be(0)?, r.u16_be(2)?, strip_userinfo(&escaped_text(target))))
         }
         35 => {
             let mut pos = 4;
             let mut value = format!("{} {}", r.u16_be(0)?, r.u16_be(2)?);
             for _ in 0..3 {
                 let len = usize::from(r.u8(pos)?);
-                value.push_str(&format!(" \"{}\"", text(r.slice(pos + 1, len)?)));
+                value.push_str(&format!(" \"{}\"", escaped_text(r.slice(pos + 1, len)?)));
                 pos += 1 + len;
             }
             let (replacement, _, _) = dns_name(rd, pos, false).filter(|(_, after, _)| *after == rd.len())?;
@@ -992,7 +1053,7 @@ fn discovery_answer(kind: u16, rd: &[u8]) -> Option<String> {
                                 return None;
                             }
                             let (id, tail) = rest.split_at_checked(usize::from(n))?;
-                            ids.push(text(id).replace(',', "\\,"));
+                            ids.push(escaped_text(id).replace(',', "\\,"));
                             remaining = tail;
                         }
                         if ids.is_empty() {
@@ -1139,10 +1200,8 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                         break;
                     };
                     let caa = rest.split_first().and_then(|(&n, body)| body.split_at_checked(usize::from(n))).and_then(|(tag, value)| {
-                        (!tag.is_empty() && tag.iter().all(u8::is_ascii_alphanumeric)).then(|| {
-                            let value: String = value.iter().flat_map(|&byte| std::ascii::escape_default(byte)).map(char::from).collect();
-                            format!("{flags} {} {value}", String::from_utf8_lossy(tag))
-                        })
+                        (!tag.is_empty() && tag.iter().all(u8::is_ascii_alphanumeric))
+                            .then(|| format!("{flags} {} {}", String::from_utf8_lossy(tag), escaped_text(value)))
                     });
                     let Some(caa) = caa else {
                         out.incomplete = true;
@@ -1169,9 +1228,9 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                     // RFC 1035 §3.3.14: one TXT RDATA holds one or more
                     // length-prefixed character strings, and a zero-length
                     // string does not end the record. Consumers join them all
-                    // (RFC 7208 §3.3), so keep every string instead of the
-                    // first one and skip the rest of the RDATA.
-                    let mut txt = String::new();
+                    // (RFC 7208 §3.3). Join the bytes before rendering the value:
+                    // a string boundary may fall inside a UTF-8 character.
+                    let mut txt = Vec::with_capacity(rd.len());
                     let mut pos = 0;
                     // UPDATE's answer section holds prerequisites. ANY/NONE
                     // prerequisites use empty RDATA and zero TTL (RFC 2136 §2.4).
@@ -1187,10 +1246,10 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                             out.incomplete = true;
                             break;
                         };
-                        txt.push_str(&String::from_utf8_lossy(part));
+                        txt.extend_from_slice(part);
                         pos = end;
                     }
-                    txt
+                    escaped_txt(&txt)
                 }
                 (35 | 39 | 44 | 52 | 64 | 65 | 256, _) if record_class == 1 => {
                     let Some(value) = discovery_answer(rt, rd) else {

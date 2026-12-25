@@ -17,7 +17,8 @@ use craft_xml::{Local, Writer};
 use crate::text::{ListStyle, Paragraph, TextBody};
 use crate::theme::Theme;
 use crate::{
-    Background, Comment, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide, SlideId,
+    Background, Comment, CommentExport, Defaults, Error, Layout, LayoutId, Master, MediaId, PhType, Placeholder, Presentation, Shape, ShapeId, Slide,
+    SlideId,
 };
 
 pub(crate) const NS_A: &str = craft_drawingml::ns::NS_A;
@@ -562,7 +563,7 @@ fn sanitized<'p>(p: &'p Presentation, defaults: &dyn Defaults) -> std::borrow::C
     std::borrow::Cow::Owned(q)
 }
 
-pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Result<Vec<u8>, Error> {
+pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_export: CommentExport) -> Result<Vec<u8>, Error> {
     let p = sanitized(p, defaults);
     let p: &Presentation = &p;
     let mut x = Exp {
@@ -682,6 +683,7 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
     }
 
     // Comment authors.
+    let write_legacy_comments = comment_export == CommentExport::LegacyAndModern;
     let mut authors: Vec<(String, String, u32)> = vec![];
     let mut author_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut n_comments = 0u32;
@@ -707,15 +709,15 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         let mut comment_rel = None;
         if !s.comments.is_empty() {
             n_comments += 1;
-            let cname = format!("ppt/comments/comment{n_comments}.xml");
-            so.rels.add("comments", &craft_opc::relative(&sname, &cname), false);
-            x.pkg.xml_part(&cname, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
-            // The modern threaded part next to the flattened legacy one:
-            // PowerPoint 2021+ and DeckCraft read replies and resolved state from it,
-            // older readers keep the legacy part.
+            // Keep the legacy filename as the threaded comment ID seed in either mode.
+            let legacy_name = format!("ppt/comments/comment{n_comments}.xml");
+            if write_legacy_comments {
+                so.rels.add("comments", &craft_opc::relative(&sname, &legacy_name), false);
+                x.pkg.xml_part(&legacy_name, CT_COMMENTS, comments_xml(&s.comments, &mut authors, &mut author_map));
+            }
             let mname = format!("ppt/comments/modernComment{n_comments}.xml");
             let rid = so.rels.add(RT_COMMENTS_MODERN, &craft_opc::relative(&sname, &mname), false);
-            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &cname, &mut authors, &mut author_map));
+            x.pkg.xml_part(&mname, CT_COMMENTS_MODERN, modern_comments_xml(&s.comments, &legacy_name, &mut authors, &mut author_map));
             comment_rel = Some(rid);
         }
         let xml = slide_xml(&mut x, &mut so, s, comment_rel.as_deref());
@@ -724,15 +726,17 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         slide_rids.push(pres.rels.add("slide", &craft_opc::relative("ppt/presentation.xml", &sname), false));
     }
     if !authors.is_empty() {
-        let name = "ppt/commentAuthors.xml";
-        let mut w = Writer::document();
-        root_open(&mut w, "p:cmAuthorLst", A::new());
-        for (i, (n, ini, last)) in authors.iter().enumerate() {
-            w.tag("p:cmAuthor").attr("id", i).attr("name", n).attr("initials", ini).attr("lastIdx", last).attr("clrIdx", i % 8).empty();
+        if write_legacy_comments {
+            let name = "ppt/commentAuthors.xml";
+            let mut w = Writer::document();
+            root_open(&mut w, "p:cmAuthorLst", A::new());
+            for (i, (n, ini, last)) in authors.iter().enumerate() {
+                w.tag("p:cmAuthor").attr("id", i).attr("name", n).attr("initials", ini).attr("lastIdx", last).attr("clrIdx", i % 8).empty();
+            }
+            w.close();
+            x.pkg.xml_part(name, CT_AUTHORS, w.into_bytes());
+            pres.rels.add("commentAuthors", "commentAuthors.xml", false);
         }
-        w.close();
-        x.pkg.xml_part(name, CT_AUTHORS, w.into_bytes());
-        pres.rels.add("commentAuthors", "commentAuthors.xml", false);
         // The modern authors part the threaded comments' authorId GUIDs point at.
         let mut w = Writer::document();
         w.tag("p188:authorLst").attr("xmlns:p188", NS_P188).open();
@@ -831,7 +835,11 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
     let (dt, db, dother) = x.defaults.master_styles();
     let pick = |s: &crate::text::ListStyle, d: crate::text::ListStyle| if s.is_empty() { d } else { s.clone() };
     dml::list_style(&mut w, &mut Snk(x, o), "p:titleStyle", &pick(&m.title_style, dt));
-    dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &pick(&m.body_style, db));
+    if !m.body_style.is_empty() || m.body_style_present == Some(true) {
+        dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &m.body_style);
+    } else if m.body_style_present.is_none() {
+        dml::list_style(&mut w, &mut Snk(x, o), "p:bodyStyle", &db);
+    }
     dml::list_style(&mut w, &mut Snk(x, o), "p:otherStyle", &pick(&m.other_style, dother));
     w.close();
     ext_list(&mut w, ext_children(m.raw_ext.as_deref()).as_deref());
