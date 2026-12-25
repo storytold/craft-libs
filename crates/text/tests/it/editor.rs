@@ -989,7 +989,8 @@ fn a_host_takes_tab_the_word_keys_and_rich_copy() {
 #[trial]
 fn a_host_takes_alt_backspace_and_alt_delete() {
     use craft_ui::testing::input::key_press;
-    for (own_keys, read_only) in [(true, false), (false, false), (true, true)] {
+    // A read-only editor keeps its caret too.
+    for (own_keys, read_only, caret) in [(true, false, 1), (false, false, 4), (true, true, 3)] {
         let host = Host { text: "ab cd".to_owned(), own_keys, read_only, ..Host::default() };
         let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
         editor.fixture.os(craft_host::target::Os::Linux);
@@ -1002,7 +1003,7 @@ fn a_host_takes_alt_backspace_and_alt_delete() {
         let taken = own_keys && !read_only;
         assert_eq!(editor.host.borrow().alt_deletes, if taken { vec![true, false] } else { vec![] });
         assert_eq!(editor.text(), if taken { "cd" } else { "ab cd" });
-        assert_eq!(editor.selection.borrow().caret, if taken { 1 } else { 4 }, "Right moves the caret after the deletes");
+        assert_eq!(editor.selection.borrow().caret, caret, "Right moves the caret after the deletes");
     }
 }
 
