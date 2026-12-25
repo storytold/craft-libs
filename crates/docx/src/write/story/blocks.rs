@@ -80,6 +80,9 @@ impl Writer<'_> {
             let mut a = self.change_attrs(rev);
             let id = a.first().map(|(_, id)| id.clone()).unwrap_or_default();
             a.insert(1, ("w:name", name));
+            if let Some(stamp) = self.doc.move_stamps.get(&rev) {
+                a.push((crate::xml::MOVE_STAMP_ATTR, stamp.clone()));
+            }
             let tag = if to { "w:moveToRangeStart" } else { "w:moveFromRangeStart" };
             empty_change(w, tag, &a);
             self.open_moves.push((rev, id, to));

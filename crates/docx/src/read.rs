@@ -40,6 +40,7 @@ pub(crate) use props::PropCtx;
 use story::StoryCtx;
 
 mod meta;
+mod move_stamps;
 mod parts;
 mod styles;
 mod toc;
@@ -393,17 +394,14 @@ const MAX_MOVES: usize = 100_000;
 /// of a move when it sits inside a range of that kind; the range's name links both ends.
 #[derive(Default)]
 pub(crate) struct MoveCtx {
-    /// Open source and destination ranges: (`w:id`, `w:name`).
-    open: [Vec<(String, String)>; 2],
     /// Per name: a source range started / ended, a destination range started / ended (bits 0–3).
     seen: HashMap<String, u8>,
-    /// The range of each kind that ended last in the paragraph being read (for its mark).
-    pub closed_here: [Option<String>; 2],
+    stamps: move_stamps::Stamps,
 }
 
 impl Reader<'_> {
     /// A `w:moveFromRangeStart/End` or `w:moveToRangeStart/End`.
-    pub fn move_range(&mut self, e: &El) {
+    pub fn move_range(&mut self, sc: &mut StoryCtx, e: &El) {
         let (side, start) = match e.name.as_str() {
             "w:moveFromRangeStart" => (0, true),
             "w:moveFromRangeEnd" => (0, false),
@@ -413,32 +411,45 @@ impl Reader<'_> {
         };
         let id = e.attr("w:id").unwrap_or("").chars().take(64).collect::<String>();
         let m = &mut self.moves;
-        let Some(open) = m.open.get_mut(side) else { return };
+        let scope = &mut sc.move_ranges;
+        let scope_id = *scope.id.get_or_insert_with(|| m.stamps.new_story());
+        let open = &mut scope.open[side];
         if start {
             let name = e.attr("w:name").unwrap_or("").chars().take(256).collect::<String>();
+            let stamp = e.attr_exact(crate::xml::MOVE_STAMP_ATTR);
+            let range = m.stamps.start(scope_id, side, &id, &name, stamp);
+            if !open.is_empty() {
+                m.stamps.overlap(range, open);
+            }
             if name.is_empty() || open.len() >= MAX_OPEN_MOVES || (m.seen.len() >= MAX_MOVES && !m.seen.contains_key(&name)) {
                 return;
             }
             *m.seen.entry(name.clone()).or_default() |= 1 << (side * 2);
-            open.push((id, name));
-        } else if let Some(i) = open.iter().rposition(|(x, _)| *x == id) {
-            let (_, name) = open.remove(i);
-            *m.seen.entry(name.clone()).or_default() |= 2 << (side * 2);
-            if let Some(c) = m.closed_here.get_mut(side) {
-                *c = Some(name);
-            }
+            open.push(move_stamps::Open { id, name, range });
+        } else if let Some(i) = open.iter().rposition(|r| r.id == id) {
+            let range = open.remove(i);
+            *m.seen.entry(range.name.clone()).or_default() |= 2 << (side * 2);
+            m.stamps.close(range.range, i == open.len());
+            scope.closed_here[side] = Some(range);
+        } else {
+            m.stamps.unmatched_end(scope_id, side, &id);
         }
     }
 
     /// The revision of a `w:moveFrom` (`to` false) or `w:moveTo`: one end of the innermost open
     /// range of its kind, else (no range) a plain deletion or insertion.
-    pub fn move_revision(&mut self, to: bool, e: &El, mark: bool) -> u32 {
+    pub fn move_revision(&mut self, sc: &StoryCtx, to: bool, e: &El, mark: bool) -> (u32, Option<usize>) {
         let side = usize::from(to);
-        let open = self.moves.open.get(side).and_then(|o| o.last()).map(|(_, n)| n.clone());
+        let open = sc.move_ranges.open[side].last();
         // A paragraph mark comes after its paragraph's text: a range that ended in it counts.
-        let name = if mark { open.or_else(|| self.moves.closed_here.get(side).cloned().flatten()) } else { open };
+        let range = if mark { open.or(sc.move_ranges.closed_here[side].as_ref()) } else { open };
         let kind = if to { RevisionKind::Insert } else { RevisionKind::Delete };
-        self.revision_named(kind, e, name)
+        let revision = self.revision_named(kind, e, range.map(|r| r.name.clone()));
+        let token = range.and_then(|r| r.range).filter(|&i| self.moves.stamps.is_stamped(i));
+        if mark {
+            self.moves.stamps.member(token, revision);
+        }
+        (revision, token)
     }
 
     /// Moves missing an end (a source or destination range, or its text) are plain deletions
@@ -457,6 +468,7 @@ impl Reader<'_> {
                 r.move_name = None;
             }
         }
+        self.doc.move_stamps = self.moves.stamps.verified(&ok, self.pkg);
     }
 }
 

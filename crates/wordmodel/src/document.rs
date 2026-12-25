@@ -66,6 +66,7 @@ impl Document {
             numbering: Arc::default(),
             comments: BTreeMap::new(),
             revisions: Vec::new(),
+            move_stamps: BTreeMap::new(),
             settings: Settings::default(),
             core: CoreProps::default(),
             sources: Vec::new(),
@@ -145,6 +146,7 @@ impl Document {
             numbering,
             comments,
             revisions,
+            move_stamps,
             settings,
             core,
             sources,
@@ -167,6 +169,7 @@ impl Document {
             numbering: other_numbering,
             comments: other_comments,
             revisions: other_revisions,
+            move_stamps: other_move_stamps,
             settings: other_settings,
             core: other_core,
             sources: other_sources,
@@ -188,6 +191,7 @@ impl Document {
             && numbering == other_numbering
             && comments == other_comments
             && revisions == other_revisions
+            && move_stamps == other_move_stamps
             && settings == other_settings
             && core == other_core
             && sources == other_sources

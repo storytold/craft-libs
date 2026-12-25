@@ -109,6 +109,7 @@ fn sink(sc: &mut StoryCtx) -> Option<&mut FieldState> {
 /// paragraph).
 #[derive(Default)]
 pub struct StoryCtx {
+    pub(super) move_ranges: super::move_stamps::StoryRanges,
     fields: Vec<FieldState>,
     ignored_begins: usize,
     pending: Vec<InlineObject>,

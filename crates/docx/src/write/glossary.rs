@@ -41,7 +41,7 @@ impl Writer<'_> {
         }
         let names = self.embeds.fresh_set(&["word/glossary", "word/glossaryStyles", "word/glossaryNumbering"], ".xml");
         let [part, styles, numbering] = names.as_slice() else { return };
-        let ns = xml::body_ns();
+        let ns = xml::story_ns(self.doc);
         let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let mut prels = PartRels::default();
         let mut w = W::new();

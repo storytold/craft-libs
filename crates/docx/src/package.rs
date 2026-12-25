@@ -333,6 +333,46 @@ impl Package {
         }
     }
 
+    /// Index stamped range starts even in unselected branches and unreferenced stories.
+    pub(crate) fn move_stamp_counts(&self) -> Result<HashMap<String, usize>, DocxError> {
+        let mut counts = HashMap::new();
+        let namespaces = craft_xml::Canonical::new(&[
+            ("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"),
+            ("w", "http://purl.oclc.org/ooxml/wordprocessingml/main"),
+            ("cmpMove", xml::MOVE_STAMP_NS),
+        ]);
+        let limits = craft_xml::Limits { max_input: MAX_PART as usize, max_elements: xml::MAX_ELEMENTS, ..craft_xml::Limits::default() };
+        let opts = craft_xml::Options::canonical(&namespaces).with_limits(limits);
+        for name in self.opc.names() {
+            let Some(bytes) = self.get(name) else { continue };
+            let text = craft_xml::to_utf8(bytes);
+            if !text.windows(b"pairId".len()).any(|w| w == b"pairId") {
+                continue;
+            }
+            let mut events = opts.events(&text);
+            loop {
+                let event = match events.next() {
+                    Ok(Some(event)) => event,
+                    Ok(None) | Err(craft_xml::Error::Syntax { .. }) => break,
+                    Err(error) => return Err(DocxError::Limit(format!("move pair index: {error}"))),
+                };
+                if let craft_xml::Event::Start { name, attrs } = event
+                    && matches!(name.as_str(), "w:moveFromRangeStart" | "w:moveToRangeStart")
+                {
+                    for (attr, id) in attrs {
+                        if attr == xml::MOVE_STAMP_ATTR && !id.is_empty() && id.len() <= 128 {
+                            *counts.entry(id).or_default() += 1;
+                        }
+                    }
+                    if counts.len() > 100_000 {
+                        return Err(DocxError::Limit("too many move pair stamps".into()));
+                    }
+                }
+            }
+        }
+        Ok(counts)
+    }
+
     /// [`Package::xml`] with the names and namespace declarations as written
     /// ([`xml::parse_as_written_counted`]), charged against the same budget.
     pub(crate) fn xml_as_written(&self, name: &str) -> Result<Option<craft_xml::El>, DocxError> {

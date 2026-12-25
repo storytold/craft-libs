@@ -74,7 +74,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     let mut overrides: Vec<(String, String)> = Vec::new();
     let mut rels = PartRels::default();
     let mut root = PartRels::default();
-    let ns = xml::body_ns();
+    let ns = xml::story_ns(doc);
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     // Comments get paragraph ids before any story is written.

@@ -6,6 +6,26 @@ use super::{
 };
 
 impl Reader<'_> {
+    /// An empty wrapper or a wrapper whose nested changes shadow its revision does not
+    /// contribute a stretch to its stamped range.
+    fn note_move_content(&mut self, pb: &PB, before: usize, to: bool, revision: u32, range: Option<usize>) {
+        if range.is_none() {
+            return;
+        }
+        let mut remaining = pb.text.len().saturating_sub(before);
+        for run in pb.runs.iter().rev() {
+            if remaining == 0 {
+                return;
+            }
+            let current = if to { run.props.ins } else { run.props.del };
+            if current == Some(revision) {
+                self.moves.stamps.member(range, revision);
+                return;
+            }
+            remaining = remaining.saturating_sub(run.len);
+        }
+    }
+
     pub(super) fn read_inline_children(&mut self, sc: &mut StoryCtx, pb: &mut PB, e: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         if depth > crate::xml::MAX_DEPTH {
             return;
@@ -41,17 +61,25 @@ impl Reader<'_> {
                 }
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
             }
-            "w:ins" | "w:moveTo" => {
+            "w:ins" | "w:del" | "w:moveTo" | "w:moveFrom" => {
+                let to = matches!(k.name.as_str(), "w:ins" | "w:moveTo");
+                let (rev, range) = if matches!(k.name.as_str(), "w:moveTo" | "w:moveFrom") {
+                    self.move_revision(sc, to, k, false)
+                } else {
+                    let kind = if to { RevisionKind::Insert } else { RevisionKind::Delete };
+                    (self.revision(kind, k), None)
+                };
                 let mut c = ctx.clone();
-                c.ins = Some(if k.name == "w:moveTo" { self.move_revision(true, k, false) } else { self.revision(RevisionKind::Insert, k) });
+                if to {
+                    c.ins = Some(rev)
+                } else {
+                    c.del = Some(rev)
+                }
+                let before = pb.text.len();
                 self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
+                self.note_move_content(pb, before, to, rev, range);
             }
-            "w:del" | "w:moveFrom" => {
-                let mut c = ctx.clone();
-                c.del = Some(if k.name == "w:moveFrom" { self.move_revision(false, k, false) } else { self.revision(RevisionKind::Delete, k) });
-                self.read_inline_children(sc, pb, k, rels, &c, depth + 1);
-            }
-            "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(k),
+            "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(sc, k),
             "w:fldSimple" => {
                 let instr = k.attr("w:instr").unwrap_or("").to_string();
                 let props = k.child("w:r").and_then(|r| r.child("w:rPr")).map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
@@ -100,24 +128,33 @@ impl Reader<'_> {
                         "m:oMath" => self.emit_omath(sc, pb, c, jc, true, &base_props),
                         "w:ins" | "w:moveTo" => {
                             let mut sub_ctx = ctx.clone();
-                            sub_ctx.ins =
-                                Some(if c.name == "w:moveTo" { self.move_revision(true, c, false) } else { self.revision(RevisionKind::Insert, c) });
+                            let (rev, range) = if c.name == "w:moveTo" {
+                                self.move_revision(sc, true, c, false)
+                            } else {
+                                (self.revision(RevisionKind::Insert, c), None)
+                            };
+                            sub_ctx.ins = Some(rev);
                             let sub_props = self.run_props_none(&sub_ctx);
+                            let before = pb.text.len();
                             for m in c.children("m:oMath") {
                                 self.emit_omath(sc, pb, m, jc, true, &sub_props);
                             }
+                            self.note_move_content(pb, before, true, rev, range);
                         }
                         "w:del" | "w:moveFrom" => {
                             let mut sub_ctx = ctx.clone();
-                            sub_ctx.del = Some(if c.name == "w:moveFrom" {
-                                self.move_revision(false, c, false)
+                            let (rev, range) = if c.name == "w:moveFrom" {
+                                self.move_revision(sc, false, c, false)
                             } else {
-                                self.revision(RevisionKind::Delete, c)
-                            });
+                                (self.revision(RevisionKind::Delete, c), None)
+                            };
+                            sub_ctx.del = Some(rev);
                             let sub_props = self.run_props_none(&sub_ctx);
+                            let before = pb.text.len();
                             for m in c.children("m:oMath") {
                                 self.emit_omath(sc, pb, m, jc, true, &sub_props);
                             }
+                            self.note_move_content(pb, before, false, rev, range);
                         }
                         _ => {}
                     }
