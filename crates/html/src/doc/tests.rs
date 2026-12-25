@@ -2854,6 +2854,9 @@ fn display_block_makes_inline_elements_paragraphs() {
         (two("display:block;display:inline flow-root"), "onetwo"),
         (two("display:block;display:initial"), "onetwo"),
         (two("display:block;display:var(--x)"), "onetwo"),
+        (two("display:block;display:var/**/(--x)"), "one|two"),
+        (two("display:block;display:flex list-item"), "one|two"),
+        (two("display:block;display:inline flow-root list-item"), "onetwo"),
         (two("display: /* layout */ block"), "one|two"),
         (two("display:/**/block"), "one|two"),
         (two("display:inline;display:bl/**/ock"), "onetwo"),
@@ -2882,6 +2885,17 @@ fn display_block_makes_inline_elements_paragraphs() {
         (format!("<h2>{}Title</h2>", b("<a id=\"x\"></a>")), "h2 #x Title"),
         ("<ul><li>Prev</li><li><a id=\"y\" style=\"display:block\"></a>Item</li></ul>".into(), "Prev|#y Item"),
         ("<table><tr><td><a id=\"z\" style=\"display:block\"></a></td></tr></table>".into(), "#z "),
+        // An empty block's margins and alignment end with it.
+        (
+            "<div style=\"text-align:right\"><a id=\"e\" style=\"display:block;text-align:center;margin-left:40px\"></a>plain</div>".into(),
+            "right #e plain",
+        ),
+        ("<a id=\"e\" style=\"display:block;text-align:right;margin-left:36pt\"></a>plain text".into(), "#e plain text"),
+        (
+            "<span style=\"display:block;text-align:right\"><a id=\"e\" style=\"display:block;margin-left:36pt\"></a>in</span>out".into(),
+            "right #e in|out",
+        ),
+        ("<ul><li>Prev</li><li><a id=\"y\" style=\"display:block;margin-left:90pt\"></a>Item</li></ul>".into(), "Prev|#y Item"),
         // One that waits takes the margins and the alignment of the block it goes into.
         (
             "Text<div><a id=\"w\"></a><span style=\"display:block;margin-left:36pt;text-align:right\">Title</span>rest</div>".into(),
@@ -2908,11 +2922,18 @@ fn display_block_makes_inline_elements_paragraphs() {
         "inline flow-root",
         "inline\tflow-root",
         "inline\n flow-root",
+        "flow-root inline",
+        "flex inline",
+        "grid inline",
+        "table inline",
         "-webkit-inline-box",
     ] {
         let html = format!("<p>Hello <span style=\"display:{display}\">{}</span> world</p>", b("badge"));
         assert_eq!(shown(&parse(&html).blocks), vec!["Hello badge world"], "{display}");
     }
+    // `inline flow` is `inline`: a block inside it ends the line.
+    let plain = format!("<p>a<span style=\"display:flow inline\">{}</span>c</p>", b("b"));
+    assert_eq!(shown(&parse(&plain).blocks), vec!["a", "b", "c"]);
     // A page's heading keeps its automatic margins, and a span's margin still replaces its
     // paragraph's; a block of its own keeps its line height.
     let span = format!("<p style=\"margin-top:9pt\"><span style=\"margin-top:2pt\">{one}</span></p>");
@@ -2920,4 +2941,19 @@ fn display_block_makes_inline_elements_paragraphs() {
     let props: Vec<_> = page.body.iter().filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(&p.props) } else { None }).collect();
     assert_eq!((props[0].space_before_auto, props[0].space_after_auto), (Some(true), Some(true)));
     assert_eq!((props[1].space_before, props[2].line_spacing), (Some(2.0), Some(LineSpacing::Multiple(2.0))));
+}
+
+/// A comment between two tokens doesn't make them one: the declaration stays invalid, and the one before it counts.
+#[test]
+fn a_comment_joins_no_tokens() {
+    let size = |css: &str| match parse(&format!("<span style=\"{css}\">x</span>")).blocks.first() {
+        Some(FBlock::Para(p)) => p.inlines.iter().find_map(|i| if let Inline::Text(_, f) = i { f.size } else { None }),
+        _ => None,
+    };
+    for value in ["1/**/.5pt", "1./**/5pt", "./**/5pt", "+/**/5pt", "+/**/.5pt", "1/**/5pt"] {
+        assert_eq!(size(&format!("font-size:12pt;font-size:{value}")), Some(12.0), "{value}");
+    }
+    for value in ["/**/9pt", "9pt/**/", "9pt/* a *//* b */"] {
+        assert_eq!(size(&format!("font-size:12pt;font-size:{value}")), Some(9.0), "{value}");
+    }
 }

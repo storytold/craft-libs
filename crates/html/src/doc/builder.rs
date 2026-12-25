@@ -183,8 +183,8 @@ fn waiting_read() {
 }
 
 /// Whether CSS knows `value` (in lower case, its words one space apart) as a `display`: one keyword, or the words of
-/// the longer form in any order (css-display-3 §2). A function (`var()`) is known only once it is worked out, so it
-/// counts, as in a browser.
+/// the longer form in any order, `list-item` with no inner word but `flow` and `flow-root` (css-display-3 §2). A
+/// function (`var()`) is known only once it is worked out, so it counts, as in a browser.
 fn is_display(value: &str) -> bool {
     const ALONE: [&str; 21] = [
         "none",
@@ -210,11 +210,15 @@ fn is_display(value: &str) -> bool {
         "unset",
     ];
     // An outer, an inner and the list item's word, each at most once.
-    let (mut outer, mut inner, mut item) = (0, 0, 0);
+    let (mut outer, mut inner, mut item, mut flows) = (0, 0, 0, true);
     let words = value.split(' ').all(|word| {
         match word {
             "block" | "inline" | "run-in" => outer += 1,
-            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math" => inner += 1,
+            "flow" | "flow-root" => inner += 1,
+            "table" | "flex" | "grid" | "ruby" | "math" => {
+                inner += 1;
+                flows = false;
+            }
             "list-item" => item += 1,
             _ => return false,
         }
@@ -233,7 +237,7 @@ fn is_display(value: &str) -> bool {
                 | "-ms-inline-flexbox"
         )
         || value.contains("var(")
-        || (words && outer <= 1 && inner <= 1 && item <= 1)
+        || (words && outer <= 1 && inner <= 1 && item <= usize::from(flows))
 }
 
 /// Loads the bytes of an image an `img` names by a source other than a `data:` URI (a path
@@ -499,16 +503,29 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     }
 }
 
-/// `css` without its comments. One between two identifier characters leaves a space, so that
-/// `bl/**/ock` stays two tokens while `span/**/.t` stays one selector.
-fn strip_comments(css: &str) -> String {
+/// Whether CSS would read the end of `before` and the start of `after` as one token if nothing stood between them: two
+/// parts of a name (`bl` `ock`), a function (`var` `(`), a number (`1` `.5`, `.` `5`) or a color (`#` `fff`).
+/// `span` `.t` and `.a` `.b` stay the two tokens they are.
+fn joins(before: &str, after: &str) -> bool {
     let ident = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\\');
+    let digit = |c: char| c.is_ascii_digit();
+    let fraction = || after.strip_prefix('.').is_some_and(|rest| rest.starts_with(digit));
+    let number = || before.rsplit(|c| !ident(c)).next().is_some_and(|word| word.starts_with(digit));
+    (before.ends_with(ident) && (after.starts_with(ident) || after.starts_with('(')))
+        || (before.ends_with('#') && after.starts_with(ident))
+        || (before.ends_with(['.', '+']) && after.starts_with(digit))
+        || (before.ends_with(['+', '-']) && fraction())
+        || (fraction() && number())
+}
+
+/// `css` without its comments. One between two tokens that would read as one (`joins`) leaves a space.
+fn strip_comments(css: &str) -> String {
     let mut text = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(i) = rest.find("/*") {
         text.push_str(rest.get(..i).unwrap_or(""));
         rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
-        if text.ends_with(ident) && rest.starts_with(ident) {
+        if joins(&text, rest) {
             text.push(' ');
         }
     }
@@ -844,6 +861,17 @@ impl<'r> Builder<'r> {
         }
     }
 
+    /// Moves the anchors `break_for_display` left waiting into a new paragraph, with the margins and the alignment of
+    /// the elements open now.
+    fn restart_waiting(&mut self) {
+        let Some(waiting) = self.para.take() else { return };
+        let cont = self.para_cont;
+        let p = self.start_para();
+        p.page_break |= waiting.page_break;
+        p.inlines = waiting.inlines;
+        self.para_cont = cont;
+    }
+
     fn flush(&mut self) {
         self.waiting = 0;
         let Some(mut p) = self.para.take() else { return };
@@ -1044,6 +1072,8 @@ impl<'r> Builder<'r> {
         }
         if e.css_block {
             self.break_for_display();
+            // The block's margins and alignment end with it.
+            self.restart_waiting();
         } else if e.kind != ElKind::Inline {
             self.flush();
         }
@@ -1457,7 +1487,9 @@ impl<'r> Builder<'r> {
             .filter(|v| is_display(v))
             .last()
             .unwrap_or_default();
-        let inline_box = display.contains("inline-") || display.starts_with("inline ") || display == "table-cell";
+        // `inline` with an inner word, in either order; `inline flow` is a plain inline.
+        let boxed = display.split(' ').any(|w| w == "inline") && display.split(' ').any(|w| !matches!(w, "inline" | "flow" | "list-item"));
+        let inline_box = boxed || display.contains("inline-") || display == "table-cell";
         // `<span style="display: block">` starts and ends a paragraph, as a `div` does. It is
         // styled above as the inline element it is: it keeps its link, highlight and shading.
         let css_block = kind == ElKind::Inline
@@ -1578,12 +1610,8 @@ impl<'r> Builder<'r> {
         });
         // Anchors that waited for this block go into its paragraph, which starts anew to take the block's own
         // margins and alignment.
-        if css_block && let Some(waiting) = self.para.take() {
-            let cont = self.para_cont;
-            let p = self.start_para();
-            p.page_break |= waiting.page_break;
-            p.inlines = waiting.inlines;
-            self.para_cont = cont;
+        if css_block {
+            self.restart_waiting();
         }
         // A block's anchor goes into the paragraph the block starts.
         if let Some(a) = anchor {
