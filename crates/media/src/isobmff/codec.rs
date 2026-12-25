@@ -100,6 +100,8 @@ pub enum CodecConfig {
     #[allow(missing_docs)]
     Timecode(TimecodeConfig),
     /// Anything else; `raw` is the full sample entry payload (after the 8-byte box header).
+    /// While it is empty, the writer lays the entry out from its [`VideoParams`] instead
+    /// ([`SampleEntry::uncompressed`]).
     Unknown {
         #[allow(missing_docs)]
         fourcc: FourCc,
@@ -217,6 +219,7 @@ pub(crate) fn parse_qt_palette(table: &[u8]) -> Option<[u8; 768]> {
 
 mod audio;
 mod parse;
+mod uncompressed;
 mod video;
 mod write;
 
@@ -755,5 +758,64 @@ mod tests {
         e.write(&mut b, false).unwrap();
         assert_eq!(child_kinds(&b.buf), [*b"hvcC", *b"dvvC", *b"st3d", *b"gama", *b"colr", *b"pasp"].map(FourCc));
         assert_eq!(roundtrip(&e, false, b"vide"), e);
+    }
+
+    const UNCOMPRESSED: [&[u8; 4]; 6] = [b"2vuy", b"yuvs", b"v210", b"raw ", b"r210", b"R10k"];
+
+    /// What the caller sets in `video` is what a reader finds, bare and with each mix of descriptive boxes.
+    #[test]
+    fn uncompressed_entries_keep_the_video_params_set_on_them() {
+        for fourcc in UNCOMPRESSED.map(|f| FourCc(*f)) {
+            for boxes in 0..32u8 {
+                let has = |bit: u8| boxes & (1 << bit) != 0;
+                let mut entry = SampleEntry::uncompressed(fourcc, 720, 486).unwrap();
+                let video = entry.video.as_mut().unwrap();
+                video.field_info = has(0).then_some(FieldInfo { fields: 2, detail: 14 });
+                video.color = has(1).then_some(ColorInfo::Nclc { primaries: 6, transfer: 1, matrix: 6 });
+                video.pixel_aspect = has(2).then_some((10, 11));
+                video.clean_aperture =
+                    has(3).then_some(CleanAperture { width: (704, 1), height: (480, 1), horiz_offset: (0, 1), vert_offset: (-1, 1) });
+                video.depth = if has(4) { 32 } else { 24 };
+                let read = roundtrip(&entry, true, b"vide");
+                assert_eq!((read.format, &read.video), (fourcc, &entry.video), "{fourcc:?} {boxes:05b}");
+                assert_eq!(roundtrip(&read, true, b"vide"), read, "{fourcc:?} {boxes:05b}: a remux");
+            }
+        }
+    }
+
+    /// The writer lays out the fields where a reader of the QuickTime file format looks for them:
+    /// version 2 for 4:2:2 and 0 for RGB, and otherwise what any video entry has.
+    #[test]
+    fn uncompressed_entries_have_the_quicktime_layout() {
+        for fourcc in UNCOMPRESSED {
+            let mut entry = SampleEntry::uncompressed(FourCc(*fourcc), 64, 64).unwrap();
+            let video = entry.video.as_mut().unwrap();
+            video.color = Some(ColorInfo::Nclx { primaries: 9, transfer: 18, matrix: 9, full_range: false });
+            (video.spatial_quality, video.compressor_name) = (0, String::new());
+            let mut want = visual_entry(fourcc, &[(b"colr", HLG_NCLX)]);
+            want[17] = if matches!(fourcc, b"2vuy" | b"yuvs" | b"v210") { 2 } else { 0 };
+            let mut b = BoxBuf::new();
+            entry.write(&mut b, true).unwrap();
+            assert_eq!(b.buf, want, "{}", FourCc(*fourcc));
+        }
+    }
+
+    /// A read entry is written back byte for byte, with its own version and the boxes the reader does not know.
+    #[test]
+    fn a_read_uncompressed_entry_keeps_its_version_and_unknown_boxes() {
+        for fourcc in UNCOMPRESSED {
+            for version in [0, 1, 2] {
+                let mut bytes = visual_entry(fourcc, &[(b"fiel", &[1, 0]), (b"zzzz", b"kept")]);
+                bytes[17] = version;
+                let mut b = BoxBuf::new();
+                read_entry(&bytes, b"vide", true).write(&mut b, true).unwrap();
+                assert_eq!(b.buf, bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn a_compressed_format_has_no_uncompressed_entry() {
+        assert!(SampleEntry::uncompressed(FourCc(*b"avc1"), 64, 64).is_none());
     }
 }

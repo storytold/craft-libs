@@ -2,7 +2,7 @@
 
 use super::{
     AacConfig, ApvConfig, AudioParams, Av1Config, AvcConfig, BitRate, BoxBuf, CleanAperture, CodecConfig, ColorInfo, Error, FlacConfig, FourCc,
-    HevcConfig, PcmConfig, Result, SampleEntry, VideoParams, valid_log_identifier,
+    HevcConfig, PcmConfig, Result, SampleEntry, VideoParams, uncompressed::description_version, valid_log_identifier,
 };
 
 fn put_descriptor(b: &mut BoxBuf, tag: u8, body: &[u8]) {
@@ -190,7 +190,9 @@ impl SampleEntry {
         if self.video.as_ref().and_then(|v| v.log_transfer_function.as_deref()).is_some_and(|s| !valid_log_identifier(s)) {
             return Err(Error::Invalid("invalid log transfer-function identifier".into()));
         }
-        if let CodecConfig::Unknown { fourcc, raw } = &self.codec {
+        if let CodecConfig::Unknown { fourcc, raw } = &self.codec
+            && (!raw.is_empty() || self.video.is_none())
+        {
             let m = b.start(&fourcc.0);
             b.bytes(raw);
             b.end(m);
@@ -360,7 +362,7 @@ impl SampleEntry {
         let m = b.start(&self.format.0);
         b.zeros(6);
         b.u16(self.data_reference_index);
-        b.u16(0);
+        b.u16(description_version(self.format));
         b.u16(0);
         b.u32(v.vendor.as_u32());
         b.u32(v.temporal_quality);
