@@ -681,8 +681,9 @@ impl Strip<'_> {
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. A press with AltGr held on Windows (`alt_gr`, see
-    /// `alt_gr_press`) waits for a Tab or pane key before it. Key input waits for a request that may move focus
-    /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
+    /// `alt_gr_press`) waits for a Tab or pane key before it, or for a focus request made between passes. Key input
+    /// waits for a request that may move focus or a text field replacement that must commit before the next draft.
+    /// Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent, alt_gr: bool) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -702,8 +703,9 @@ impl Strip<'_> {
         match event {
             KeyEvent::Press { key, input, .. } => {
                 // On Windows AltGr is Ctrl+Alt or typing by what has the focus (`alt_gr_chord`), which a Tab or pane key
-                // before it moves. The press as reported decides, not its reading by the focus before the move.
-                let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty());
+                // before it moves, as does a request made between passes, which the next pass's begin hook applies. The
+                // press as reported decides, not its reading by the focus before the move.
+                let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
                 after_move
                     || ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
                     || waits_for_access()
@@ -1354,7 +1356,10 @@ fn note_down(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent) {
         KeyEvent::Press { input, .. } => {
             let Some(key) = input.physical.or(input.typed) else { return };
             match down.iter_mut().find(|(held, _)| *held == key) {
-                // AltGr pressed while the key is down makes its repeats Ctrl+Alt presses (`Strip::alt_gr_chord`).
+                // AltGr pressed while the key is down makes its repeats Ctrl+Alt presses of the key the layout types with it
+                // (`Strip::alt_gr_chord`), and its release makes them the plain key's again: the press is the repeat's whole
+                // reading, as the key stage matches it. A change of the other modifiers leaves the key as it was pressed.
+                Some((_, held)) if (held.mods.cmd, held.mods.alt) != (input.mods.cmd, input.mods.alt) => *held = *input,
                 Some((_, held)) => held.mods = input.mods,
                 None => down.push((key, *input)),
             }
