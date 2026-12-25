@@ -46,8 +46,8 @@ pub use input::keyed;
 pub use input::textless_paste;
 pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
-    any_held, claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred,
-    take_menu_keys, take_nav,
+    any_held, claims_press, count_sent, drop_strays, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent,
+    stirred, take_menu_keys, take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -60,12 +60,13 @@ pub use intents::settle;
 pub use intents::take_submit;
 pub(crate) use intents::{
     ContextSource, Lent, context_key_request, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel,
-    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
+    lend, release_on_escape, request_context, route_whole_reset, scope_escape, take_accept, take_cancel, take_every_escape, take_routed_input,
+    take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_keeps_focus, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, end, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -231,6 +232,8 @@ enum Taken {
     Canvas,
     /// A collection under the pointer took the key.
     Hover,
+    /// A text opener's list took an Enter not yet claimed for it: the press leaves the opener's egui text widget.
+    List,
 }
 
 /// The key events the owner leaves to the app this pass, with the facts the matching needs.
@@ -310,6 +313,8 @@ struct Batch {
     mods: Vec<(usize, Mods)>,
     /// The pass's input had `WindowFocused(false)`.
     focus_lost: bool,
+    /// The pass's input had a paste the app asked for, which goes to its reader and not to `clips`.
+    requested_paste: bool,
     /// The latest key press of the pass, which a following text event was typed by; its release or a clipboard event
     /// ends it.
     last_press: Option<LastPress>,
@@ -516,6 +521,10 @@ pub(crate) struct Stage {
     keyed: bool,
     /// A key went down or up (no repeat) in this pass, withheld ones included: the pointer's stir.
     stirred: bool,
+    /// The field an Enter or a Tab of this pass was pressed in, when it waited for the field's list (`Arrived::accepts`).
+    accepts: Option<Id>,
+    /// The list of the focused text opener and how many of `claims`, the first ones, are its keys (`route::end`).
+    list_claims: Option<(Id, usize)>,
     /// The input hook read a paste with no text (the clipboard held none) in this pass.
     textless_paste: bool,
     /// How many inputs of the viewport held an event sent to the focus (`count_sent`).

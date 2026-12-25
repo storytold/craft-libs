@@ -12,8 +12,8 @@ use super::rows::EntryRows;
 use super::words::PickerWords;
 use crate::buttons::IconButton;
 use crate::contract::{
-    Bind, BindMut, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, LeadSource, MeasureCx, Outcome,
-    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
+    Bind, BindMut, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, LeadOnOpen, LeadSource, MeasureCx,
+    Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
     step_stop, step_stops,
 };
 use crate::list::{List, ListRow, TreeLeaves};
@@ -24,6 +24,7 @@ use crate::text::{Adornment, place, reserve};
 use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
+use std::hash::{Hash as _, Hasher as _};
 
 /// The text part.
 const TEXT: PartKey = PartKey::new("text");
@@ -45,6 +46,8 @@ struct Typing {
     lead: Option<String>,
     /// The pointer proposed the lead, so it ends when the pointer leaves the rows (a keyed row keeps its preview).
     lead_by_pointer: bool,
+    /// Counts the times the active row stopped being the user's choice while the query stayed: the lead starts over.
+    released: u64,
 }
 
 /// The option text the keys in the open list put in the field, and the draft from before the keys (`None` when the keys
@@ -254,8 +257,11 @@ impl Component for ComboBox<'_> {
         let target_changed = typing.edit_target != self.edit_target;
         typing.edit_target = self.edit_target;
         let by_keys = typing.keyed.as_ref().is_some_and(|keyed| draft.as_ref() == Some(&keyed.shown));
-        if target_changed || (!by_keys && typing.draft != draft) {
+        // Typing over the text a key put in is typing, also when it gives the query again.
+        let typed_over = typing.keyed.is_some() && !by_keys;
+        if target_changed || typed_over || (!by_keys && typing.draft != draft) {
             typing.keyed = None;
+            typing.released += u64::from(typed_over);
             typing.draft.clone_from(&draft);
             if target_changed {
                 // A list opened directly can have an option preview without a typed filter.
@@ -290,17 +296,24 @@ impl Component for ComboBox<'_> {
         }
     }
 
-    /// The list: one option row per match, the row of the field's text checked and active when the list opens. The
-    /// row the keys make active puts its text in the field as a change of the typing run; the list's Escape puts back
-    /// the text from before the keys. A pick comes back as `Activate` (Enter or a click) and puts the option's text
-    /// in the field. The row under the pointer or the keys is previewed (the field's value stays); the preview ends
-    /// when the pointer leaves the rows, a row is picked or the list closes. Each pass reports only its own input's
-    /// events, so a rerun pass with no new lead reports `Unchanged`.
+    /// The list: one option row per match, the row of the field's text checked and active when the list opens without a
+    /// typed query (while a query narrows the list the lead starts nowhere, so Enter commits what was typed, Down moves
+    /// to the first match and Tab picks it). The row the keys make active puts its text in the field as a change of the
+    /// typing run; the list's Escape puts back the text from before the keys. A pick comes back as `Activate` (Enter,
+    /// Tab or a click) and puts the option's text in the field.
+    /// The row under the pointer or the keys is previewed (the field's value stays); the preview ends when the pointer
+    /// leaves the rows, a row is picked or the list closes. Each pass reports only its own input's events, so a rerun pass
+    /// with no new lead reports `Unchanged`.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         crate::menu::text_menu(ui, cx, &self.text_options());
         let popup = cx.popup("options");
         let options = self.options;
         let query = cx.memory::<Typing>().draft.clone().unwrap_or_default();
+        let stamp = {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (query.trim(), cx.memory::<Typing>().released).hash(&mut hasher);
+            hasher.finish()
+        };
         let labels: Vec<Label> = options.iter().map(|option| cx.env.resolve(option.label())).collect();
         let shortcuts = super::rows::shortcuts(options, |text| cx.env.resolve(text));
         let current = cx.value().and_then(|text| options.iter().position(|option| option.value() == Some(text)));
@@ -313,11 +326,15 @@ impl Component for ComboBox<'_> {
         let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
         let events = ui.show(popup, overlay, |ui, _| {
             let selection = current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
+            // While a query narrows the list the lead starts nowhere, so Enter commits what was typed and Down moves to the first match.
+            let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
             let shown = List::<usize>::options(name.clone())
                 .id(list)
                 .tree_leaves(TreeLeaves::NoDisclosure)
                 .selection(Bind::given(selection))
+                .lead_on_open(lead)
                 .filter(&query, |key| vec![labels[*key].clone()])
+                .rows_stamp(stamp)
                 .ranked(true)
                 .show_items(ui, &rows, &mut |key, _| rows.row(*key, current, decorate, None));
             under_pointer = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
@@ -335,8 +352,16 @@ impl Component for ComboBox<'_> {
         }
         if let Some(value) = picked.and_then(|key| options.get(key)).and_then(Entry::value) {
             cx.memory::<Typing>().keyed = None;
+            // The pick takes the place of the typed text: it ends the typing run's gesture as Enter does, and the field
+            // shows the value as the app keeps it.
+            cx.drop_draft();
             self.end_preview(cx);
-            cx.set(value.clone());
+            if cx.gesture_before().is_some() {
+                cx.propose(value.clone());
+                cx.commit();
+            } else {
+                cx.set(value.clone());
+            }
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
@@ -357,6 +382,11 @@ impl Component for ComboBox<'_> {
         if picked.is_none() {
             if by_pointer && !over_rows {
                 self.end_preview(cx);
+                if !query.trim().is_empty() {
+                    cx.memory::<Typing>().released += 1;
+                    // The list drops its lead in the next pass, whose keys are read before it.
+                    crate::runtime::focus::registration::record_lead(&cx.core.ctx, list, false);
+                }
             } else if over_rows
                 && !led
                 && let Some(text) = under_pointer.and_then(|key| options.get(key)).and_then(Entry::value)

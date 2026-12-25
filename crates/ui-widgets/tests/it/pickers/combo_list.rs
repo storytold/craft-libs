@@ -5,7 +5,7 @@ use craft_behavior::Preview;
 use craft_ui::contract::{Entry, Role, Show as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, input, trial};
 use egui::{Key, Modifiers, Pos2, Ui};
 
 const FAMILIES: [&str; 3] = ["Garamond", "Georgia", "Arial"];
@@ -117,6 +117,72 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     fixture.settle();
     assert!(!list_open(&mut fixture), "Escape closes the list");
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
+}
+
+/// While a typed query filters the list, Enter submits the typed text unless a key made a row active, Tab completes
+/// the first match or the active row, and a click picks. Each step of a case is one frame's input.
+#[trial]
+fn a_filtered_list_commits_typed_text_until_a_row_is_active() {
+    use Key::{ArrowDown as Down, Enter, Tab};
+    use craft_behavior::EditPolicy;
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::focus::key_release;
+    use std::{cell::RefCell, rc::Rc};
+
+    // Initial value, typed text, keys of each frame, value, commits, submits.
+    type Case = (&'static str, &'static str, &'static [&'static [Key]], &'static str, u32, u32);
+    let cases: &[Case] = &[
+        ("12", "4", &[&[Enter]], "4", 1, 1),
+        ("48", "1", &[&[Down], &[Enter]], "12", 1, 0),
+        ("48", "1", &[&[Down, Enter]], "12", 1, 0),
+        ("12", "4", &[&[Tab]], "48", 1, 0),
+        ("12", "4", &[&[Tab, Enter]], "48", 2, 1),
+        ("48", "1", &[&[Down, Down, Tab]], "10.5", 1, 0),
+        ("48", "1", &[&[Down, Down, Tab, Enter]], "10.5", 2, 1),
+        // Only a disabled option matches: no row can become active, so Enter stays with the field.
+        ("12", "9", &[&[Down], &[Enter]], "9", 1, 1),
+        ("12", "9", &[&[Down, Enter]], "9", 1, 1),
+        // A click (no keys) picks the row, also when its text is the bound value.
+        ("12", "4", &[], "48", 1, 0),
+        ("48", "4", &[], "48", 1, 0),
+    ];
+    for &(initial, typed, frames, value, commits, submits) in cases {
+        // The value, the commits and the submits the app saw.
+        let seen = Rc::new(RefCell::new((initial.to_owned(), 0, 0)));
+        let shown = seen.clone();
+        let options = ["48", "12", "10.5", "10", "96"].map(|size| Entry::new(size.to_owned(), size).enabled(size != "96"));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut text = shown.borrow().0.clone();
+            let out = ComboBox::new("Font Size", Bind::bound(&mut text).policy(EditPolicy::OnCommit), &options).show(ui);
+            let mut seen = shown.borrow_mut();
+            let committed = out.edit.events.committed().is_some() || out.edit.submitted;
+            seen.1 += u32::from(committed);
+            seen.2 += u32::from(out.edit.submitted);
+            if committed {
+                seen.0 = text;
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Font Size").expect("the combo field");
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let case = format!("{typed:?} then {frames:?}");
+        assert!(list_open(&mut fixture), "{case}: typing opens the filtered list");
+        assert_eq!(seen.borrow().1, 0, "{case}: typing alone commits nothing");
+        for keys in frames {
+            let events = keys.iter().flat_map(|key| [input::key_press(*key, Modifiers::NONE), key_release(*key, Modifiers::NONE)]);
+            fixture.frame(events.collect()).settle();
+        }
+        if frames.is_empty() {
+            let row = fixture.by_label("48").expect("the filtered row");
+            fixture.click(&row);
+            fixture.settle();
+        }
+        assert!(!list_open(&mut fixture), "{case}: the list closes");
+        assert_eq!(*seen.borrow(), (value.to_owned(), commits, submits), "{case}: value, commits, submits");
+        let field = fixture.by_label("Font Size").expect("the combo field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(value), "{case}: the field shows the value");
+    }
 }
 
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its

@@ -302,12 +302,21 @@ fn lead_slot(collection: Id) -> Id {
 }
 
 /// Records whether the collection `collection` has a lead row in this pass: the item step writes it, and the key
-/// router reads it for the text field that drives the collection.
-pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
+/// router reads it for the text field that drives the collection. A component that drops the lead of its list after
+/// showing it records that too, so the keys of the next input do not go to the row.
+#[doc(hidden)]
+pub fn record_lead(ctx: &Context, collection: Id, lead: bool) {
     crate::runtime::replay::journal(ctx, || (collection, lead), |ctx, &(collection, lead)| record_lead(ctx, collection, lead));
     let slot = lead_slot(collection);
     store::put(ctx, slot, LeadFact { lead, pass: crate::runtime::pointer::pass_of(ctx) });
     crate::runtime::memory::adopt::<LeadFact>(ctx, collection, slot);
+}
+
+/// Whether the collection `collection` has a lead row in this pass, `Some(None)` when it was not shown in it; `None` for
+/// one that never recorded a lead fact (`lacks_lead`).
+pub(crate) fn lead_shown(ctx: &Context, collection: Id) -> Option<Option<bool>> {
+    let pass = crate::runtime::pointer::pass_of(ctx);
+    store::peek_clone::<LeadFact>(ctx, lead_slot(collection)).map(|fact| (fact.pass == pass).then_some(fact.lead))
 }
 
 /// Whether the collection `collection` recorded no lead row in this pass or the one before. A target that records no

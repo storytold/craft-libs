@@ -657,6 +657,7 @@ impl Strip<'_> {
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
+    /// An Enter or a Tab may wait for a text field's list (`waits_for_list`).
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -675,7 +676,9 @@ impl Strip<'_> {
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                self.waits_for_list(ctx, viewport, batch, event)
+                    || ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {
@@ -696,6 +699,48 @@ impl Strip<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `event` is an Enter or a Tab of a text field that waits for its list. After a plain key the field claimed
+    /// (a list key), a Tab, or an Enter nothing claims, waits: that key may move the list's lead or complete the field's
+    /// text, which the list and the field show only after the pass. After an edit of the text a claimed one waits: the
+    /// edit filters the list again, which can take its lead away.
+    fn waits_for_list(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
+        let KeyEvent::Press { key: key @ (Key::Enter | Key::Tab), input, .. } = event else { return false };
+        let claimed = matches!(self.use_of(*key, input), PressUse::Claimed { .. });
+        let moved = || batch.claimed.iter().any(|chord| chord.mods.is_none() && chord.key != Key::Enter);
+        let edited = || {
+            !batch.texts.is_empty()
+                || batch.presses.iter().any(edits_text)
+                || batch.clips.iter().any(|(command, _)| !matches!(command, EditCommand::Copy | EditCommand::SelectAll))
+                || batch.requested_paste
+                || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
+        };
+        let waits = if claimed { edited() || (*key == Key::Tab && moved()) } else { moved() };
+        waits && focus::record(ctx, viewport).keys.is_some_and(|keys| keys.owner == OwnerClass::Text)
+    }
+
+    /// The field a key `event` that waits for the next pass accepts for (`Arrived::accepts`), when it is an Enter or a
+    /// Tab: the one that waits for the list, those that wait behind it (`first` is the first event that waits), and one
+    /// `bound` in an earlier pass with nothing before it in this one.
+    fn accepts_for(
+        &self,
+        ctx: &Context,
+        viewport: ViewportId,
+        batch: &Batch,
+        event: &KeyEvent,
+        first: Option<&Arrived>,
+        bound: Option<Id>,
+    ) -> Option<Id> {
+        let KeyEvent::Press { key: Key::Enter | Key::Tab, .. } = event else { return None };
+        if !batch.tabs.is_empty() {
+            return None;
+        }
+        let waits = match first {
+            Some(first) => first.accepts.is_some(),
+            None => self.waits_for_list(ctx, viewport, batch, event),
+        };
+        bound.or_else(|| focus::record(ctx, viewport).focused.filter(|_| waits))
     }
 
     /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
@@ -726,6 +771,22 @@ impl Strip<'_> {
         }
         false
     }
+}
+
+/// Drops from `events` the Enters and Tabs that waited for the list of a field (`Arrived::accepts`) that does not have
+/// the focus any more, or that a request takes it from in this pass.
+pub(crate) fn drop_strays(ctx: &Context, viewport: ViewportId, events: &mut Vec<Arrived>) {
+    if events.iter().any(|arrived| arrived.accepts.is_some()) {
+        let focused = focus::record(ctx, viewport).focused;
+        events.retain(|arrived| arrived.accepts.is_none_or(|field| focused == Some(field) && !focus::leaving(ctx, viewport, field)));
+    }
+}
+
+/// Whether a text field changes its text on `press`: Backspace, Delete and the Ctrl or Cmd chords egui's text edit
+/// deletes, undoes and redoes with.
+fn edits_text(press: &Press) -> bool {
+    matches!(press.key, Key::Backspace | Key::Delete)
+        || ((press.mods.ctrl || press.mods.cmd) && matches!(press.key, Key::H | Key::K | Key::U | Key::W | Key::Y | Key::Z))
 }
 
 /// What the key stage makes of one press (`Strip::use_of`).
@@ -944,6 +1005,7 @@ pub(crate) fn input_hook(
         with(ctx, viewport, |stage| {
             stage.keyed = false;
             stage.stirred = false;
+            stage.accepts = None;
             stage.releases.clear();
             stage.events.clear();
             stage.key_plain.clear();
@@ -1038,6 +1100,7 @@ pub(crate) fn input_hook(
         let mut primary_released = false;
         stage.keyed = false;
         stage.stirred = false;
+        stage.accepts = None;
         stage.textless_paste = false;
         stage.fired_before.clone_from(&stage.fired_down);
         stage.hold_ends.clear();
@@ -1071,7 +1134,11 @@ pub(crate) fn input_hook(
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
             if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
-                later.push(arrived.clone());
+                let bound = arrived.accepts.filter(|_| stage.accepts.is_none());
+                let accepts = strip.accepts_for(ctx, viewport, &batch, &read, later.first(), bound);
+                let mut held = arrived.clone();
+                held.accepts = accepts;
+                later.push(held);
                 return false;
             }
             if matches!(arrived.event, Event::Key { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }) {
@@ -1085,6 +1152,7 @@ pub(crate) fn input_hook(
             // Read from the event the pass applies, so a held-back one is not read twice.
             batch.focus_lost |= matches!(arrived.event, egui::Event::WindowFocused(false));
             if requested_paste && let KeyEvent::Clip { command: EditCommand::Paste, pasted: Some(content), .. } = &read {
+                batch.requested_paste = true;
                 let combined = requested_content.get_or_insert_default();
                 combined.text = content.text.clone().or(combined.text.take());
                 combined.image = content.image.clone().or(combined.image.take());
@@ -1162,6 +1230,8 @@ pub(crate) fn input_hook(
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            // A Tab nothing claims leaves the field: the keys after it are for where it goes.
+            stage.accepts = stage.accepts.or(arrived.accepts.filter(|_| batch.tabs.is_empty()));
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept

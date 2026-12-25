@@ -25,7 +25,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let os = crate::runtime::windows::os_of(ctx);
     let target = focus::focused_rec(ctx);
     let after_discard = !crate::runtime::egui::pass::first_of_frame(ctx);
-    let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows) = current(ctx, |stage| {
+    let (mut batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_keys, scalar_rows) = current(ctx, |stage| {
         stage.routed.clear();
         stage.fired.clear();
         stage.intents_read = false;
@@ -55,6 +55,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             std::mem::take(&mut stage.scalar_rows),
         )
     });
+    let mut consumed = take_strays(ctx, target.as_ref(), &mut batch);
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
     let modal = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let hover = if !modal
@@ -173,7 +174,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let held_press = |press: &Press| press.repeat && press.release.is_some_and(|key| held_over.contains(&key));
     let mut routed: HashMap<Option<Id>, Routed> = HashMap::new();
     let mut activated = IdMap::default();
-    let mut consumed = vec![Taken::No; batch.presses.len()];
     let scalar_owned = route_scalar_rows(ctx, &scalar_rows, target.as_ref(), press_captured, &batch, &mut routed, &mut consumed);
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
@@ -204,8 +204,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // Left to the shortcuts.
                 Taken::No
             } else {
-                let route = press_route(ctx, os, rec, press, driven.or(field_list));
-                apply_press(ctx, rec, press, route, &mut routed, &mut activated)
+                route_focused_press(ctx, os, rec, press, (driven, field_list), &held_claims, (&mut routed, &mut activated))
             };
             stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods, keypad_enter: press.keypad_enter });
         }
@@ -336,7 +335,10 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     for (at, chord) in batch.claimed.iter().enumerate() {
         let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
-            Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
+            Some(intent) => {
+                accept_first(driven, chord.key, &mut routed);
+                push(&mut routed, driven.map(|driven| driven.list), intent, false);
+            }
             None => {
                 // A capture's owner, else the claim's: the focused component's own, then its arena root's, then its
                 // menu level's, then the registered menu bar's (keytips hold their letters with no focus), then the
@@ -411,7 +413,10 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.modal_open = modal;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
-        if let (Some(_), Some(rec)) = (driven.filter(|driven| driven.text), &target) {
+        // A claimed Tab accepted a row and closes the list: the keys after it are the field's, an Enter held back
+        // behind it among them.
+        let tabbed = batch.claimed.contains(&Chord::plain(Key::Tab));
+        if let (Some(_), Some(rec)) = (driven.filter(|driven| driven.text && !tabbed), &target) {
             stage.claims.extend(
                 LIST_KEYS
                     .iter()
@@ -419,8 +424,40 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     .map(|key| (rec.stop.id, Chord::plain(*key))),
             );
         }
+        stage.list_claims = driven.map(|driven| (driven.list, stage.claims.len()));
     });
     escapes
+}
+
+/// The presses of `batch` as the routing finds them: untaken, but for the Enters and Tabs of a pass whose focus `target`
+/// left the field one of them waited in (`Stage::accepts`). They were all pressed before a click or a request of this
+/// pass moved the focus, so they are for no one: the claimed ones go too, and egui's text widgets read no Enter.
+fn take_strays(ctx: &Context, target: Option<&StopRec>, batch: &mut Batch) -> Vec<Taken> {
+    let accepts = |key: Key| matches!(key, Key::Enter | Key::Tab);
+    let stray = current(ctx, |stage| stage.accepts).is_some_and(|field| target.is_none_or(|rec| rec.stop.id != field));
+    if stray {
+        crate::runtime::egui::input::take_enter(ctx);
+        let claimed = std::mem::take(&mut batch.claimed).into_iter().zip(std::mem::take(&mut batch.claimed_places));
+        (batch.claimed, batch.claimed_places) = claimed.filter(|(chord, _)| !accepts(chord.key)).unzip();
+    }
+    batch.presses.iter().map(|press| if stray && accepts(press.key) { Taken::Yes } else { Taken::No }).collect()
+}
+
+/// The end hook: the list keys `begin` claimed for a text opener follow what its list showed in this pass, since the
+/// next input is read before the next `begin`. A list that dropped its lead row leaves Enter to the field, and one that
+/// was not shown leaves it every key.
+pub(crate) fn end(ctx: &Context) {
+    let Some((list, count)) = current(ctx, |stage| stage.list_claims.take()) else { return };
+    let Some(lead) = focus::registration::lead_shown(ctx, list) else { return };
+    let kept = |chord: &Chord| lead.is_some_and(|lead| lead || chord.key != Key::Enter);
+    current(ctx, |stage| {
+        let mut at = 0;
+        // The list's claims are the first ones: the components of the pass add theirs after `begin`.
+        stage.claims.retain(|(_, chord)| {
+            at += 1;
+            at > count || kept(chord)
+        });
+    });
 }
 
 /// The Alt and Shift held at the press of the pass's last Escape that became a `Cancel`; `None` when the pass had none.
@@ -639,7 +676,8 @@ fn owned_shortcuts(
             scalar_owned.get(at).copied().unwrap_or(false)
                 || (!press.canvas
                     && !target.is_some_and(|rec| canvas_key_runs(ctx, rec, press))
-                    && (matches!(*taken, Taken::Canvas | Taken::Hover) || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
+                    && (matches!(*taken, Taken::Canvas | Taken::Hover | Taken::List)
+                        || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
         })
         .collect();
     // Only Up/Down are scalar presses. Summarize paired releases once rather than scanning all presses per shortcut.
@@ -1116,6 +1154,8 @@ struct Driven {
     /// Enter goes to the list; off, a text opener keeps it (its layer's `FocusPolicy::list_enter`), and so does a field
     /// that drives a collection with no lead row.
     enter: bool,
+    /// The list of a text opener has no lead row: Tab moves the lead to the first row before it accepts.
+    tab_from_start: bool,
 }
 
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
@@ -1141,10 +1181,11 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
             tree: drive.empty && focus::registration::is_tree(ctx, drive.list),
             // With no lead row to activate, Enter stays the field's submit, so the dialog's default button takes it.
             enter: !focus::registration::lacks_lead(ctx, drive.list),
+            tab_from_start: false,
         }),
         (None, Some((_, opener))) => {
             let (layer, list, _) = focus::registration::dropdown_target(ctx, opener)?;
-            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true })
+            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true, tab_from_start: false })
         }
         (None, None) => None,
     }
@@ -1157,7 +1198,10 @@ impl Driven {
     fn of(ctx: &Context, opener: &StopRec) -> Option<Driven> {
         let (layer, list, policy) = focus::registration::dropdown_target(ctx, opener.stop.key())?;
         let text = matches!(opener.stop.keys.owner, OwnerClass::Text);
-        Some(Driven { layer: Some(layer), list, text, ends: !text, tree: false, enter: !text || policy.list_enter })
+        let leadless = text && focus::registration::lacks_lead(ctx, list);
+        // With no lead row, a text opener keeps Enter: it commits what was typed.
+        let enter = !text || (policy.list_enter && !leadless);
+        Some(Driven { layer: Some(layer), list, text, ends: !text, tree: false, enter, tab_from_start: leadless })
     }
 
     /// The intent a claimed chord of the opener becomes for the list.
@@ -1167,7 +1211,8 @@ impl Driven {
 
     /// The list intent of a plain key the focused stop hands on: vertical moves and Page keys, Home and End where
     /// `ends` says, Left and Right of a tree, and Enter as the activation where `enter` says. A text opener's Tab accepts the lead too:
-    /// there Tab is not the way to the next stop while the list is open.
+    /// there Tab is not the way to the next stop while the list is open. With no lead, it accepts the first row
+    /// (`accept_first`).
     fn intent(self, key: Key) -> Option<Intent> {
         let moved = |mv| Some(Intent::Move(mv, MoveMods::PLAIN));
         match key {
@@ -1183,6 +1228,39 @@ impl Driven {
             Key::Tab if self.text => Some(Intent::Activate),
             _ => None,
         }
+    }
+}
+
+/// Routes a press of the focused stop, whose list keys are those of its `driven` or else its `field_list` collection.
+fn route_focused_press(
+    ctx: &Context,
+    os: Os,
+    rec: &StopRec,
+    press: &Press,
+    (driven, field_list): (Option<Driven>, Option<Driven>),
+    held_claims: &[(Id, Chord)],
+    (routed, activated): (&mut HashMap<Option<Id>, Routed>, &mut IdMap<Id>),
+) -> Taken {
+    if press.mods.is_none() {
+        accept_first(driven, press.key, routed);
+    }
+    let route = press_route(ctx, os, rec, press, driven.or(field_list));
+    // The list had no lead when the claims were taken (Tab is claimed, Enter is not) and has one now: the Enter is the
+    // list's alone, as a claimed one is.
+    let unclaimed = press.key == Key::Enter
+        && matches!(route, PressRoute::List(..))
+        && driven.is_some_and(|driven| driven.text)
+        && held_claims.contains(&(rec.stop.id, Chord::plain(Key::Tab)));
+    match apply_press(ctx, rec, press, route, routed, activated) {
+        Taken::Yes if unclaimed => Taken::List,
+        taken => taken,
+    }
+}
+
+/// Ahead of a plain Tab that accepts the row of a text opener's list with no lead row, moves the lead to the first one.
+fn accept_first(driven: Option<Driven>, key: Key, routed: &mut HashMap<Option<Id>, Routed>) {
+    if let Some(driven) = driven.filter(|driven| driven.tab_from_start && key == Key::Tab) {
+        push(routed, Some(driven.list), Intent::Move(NavMove::Start, MoveMods::PLAIN), false);
     }
 }
 
