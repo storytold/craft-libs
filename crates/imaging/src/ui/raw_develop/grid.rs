@@ -1,6 +1,6 @@
 //! Sorting out the raws: the colour labels, the per-photo marks, the sort and the filter, the browse state the
-//! workspace keeps between openings, the star bar under the preview, the bar under the filmstrip with its filter row,
-//! and the grid view that replaces the preview (G).
+//! workspace keeps between openings, the bar under the preview with the star rating and the filter row it opens, and
+//! the grid view that replaces the preview (G).
 
 use std::cmp::Ordering;
 
@@ -326,8 +326,8 @@ pub enum StripOrientation {
 /// The tile size factor of the grid view: from small to large thumbnails, 1 the filmstrip's large thumbnail.
 pub(crate) const GRID_ZOOM: TileZoom = TileZoom::bounded(0.6, 3.0, 0.2, 1.2);
 
-/// How the raws are browsed: the grid view and its tile size, the sort, the filmstrip's orientation and what its
-/// tiles show are kept between openings; the filter starts empty each time.
+/// How the raws are browsed: the grid view and its tile size, the sort, whether the filmstrip shows, its orientation
+/// and what its tiles show are kept between openings; the filter starts empty each time.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
@@ -340,6 +340,8 @@ pub struct RawBrowse {
     pub sort: RawSortBy,
     /// The sort runs backwards.
     pub reverse: bool,
+    /// The filmstrip is shown.
+    pub show_strip: bool,
     /// Where the filmstrip runs.
     pub orientation: StripOrientation,
     /// Tiles show the raws' names.
@@ -361,6 +363,7 @@ impl Default for RawBrowse {
             grid_size: GRID_ZOOM.default_value(),
             sort: RawSortBy::Added,
             reverse: false,
+            show_strip: true,
             orientation: StripOrientation::Vertical,
             show_names: true,
             show_marks: true,
@@ -431,27 +434,47 @@ fn each(items: &mut [RawFilmItem], targets: &[usize], mut f: impl FnMut(&mut Raw
     }
 }
 
-/// The star bar centred under the preview: the shown photo's stars and its Mark for Deletion button. What it set.
-pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem) -> Option<Mark> {
+/// The shown photo's stars and its Mark for Deletion button, laid out in the caller's row. What it set.
+pub(crate) fn star_items(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem) -> Option<Mark> {
     let mut mark = None;
-    Row::new().show(ui, |ui, _| {
-        let rated = Rating::new(Bind::given(item.rating), 5).label(words.star_rating.clone()).show(ui);
-        if let Some(stars) = rated.value() {
-            mark = Some(Mark::Rating(*stars));
-        }
-        let trash =
-            ToggleButton::new(words.mark_delete.clone(), Bind::given(item.delete)).icon(IconSpec::svg(IconId::new("trash"))).icon_only().show(ui);
-        if trash.value().is_some() {
-            mark = Some(Mark::Delete);
-        }
-    });
+    let rated = Rating::new(Bind::given(item.rating), 5).label(words.star_rating.clone()).show(ui);
+    if let Some(stars) = rated.value() {
+        mark = Some(Mark::Rating(*stars));
+    }
+    let trash = ToggleButton::new(words.mark_delete.clone(), Bind::given(item.delete)).icon(IconSpec::svg(IconId::new("trash"))).icon_only().show(ui);
+    if trash.value().is_some() {
+        mark = Some(Mark::Delete);
+    }
     mark
 }
 
-/// The bar under the filmstrip: Grid View, Sort By with Reverse Order, and Filter, which shows the filter row over the
-/// preview ([`filter_row`]).
-pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], browse: &mut RawBrowse) {
+/// The bar under the preview: the filmstrip toggle, Grid View, Sort By with Reverse Order, and Filter, which shows the
+/// filter row over the preview ([`filter_row`]); `trailing` adds to the end of the same row. `unseen` is how many
+/// photos are selected while no tile is on screen to show it: the row then says so beside the filmstrip toggle, since
+/// an edit or a mark still reaches each of them.
+pub(crate) fn browse_bar(
+    ui: &mut Ui,
+    words: &RawDevelopWords,
+    items: &[RawFilmItem],
+    unseen: Option<usize>,
+    browse: &mut RawBrowse,
+    mut trailing: impl FnMut(&mut Ui),
+) {
     Row::new().wrap(true).show(ui, |ui, _| {
+        let strip = ToggleButton::new(words.filmstrip_toggle.clone(), Bind::given(browse.show_strip))
+            .icon(IconSpec::svg(IconId::new("panel_left")))
+            .icon_only()
+            .show(ui);
+        if let Some(on) = strip.value() {
+            browse.show_strip = *on;
+        }
+        if let Some(count) = unseen {
+            let env = Env::of(ui);
+            let format = env.format();
+            let text =
+                words.selected_count.fill(&[("k", format.integer(count as u64).as_str()), ("count", format.integer(items.len() as u64).as_str())]);
+            Text::new(Label::from(text)).show(ui);
+        }
         let grid = ToggleButton::new(words.grid_view.clone(), Bind::given(browse.grid)).icon(IconSpec::svg(IconId::new("grid"))).icon_only().show(ui);
         if let Some(on) = grid.value() {
             browse.grid = *on;
@@ -472,6 +495,7 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
         if let Some(on) = filter.value() {
             browse.filter_bar = *on;
         }
+        trailing(ui);
     });
 }
 

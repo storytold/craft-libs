@@ -207,6 +207,8 @@ pub struct RawFilmstrip<'a> {
     show_names: bool,
     show_marks: bool,
     save_rows: bool,
+    natural_height: bool,
+    reveal: Option<usize>,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
@@ -225,7 +227,21 @@ impl<'a> RawFilmstrip<'a> {
             show_names: true,
             show_marks: true,
             save_rows: false,
+            natural_height: true,
+            reveal: None,
         }
+    }
+
+    /// Whether the strip is as tall as its tiles (the default), or takes the height it is given and scrolls its tiles inside it.
+    pub(crate) fn natural_height(mut self, natural: bool) -> Self {
+        self.natural_height = natural;
+        self
+    }
+
+    /// Scrolls the tile key into view on this pass (the raw just shown, or the one the workspace opened on).
+    pub(crate) fn reveal(mut self, key: Option<usize>) -> Self {
+        self.reveal = key;
+        self
     }
 
     /// The raws selected beside the current one, which the tiles' modified clicks change.
@@ -261,7 +277,7 @@ impl<'a> RawFilmstrip<'a> {
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, natural_height, reveal } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -311,10 +327,10 @@ impl<'a> RawFilmstrip<'a> {
                 set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
             }
             let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
-            let grid = TileGrid::<usize>::new(words.filmstrip.clone())
+            let built = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(columns)
-                // One column, however wide the bar under it makes the strip; a row takes its width from its tiles.
+                // One column, however wide the strip's container is; a row takes its width from its tiles.
                 .column_rule(if horizontal { ColumnRule::Zoom } else { ColumnRule::Exactly(1) })
                 .sizing(Sizing::Content)
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
@@ -322,9 +338,10 @@ impl<'a> RawFilmstrip<'a> {
                 .picks_beside_current(multi)
                 .current(Some(at))
                 .activate(ActivateOn::Click)
-                .natural_height(true)
-                .selection(Bind::bound(&mut *selection))
-                .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+                .natural_height(natural_height)
+                .selection(Bind::bound(&mut *selection));
+            let built = if let Some(key) = reveal { built.reveal(key) } else { built };
+            let grid = built.show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 match event {
@@ -394,6 +411,7 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
     MenuItem::command(RawDevelopCommands::Reject).show(ui);
     MenuItem::command(RawDevelopCommands::MarkForDeletion).show(ui);
     Divider::horizontal().show(ui);
+    MenuItem::command(RawDevelopCommands::ShowFilmstrip).show(ui);
     Menu::submenu_row(ui, words.filmstrip_orientation.clone(), |ui, _| {
         MenuItem::command(RawDevelopCommands::FilmstripHorizontal).show(ui);
         MenuItem::command(RawDevelopCommands::FilmstripVertical).show(ui);
