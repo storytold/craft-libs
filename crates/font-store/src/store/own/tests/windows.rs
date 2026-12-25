@@ -114,7 +114,9 @@ fn a_copy_a_withdrawal_left_aside_is_deleted_once_it_is_closed() {
     let new = font("My Sans", "Regular", 600);
     f.install(&[&new]);
     let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
-    assert!(copies.contains(&copy) && aside.is_file(), "{copies:?}");
+    // The result names only the copy that is there to use; the ledger lists both.
+    assert_eq!(contents(&copies), std::slice::from_ref(&new));
+    assert!(f.store.available_files(SOURCE, "My Sans").contains(&copy) && aside.is_file());
 
     // A change to another family settles this one too.
     drop(held);

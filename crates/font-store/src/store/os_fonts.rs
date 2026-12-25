@@ -167,6 +167,11 @@ impl OsFontFolder {
     /// symbolic link (a dangling one included), so that writes and deletes stay inside. With the
     /// `Folders` layout the store's own `Craft` folder counts too.
     fn no_links(&self, path: &Path) -> bool {
+        self.no_links_above(path) && !is_link(path)
+    }
+
+    /// [`OsFontFolder::no_links`] for the folders on the way to `path` alone.
+    fn no_links_above(&self, path: &Path) -> bool {
         let Ok(rest) = path.strip_prefix(&self.dir) else { return false };
         if rest.components().count() == 0 || !rest.components().all(|c| matches!(c, Component::Normal(_))) {
             return false;
@@ -180,17 +185,24 @@ impl OsFontFolder {
             at.push(c);
             check.push(at.clone());
         }
-        check.iter().all(|p| std::fs::symlink_metadata(p).map_or(true, |m| !m.file_type().is_symlink()))
+        check.pop();
+        !check.iter().any(|p| is_link(p))
     }
 
     /// Whether the ledger's `file` of the family in store folder `dir` is a copy the store may
     /// touch: where the store puts it, with no link on the way.
     fn owns(&self, dir: &str, file: &LedgerFile) -> bool {
+        self.owns_place(dir, file) && !is_link(&file.path)
+    }
+
+    /// Whether the ledger's `file` is where the store puts it, in a folder with no link on the way.
+    /// The file itself may be a link, so only the ones [`aside`] of it may be touched.
+    fn owns_place(&self, dir: &str, file: &LedgerFile) -> bool {
         file.mechanism == Mechanism::Copy
             && safe_dir(dir)
             && safe_file_name(&file.store_file)
             && file.path == self.path_for(dir, &file.store_file)
-            && self.no_links(&file.path)
+            && self.no_links_above(&file.path)
     }
 
     /// The registry value name of the store file `file` with these faces, on Windows:
@@ -383,6 +395,28 @@ impl LedgerFile {
     fn touched(&self, files: Option<&[String]>) -> bool {
         files.is_none_or(|names| names.contains(&self.store_file))
     }
+
+    /// Whether a file with the sha256 `sha` is the copy, or the earlier one it replaces.
+    fn is_copy(&self, sha: &str) -> bool {
+        self.sha256 == sha || self.replacing.as_deref() == Some(sha)
+    }
+
+    /// Whether the copy is still aside after a withdrawal that stopped, which unregistered it, and
+    /// something else is in its place. A registered font at that path is another program's.
+    fn left_aside(&self) -> bool {
+        let meta = std::fs::symlink_metadata;
+        self.withdrawing && meta(&self.path).is_ok() && meta(aside(&self.path, "removing")).is_ok_and(|m| m.is_file())
+    }
+
+    /// Deletes the copy that is [`LedgerFile::left_aside`]. `true` while it can't be read or
+    /// deleted, so that the next change tries again; another file is left alone.
+    fn keeps_left_aside(&self) -> bool {
+        let removing = aside(&self.path, "removing");
+        match file_sha256(&removing) {
+            Some(sha) => self.is_copy(&sha) && std::fs::remove_file(&removing).is_err(),
+            None => removing.is_file(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -418,7 +452,7 @@ impl LedgerFamily {
     fn settle_withdrawal(&mut self) {
         let (mut stopped, mut waiting) = (false, false);
         for f in self.files.iter_mut().filter(|f| f.withdrawing && f.mechanism == Mechanism::Copy) {
-            f.withdrawing = file_sha256(&f.path).as_ref() != Some(&f.sha256);
+            f.withdrawing = is_link(&f.path) || file_sha256(&f.path).as_ref() != Some(&f.sha256);
             stopped |= !f.withdrawing;
             waiting |= f.withdrawing;
         }
@@ -467,7 +501,8 @@ impl Ledger {
                     return true;
                 }
                 if !owned {
-                    return false;
+                    // A link took the place of a copy that a withdrawal left aside.
+                    return folder.owns_place(&dir, f) && f.left_aside() && f.keeps_left_aside();
                 }
                 let _ = std::fs::remove_file(aside(&f.path, "part"));
                 // An update that stopped: the copy it replaced goes back, but not over a file another
@@ -477,7 +512,8 @@ impl Ledger {
                     match file_sha256(&f.path) {
                         Some(sha) if sha != f.sha256 && f.replacing.as_ref() != Some(&sha) => {
                             let deleted = std::fs::remove_file(&replaced).is_ok();
-                            return folder.unregister(f).is_err() || !deleted;
+                            // A withdrawal unregistered it before.
+                            return (!f.withdrawing && folder.unregister(f).is_err()) || !deleted;
                         }
                         // It can't be checked, so the earlier copy stays aside for the next change.
                         None if f.path.is_file() => return true,
@@ -491,15 +527,8 @@ impl Ledger {
                     Some(sha) if f.replacing.as_ref() == Some(&sha) => f.sha256 = sha,
                     found if f.withdrawing && (found.is_some() || std::fs::symlink_metadata(&f.path).is_ok_and(|m| !m.is_file())) => {
                         // Something else took the place of a copy that a withdrawal left aside, so the
-                        // withdrawal goes through. While that copy can't be read or deleted, it stays
-                        // listed, and the next change tries again.
-                        let left = match file_sha256(&replaced) {
-                            Some(sha) if sha == f.sha256 || f.replacing.as_ref() == Some(&sha) => std::fs::remove_file(&replaced).is_err(),
-                            Some(_) => false,
-                            None => replaced.is_file(),
-                        };
-                        // The withdrawal unregistered it, so this unloads nothing again meanwhile.
-                        return left || folder.unregister(f).is_err();
+                        // withdrawal goes through.
+                        return if f.left_aside() { f.keeps_left_aside() } else { folder.unregister(f).is_err() };
                     }
                     // A copy that a withdrawal left, but that can't go back or be read yet: the next
                     // change tries again.
@@ -556,6 +585,11 @@ fn aside(path: &Path, what: &str) -> PathBuf {
     path.with_file_name(format!(".craft-{name}.{what}"))
 }
 
+/// Whether `path` itself is a symbolic link, a dangling one included.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// Puts back a file a crashed deletion left aside.
 fn restore_removing(path: &Path) {
     let removing = aside(path, "removing");
@@ -583,10 +617,15 @@ fn drop_replaced(f: &mut LedgerFile) {
 
 /// The sha256 of the file at `path`, read in pieces; `None` when it can't be read.
 fn file_sha256(path: &Path) -> Option<String> {
+    try_file_sha256(path).ok()
+}
+
+/// [`file_sha256`], with why the file can't be read.
+fn try_file_sha256(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    std::io::copy(&mut File::open(path).ok()?, &mut hasher).ok()?;
-    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    std::io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(unix)]
@@ -724,7 +763,8 @@ impl FontStore {
 
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
     /// files the ledger lists go, and only while unchanged: returns the ones left in place because
-    /// they changed since (or were moved or linked elsewhere). [`Error::NotAllowed`] for an agent.
+    /// they changed since (or were moved or linked elsewhere). [`Error::NotAllowed`] for an agent,
+    /// [`Error::Io`] when a copy can't be deleted, or one that a crash left aside can't be read.
     /// It blocks: call it off the UI thread.
     pub fn withdraw(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
         if self.caller != Caller::User {
@@ -870,7 +910,8 @@ impl FontStore {
             let (mut conflicts, present) = self.system_conflicts(&planned, &ours);
             conflicts.extend(folder.registry_conflicts(&planned, &earlier));
             for p in &planned {
-                for other in &others {
+                // One that a withdrawal left aside is no font to conflict with.
+                for other in others.iter().filter(|x| !x.left_aside()) {
                     for ps in p.postscript.iter().filter(|ps| other.postscript.iter().any(|o| o.eq_ignore_ascii_case(ps))) {
                         conflicts.push(Conflict { postscript: Some(ps.clone()), path: other.path.clone() });
                     }
@@ -991,7 +1032,9 @@ impl FontStore {
                 }
                 prune_dirs(folder, stale.iter().map(|s| s.path.as_path()));
             }
-            let copies = ledger.family(source, name).map(|f| f.copies().map(|x| x.path.clone()).collect()).unwrap_or_default();
+            // One that a withdrawal left aside is only listed to be deleted.
+            let in_place = |f: &LedgerFamily| f.copies().filter(|x| !x.withdrawing).map(|x| x.path.clone()).collect();
+            let copies = ledger.family(source, name).map(in_place).unwrap_or_default();
             (folder, copies)
         };
         folder.refresh();
@@ -1257,8 +1300,14 @@ fn delete_aside(f: &LedgerFile) -> Result<(), Error> {
 
 /// Unregisters a listed copy and moves it aside, for [`delete_aside`]: `Ok(true)` when it is out
 /// of its place (or already was), `Ok(false)` when it isn't the store's or changed, and stays.
-/// The file is checked once aside, so one changed in the meantime goes back.
+/// The file is checked once aside, so one changed in the meantime goes back. A copy that is
+/// [`LedgerFile::left_aside`] is checked too, and one that can't be read is an error.
 fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, Error> {
+    let what = || format!("removing {}", f.path.display());
+    let removing = aside(&f.path, "removing");
+    if folder.owns_place(dir, f) && f.left_aside() {
+        return Ok(f.is_copy(&try_file_sha256(&removing).map_err(io(what()))?));
+    }
     if !folder.owns(dir, f) {
         return Ok(false);
     }
@@ -1268,12 +1317,6 @@ fn take_aside(folder: &OsFontFolder, dir: &str, f: &LedgerFile) -> Result<bool, 
     }
     let _ = std::fs::remove_file(aside(&f.path, "part"));
     if std::fs::symlink_metadata(&f.path).is_err() {
-        return Ok(true);
-    }
-    let what = || format!("removing {}", f.path.display());
-    let removing = aside(&f.path, "removing");
-    // The copy is still aside after an earlier withdrawal, and something else took its place.
-    if f.withdrawing && removing.is_file() {
         return Ok(true);
     }
     std::fs::rename(&f.path, &removing).map_err(io(what()))?;
