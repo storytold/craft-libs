@@ -151,6 +151,15 @@ white (`color::PCS_WHITE`); the moxcms conversion takes them on through #2770's 
 `crates/pdf/tests/plates.rs` adapts #2770's plate tests to the raster path, with its
 synthetic ICC profiles in `crates/pdf/tests/support/synthetic_icc.rs`.
 
+A craft-libs patch, labeled `Craft patch (ICC threads)` in code comments, runs an 8-bit ICC
+conversion of 131072 pixels or more (two pieces of 65536), such as a page-sized CMYK image's,
+in pieces on the calling thread and up to seven scoped helper threads; the bytes are those of
+one transform call. The seven are shared by the whole process, so conversions running together
+don't each start their own set, and a helper that can't be started leaves its pieces to the
+calling thread. When all seven are busy, and on wasm, the conversion is one transform call on
+the calling thread.
+Tests: `icc_piece_tests` in `color.rs`.
+
 The shared snapshot adds immutable per-document ordinary decode limits, threaded through
 initial xrefs, object streams, fallback and repair. Existing constructors retain their
 previous default. Known-size image budgets and streaming content budgets remain distinct.

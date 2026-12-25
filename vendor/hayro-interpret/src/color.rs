@@ -21,6 +21,11 @@ use std::cell::OnceCell;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// A storage for the components of colors.
 pub type ColorComponents = SmallVec<[f32; 4]>;
@@ -1949,10 +1954,113 @@ impl ToRgb for ICCProfile {
         if self.is_srgb() {
             output.copy_from_slice(input);
         } else {
-            self.transform_u8().transform(input, output).ok()?;
+            self.transform_in_pieces(input, output)?;
         }
 
         Some(())
+    }
+}
+
+/// Craft patch (ICC threads): pixels in one piece of a large 8-bit conversion. A power of two,
+/// so every piece but the last ends on a whole vector of the transform.
+#[cfg(not(target_arch = "wasm32"))]
+const ICC_PIECE_PIXELS: usize = 1 << 16;
+
+/// Craft patch (ICC threads): helper threads converting at once, at most, in the whole process, so
+/// conversions running together don't each start their own set.
+#[cfg(not(target_arch = "wasm32"))]
+const ICC_HELPERS: usize = 7;
+
+/// Craft patch (ICC threads): how many of [`ICC_HELPERS`] are taken now.
+#[cfg(not(target_arch = "wasm32"))]
+static ICC_BUSY: Mutex<usize> = Mutex::new(0);
+
+/// Craft patch (ICC threads): helpers taken from [`ICC_BUSY`], given back when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Helpers(usize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Helpers {
+    /// Up to `want` of the helpers free now.
+    fn take(want: usize) -> Self {
+        let mut busy = ICC_BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = want.min(ICC_HELPERS.saturating_sub(*busy));
+        *busy += taken;
+        Self(taken)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        *ICC_BUSY.lock().unwrap_or_else(PoisonError::into_inner) -= self.0;
+    }
+}
+
+impl ICCProfile {
+    /// Craft patch (ICC threads): the 8-bit transform of `input` into sRGB. A conversion of two
+    /// pieces or more, such as a page-sized image's, is shared with helper threads, where some are
+    /// free (not on wasm).
+    fn transform_in_pieces(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pixels = output.len() / 3;
+            // Buffers that don't hold the same pixels are left to the transform to refuse.
+            if pixels >= 2 * ICC_PIECE_PIXELS
+                && output.len().is_multiple_of(3)
+                && pixels.checked_mul(self.0.number_components) == Some(input.len())
+            {
+                let cores =
+                    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+                let helpers = Helpers::take(
+                    cores
+                        .min(pixels.div_ceil(ICC_PIECE_PIXELS))
+                        .saturating_sub(1),
+                );
+                if helpers.0 > 0 {
+                    let builder = || std::thread::Builder::new().name("craft-icc".into());
+                    return self.transform_shared(input, output, helpers.0, builder);
+                }
+            }
+        }
+        self.transform_u8().transform(input, output).ok()
+    }
+
+    /// Craft patch (ICC threads): [`Self::transform_in_pieces`] piece by piece, on this thread and
+    /// up to `helpers` more made by `builder`. A helper that can't be started is done without:
+    /// this thread takes every piece no other thread has.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn transform_shared(
+        &self,
+        input: &[u8],
+        output: &mut [u8],
+        helpers: usize,
+        builder: impl Fn() -> std::thread::Builder,
+    ) -> Option<()> {
+        let transform = self.transform_u8();
+        let pieces = Mutex::new(
+            input
+                .chunks(ICC_PIECE_PIXELS * self.0.number_components)
+                .zip(output.chunks_mut(ICC_PIECE_PIXELS * 3)),
+        );
+        let failed = AtomicBool::new(false);
+        let work = || {
+            // The lock is held only to take a piece, not to convert it.
+            while let Some((input, output)) = pieces.lock().ok().and_then(|mut rest| rest.next()) {
+                if transform.transform(input, output).is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..helpers {
+                if builder().spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+            work();
+        });
+        (!failed.into_inner()).then_some(())
     }
 }
 
@@ -3964,5 +4072,58 @@ endstream",
             render(&device).1,
             "the alternate differs from DeviceRGB"
         );
+    }
+}
+
+#[cfg(test)]
+mod icc_piece_tests {
+    use super::*;
+
+    /// A conversion split into pieces gives the bytes of one transform call, from one, three and
+    /// four components: with helper threads, and when none can be started.
+    #[test]
+    fn a_large_icc_conversion_matches_one_transform_call() {
+        let from = |source: ColorProfile, components| {
+            ICCProfile::new_from_src_profile(source, false, false, None, components, 0)
+                .expect("profile")
+        };
+        let profiles = [
+            from(ColorProfile::new_gray_with_gamma(1.8), 1),
+            from(ColorProfile::new_display_p3(), 3),
+            ICCProfile::new(CMYK_PROFILE, 4, None).expect("profile"),
+        ];
+        // Three whole pieces and a short last one.
+        let pixels = 3 * (1_usize << 16) + 77;
+        let samples: Vec<u8> = (0..pixels as u32)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        for profile in profiles {
+            let components = profile.0.number_components;
+            let input = &samples[..pixels * components];
+            let mut whole = vec![0; pixels * 3];
+            profile
+                .transform_u8()
+                .transform(input, &mut whole)
+                .expect("one call");
+            let mut converted = vec![0; whole.len()];
+            profile.convert_u8(input, &mut converted).expect("converts");
+            assert_eq!(converted, whole, "{components} components");
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut shared = vec![0; whole.len()];
+                profile
+                    .transform_shared(input, &mut shared, 3, std::thread::Builder::new)
+                    .expect("converts");
+                assert_eq!(shared, whole, "{components} components, helpers");
+                // No system has that much room for a stack, so no helper starts.
+                let unstartable = || std::thread::Builder::new().stack_size(usize::MAX / 2);
+                assert!(unstartable().spawn(|| ()).is_err());
+                let mut alone = vec![0; whole.len()];
+                profile
+                    .transform_shared(input, &mut alone, 3, unstartable)
+                    .expect("converts");
+                assert_eq!(alone, whole, "{components} components, no helper");
+            }
+        }
     }
 }
