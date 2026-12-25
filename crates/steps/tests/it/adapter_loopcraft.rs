@@ -34,10 +34,19 @@ fn a9_loopcraft_bake_per_feature() {
     }
 }
 
-/// Full swing is LoopCraft's `swing * STEP / 3`, so its projects keep their timing.
+/// Full swing is LoopCraft's `swing * STEP / 3`.
 #[test]
 fn full_swing_is_a_third_of_a_step() {
     assert_eq!(swing_offset(1, crate::common::third(1.0, STEP), STEP), 8);
+}
+
+/// LoopCraft delays by a fraction of a tick: steps of 24,000 ticks keep its timing for every whole percent.
+#[test]
+fn finer_ticks_keep_loopcraft_swing() {
+    for percent in 0..=100u32 {
+        let swing = Swing { amount: percent as f32 / 100.0, max_delay: 8_000 };
+        assert_eq!(swing_offset(1, swing, 24_000), percent * 80, "{percent} %");
+    }
 }
 
 /// A LoopCraft pattern of 64 bars fits in one row.

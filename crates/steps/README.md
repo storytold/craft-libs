@@ -9,7 +9,7 @@
 
 Chance, random and shuffle take a seed: the same seed gives the same result, in any call order.
 
-Ticks have no fixed resolution: the app passes the length of a step in its own ticks.
+Ticks have no fixed resolution: the app passes the length of a step in its own ticks. The swing delay is a whole number of them, so an app that delays by fractions of a tick asks in finer ones: LoopCraft, with 24 ticks a step, can pass 24,000 a step with a `max_delay` of 8,000 and divide by 1,000.
 
 ```rust
 use craft_steps::{Direction, Row, Swing, bake};

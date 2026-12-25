@@ -26,7 +26,8 @@ fn mix(mut z: u64) -> u64 {
 ///
 /// The same inputs always give the same value, in any call order.
 pub fn unit(seed: u64, row: u32, step: u64, pass: u64) -> f64 {
-    let mut x = seed;
+    // Mixed on its own first: seed + 1 on one row would otherwise equal seed on the next row.
+    let mut x = mix(seed.wrapping_add(GAMMA));
     for v in [u64::from(row), step, pass] {
         x = mix(x.wrapping_add(GAMMA).wrapping_add(v));
     }
@@ -35,7 +36,8 @@ pub fn unit(seed: u64, row: u32, step: u64, pass: u64) -> f64 {
     (x >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
 }
 
-/// One cell of a row.
+/// One cell of a row. Start from `Step::default()` and set the fields: more may come.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step {
     /// Whether the step can sound.
@@ -126,23 +128,31 @@ impl Row {
         }
     }
 
-    /// Set `on` of steps `0..steps` from [`euclid`]; other fields stay. The row does not grow.
+    /// Set `on` of cells `0..steps` from [`euclid`]; their other fields and all later cells stay.
+    ///
+    /// The row does not grow: `steps` is cut to the cells it has, which include those kept past a
+    /// shortened end. Zero steps change nothing.
     pub fn apply_euclid(&mut self, pulses: usize, steps: usize, rotate: usize) {
+        let steps = steps.min(self.steps.len());
+        if steps == 0 {
+            return;
+        }
         let pattern = euclid(pulses, steps, rotate);
         for (cell, on) in self.steps.iter_mut().zip(pattern) {
             cell.on = on;
         }
     }
 
-    /// Step index and pass for a global step. `seed` only matters for Random,
-    /// where every global step is a pass of its own.
+    /// Step index and pass for a global step. `seed` matters for Random and Shuffle.
+    /// In Random every global step is a pass of its own.
     pub fn position(&self, global_step: u64, seed: u64) -> (usize, u64) {
         let len = self.length as u64;
         match self.direction {
             Direction::Forward => ((global_step % len) as usize, global_step / len),
             Direction::Reverse => ((len - 1 - global_step % len) as usize, global_step / len),
+            Direction::PingPong if len == 1 => (0, global_step),
             Direction::PingPong => {
-                let period = (2 * len - 2).max(1);
+                let period = 2 * len - 2;
                 let r = global_step % period;
                 // The way back is a pass of its own: inner cells come twice per period, and
                 // with one pass both visits would always draw the same chance.
@@ -189,6 +199,10 @@ impl Row {
     /// applied, as [`bake`] places them. No allocation.
     ///
     /// A swung step's hits share the rest of the step after the swing delay.
+    ///
+    /// Swing counts from the row's own start. For a clip that starts on an odd sixteenth, take
+    /// [`Row::position`] for the clip's step, [`swing_offset`] for the song's step and
+    /// [`Row::hits`] with the rest of the step, then add the delay to each offset.
     pub fn step_hits(&self, global_step: u64, seed: u64, step_ticks: u32, swing: Swing, out: &mut [Hit; 4]) -> usize {
         let (idx, pass) = self.position(global_step, seed);
         let delay = swing_offset(global_step, swing, step_ticks);

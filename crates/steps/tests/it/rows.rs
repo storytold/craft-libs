@@ -133,6 +133,19 @@ fn pingpong_over_one_and_two_steps() {
     assert_eq!(seq(&Row::new(0, 2, Direction::PingPong), 4), [0, 1, 0, 1]);
 }
 
+/// A one-cell row runs to the last global step; ping-pong once doubled the step for its pass and overflowed.
+#[test]
+fn one_step_rows_reach_the_last_global_step() {
+    for dir in [Direction::Forward, Direction::Reverse, Direction::PingPong, Direction::Random, Direction::Shuffle] {
+        let mut row = Row::new(0, 1, dir);
+        row.steps[0].on = true;
+        for g in [1 << 63, u64::MAX] {
+            assert_eq!(row.position(g, 3), (0, g), "{dir:?}");
+            assert_eq!(row.step_hits(g, 3, 24, Swing::default(), &mut [Hit::default(); 4]), 1, "{dir:?}");
+        }
+    }
+}
+
 /// Shuffle: every pass has each step once, so a host can read the row back from the first pass.
 #[test]
 fn shuffle_plays_each_step_once_per_pass() {

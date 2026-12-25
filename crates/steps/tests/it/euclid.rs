@@ -77,6 +77,24 @@ fn clamps_inputs() {
     assert_eq!(euclid(3, 8, 8), euclid(3, 8, 0));
 }
 
+/// Zero steps change nothing; more steps than the row has cells are cut to that number.
+#[test]
+fn apply_bounds_the_steps_to_the_row() {
+    let mut row = Row::new(0, 8, Direction::Forward);
+    row.steps[3].on = true;
+    let before = row.clone();
+    row.apply_euclid(5, 0, 1);
+    assert_eq!(row, before);
+    // Would never finish if the pattern were built at this length.
+    row.apply_euclid(3, usize::MAX, 0);
+    assert!(row.steps.iter().map(|s| s.on).eq(euclid(3, 8, 0)));
+    // Cells kept past a shortened end are cells too, but only up to `steps`.
+    row.set_length(4);
+    row.apply_euclid(6, 6, 0);
+    assert_eq!(row.length(), 4);
+    assert!(row.steps.iter().map(|s| s.on).eq([true, true, true, true, true, true, true, false]));
+}
+
 /// Applying to a row sets only `on` of the first `steps` cells.
 #[test]
 fn apply_leaves_other_fields() {

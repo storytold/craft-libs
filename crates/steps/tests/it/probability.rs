@@ -75,3 +75,36 @@ fn unit_in_range() {
         assert!((0.0..1.0).contains(&u));
     }
 }
+
+/// The next seed does not give a row the draws of the row below it.
+#[test]
+fn next_seed_is_not_the_neighbour_row() {
+    for seed in 0..100 {
+        for row in 0..15 {
+            assert!((0..16).all(|step| unit(seed + 1, row, step, 0) != unit(seed, row + 1, step, 0)), "seed {seed}, row {row}");
+            let order = |seed, id| {
+                let row = Row::new(id, 16, Direction::Shuffle);
+                (0..16).map(|g| row.position(g, seed).0).collect::<Vec<_>>()
+            };
+            assert_ne!(order(seed + 1, row), order(seed, row + 1), "seed {seed}, row {row}");
+        }
+    }
+}
+
+/// Saved songs keep their notes: these values were worked out apart from this crate and must not change.
+#[test]
+fn a_saved_seed_keeps_its_notes() {
+    let mut row = Row::new(1, 16, Direction::Forward);
+    for s in &mut row.steps {
+        s.on = true;
+        s.chance = 50;
+    }
+    let sounding: Vec<usize> = (0..16).filter(|&i| row.hits(i, 0, 7, 24, &mut [Hit::default(); 4]) == 1).collect();
+    assert_eq!(sounding, [3, 4, 7, 8, 9, 11, 12, 14, 15]);
+    let order = |dir| {
+        let row = Row::new(1, 8, dir);
+        (0..16).map(|g| row.position(g, 7).0).collect::<Vec<_>>()
+    };
+    assert_eq!(order(Direction::Random), [0, 5, 1, 4, 7, 5, 5, 0, 7, 1, 6, 6, 6, 2, 5, 2]);
+    assert_eq!(order(Direction::Shuffle), [5, 3, 1, 4, 6, 7, 2, 0, 0, 6, 3, 4, 1, 5, 7, 2]);
+}
