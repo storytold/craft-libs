@@ -595,6 +595,15 @@ pub trait Component: Meta + Sized {
     /// Content above the body or items.
     fn paint_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
+    /// The rect inside the component its own tooltip hangs from, or its field's when it shows that one, in the
+    /// component's layer; `None`, the default, hangs it from the whole rect. A component that draws its content at one
+    /// edge of a wider hit area returns the part the content stands in (an icon button at the end of a caption row).
+    /// The hit area stays the whole rect, and the tooltips of parts hang from the parts. An anchor the clip hides whole
+    /// is not used.
+    fn tooltip_anchor(&self, _cx: &Cx<'_, Self>) -> Option<Rect> {
+        None
+    }
+
     /// Value, range, relations, sub-nodes and custom actions beyond role, label and flags.
     fn access(&self, _access: &mut Access, _cx: &Cx<'_, Self>) {}
 

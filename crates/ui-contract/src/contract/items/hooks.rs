@@ -531,7 +531,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // The rows see the panel around the collection through the transform they are shown through.
             if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
                 let rows = areas::body_transform(rect.min, transform.scale, transform.offset);
-                scoped.panel = Some(panel.seen_from(areas::layer_to_screen(&ctx, ui.layer_id()), rows));
+                let parent = ui.layer_id();
+                scoped.panel = Some(panel.seen_from(areas::body_layer(parent, id), areas::layer_to_screen(&ctx, parent), rows));
             }
         });
         let known = self.known(comp, false);

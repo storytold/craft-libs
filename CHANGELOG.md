@@ -4,6 +4,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-artcraft-account: making a picture from a description
+
+- The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
+  `generate`: the models to choose from, the price of the chosen settings, one paid request for each press, and the
+  finished picture marked private and saved as a file. It is off by default.
+- `Records` keeps a record of each picture in the suite folder, and it is written before the paid request. After a
+  restart `Generator::unfinished` lists the pictures that are still being made or not saved.
+- No call repeats the paid request. When its answer is lost the job is `JobState::Unsure`, and
+  `Generator::candidates` looks for the picture.
+- `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
+  `made_picture_timeout`.
+
+### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
+
+- When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
+  table shows it at once. It kept the old rows until something else, such as a search, rebuilt them. The same goes for
+  `sort_by_label`, `clicks`, `fixed` and the interface language.
+- Show adds and drops its entries as those rules answer. It kept the entries the dialog opened with. When the area on
+  screen goes, the dialog moves to the area that lists the selected command, or to the first one. A `ShortcutsPage`,
+  which has no Show, stays on its area.
+- A recording ends when its cell leaves the table, because a rule hides the row or a click moves to or from the Mouse
+  column. With `CellEdit::Pending`, a chord waiting in a row that no area lists any more is dropped, unless the row is
+  still on screen.
+- The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come, go or
+  change places.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
@@ -51,6 +77,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-theme, craft-ui-contract, craft-ui-widgets, craft-color-ui, craft-layers: disabled controls stand apart at high contrast
+
+- At high contrast a disabled control has a broken outline in place of its solid edge, and no solid fill. That covers
+  buttons, icon buttons, fields, check boxes, radio buttons, switches, lamps, segments, tabs, menu and list rows,
+  ratings, calendar days, radial menu items, and controls that show data, such as a swatch or a gradient. The knob of a
+  slider or a switch is hollow, a link loses its underline, and a disclosure triangle is an outline. A toggle that is on
+  has a second, whole line inside the broken one. A disabled button used to look almost like an enabled one, since only
+  its color changed. Standard contrast is unchanged.
+- `text.disabled` is held to 4.5:1 at high contrast on the background, panel, chrome, raised, sunken, title and control
+  surfaces and on the disabled fill, so a disabled label can be read. Enabled text is held to 7:1. A disabled label on a
+  selection or on the canvas takes `StyleCx::disabled_ink_on`, which moves the ink where it does not read.
+- A disabled segmented row outlines each segment, and a disabled calendar has one outline around it. A tinted button
+  loses its tint while it is disabled. A disabled part of a selected list row is in an ink that reads on the selection.
+- The outline follows a round or many-sided control, such as a round swatch or a color wheel.
+- A split button with one disabled half shows that half's outline, label and chevron in an ink that reads on the
+  button's own fill.
+- `Draw::disabled_outline`, `Draw::disabled_outline_in` and `StyleCx::disabled_surface` give the same look to a part that
+  a component paints itself.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
@@ -65,6 +110,61 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Its body is offered the room past that rect.
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
+
+### craft-artcraft-ui: the ArtCraft account screens
+
+- New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
+  browser page, counts down the time left and says what went wrong. `IdentityDialog` asks "Is this you?" before a
+  sign-in is saved. `AccountPage` and `AccountRow` show the account, its credits and a link to buy more on the website.
+  `SignOutDialog` signs out, or removes the sign-in from the computer when ArtCraft cannot be reached, and says when
+  the computer did not remove it.
+- The notices for a balance that is not known, a sign-in that ended, a locked password storage and a sign-in from
+  another Craft app show one at a time under the account and are announced once.
+- The screens take plain data and report the button pressed. A press that an automation client injected asks the app for
+  nothing. It can still cancel a dialog, choose Not Me or dismiss a notice.
+
+### craft-ui-widgets, craft-ui-panels: buttons at the start of a dialog's footer are as high as the others
+
+- A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
+  dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
+
+- The dismiss button of a `Notice` no longer makes its first line higher, so the padding above and below a message is
+  the same with and without the button.
+- `NoticeAction::primary` fills an action's button as the card's main one.
+- `NoticeAction::loading` dims an action's button and shows a spinner in it while its work runs. The button keeps the
+  focus, ignores presses and reports busy to a screen reader.
+
+### craft-ui-widgets: `IconButtonShape::Glyph`
+
+- An icon button of this shape is as wide as its glyph, and a ghost one has no fill, so it ends where the text and
+  controls of its panel end.
+
+### craft-ui-contract, craft-ui-widgets: `Row::center_line` centers in the row's least height
+
+- A row with `Row::least_height` and `Row::center_line` sets its children in the middle of that height. Without
+  `center_line` they stay at the top.
+
+### craft-ui-widgets: `DetailText::spoken`, `DetailText::wraps` and `DetailText::align`
+
+- `DetailText::spoken` sets the accessible name in place of the text, for a text a screen reader would misread, such as
+  a code spelled letter by letter.
+- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis, and
+  `DetailText::align` places its lines.
+
+### craft-ui-widgets: a card notice that fills the width, `IconButton::loading`, `Link::muted_sentence` and `keep_together`
+
+- A `Notice` in the `Card` layout with `Sizing::FillWidth` wraps its message at the width of its room. Before, its
+  surface filled the room and its message still wrapped at the card width.
+- `IconButton::loading` shows a spinner in the glyph's place while the work the button started runs. The button keeps
+  its box and the focus, ignores presses and reports busy to a screen reader.
+- `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
+  in a sentence on one line where the line can hold them.
+
+### craft-ui-panels: `FooterButton::focus_without_enter` is public
+
+- An app's own dialog can give a footer button the first focus while Enter answers nothing.
 
 ### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
 
@@ -128,6 +228,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-artcraft-account: ArtCraft sign-in and credits (new crate)
+
+- `ArtCraftAccount` signs a person in through the browser, checks a saved session, reads the credit balance and signs
+  out. It draws nothing and opens nothing. A sign-in is saved only after the person confirms whose account it is.
+- `SuiteStore` keeps the sign-in in the suite's shared account store, so one sign-in serves every Craft app. The account
+  cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
+- The crate tries to end a sign-in that is refused, canceled or not saved on the server. When that fails, the app gets the
+  session back as a `StillOpen` and can try again. When the answer that held the session was lost, there is nothing to try
+  again with: `SignInEnded::maybe_open` is set, and the app warns the person. An app that drops an `UnconfirmedSignIn`
+  gets no `StillOpen`: the drop makes one attempt and does not report a failure. Call `UnconfirmedSignIn::reject` to get
+  the failure.
+- `credit_notice` compares a balance with the price of a picture.
+- `ArtCraftAccount::library` lists the person's own pictures and folders and downloads a picture or its small version. It
+  only reads.
+- `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
+
 ### craft-ui-contract: a fired command says whether a hold binding fired it
 
 - `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
@@ -184,6 +300,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Where the system does not say whether the app is active, switching to another app within that half second closes the
   layer when the half second is over. After it, the layer closes at once, as before.
 
+### craft-ui-contract: a popover placed from its panel follows the panel from inside a memoized view
+
+- An open layer that names `Anchor::Panel` or fills its panel runs its memoized view again when the panel moves or gets
+  another size. Before, a view whose own room stayed the same showed the layer at the place of the earlier panel.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
@@ -221,6 +342,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   come back when its own delay ended.
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
   does not blend with the desktop there, so the fade showed it as a black box.
+
+### craft-ui-contract, craft-ui-shell: a root window can lie over the desktop
+
+- On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
+  its bars and docks stay at the edges of the screen. The root's `AppShell` then paints no window background and no
+  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
+  smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
+  window. A modal of the root does not dim the desktop, and one in an embedded shell still dims that shell.
+  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms
+  or in a browser.
+- The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
+  clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -370,6 +503,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-ui-panels, craft-ui-canvas: a flyout or a page rename that the app closes stays closed
+
+- The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
+  The flyout used to open again two frames later from the value that still named it, and content that panics did so
+  again. An app that clears the value itself after `end_popups` no longer has to. A read-only or disabled
+  column cannot clear the value: while it shows, the flyout stays closed until the value names another panel or none, or
+  the user clicks its icon, and the column clears the value once it takes edits.
+- A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
+  closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
+- `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
+  `end_popups` closed one of them.
 
 ### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
 
@@ -621,6 +766,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
 
+### craft-behavior, craft-draw: W and H scale the box of a straight line
+
+- A length typed in W of a box with no height, or in H of a box with no width, scales the box about its reference point,
+  and a flip mirrors it. It used to leave the box as it was, because `BoxState::scaled_about_pivot` returned a flat box
+  unchanged (storytold/vectorcraft#14536).
+- Against a start box with no height or no width, `BoxState::parts` reads the scale of the side it has and the angle. It
+  used to read 100 % and 0 degrees whatever the box was.
+- A W or H whose side has no length changes nothing, the linked side included. A turned box set to a width of 0
+  keeps its direction, and its H and angle read the side it has left. A line set to a length of 0 takes the next one
+  typed.
+- W and H of a box that its skews fold onto one line both scale the line, with the link off too, and a negative length in
+  either field mirrors it along itself. `BoxState` treats a box as collapsed when its corners are on one line up to
+  rounding; scaling some of those boxes used to move them off their reference point.
+
 ### craft-behavior, craft-draw: a distorted transform box reads its longer sides
 
 - `BoxState::parts` reads W and the angle of a box that is no longer a parallelogram from the longer of its top and
@@ -710,6 +869,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
+
+### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
+
+- `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
+  and, for a two-color pattern, its two colors. `Shape::fill` stays `None` for it. Before, these shapes read
+  unfilled with `Warning::UnsupportedFills`; the warning is now given only for what of a tile fill is not read, so a
+  caller that does not draw tiles checks the field. In a linked group that its matrix moves, the first tile starts at
+  the corner of the shape's box after the move.
+- Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
+- `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
@@ -899,6 +1068,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
 
 ### craft-audio: check a WAV file from its header alone
 
@@ -1330,6 +1505,13 @@ even when the embedding binary disables defaults.
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
 
+### craft-imaging: the Single Row and Single Column Marquees snap to guides and the grid only
+
+- A click or drag of `MarqueeTool` with `MarqueeKind::SingleRow` or `MarqueeKind::SingleColumn` selects the line under
+  the pointer beside a layer's edge or centre and the document's edge or centre, which used to pull it onto themselves.
+  Guides and the grid still pull it. The rectangle, the ellipse and a dragged selection snap as before
+  (storytold/photocraft#28579).
+
 ### craft-imaging: the Layer Style host names and picks the Blend If entries
 
 - New `LayerStyleDialog::blend_if_entries` and `HostedLayerStyle::blend_if_entries`, beside `blend_if_names` (one
@@ -1361,6 +1543,14 @@ even when the embedding binary disables defaults.
   `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
+### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
+
+- The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
+  decimal comma. Text they cannot read keeps the number it begins with, or the value from before the edit, and
+  `ShapeBarOutput::invalid_entry` reports it when it commits (storytold/photocraft#28395). `StrokeCells` does the same
+  with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
+- `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
 
 ### craft-ui-contract: a layer that resizes by its corners only
 
@@ -1442,6 +1632,16 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
+
+- The well at the back of a `SwatchPair` shows its mixed mark in the part that the front well leaves in view. The front
+  well and the gap round it used to cover a corner of the mark. The question mark is beside the front well, and the dash
+  is under or over it. In a round well the mark is in the crescent. A mark with too little room is drawn smaller.
+- `Draw::mixed_well_in` and `paint_mixed_ring_in` paint a mixed well with its mark in a part of the well, for a host that
+  paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, turned
+  as the run is, and scales it down where the whole pixels of the rect hold less. In a rect too small for the smallest
+  glyph, the mark is cut to the whole pixels inside the rect, or to the pixel at its middle where it has none.
+
 ### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
 
 - A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
@@ -1476,6 +1676,12 @@ even when the embedding binary disables defaults.
 - A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
   flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
   extra height.
+
+### craft-text: letters in the type bar's size field are reported
+
+- Enter over text that is no number ("abc", "a7b") in `TypeBar`'s size field puts the size back in the field and is
+  reported once in `TypeBarOutput::size_invalid_entry`. Before, the text stayed in the field, marked invalid, with no
+  report (storytold/photocraft#28396).
 
 ### Minimized and covered floating windows are no longer painted
 
@@ -1901,6 +2107,37 @@ Breaking (migrate as shown):
   keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
   frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
   what a frame counts for.
+- The `mjpeg` feature turns on `craft-media`, so the crate builds with `mjpeg` as its only feature. It failed to compile
+  before, because `TrackDecoder` takes `craft_media::CodecParams`.
+
+### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
+
+- `decode` of a JPEG, `decode_jpeg_inks`, `validate_jpeg_rgba8`, `convert_samples`, `Image::from_u16`, `from_f16`,
+  `from_f32` and `from_normalized`, and `encode` to TIFF return `CodecError::LimitExceeded`, with a message that starts
+  with "cannot allocate", when the system refuses the memory for the picture. Such a refusal used to end the process.
+  For a JPEG whose coefficients the decoder holds for the whole picture, as for a progressive one, there must be room
+  for those as well.
+- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way, also for the buffers that
+  interpolate subsampled components. `Bands::new` does for its maps. The new `Bands::try_reader` does for a reader's
+  buffers, where `Bands::reader` ends the process. `JpegBands` and `craft-video`'s MJPEG decoder use it.
+- Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
+  returns are the same.
+
+### craft-image-codecs, craft-jpeg: JPEG headers are read in linear time, and past stray bytes
+
+- `validate_jpeg_rgba8`, `probe_stored_size`, `jpeg_components`, `jpeg_dimensions`, `jpeg_icc_profile` and
+  `decode_jpeg_inks` no longer take time that grows with the square of the number of Extended XMP fragments in a file.
+  `decode` already hid the fragments from its decoder, and now also does after a restart marker or 0xFF 0x00 in the
+  headers.
+- `jpeg_info`, `jpeg_worst_case_coefficients`, `craft_jpeg::frame` and the metadata of `decode` are read past bytes
+  between two segments that belong to neither, as the pixels are. Such a byte used to end the read, so a progressive
+  file reported no frame and no coefficients, and a CMYK file with its APP14 marker after it decoded with inverted inks.
+- `decode` reads a file with 0xFF 0x00 between two segments, which it could refuse as one that ends early.
+- Where a panic ends the process, as in the browser, a restart marker or a frame header of an unsupported coding no
+  longer hides a frame that the JPEG decoder panics on. `craft_jpeg::finer_than_first` finds such a frame too, and is
+  false for a frame of a coding that decoder never reads (SOF6, SOF10, SOF14).
+- `probe_stored_size` refuses a JPEG with Extended XMP when two copies of its headers are over `max_alloc`, because it
+  now holds two.
 
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 
