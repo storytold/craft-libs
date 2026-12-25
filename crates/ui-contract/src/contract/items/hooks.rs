@@ -1056,6 +1056,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             events: std::mem::take(&mut self.events),
             shown: std::mem::take(&mut self.shown),
             activation_clicks: self.activation_clicks,
+            pressed: self.row_press.take(),
+            picked_by: self.row_pick.take(),
             pending_drop: self.drags.pending.clone(),
             hovered: self.hovered.take(),
             menu: self.drags.menu.clone().filter(|request| self.index_of(&request.key).is_some()),
