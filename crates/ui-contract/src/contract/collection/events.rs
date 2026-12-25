@@ -146,7 +146,8 @@ pub struct ContextMenuRequest<K> {
     /// The column the press landed in (a toggle, a text or the label column); `None` from the keyboard and in a list
     /// without columns.
     pub column: Option<ColumnKey>,
-    /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
+    /// The part of the item under the pointer (a thumbnail), or from the keyboard the item's focused part; `None` on the
+    /// item's own area and from the keyboard on the item itself.
     pub part: Option<PartRef>,
     /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
     /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
@@ -229,9 +230,9 @@ pub enum CollectionEvent<K, E> {
     Selection {
         /// What changed.
         change: SelectionChange<K>,
-        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key.
+        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key or an access action.
         by: LeadSource,
-        /// The modifiers of the pick; `Mods::NONE` for a key.
+        /// The modifiers of the pick; `Mods::NONE` for a key or an access action.
         mods: craft_keymap::Mods,
     },
     /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
@@ -240,7 +241,10 @@ pub enum CollectionEvent<K, E> {
     Picked {
         /// The item.
         key: K,
-        /// The modifiers of the click.
+        /// What made the pick: `Pointer` for a click, `Keys` for Space or an access action.
+        by: LeadSource,
+        /// The modifiers held when the click ended, which can hold Shift or Cmd/Ctrl pressed after the button went down;
+        /// `Mods::NONE` for Space or an access action.
         mods: craft_keymap::Mods,
     },
     /// The lead moved, by keys or by the pointer.

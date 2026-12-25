@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::bytes::Bytes;
 use crate::canvas::{BS_HATCHED, Brush, Canvas, LogFont, Obj, Pen, colorref};
+use crate::combine::MAX_REGION_RECTS;
 use crate::dib;
 use crate::geom::{self, ArcKind, P};
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, MAX_CHARS, decode_bytes};
@@ -302,9 +303,18 @@ fn record(cv: &mut Canvas, func: u16, r: Bytes) {
             cv.add_object(None, b);
             Some(())
         }
-        // Palettes, old-style pattern brushes and regions take a handle slot too, so later
-        // SELECTOBJECT handles count them; selecting one draws nothing.
-        0x00F7 | 0x01F9 | 0x06FF => {
+        // CREATEREGION. A region that cannot be read still takes its handle slot.
+        0x06FF => {
+            cv.add_object(None, Obj::Region(region(r).map(Arc::new)));
+            Some(())
+        }
+        // SELECTCLIPREGION.
+        0x012C => r.u16(6).map(|h| cv.select_region(u32::from(h))),
+        // OFFSETCLIPRGN.
+        0x0220 => xy16(r, 6).map(|d| cv.offset_clip(d)),
+        // Palettes and old-style pattern brushes take a handle slot too, so later SELECTOBJECT
+        // handles count them; selecting one draws nothing.
+        0x00F7 | 0x01F9 => {
             cv.add_object(None, Obj::Other);
             Some(())
         }
@@ -380,6 +390,33 @@ fn dib_pattern_brush(r: Bytes) -> Option<Brush> {
     let n = dib::info_len(dib)?;
     let img = dib::decode(Bytes(dib.slice(0, n)?), dib.tail(n)?, false)?;
     Brush::pattern(img, usage == 1)
+}
+
+/// CREATEREGION: a region object (MS-WMF 2.2.1.5) with its scan count at 16 and its scans from 28.
+/// A scan (2.2.2.21) is a count of x values, a top and a bottom, the values as left and right pairs,
+/// and the count again. The rectangles `[l, t, r, b]` are in logical units. None when the scans run
+/// past the record or hold more than [`MAX_REGION_RECTS`] rectangles, or when the two counts of a scan
+/// differ.
+fn region(r: Bytes) -> Option<Vec<[f64; 4]>> {
+    let mut rects = Vec::new();
+    let mut at = 28usize;
+    for _ in 0..r.u16(16)? {
+        let n = usize::from(r.u16(at)?);
+        let (top, bottom) = (f64::from(r.i16(at + 2)?), f64::from(r.i16(at + 4)?));
+        if !n.is_multiple_of(2) || rects.len() + n / 2 > MAX_REGION_RECTS {
+            return None;
+        }
+        at += 6;
+        for _ in 0..n / 2 {
+            rects.push([f64::from(r.i16(at)?), top, f64::from(r.i16(at + 2)?), bottom]);
+            at += 4;
+        }
+        if usize::from(r.u16(at)?) != n {
+            return None;
+        }
+        at += 2;
+    }
+    Some(rects)
 }
 
 /// Whether the DIB of a DIBCREATEPATTERNBRUSH record has a readable header that gives it no pixels.
@@ -539,11 +576,11 @@ fn dib_stretchblt(cv: &mut Canvas, r: Bytes) -> Option<()> {
 }
 
 /// A DIB at `at`, stretched from source rectangle `src` into `dst` (both in logical units, pixels for `src`).
-/// The raster operation `rop` decides how the pixels combine (see [`dib::prepare`]).
+/// The raster operation `rop` decides how the pixels combine (see [`Canvas::bitmap_rop`]).
 /// A DIB that cannot be read, or is past a limit, is counted as a dropped image. A raster operation
 /// that takes no source fills the destination instead (see [`Canvas::fill_rop`]).
 fn dib_blit(cv: &mut Canvas, r: Bytes, at: usize, rop: u32, dst: [f64; 4], src: [f64; 4]) -> Option<()> {
-    if !dib::uses_source(rop) {
+    if Canvas::sourceless(rop) {
         cv.fill_rop(dst, rop);
         return Some(());
     }

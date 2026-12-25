@@ -1,5 +1,6 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the heights and resizes of its flyouts, and a flyout that a command or a popover it opens leaves open.
+//! groups, the heights and resizes of its flyouts, a flyout that a command or a popover it opens leaves open, and one
+//! that the host ends.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
@@ -30,6 +31,7 @@ use craft_behavior::overlay::Side;
 use craft_behavior::{DockSide, IconId};
 use egui::{Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 /// The float slack of the grip comparisons: paint positions are sums of token values.
@@ -145,6 +147,10 @@ struct Flyouts {
     shown: Rc<Cell<Option<Rect>>>,
     /// A drag of the group started on its strip.
     strip_dragged: Rc<Cell<bool>>,
+    /// Where a button under the flyout's layer stands while set, so a trial sees what a press there reaches.
+    probe: Rc<Cell<Option<Rect>>>,
+    /// The clicks the probe button took.
+    probed: Rc<Cell<usize>>,
 }
 
 impl Flyouts {
@@ -161,12 +167,19 @@ impl Flyouts {
         let layout = Rc::new(RefCell::new(Layout::new(Some(Node::dock(edge, vec![column])), Vec::new())));
         let (shown, strip_dragged) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
         let (held, seen, dragged, open) = (Rc::clone(&layout), Rc::clone(&shown), Rc::clone(&strip_dragged), Cell::new(None));
+        let (probe, probed) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+        let (probe_at, hits) = (Rc::clone(&probe), Rc::clone(&probed));
         let place = if right {
             Rect::from_min_max(Pos2::new(SCREEN.x - RAIL, 0.0), SCREEN.to_pos2())
         } else {
             Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y))
         };
         let mut fixture = Fixture::new(move |ui| {
+            if let Some(rect) = probe_at.get()
+                && clicked(&Button::new("Probe").show_at(ui, rect))
+            {
+                hits.set(hits.get() + 1);
+            }
             let column = first_column(&held.borrow());
             let mut now = open.get();
             let groups = RefCell::new(Vec::new());
@@ -192,7 +205,7 @@ impl Flyouts {
             }
         });
         fixture.room(SCREEN).settle();
-        Flyouts { fixture, layout, shown, strip_dragged }
+        Flyouts { fixture, layout, shown, strip_dragged, probe, probed }
     }
 
     /// The open flyout's rect.
@@ -236,15 +249,24 @@ impl Flyouts {
     }
 }
 
-/// A press outside the open flyout leaves it open; with Auto-Collapse Iconic Panels on it closes it.
+/// A press outside the open flyout leaves it open and reaches the button under it; with Auto-Collapse Iconic Panels on
+/// it closes the flyout and reaches nothing below.
 #[trial]
 fn a_press_outside_closes_the_flyout_only_with_auto_collapse() {
     for auto_collapse in [false, true] {
         let mut d = Flyouts::with(&[&[1, 2]], false, screen(), auto_collapse);
         d.open("Brushes");
         let away = d.rect().right_center() + Vec2::new(100.0, 0.0);
+        d.probe.set(Some(Rect::from_center_size(away, Vec2::splat(40.0))));
+        d.fixture.settle();
+        assert!(d.shown.get().is_some(), "auto-collapse {auto_collapse}: showing the probe leaves the flyout open");
         d.fixture.click_at(away).settle();
         assert_eq!(d.shown.get().is_none(), auto_collapse, "auto-collapse {auto_collapse}: a press outside closes the flyout only with it on");
+        assert_eq!(
+            d.probed.get() == 0,
+            auto_collapse,
+            "auto-collapse {auto_collapse}: the press reaches the button under it only while it does not close the flyout"
+        );
     }
 }
 
@@ -292,6 +314,147 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert_eq!(open.get(), Some(1), "auto-collapse {auto_collapse}: the flyout stays open");
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
+    }
+}
+
+/// A flyout whose content panics, once it has shown or as the bound value opens it, closes with `overlay::end_popups`:
+/// the bound value is cleared, no later pass runs the content, and a click on the icon opens the flyout again.
+#[trial]
+fn a_flyout_the_host_ends_stays_closed_and_clears_the_bound_value() {
+    for shown_before in [true, false] {
+        let open = Rc::new(Cell::new(None));
+        let (fails, runs, caught) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+        let (seen, failing, ran, panics) = (Rc::clone(&open), Rc::clone(&fails), Rc::clone(&runs), Rc::clone(&caught));
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            let shown = catch_unwind(AssertUnwindSafe(|| {
+                IconicColumn::new("Panels", global("iconic column", "ended"), &column, Bind::bound(&mut now), &spec)
+                    .within(screen())
+                    .show_flyouts_at(ui, place, |_, at, ui, _| {
+                        let GroupAt::Show(rect) = at else { return None };
+                        ran.set(ran.get() + 1);
+                        if failing.get() {
+                            // Unwinds as a panic does, without a message in the test's output.
+                            resume_unwind(Box::new("the flyout's content fails"));
+                        }
+                        Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                        None
+                    });
+            }));
+            if shown.is_err() {
+                panics.set(panics.get() + 1);
+                overlay::end_popups(ui.ctx());
+            }
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+        if shown_before {
+            fixture.click_at(icon).settle();
+            assert!(open.get() == Some(1) && runs.get() > 0, "the flyout shows");
+        } else {
+            open.set(Some(1));
+        }
+        fails.set(true);
+        fixture.idle(1);
+        assert_eq!(caught.get(), 1, "shown before {shown_before}: the content fails in one pass");
+        let ran = runs.get();
+        fixture.idle(4);
+        assert_eq!(caught.get(), 1, "shown before {shown_before}: no later pass fails");
+        assert_eq!(runs.get(), ran, "shown before {shown_before}: the content of the closed flyout does not run");
+        assert_eq!(open.get(), None, "shown before {shown_before}: the bound value is cleared");
+        fails.set(false);
+        fixture.click_at(icon).settle();
+        assert_eq!(open.get(), Some(1), "shown before {shown_before}: a click on the icon opens the flyout again");
+        assert!(runs.get() > ran, "shown before {shown_before}: and its content shows");
+    }
+}
+
+/// A flyout that `overlay::end_popups` closes stays closed in a read-only or disabled column, whose bound value goes on
+/// naming its panel. It opens again once the value has named no panel in between, or at a click on its icon, and the
+/// value is cleared once the column takes edits.
+#[trial]
+fn a_flyout_the_host_ends_stays_closed_while_the_column_refuses_the_clear() {
+    for disabled in [false, true] {
+        let open = Rc::new(Cell::new(Some(1)));
+        let (fails, runs, caught) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+        let (refusing, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (seen, failing, ran, panics) = (Rc::clone(&open), Rc::clone(&fails), Rc::clone(&runs), Rc::clone(&caught));
+        let (refused, left) = (Rc::clone(&refusing), Rc::clone(&away));
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(if left.get() { vec![0] } else { vec![0, 1] }, 0)]);
+            let mut now = seen.get();
+            let shown = catch_unwind(AssertUnwindSafe(|| {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.read_only = Some(refused.get() && !disabled);
+                        overrides.enabled = Some(!(refused.get() && disabled));
+                    },
+                    |ui| {
+                        IconicColumn::new("Panels", global("iconic column", "refused"), &column, Bind::bound(&mut now), &spec)
+                            .within(screen())
+                            .show_flyouts_at(ui, place, |_, at, ui, _| {
+                                let GroupAt::Show(rect) = at else { return None };
+                                ran.set(ran.get() + 1);
+                                if failing.get() {
+                                    // Unwinds as a panic does, without a message in the test's output.
+                                    resume_unwind(Box::new("the flyout's content fails"));
+                                }
+                                Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                                None
+                            });
+                    },
+                );
+            }));
+            if shown.is_err() {
+                panics.set(panics.get() + 1);
+                overlay::end_popups(ui.ctx());
+            }
+            seen.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        assert!(runs.get() > 0, "disabled {disabled}: the bound value shows the flyout");
+        refusing.set(true);
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!(caught.get(), 1, "disabled {disabled}: the content fails in one pass and in no later one");
+        assert_eq!(open.get(), Some(1), "disabled {disabled}: the column does not clear the bound value");
+        fails.set(false);
+        let ended = runs.get();
+        fixture.idle(4);
+        assert_eq!(runs.get(), ended, "disabled {disabled}: the content of the closed flyout does not run");
+        away.set(true);
+        fixture.idle(1);
+        away.set(false);
+        fixture.idle(4);
+        assert_eq!(runs.get(), ended, "disabled {disabled}: nor does it once its panel left the column and came back");
+        open.set(None);
+        fixture.idle(1);
+        open.set(Some(1));
+        fixture.idle(4);
+        assert!(runs.get() > ended, "disabled {disabled}: a value that names the panel anew opens the flyout");
+        // A disabled icon takes no click, and a disabled column closes its flyout by itself.
+        if disabled {
+            continue;
+        }
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!(caught.get(), 2, "the content fails once more");
+        fails.set(false);
+        let ended = runs.get();
+        let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+        fixture.click_at(icon).settle();
+        assert!(runs.get() > ended, "a click on the icon opens the flyout again");
+        fails.set(true);
+        fixture.idle(6);
+        assert_eq!((caught.get(), open.get()), (3, Some(1)), "the content fails a third time and the value still names it");
+        refusing.set(false);
+        fixture.idle(4);
+        assert_eq!((caught.get(), open.get()), (3, None), "the column that takes edits clears the value and opens nothing");
     }
 }
 

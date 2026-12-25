@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Selection;
-use craft_text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
+use craft_text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft_ui::contract::{Bind, Role};
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 
@@ -139,6 +140,43 @@ fn a_rows_menu_redefines_and_clears_the_overrides_of_that_rows_style() {
     assert_eq!(menu_ran(&mut fixture, &state, "None", "Redefine Style"), vec![], "None is never redefined");
 }
 
+/// `redefine_unchanged` greys Redefine on the footer button and in the panel menu while the text has no overrides; with
+/// overrides both have it, and a row's own menu always has it.
+#[trial]
+fn redefine_unchanged_sets_where_text_without_overrides_offers_redefine() {
+    for (redefine_unchanged, button, menu) in
+        [(RedefineUnchanged::Everywhere, true, true), (RedefineUnchanged::PanelMenu, false, true), (RedefineUnchanged::Nowhere, false, false)]
+    {
+        for overridden in [false, true] {
+            let case = format!("{redefine_unchanged:?}, overridden {overridden}");
+            let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+            let shared = state.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+                let mut guard = shared.borrow_mut();
+                let (selection, actions) = &mut *guard;
+                let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+                    .current(Some(1), overridden)
+                    .redefine_unchanged(redefine_unchanged)
+                    .target(true)
+                    .show(ui);
+                actions.extend(out.action);
+            });
+            fixture.idle(10);
+            let redefined = |offered: bool| if offered { vec![TextStyleAction::Redefine(1)] } else { vec![] };
+            let footer = fixture.by_label("Redefine style by current selection").expect("the footer's Redefine");
+            assert_eq!(fixture.tree().is_disabled_key(footer.node), !(button || overridden), "the footer button is greyed: {case}");
+            fixture.click(&footer).idle(4);
+            assert_eq!(std::mem::take(&mut state.borrow_mut().1), redefined(button || overridden), "the footer button: {case}");
+            let queued = commands::fire(fixture.ctx(), TextStyleCommand::Redefine, FireSource::Menu);
+            fixture.idle(4);
+            assert_eq!(queued, menu || overridden, "the panel menu's row is enabled: {case}");
+            assert_eq!(std::mem::take(&mut state.borrow_mut().1), redefined(menu || overridden), "the panel menu: {case}");
+            assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Redefine Style"), vec![TextStyleAction::Redefine(2)], "a row's menu: {case}");
+        }
+    }
+}
+
 /// The selection the panel shows and the actions it reported.
 type Actions = Rc<RefCell<(Selection<u64>, Vec<TextStyleAction>)>>;
 
@@ -219,4 +257,46 @@ fn a_base_character_style_takes_options_duplicate_and_redefine_but_not_delete() 
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Duplicate Style"), vec![TextStyleAction::Duplicate(0)], "the menu duplicates it");
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Redefine Style"), vec![TextStyleAction::Redefine(0)], "the menu redefines it");
     assert_eq!(menu_ran(&mut fixture, &state, "Normal", "Delete Style"), vec![], "the menu does not delete it");
+}
+
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose items would act on that style (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection)).target(true).show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    let options = |fixture: &Fixture| {
+        let rows = fixture.by_role(Role::MENU_ITEM);
+        rows.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Style Options…"))
+    };
+    let emphasis = fixture.by_label("Emphasis").expect("the Emphasis row is shown").center();
+    fixture.frame(vec![pointer::moved(emphasis)]);
+    fixture.frame(vec![pointer::secondary(emphasis, true)]);
+    fixture.frame(vec![pointer::secondary(emphasis, false)]);
+    fixture.idle(2);
+    assert!(options(&fixture).is_some(), "the menu of Emphasis opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(options(&fixture).is_none(), "Escape closed it");
+    state.borrow_mut().1.clear();
+
+    let strong = fixture.by_label("Strong").expect("the Strong row is shown").center();
+    let moved = strong + egui::Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(strong)]);
+    fixture.frame(vec![pointer::secondary(strong, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Style Options… must not reach the style right-clicked before.
+    if let Some(item) = options(&fixture) {
+        fixture.click(&item).idle(4);
+    }
+    assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
 }

@@ -11,7 +11,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::patterns::presets::PresetSource;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -23,7 +23,7 @@ use egui::{Context, Rect, Response, Ui, Vec2};
 use super::contour::ContourSampler;
 use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
-use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
+use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput, PatternPickerFn};
 use crate::layer_style::{
     Contour, EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
@@ -203,12 +203,15 @@ pub struct HostedLayerStyle {
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
+    group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
     gradient_groups: Vec<GradientPresetGroup>,
     gradient_dialog: bool,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -239,12 +242,15 @@ impl HostedLayerStyle {
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: Vec::new(),
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
             gradient_groups: Vec::new(),
             gradient_dialog: false,
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -304,6 +310,20 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::pattern_picker`].
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// [`LayerStyleDialog::group_titles`].
+    #[must_use]
+    pub fn group_titles(mut self, titles: HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// [`LayerStyleDialog::user_contours`].
     #[must_use]
     pub fn user_contours(mut self, contours: Vec<Contour>) -> Self {
@@ -350,6 +370,13 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn gradient_dialog(mut self, on: bool) -> Self {
         self.gradient_dialog = on;
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -447,12 +474,15 @@ impl StackDialog for HostedLayerStyle {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             styles,
             gradient_presets,
             gradient_groups,
             gradient_dialog,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -493,7 +523,8 @@ impl StackDialog for HostedLayerStyle {
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice())
                     .gradient_groups(gradient_groups.as_slice())
-                    .gradient_dialog(*gradient_dialog);
+                    .gradient_dialog(*gradient_dialog)
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
                 }
@@ -505,6 +536,12 @@ impl StackDialog for HostedLayerStyle {
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    body = body.pattern_picker(adjust);
+                }
+                if let Some(titles) = group_titles.as_ref() {
+                    body = body.group_titles(titles);
                 }
                 if let Some(sampler) = *sampler {
                     body = body.sampler(sampler);
@@ -614,6 +651,7 @@ impl StackDialog for HostedLayerStyle {
                         }
                     }
                 }
+                self.draft.end_left_pattern_drag();
                 Ok(())
             }
             "preview" => {

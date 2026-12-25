@@ -143,15 +143,9 @@ pub(super) struct ShownUnits {
     pub options: Vec<Entry<String>>,
 }
 
-/// `options` with owned ids.
+/// `options` with owned ids. Each option keeps all it says: a disabled option's reason, its description, its icon.
 fn owned_options(options: &[Entry<&str>]) -> Vec<Entry<String>> {
-    options
-        .iter()
-        .map(|option| match option.value() {
-            Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-            None => Entry::separator(),
-        })
-        .collect()
+    options.iter().map(|option| option.clone().map(str::to_owned)).collect()
 }
 
 /// A row's key and its description (`None` when it has none).
@@ -211,8 +205,8 @@ fn number(units: &Units, label: &Label, value: f64, unit: Option<UnitKind>, unit
 
 /// `option` labelled as its id counted in `kind`; an option whose id is not a number keeps its label.
 fn counted_option(units: &Units, kind: UnitKind, option: &Entry<String>) -> Entry<String> {
-    match option.value().map(|id| (id, id.parse::<f64>())) {
-        Some((id, Ok(n))) => Entry::new(id.clone(), units.show(kind, n)).enabled(option.is_enabled()),
+    match option.value().map(|id| id.parse::<f64>()) {
+        Some(Ok(n)) => option.clone().relabel(units.show(kind, n)),
         _ => option.clone(),
     }
 }
@@ -223,9 +217,9 @@ const SEGMENTS_MAX: usize = 5;
 const SEGMENTS_CHARS: usize = 48;
 
 /// Whether a choice of `options` shows as a segmented control: as the row's [`RowSpec::pills`] says, else on a card
-/// (`cards`) when it is short, and never with separators or fewer than two options.
+/// (`cards`) when it is short, and never with separators, headings or fewer than two options.
 fn as_segments(options: &[Entry<String>], unit: Option<UnitKind>, pills: Option<bool>, cards: bool) -> bool {
-    let plain = options.iter().all(|option| !option.is_separator());
+    let plain = options.iter().all(Entry::is_item);
     let count = options.len();
     let chars: usize = options.iter().map(|option| option.label().as_str().chars().count()).sum();
     match pills {
@@ -241,21 +235,25 @@ fn help_line(ui: &mut Ui, help: &Option<Label>) {
     }
 }
 
-/// The field a row's control stands in: named by the row, with its help line.
+/// The field a row's control stands in: named by the row, with its help line, and described by its hover text.
 fn field_of(row: &ShownRow) -> Field<'static> {
     let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
+    let field = match &row.tooltip {
+        Some(tooltip) => field.description(tooltip.as_str()),
+        None => field,
+    };
     match &row.help {
         Some(help) => field.help(Help::Text(help.clone())),
         None => field,
     }
 }
 
-/// The row's hover text, on a control the pointer can rest on. The field around it takes no pointer of its own
-/// (`Field::sense` is empty), so the sentence belongs on the control: that is what shows the tip and what the node's
-/// description carries.
+/// The row's hover text, on a control the pointer can rest on, shown while the row is greyed too. The field around it
+/// takes no pointer of its own (`Field::sense` is empty), so the sentence belongs on the control: that is what shows
+/// the tip and what the node's description carries.
 fn hinted<C: Props>(control: C, row: &ShownRow) -> C {
     match &row.tooltip {
-        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone())),
+        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone()).disabled_text(tooltip.clone())),
         None => control,
     }
 }
@@ -518,7 +516,8 @@ fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui))
     });
 }
 
-/// One row on a line, as a card draws it: the label, then the control, then the help under both.
+/// One row on a line, as a card draws it: the label, then the control, then the help under both; the row's hover text
+/// shows on its control.
 fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     let mut control = Some(control);
     Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {

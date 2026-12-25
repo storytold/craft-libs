@@ -10,7 +10,7 @@ use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
 use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
-use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
+use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup, SampleText};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,6 +28,8 @@ use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+#[cfg(feature = "font-picker")]
+use craft_ui::runtime::memory::SaveKey;
 use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
@@ -563,6 +565,10 @@ pub struct FontPickerSource<'a> {
     pub filters: Option<Bind<'a, FontFilters>>,
     /// The text the previews show; the family's name when `None`.
     pub preview_text: Option<&'a str>,
+    /// The selectable sample texts offered by the host.
+    pub sample_texts: &'a [SampleText<'a>],
+    /// Enables resizing and remembers the dropdown size under the host's key when set.
+    pub popup_size: Option<SaveKey>,
     /// The families the app serves.
     pub served: &'a [String],
     /// The host's family sets.
@@ -581,6 +587,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -592,6 +601,8 @@ impl<'a> FontPickerSource<'a> {
             settings: None,
             filters: None,
             preview_text: None,
+            sample_texts: &[],
+            popup_size: None,
             served: &[],
             sets: &[],
             scripts: &[],
@@ -601,7 +612,15 @@ impl<'a> FontPickerSource<'a> {
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -631,6 +650,18 @@ impl<'a> FontPickerSource<'a> {
     /// The text the previews show.
     pub fn preview_text(mut self, text: &'a str) -> Self {
         self.preview_text = Some(text);
+        self
+    }
+
+    /// The host's selectable sample texts, forwarded to the family field's picker.
+    pub fn sample_texts(mut self, texts: &'a [SampleText<'a>]) -> Self {
+        self.sample_texts = texts;
+        self
+    }
+
+    /// Share the remembered popup size with other family fields that use the same key.
+    pub fn remember_popup_size(mut self, key: SaveKey) -> Self {
+        self.popup_size = Some(key);
         self
     }
 
@@ -1226,6 +1257,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self

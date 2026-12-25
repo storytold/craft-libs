@@ -4,6 +4,7 @@ use crate::contract::Tooltip;
 use crate::primitives::IconSpec;
 use crate::runtime::access::scope::FieldLabelRole;
 use crate::runtime::env::{EnvView, Label};
+use crate::style::Hue;
 use craft_behavior::{ColumnWidth, PartKey, PartRef, ValueDrag};
 use std::sync::Arc;
 
@@ -415,6 +416,7 @@ pub struct InsideLabel {
     glyph: Glyph,
     tooltip: Option<Tooltip>,
     scrubs: bool,
+    hue: Option<Hue>,
 }
 
 impl InsideLabel {
@@ -446,6 +448,11 @@ impl InsideLabel {
     pub fn scrubs(&self) -> bool {
         self.scrubs
     }
+
+    /// The hue of an inside glyph, for the control that paints the slot.
+    pub fn hue(&self) -> Option<Hue> {
+        self.hue
+    }
 }
 
 impl<'a> EnvView<'a> {
@@ -460,7 +467,7 @@ impl<'a> EnvView<'a> {
 pub(crate) fn inside(env: EnvView<'_>, side: &SideLabel, enabled: bool) -> Option<Arc<InsideLabel>> {
     let LabelKind::Glyph(glyph) = &side.kind else { return None };
     (side.layout == FieldLayout::Inside)
-        .then(|| Arc::new(InsideLabel { glyph: glyph.resolved(env), tooltip: side.tooltip.clone(), scrubs: side.scrub && enabled }))
+        .then(|| Arc::new(InsideLabel { glyph: glyph.resolved(env), tooltip: side.tooltip.clone(), scrubs: side.scrub && enabled, hue: side.hue }))
 }
 
 /// The width of a caption's cell.
@@ -500,10 +507,23 @@ pub struct SideLabel {
     pub tooltip: Option<Tooltip>,
     /// What a click on the label does.
     pub press: LabelPress,
+    /// The colour the name (and an inside glyph) reads in, in place of the text tone.
+    pub hue: Option<Hue>,
+    /// The info mark's tooltip at the label's start.
+    pub info: Option<Tooltip>,
+    /// How many levels the row sits under the row it belongs to (a Hardness row under its culling switch, an option
+    /// under its radio): 0 for a row of its own. See [`SideLabel::level`].
+    pub level: u8,
     /// The access key the text underlines while Alt is held, never on macOS: the letter, and the character index in
     /// the shown text it sits on. Without an index, or where the character there does not type the letter (a
     /// translated text), the first character that types it takes the underline; a text without one shows none.
     pub access_key: Option<(char, Option<usize>)>,
+}
+
+/// The inset of a child row `level` levels deep: one child inset (`space.gap.section`) per level. The one inset role a
+/// child field and a nested section or group share, so every nesting steps in by the same amount.
+pub fn child_inset(tokens: &crate::style::UiTokens, level: u8) -> f32 {
+    tokens.space.gap.section * f32::from(level)
 }
 
 impl SideLabel {
@@ -531,8 +551,37 @@ impl SideLabel {
             detail: None,
             tooltip: None,
             press: LabelPress::Focus,
+            hue: None,
+            info: None,
+            level: 0,
             access_key: None,
         }
+    }
+
+    /// Makes the row a child `level` levels under the row it belongs to: its label starts [`child_inset`] in from
+    /// where its neighbours' labels start, and a label after its control (a check box row) moves the control in with
+    /// it. A shared label column grows to hold the inset, so the controls of a group stay in one column. In a form
+    /// ([`LabelScheme::Form`]) a beside label at the default [`CaptionAlign::End`] sits against its control, so the
+    /// inset does not show; at [`CaptionAlign::Centre`] or [`CaptionAlign::Start`] its text still starts the inset in.
+    #[must_use]
+    pub const fn level(mut self, level: u8) -> Self {
+        self.level = level;
+        self
+    }
+
+    /// The name (and an inside glyph) reads in `hue`; disabled keeps `text.disabled`.
+    #[must_use]
+    pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
+        self.hue = Some(hue.into());
+        self
+    }
+
+    /// An info mark at the label's start; hover shows `info` under the row. It joins the description, takes no Tab stop
+    /// and counts in the label column.
+    #[must_use]
+    pub fn info(mut self, info: impl Into<Tooltip>) -> Self {
+        self.info = Some(info.into());
+        self
     }
 
     /// How the label is shown.

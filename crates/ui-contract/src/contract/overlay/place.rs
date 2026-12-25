@@ -21,6 +21,8 @@ pub enum Anchor {
     Corner(Rect, Align2),
     /// The placed panel rect of the parent layer the overlay opened from.
     Parent,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, else the opener's rect.
+    Panel,
 }
 
 /// Where a floating layer sits.
@@ -158,10 +160,16 @@ pub enum Place {
         /// Beside the anchor, it lines up with the anchor's other end when that fits and the aligned end does not,
         /// instead of sliding inside the bounds: a submenu of a low row opens upward.
         flips_across: bool,
-        /// Where the layer sits from the place it would take: shifts it by this much.
-        offset: egui::Vec2,
+        /// Where the caller keeps the layer from the place it would take: shifts it by this much. Set, the caller owns
+        /// where the user moves the layer: it learns of a move from `PlacementChange` reports and gives the new
+        /// offset, so the layer keeps no dropped position of its own. Unset, a movable layer stays where the user
+        /// dropped it until it closes.
+        offset: Option<egui::Vec2>,
         /// A rect the layer keeps clear of, in the layer's own space.
         clear: Option<egui::Rect>,
+        /// A rect at the anchor, in the layer's own space, the layer stands off where it would cover it, past the rect on
+        /// its side or on the other side of the anchor: the mouse pointer, for a tooltip.
+        avoid: Option<egui::Rect>,
         /// Below or above the anchor, a layer that fits on neither side keeps its size and slides over the anchor,
         /// inside its bounds, instead of being cut to the room left beside it: a task bar under a crop frame that
         /// fills the canvas.
@@ -174,23 +182,24 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: egui::Vec2::ZERO, clear: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, avoid: None, covers: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
     pub const fn flipping_across(self) -> Self {
         match self {
-            Place::Anchored { anchor, side, align, offset, clear, covers, .. } => {
-                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, covers }
+            Place::Anchored { anchor, side, align, offset, clear, avoid, covers, .. } => {
+                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, avoid, covers }
             }
             float => float,
         }
     }
 
-    /// The place shifted by `by` from where it would sit; no change off `Anchored`.
+    /// The place shifted by `by` from where it would sit, the caller keeping where the user moves the layer (a zero
+    /// `by` too): it gives the offset a move leaves it at. No change off `Anchored`.
     pub fn offset(mut self, by: egui::Vec2) -> Self {
         if let Place::Anchored { offset, .. } = &mut self {
-            *offset = by;
+            *offset = Some(by);
         }
         self
     }
@@ -208,6 +217,14 @@ impl Place {
     pub fn clear_of(mut self, rect: egui::Rect) -> Self {
         if let Place::Anchored { clear, .. } = &mut self {
             *clear = Some(rect);
+        }
+        self
+    }
+
+    /// The place standing off `rect`, at its anchor, where the layer would cover it; no change off `Anchored`.
+    pub fn avoiding(mut self, rect: egui::Rect) -> Self {
+        if let Place::Anchored { avoid, .. } = &mut self {
+            *avoid = Some(rect);
         }
         self
     }

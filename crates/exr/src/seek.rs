@@ -706,7 +706,9 @@ pub struct Stats {
     /// Scan lines (or tile rows) decompressed.
     pub lines: usize,
     /// The most decoded bytes the read had in flight at once, as estimated from the headers: the
-    /// decompressed blocks and the bands of the chunks read but not yet handed to the sink.
+    /// decompressed blocks and the bands of the chunks read but not yet handed to the sink. With
+    /// worker threads it depends on when they finish, so two reads of one request may differ in
+    /// it (and so compare unequal); on the calling thread (`workers: Some(0)`) it does not vary.
     pub in_flight: u64,
 }
 

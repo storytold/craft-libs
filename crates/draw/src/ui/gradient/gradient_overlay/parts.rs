@@ -47,12 +47,34 @@ const ADD_REACH: f32 = 23.0;
 /// How far before the start, on the line's extension, a click still adds a stop (at the start), in screen points.
 const ADD_BEFORE: f32 = 22.0;
 
+/// How far along the line from the start the sides of the add band begin, in screen points: a press 18 px beside and
+/// 5 px along from the start adds nothing, so the band leaves the start's own surroundings out.
+const ADD_SKIP: f32 = 13.0;
+/// How near the line the part left out beside the start begins, in screen points; the start handle and the line take
+/// the presses nearer than that.
+const ADD_SKIP_FROM: f32 = 8.0;
+
 /// The add band around the line `start` to `end`: from [`ADD_BEFORE`] before the start to the end, [`ADD_REACH`] each
-/// side. The parts declared over it (the line, the handles, the stops and midpoints) take their presses first.
+/// side, except beside the start up to [`ADD_SKIP`] along from it. The parts declared over it (the line, the handles,
+/// the stops and midpoints) take their presses first.
 fn add_band(start: Pos2, end: Pos2) -> Vec<Pos2> {
     let (dir, up) = axes(start, end);
     let before = start - dir * ADD_BEFORE;
-    vec![before + up * ADD_REACH, end + up * ADD_REACH, end - up * ADD_REACH, before - up * ADD_REACH]
+    let skip = start + dir * ADD_SKIP.min(start.distance(end));
+    vec![
+        before + up * ADD_REACH,
+        start + up * ADD_REACH,
+        start + up * ADD_SKIP_FROM,
+        skip + up * ADD_SKIP_FROM,
+        skip + up * ADD_REACH,
+        end + up * ADD_REACH,
+        end - up * ADD_REACH,
+        skip - up * ADD_REACH,
+        skip - up * ADD_SKIP_FROM,
+        start - up * ADD_SKIP_FROM,
+        start - up * ADD_REACH,
+        before - up * ADD_REACH,
+    ]
 }
 
 /// Angle's add band: [`ADD_REACH`] inside and outside the circle round `start` through `end`.

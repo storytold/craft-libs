@@ -174,7 +174,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .thumb_range(BRUSH_THUMBS)
                 .delete_keys(delete_keys)
                 .label_double_click_rename(label_double_click_rename)
-                .footer(footer);
+                .footer(footer)
+                .row_menu_needs_row(true);
             if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }

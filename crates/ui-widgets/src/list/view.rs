@@ -3,7 +3,7 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
@@ -78,6 +78,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Scrolls the row of `key` into view once.
     #[prop]
     reveal: Option<K>,
+    /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
+    #[prop]
+    center_reveal: bool,
     /// A tree: rows are indented by depth and groups open and close.
     #[prop]
     tree: bool,
@@ -87,6 +90,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which rows may be renamed; a rename request on another row does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// A refusal for the proposed name in the inline editor.
+    #[prop(func = "Fn(&K, &str) -> Option<Label>")]
+    rename_check: Option<RowNameCheck<'a, K>>,
     /// The text a row's rename field opens with, `None` for the row's text: an empty draft when several rows are picked
     /// takes a name for all of them. Enter on a proposed draft nobody typed in commits it.
     #[prop(func = "Fn(&K) -> Option<String>")]
@@ -129,6 +135,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// Shows `body` below the last row inside the list's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
+    tail_body: Option<crate::tile_grid::grid::TailBody<'a>>,
     /// Once the list is as wide as two cells `aspect` times as wide as its first row is high, a tight token gap
     /// (`space.gap.tight`) apart, its rows keep that width and flow into columns: down a column as tall as the list
     /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds
@@ -137,6 +146,12 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// tree with groups stack their rows across the width as before.
     #[prop(name = "flow_columns", quantity = "aspect ratio: a cell's width over the row height", must_use)]
     flow: Option<f32>,
+    /// With [`flow_columns`](Self::flow_columns), a list with groups flows too: under each group's row its rows wrap
+    /// across the columns the width holds, from the start edge and then down, and each group's row (and section
+    /// heading) takes a whole line. Up and Down go to the line above or below, Left and Right to the row before or
+    /// after.
+    #[prop(flag)]
+    flow_groups: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -170,9 +185,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             keyboard_lead: None,
             column_layout: None,
             reveal: None,
+            center_reveal: false,
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
+            rename_check: None,
             rename_draft: None,
             can_drag: None,
             drops: Vec::new(),
@@ -186,7 +203,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            tail_body: None,
             flow: None,
+            flow_groups: false,
         }
         .label(label)
     }
@@ -388,6 +407,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.reveal.as_ref()
     }
 
+    fn center_reveal(&self) -> bool {
+        self.center_reveal
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
@@ -406,6 +429,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         // without any flow.
         let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
         match self.flow {
+            Some(aspect) if self.flow_groups && grouped() => {
+                // The cells are as wide as the list's row height times the aspect, whatever a row measures.
+                let cell = aspect * self.rows().of(cx);
+                let heads = (0..source.len()).map(|at| source.has_children(at) || source.is_section(at)).collect();
+                layout.wrap_under_heads(cell, cx.tokens.space.gap.tight, heads)
+            }
             Some(aspect) if !grouped() => {
                 // The cells are as wide as the rows are high times the aspect: the first row's height, as the flow
                 // gives every row.
@@ -449,6 +478,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.rename_draft.as_ref().and_then(|draft| draft.text(key))
     }
 
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.rename_check.as_ref()?.problem(key, name)
+    }
+
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
     }
@@ -467,6 +500,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
     }
 
     fn accepts_move(&self, mv: &ReorderMove<K>) -> bool {
@@ -573,6 +616,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
         self.source.open(self.at[at])
     }
 
+    fn is_part(&self, at: usize) -> bool {
+        self.source.is_part(self.at[at])
+    }
+
     fn is_section(&self, at: usize) -> bool {
         self.source.is_section(self.at[at])
     }
@@ -597,5 +644,9 @@ impl<K> ItemSource<K> for Filtered<'_, K> {
 
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.source.sub_row(self.at[at])
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.source.menu_on_click(self.at[at])
     }
 }

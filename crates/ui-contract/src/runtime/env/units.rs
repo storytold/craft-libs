@@ -3,6 +3,7 @@
 
 use super::{EnvValue, Label};
 use craft_behavior::NumberCodec;
+use craft_behavior::codec::zoom_display_decimals;
 use craft_behavior::quantity::{Reader, is_unit_spelling};
 use craft_i18n::{FileSize, Format, WordSet as _, Words};
 use serde::{Deserialize, Serialize};
@@ -113,7 +114,7 @@ impl EnvValue for PointSize {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ZoomPrecision {
-    /// Up to two decimals, for the ladder's rungs such as 66.67 %.
+    /// Up to two decimals for ordinary zooms, with extra places below the smallest visible fraction.
     #[default]
     Fractional,
     /// A whole percent ("94 %"), as a word processor shows its zoom. The zoom itself keeps its fraction, and a typed
@@ -515,16 +516,16 @@ impl crate::contract::MemoProps for Units {
 }
 
 impl Units {
-    /// The codec of a zoom field in percent: the percent reader, up to two decimals (the zoom ladder has rungs such as
+    /// The codec of a zoom field in percent: the percent reader, normally up to two decimals (the zoom ladder has rungs such as
     /// 66.67 %), with zoom typing (`a/b` as a ratio, a second separator cutting the text), so every zoom field reads
-    /// typed text by the same rules. Under [`ZoomPrecision::Whole`] it writes whole percents.
+    /// typed text by the same rules. Tiny positive fractional zooms get enough places to remain visible. Under [`ZoomPrecision::Whole`] it writes whole percents.
     pub fn zoom_codec(&self) -> NumberCodec {
         NumberCodec::new(self.reader(Some(UnitKind::Percent)), self.zoom_decimals()).zoom_typing()
     }
 }
 
 impl Units {
-    /// The most decimals a zoom shows: the env's [`ZoomPrecision`], shared by `zoom_codec` and `zoom_percent`.
+    /// The normal precision a zoom shows: the env's [`ZoomPrecision`], shared by `zoom_codec` and `zoom_percent`.
     fn zoom_decimals(&self) -> usize {
         match self.zoom {
             ZoomPrecision::Fractional => ZOOM_DECIMALS,
@@ -713,10 +714,13 @@ impl Units {
         self.show(UnitKind::Percent, n)
     }
 
-    /// A zoom of `n` percent: `100%`, `12.5%`, `66.67%`. The fewest digits that show it to two decimals, so the
-    /// ladder's thirds read as Photoshop shows them. Under [`ZoomPrecision::Whole`] a whole percent.
+    /// A zoom of `n` percent: `100%`, `12.5%`, `66.67%`. Normally the fewest digits that show it to two decimals, so the
+    /// ladder's thirds read as Photoshop shows them. Tiny positive fractional zooms use extra places. Under [`ZoomPrecision::Whole`] a whole percent.
     pub fn zoom_percent(&self, n: f64) -> String {
-        self.text(UnitKind::Percent, n, 0..=self.zoom_decimals())
+        let places = zoom_display_decimals(n, self.zoom_decimals());
+        let rounded = format!("{n:.places$}");
+        let digits = rounded.split_once('.').map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len());
+        self.text(UnitKind::Percent, n, digits..=digits)
     }
 
     /// `n` degrees: `12°`.

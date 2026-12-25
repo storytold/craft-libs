@@ -110,7 +110,7 @@ impl<'a> StrokePreview<'a> {
     pub fn paint_off(cx: &ContentPainterCx, rect: Rect) {
         let style = cx.style_cx();
         let c = &style.tokens.color;
-        let (line, slash) = (style.color(c.text.faint), style.color(c.status.bad.fg));
+        let (line, slash) = (style.color(c.text.faint), style.color(c.status.bad.text));
         let half = rect.height() / 2.0;
         let center = rect.center();
         cx.with_draw(|draw| {

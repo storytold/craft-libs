@@ -32,6 +32,8 @@ pub trait CanvasControl: Meta + Sized {
 pub(crate) struct CanvasUnderlay(pub(crate) Option<PaintSlot>);
 
 impl EnvValue for CanvasUnderlay {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         CanvasUnderlay(None)
     }
