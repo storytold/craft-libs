@@ -11,7 +11,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | GLB | `serde_json` (a dependency with every feature) |
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
 | `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `zlib-rs`, `craft-zip`, `rayon` (not on wasm32) |
-| `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | no | `craft-xml` |
+| `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | static 1.4.1 meshes | `craft-xml` |
 | `abc` | Alembic (`.abc`), Ogawa container | yes | no | none |
 
 USD is not here yet.

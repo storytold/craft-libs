@@ -1,4 +1,4 @@
-//! COLLADA (`.dae`), read: `triangles`, `polylist` and `polygons` with `VERTEX` / `NORMAL` /
+//! COLLADA (`.dae`), read and written. Read supports `triangles`, `polylist` and `polygons` with `VERTEX` / `NORMAL` /
 //! `TEXCOORD` inputs, materials bound through `instance_geometry` and `instance_controller`, the
 //! visual scene's node hierarchy and transforms (`matrix`, `translate`, `rotate`, `scale`,
 //! `lookat`), `instance_node`, `instance_camera`, and the asset's unit (`meter`) and `up_axis`.
@@ -8,6 +8,9 @@
 //! Y-up metres). [`read`] returns the [`Scene`] directly.
 //!
 //! UVs are flipped to top-left origin (`1.0 - v`), matching the rest of this crate.
+
+mod write;
+pub use write::write;
 
 use std::collections::HashMap;
 use std::rc::Rc;
