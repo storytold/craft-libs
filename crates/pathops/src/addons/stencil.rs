@@ -468,6 +468,7 @@ impl<'a> Picker<'a> {
                 let step = (width / 2.0).max(reach / each_side);
                 let mut ys = vec![middle];
                 let mut d = step;
+                #[expect(clippy::while_float, reason = "a step is at least `reach / each_side`, so there are about `each_side` turns at most")]
                 while d < reach {
                     ys.extend([middle - d, middle + d]);
                     d += step;

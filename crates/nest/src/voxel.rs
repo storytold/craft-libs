@@ -509,12 +509,10 @@ fn mark_segment(cells: &mut [bool], w: usize, h: usize, a: Point, b: Point, budg
         } else {
             return;
         };
-        let mut row = rows.start;
-        while row < rows.end {
-            if let Some(c) = cells.get_mut(row as usize * w + col as usize) {
+        for row in rows.start as usize..rows.end as usize {
+            if let Some(c) = cells.get_mut(row * w + col as usize) {
                 *c = true;
             }
-            row += 1.0;
         }
     };
     if a.x == b.x {
@@ -525,13 +523,12 @@ fn mark_segment(cells: &mut [bool], w: usize, h: usize, a: Point, b: Point, budg
     }
     let (p, q) = if a.x < b.x { (a, b) } else { (b, a) };
     let slope = (q.y - p.y) / (q.x - p.x);
-    let mut col = p.x.max(0.0).floor();
-    while col < q.x.min(wf) {
+    for col in p.x.max(0.0) as usize..q.x.min(wf).ceil() as usize {
+        let col = col as f64;
         let (x0, x1) = (p.x.max(col), q.x.min(col + 1.0));
         if x0 < x1 {
             mark_rows(col, p.y + (x0 - p.x) * slope, p.y + (x1 - p.x) * slope);
         }
-        col += 1.0;
     }
     Ok(())
 }
