@@ -589,7 +589,7 @@ impl<'a> CommandPalette<'a> {
                 } else if !blank(&shared) && !shared.results_hidden {
                     shared.results_hidden = true;
                     shared.view = PaletteView::Suggestions;
-                    announce(&ctx, words.palette_hidden.clone(), Politeness::Polite);
+                    announce(&ctx, words.palette_hidden.as_str(), Politeness::Polite);
                 }
             }
             let hidden = shared.results_hidden;
@@ -603,11 +603,14 @@ impl<'a> CommandPalette<'a> {
             let field = if hidden || in_results { field } else { field.drives(list_id) };
             if in_results {
                 let mut back = false;
+                let mut field = Some(field);
                 Row::new().fill_width().show(ui, |ui, _| {
                     let name = words.palette_back.clone();
                     let button = IconButton::new(IconId::new("chevron_left")).label(name.clone()).tooltip(name).id(back_id);
                     back = button.show(ui).clicked();
-                    field.show(ui);
+                    if let Some(field) = field.take() {
+                        field.show(ui);
+                    }
                 });
                 if back && shared.view == PaletteView::AllResults {
                     shared.view = PaletteView::Results;
@@ -625,7 +628,7 @@ impl<'a> CommandPalette<'a> {
                 shared.results_hidden = false;
                 shared.view = PaletteView::Suggestions;
                 if hidden && shared.query.is_empty() {
-                    announce(&ctx, words.palette_cleared.clone(), Politeness::Polite);
+                    announce(&ctx, words.palette_cleared.as_str(), Politeness::Polite);
                 }
             }
             if shared.results_hidden {
@@ -988,8 +991,16 @@ fn last_run(input: &RowsInput<'_>) -> Vec<usize> {
 
 /// `candidates` with the first entry of each command.
 fn once(entries: &[HelpEntry], candidates: Vec<usize>) -> Vec<usize> {
-    let mut seen = std::collections::HashSet::new();
-    candidates.into_iter().filter(|at| seen.insert(entries[*at].command())).collect()
+    let mut seen: Vec<&CommandRef> = Vec::new();
+    candidates
+        .into_iter()
+        .filter(|at| {
+            let command = entries[*at].command();
+            let fresh = !seen.contains(&command);
+            seen.push(command);
+            fresh
+        })
+        .collect()
 }
 
 /// The entries the list shows, by position in `entries`, and how many matched in all: the matches for a query, best
@@ -1115,7 +1126,7 @@ impl RowData {
 
     /// A card of the results view: the icon, the label over the whole menu path, and the chord as a key at the end.
     fn card(&self) -> ListRow<'static> {
-        let mut row = ListRow::new(self.label.clone()).strong().enabled(self.enabled);
+        let mut row = ListRow::new(self.label.clone()).strong(true).enabled(self.enabled);
         if let Some(icon) = &self.icon {
             row = row.icon(icon.clone());
         }
