@@ -395,9 +395,10 @@ fn a_field_that_drives_a_list_hands_it_its_keys_from_a_settled_view() {
     fixture.settle();
     let field = fixture.by_role(Role::TEXT_INPUT).pop().expect("the search field shows");
     fixture.click(&field);
-    fixture.idle(30);
+    // Between two blinks of the caret, which each run the view again.
+    fixture.idle(10);
     fixture.key(Key::ArrowDown, Modifiers::NONE);
-    fixture.idle(30);
+    fixture.idle(10);
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(4);
     assert_eq!(SETTLED_SEARCH.with_borrow(|(_, picked)| picked.len()), 1, "Enter picked the row the arrow reached");
