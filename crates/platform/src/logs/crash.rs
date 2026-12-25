@@ -34,11 +34,12 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// The panics no [`catch`] returned and [`take_last`] has not shown, oldest first.
-static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
-/// The number of panics [`KEPT`] has before older ones give way to a newer one of the same [`catch`], or of none: code
-/// can recover from any number of panics itself.
+static KEPT: Mutex<Panics> = Mutex::new(Panics { kept: Vec::new(), gone: Vec::new(), running: Vec::new() });
+/// The number of panics [`Panics::kept`] has before older ones give way to a newer one of the same [`catch`], or of none:
+/// code can recover from any number of panics itself.
 const MAX_KEPT: usize = 16;
+/// The number of panics [`Panics::gone`] has before the oldest gives way: more than a pool has workers.
+const MAX_GONE: usize = 1024;
 /// The number of the next panic or [`catch`], in the order they start.
 static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
 /// What the hook reported last.
@@ -54,6 +55,17 @@ const RETRY_SECS: f64 = 1.0;
 thread_local! {
     /// The number of the innermost [`catch`] this thread runs.
     static RUNNING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// The panics of the process and the [`catch`] calls that can return one of them.
+struct Panics {
+    /// The panics no [`catch`] returned and [`take_last`] has not shown, oldest first.
+    kept: Vec<Kept>,
+    /// The panics [`take_last`] no longer has, without their summaries, while a [`catch`] from before them runs: when it
+    /// returns one, it still takes back those of the other workers. One for each address of a text.
+    gone: Vec<Kept>,
+    /// The numbers of the [`catch`] calls that run, on any thread.
+    running: Vec<u64>,
 }
 
 /// A panic for [`take_last`].
@@ -128,13 +140,57 @@ fn monotonic_secs() -> f64 {
     crate::clock::monotonic_ms() / 1000.0
 }
 
-/// Drops the oldest panics over [`MAX_KEPT`] that a newer one follows. The newest of each running [`catch`] and of none
-/// stay, so there are never more than those.
-fn trim(kept: &mut Vec<Kept>) {
-    while kept.len() > MAX_KEPT {
-        let followed = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
-        let Some(followed) = followed else { return };
-        kept.remove(followed);
+impl Panics {
+    /// Drops the oldest panics over [`MAX_KEPT`] that a newer one follows. The newest of each running [`catch`] and of
+    /// none stay, so there are never more than those.
+    fn trim(&mut self) {
+        while self.kept.len() > MAX_KEPT {
+            let kept = &self.kept;
+            let followed = kept.iter().enumerate().position(|(i, old)| kept.iter().skip(i + 1).any(|newer| newer.catch == old.catch));
+            let Some(followed) = followed else { return };
+            let panic = self.kept.remove(followed);
+            self.let_go(panic);
+        }
+    }
+
+    /// Remembers where a `panic` that left [`Panics::kept`] started, for a [`catch`] from before it that returns it later.
+    /// The panics of one literal have one address, so a newer one still kept stands for it.
+    fn let_go(&mut self, panic: Kept) {
+        if matches!(panic.text, Text::Owned(_)) && self.running.iter().any(|catch| *catch < panic.number) {
+            // An older one with the address had it before: its payload is dropped.
+            self.gone.retain(|older| older.text != panic.text || older.number > panic.number);
+            self.gone.push(Kept { summary: String::new(), ..panic });
+            if self.gone.len() > MAX_GONE {
+                self.gone.remove(0);
+            }
+        }
+    }
+
+    /// Lets the panics go that are older than one [`take_last`] returned and wait for no [`catch`].
+    fn let_go_superseded(&mut self) {
+        let superseded: Vec<_> = self.kept.extract_if(.., |panic| panic.superseded && panic.catch.is_none()).collect();
+        for panic in superseded {
+            self.let_go(panic);
+        }
+    }
+
+    /// Removes the panic with this text and `message` that the [`catch`] of `number` returns. When it was resumed from
+    /// another thread that panicked since the `catch` started, the ones of the same message on other threads since then go
+    /// too, also when [`take_last`] no longer has the returned one itself.
+    fn take_back(&mut self, number: u64, text: Text, message: &str) {
+        let is_it = |panic: &&Kept| panic.text == text && panic.message == message;
+        let newest = |catch: Option<u64>| self.kept.iter().rfind(|panic| is_it(panic) && panic.catch == catch);
+        let returned = match text {
+            // An older one with the address had it before.
+            Text::Owned(_) => self.kept.iter().chain(&self.gone).filter(is_it).max_by_key(|panic| panic.number),
+            // Any of them can be the one: rather one that started in this `catch`, then one that waits for no other.
+            Text::Literal(_) | Text::None => newest(Some(number)).or_else(|| newest(None)).or_else(|| self.kept.iter().rfind(is_it)),
+        };
+        let Some(returned) = returned else { return };
+        let here = std::thread::current().id();
+        let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.thread != here && panic.message == message;
+        let (returned, resumed) = (returned.number, meanwhile(returned));
+        self.kept.retain(|panic| panic.number != returned && !(resumed && meanwhile(panic)));
     }
 }
 
@@ -143,9 +199,9 @@ fn keep(text: Text, message: String, summary: String) {
     // Where a panic ends the process instead of unwinding, no `catch` returns it.
     let catch = if cfg!(panic = "unwind") { RUNNING.try_with(Cell::get).ok().flatten() } else { None };
     let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
-    let mut kept = lock(&KEPT);
-    kept.push(Kept { number, thread: std::thread::current().id(), catch, text, message, summary, superseded: false });
-    trim(&mut kept);
+    let mut panics = lock(&KEPT);
+    panics.kept.push(Kept { number, thread: std::thread::current().id(), catch, text, message, summary, superseded: false });
+    panics.trim();
 }
 
 /// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
@@ -323,17 +379,17 @@ pub fn record(message: &str) {
 pub fn take_last() -> Option<String> {
     // filmcraft: crates/ui-egui/src/crash.rs:50
     let recovered = (!std::thread::panicking()).then(|| std::thread::current().id());
-    let mut kept = lock(&KEPT);
-    let newest = kept.iter().rposition(|panic| !panic.superseded && (panic.catch.is_none() || Some(panic.thread) == recovered))?;
-    let last = kept.remove(newest).summary;
+    let mut panics = lock(&KEPT);
+    let newest = panics.kept.iter().rposition(|panic| !panic.superseded && (panic.catch.is_none() || Some(panic.thread) == recovered))?;
+    let mut last = panics.kept.remove(newest);
+    let summary = std::mem::take(&mut last.summary);
     // An older one whose `catch` still runs stays until that returns: it may be the one returned.
-    let mut older = 0..newest;
-    kept.retain_mut(|panic| {
-        let is_older = older.next().is_some();
-        panic.superseded |= is_older;
-        !is_older || panic.catch.is_some()
-    });
-    Some(last)
+    for older in panics.kept.iter_mut().take(newest) {
+        older.superseded = true;
+    }
+    panics.let_go_superseded();
+    panics.let_go(last);
+    Some(summary)
 }
 
 /// Today's crash log file, when [`install`] was given a directory.
@@ -365,6 +421,10 @@ pub fn log_path() -> Option<PathBuf> {
 pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     // pc: apps/photocraft/src/crash_guard.rs:20
     let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
+    // Where a panic does not unwind, nothing would end this one.
+    if cfg!(panic = "unwind") {
+        lock(&KEPT).running.push(number);
+    }
     let outer = RUNNING.replace(Some(number));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     RUNNING.set(outer);
@@ -377,40 +437,18 @@ pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
 /// Ends the [`catch`] of `number`: the panic it `returned`, by the text of its payload and its redacted message, is taken
 /// back, and the others that started in it wait no longer.
 fn settle(number: u64, returned: Option<(Text, &str)>) {
-    let mut kept = lock(&KEPT);
+    let mut panics = lock(&KEPT);
     if let Some((text, message)) = returned {
-        take_back(&mut kept, number, text, message);
+        panics.take_back(number, text, message);
     }
-    kept.retain_mut(|panic| {
-        if panic.catch != Some(number) {
-            return true;
-        }
+    let Panics { kept, gone, running } = &mut *panics;
+    running.retain(|catch| *catch != number);
+    for panic in kept.iter_mut().chain(&mut *gone).filter(|panic| panic.catch == Some(number)) {
         panic.catch = None;
-        !panic.superseded
-    });
-    trim(&mut kept);
-}
-
-/// Removes the panic with this text and `message` that the [`catch`] of `number` returns. When it was resumed from another
-/// thread that panicked since the `catch` started, the ones of the same message on other threads since then go too.
-fn take_back(kept: &mut Vec<Kept>, number: u64, text: Text, message: &str) {
-    let newest = |catch: Option<Option<u64>>| {
-        kept.iter().rposition(|panic| panic.text == text && panic.message == message && catch.is_none_or(|catch| panic.catch == catch))
-    };
-    let returned = match text {
-        // An older one with the address had it before.
-        Text::Owned(_) => newest(None),
-        // Any of them can be the one: rather one that started in this `catch`, then one that waits for no other.
-        Text::Literal(_) | Text::None => newest(Some(Some(number))).or_else(|| newest(Some(None))).or_else(|| newest(None)),
-    };
-    let Some(returned) = returned else { return };
-    let here = std::thread::current().id();
-    let meanwhile = |panic: &Kept| panic.catch.is_none() && panic.number > number && panic.thread != here && panic.message == message;
-    if kept.get(returned).is_some_and(meanwhile) {
-        kept.retain(|panic| !meanwhile(panic));
-    } else {
-        kept.remove(returned);
     }
+    gone.retain(|panic| running.iter().any(|catch| *catch < panic.number));
+    panics.let_go_superseded();
+    panics.trim();
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

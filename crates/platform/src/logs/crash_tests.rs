@@ -430,9 +430,73 @@ fn a_reused_text_address_is_of_the_newer_panic() {
         summary: String::new(),
         superseded: false,
     };
-    let mut panics = vec![kept(2, Some(1)), kept(3, None)];
-    take_back(&mut panics, 1, Text::Owned(8), "tile 1 failed");
-    assert_eq!(panics.iter().map(|panic| panic.number).collect::<Vec<_>>(), [2]);
+    let mut panics = Panics { kept: vec![kept(2, Some(1)), kept(3, None)], gone: Vec::new(), running: vec![1] };
+    panics.take_back(1, Text::Owned(8), "tile 1 failed");
+    assert_eq!(panics.kept.iter().map(|panic| panic.number).collect::<Vec<_>>(), [2]);
+
+    let mut panics = Panics { kept: vec![kept(2, Some(1))], gone: vec![kept(3, None)], running: vec![1] };
+    panics.take_back(1, Text::Owned(8), "tile 1 failed");
+    assert_eq!(panics.kept.iter().map(|panic| panic.number).collect::<Vec<_>>(), [2], "the newer one had already gone");
+}
+
+// A catch that runs for long can have any number of panics from after it, each with an address of its own: the newest are
+// remembered.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_bounded_number_of_gone_panics_is_remembered() {
+    let mut panics = Panics { kept: Vec::new(), gone: Vec::new(), running: vec![0] };
+    for tile in 1..=MAX_GONE + 1 {
+        panics.let_go(Kept {
+            number: tile as u64,
+            thread: std::thread::current().id(),
+            catch: None,
+            text: Text::Owned(tile),
+            message: "the tile failed".into(),
+            summary: String::new(),
+            superseded: false,
+        });
+    }
+    assert_eq!(panics.gone.len(), MAX_GONE);
+    assert_eq!(panics.gone.first().map(|panic| panic.number), Some(2), "the oldest gave way");
+}
+
+// The panic a pool returns can be gone from the kept ones: more of its workers panicked than are kept, on threads of
+// their own or inside a catch of a thread, or take_last had it. Those of the other workers are still taken back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_workers_panics_go_with_a_returned_one_no_longer_kept() {
+    type Payload = Box<dyn std::any::Any + Send>;
+    fn fail() {
+        std::panic::panic_any(String::from("the pool failed"))
+    }
+    fn worker() -> Payload {
+        on_a_thread(fail).expect_err("the worker panicked")
+    }
+    /// Resumes the first one. The others live until then, so that each has an address of its own.
+    fn resume_first(payloads: Vec<Payload>) {
+        let mut payloads = payloads.into_iter();
+        std::panic::resume_unwind(payloads.next().expect("a payload"))
+    }
+    alone("the_workers_panics_go_with_a_returned_one_no_longer_kept", || {
+        install("CrashTest", "1.2.3", None);
+        let workers = || resume_first((0..=MAX_KEPT).map(|_| worker()).collect());
+        let in_a_catch = || {
+            let recover = || std::panic::catch_unwind(fail).expect_err("the job panicked");
+            let job = move || catch(|| (0..=MAX_KEPT).map(|_| recover()).collect::<Vec<_>>());
+            resume_first(on_a_thread(job).expect("the worker ended").expect("catch returned no panic"))
+        };
+        let taken = || {
+            let first = worker();
+            assert!(take_last().is_some());
+            resume_first(vec![first, worker()])
+        };
+        let pools: [(&str, &dyn Fn()); 3] = [("workers", &workers), ("in a catch", &in_a_catch), ("taken", &taken)];
+        for (pool, run) in pools {
+            assert_eq!(catch(run), Err(Panicked { message: "the pool failed".into() }), "{pool}");
+            assert_eq!(take_last(), None, "{pool}: the caller of catch reports the panic");
+            assert!(lock(&KEPT).gone.is_empty(), "{pool}: no catch runs that could return one");
+        }
+    });
 }
 
 // The payload of a caught panic is dropped after catch took the panic back, and its drop can use the crash log.
@@ -481,7 +545,7 @@ fn a_bounded_number_of_panics_is_kept() {
             for tile in 0..=MAX_KEPT {
                 assert!(std::panic::catch_unwind(|| panic!("tile {tile} failed")).is_err());
             }
-            let kept = lock(&KEPT).len();
+            let kept = lock(&KEPT).kept.len();
             assert_eq!(kept, MAX_KEPT);
             panic!("the import failed")
         });
@@ -492,13 +556,13 @@ fn a_bounded_number_of_panics_is_kept() {
         /// Recovers from a panic in each of `depth` nested catches; the innermost counts the kept panics.
         fn nested(depth: usize) -> usize {
             if depth == 0 {
-                return lock(&KEPT).len();
+                return lock(&KEPT).kept.len();
             }
             assert!(std::panic::catch_unwind(|| panic!("job {depth} failed")).is_err());
             catch(|| nested(depth - 1)).expect("no catch returns a panic")
         }
         assert_eq!(catch(|| nested(MAX_KEPT + 1)), Ok(MAX_KEPT + 1), "each running catch has its own");
-        let kept = lock(&KEPT).len();
+        let kept = lock(&KEPT).kept.len();
         assert_eq!(kept, MAX_KEPT, "none runs any more");
         assert!(take_last().is_some_and(|last| last.starts_with("job 1 failed (at ")));
     });
