@@ -36,6 +36,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   document has more room before the app runs out of stack. Apps change nothing. `RUST_MIN_STACK` no longer sets the size of these
   threads.
 
+### craft-svg: the nesting limit measures the markup in an entity's value as XML readers do
+
+- `guard::prescan` and `guard::deeper_than` hold the elements that a file's entities build to the nesting limit. An
+  entity whose tags do not balance, which XML does not allow as an element's content, is over the limit: `preflight`
+  and `tree` refuse a file that declares one with `TooDeep`.
+- `guard::entities_expand_past` and `guard::entity_holds_markup` also count the entities a file declares as parameter
+  entities.
+
 ### craft-openpgp: `pgp` 0.23.1 and `rsa` 0.10.0, whose advisories are fixed
 
 - craft-openpgp uses `pgp` 0.23.1 instead of 0.21.0, and craft-pkcs7 and craft-smime use `rsa` 0.10.0 instead of
@@ -733,6 +741,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
   marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
   character.
+
+### craft-font-store, craft-font-manager: font previews load again after their threads could not start
+
+- `Previews::request` gives a request back as the new `PreviewError::NotStarted` when no thread of the pool can start,
+  and the next request tries again. Before, that request and every later one stayed queued until the app was restarted.
+- In the Fonts panel, a license or NOTICE text whose background job could not start or stopped shows the error with a
+  Retry instead of no text. An update of the font sources that could not start shows the error too.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
