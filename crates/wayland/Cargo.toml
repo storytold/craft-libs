@@ -12,6 +12,8 @@ raw-window-handle = "0.6"
 wayland-client = "0.31"
 # The window's own `wl_display` and `wl_surface` as a connection and a proxy, from their raw handles.
 wayland-backend = { version = "0.3", features = ["client_system"] }
+# Client bindings for `org_kde_kwin_appmenu` (src/org_kde_kwin_appmenu.xml).
+wayland-scanner = "0.31"
 # The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
 # with both `staging` and `unstable`; 0.32.7 is the first whose cursor shapes include `DndAsk` and `AllResize`.
 wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }

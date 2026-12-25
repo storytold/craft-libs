@@ -799,6 +799,7 @@ media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
 menu = ["dep:craft-menu"]
+menu-wayland = ["menu", "craft-menu/wayland"]
 
 mesh = ["dep:craft-mesh"]
 mesh-abc = ["mesh", "craft-mesh/abc"]

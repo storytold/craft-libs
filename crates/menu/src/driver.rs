@@ -219,6 +219,13 @@ pub trait Backend {
     fn system_panel_has_keys(&self) -> bool {
         false
     }
+    /// Whether the desktop is currently presenting this menu bar. Defaults to `true` (macOS always
+    /// hosts an installed menu bar). On Linux a backend stays unhosted until a confirmed desktop
+    /// menu host reads the exported menus, and becomes unhosted again if that host leaves the bus;
+    /// the app keeps its in-window menu bar whenever this is `false`.
+    fn hosted(&self) -> bool {
+        true
+    }
     /// Keep the driver's [`Dispatch`]: the backend's menu event handler turns every chosen item
     /// into an [`Event`] through [`Dispatch::chosen`]. [`NativeMenu::new`] calls it once.
     fn attach(&mut self, dispatch: Dispatch);
@@ -349,6 +356,15 @@ impl NativeMenu {
     pub fn clipboard_keys(mut self, keys: ClipboardKeys) -> NativeMenu {
         self.clipboard = keys;
         self
+    }
+
+    /// Whether the desktop is currently presenting this menu bar ([`Backend::hosted`]).
+    ///
+    /// Hide the in-window menu bar only while this is `true`. On macOS an installed menu bar is
+    /// always hosted; on Linux this flips to `true` only after a confirmed desktop menu host reads
+    /// the exported menus and returns to `false` if that host leaves.
+    pub fn is_hosted(&self) -> bool {
+        self.backend.hosted()
     }
 
     /// The per-command rules under the gate ([`Gate::allows_under`]), set beside
