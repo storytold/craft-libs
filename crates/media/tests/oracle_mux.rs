@@ -223,10 +223,12 @@ fn uncompressed_mov(name: &str, codec: &[&str]) -> Option<PathBuf> {
 }
 
 /// The pixels ffmpeg decodes from `path`, in the pixel format it reads them as.
-fn decoded_pixels(path: &Path) -> Option<Vec<u8>> {
-    let out = std::process::Command::new(ffmpeg()?).args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-f", "rawvideo", "-"]).output().ok()?;
+fn decoded_pixels(path: &Path) -> Vec<u8> {
+    let ffmpeg = ffmpeg().expect("ffmpeg wrote the source");
+    let mut cmd = std::process::Command::new(ffmpeg);
+    let out = cmd.args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-f", "rawvideo", "-"]).output().expect("ffmpeg starts");
     assert!(out.status.success() && out.stderr.is_empty(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
-    Some(out.stdout)
+    out.stdout
 }
 
 /// The frames of ffmpeg's uncompressed files, under an entry of ours, probe as the same stream with the colour and
