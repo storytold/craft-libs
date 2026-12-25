@@ -67,7 +67,7 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
 
 /// Scaling every control point preserves both step and linear interpolation. The
 /// product of two varying envelopes is not in general representable by one curve.
-fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+pub(crate) fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
     let (gain, scale) = match (inner, outer) {
         (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
         _ => return None,
