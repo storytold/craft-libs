@@ -345,6 +345,77 @@ fn decode_parms_given_by_reference_are_read_once_direct() {
     }
 }
 
+/// `/Filter` given by reference, or entries in a filter array given by reference, are read once
+/// made direct, including chains of references. `/Crypt` still aligns `/DecodeParms` with the
+/// filters after it, and a chain no decoder takes keeps its stream unchanged and fails rather
+/// than reading as unfiltered.
+#[test]
+fn filters_given_by_reference_are_read_once_direct() {
+    let content = b"BT /F1 24 Tf 72 700 Td (Hello, filter) Tj ET";
+    let compressed = Stream::flate(Dict::new(), content).raw.to_vec();
+    let mut doc = Document::new_empty();
+    let flate_name = doc.add(Object::name("FlateDecode"));
+    let chain_ref = doc.add(Object::Ref(flate_name));
+    let array_ref = doc.add(Object::Array(vec![Object::name("FlateDecode")]));
+    let shapes = [
+        Object::Ref(flate_name),
+        Object::Ref(chain_ref),
+        Object::Ref(array_ref),
+        Object::Array(vec![Object::Ref(flate_name)]),
+        Object::Array(vec![Object::Ref(chain_ref)]),
+    ];
+    for filter in shapes {
+        let dict: Dict = [(b"Filter".to_vec(), filter.clone()), (b"Other".to_vec(), Object::Int(7))].into_iter().collect();
+        let s = Stream::from_raw(dict, compressed.clone());
+        assert!(s.decoded().is_err(), "{filter:?} is not decoded before the document resolves it");
+        let direct = doc.with_direct_filters(&s);
+        assert_eq!(direct.dict.int(b"Other"), Some(7));
+        assert_eq!(direct.decoded().unwrap(), content, "{filter:?}");
+        assert_eq!(doc.with_direct_parms(&s).decoded().unwrap(), content, "{filter:?}");
+    }
+    let already_direct = Stream::from_raw([(b"Filter".to_vec(), Object::name("FlateDecode"))].into_iter().collect(), compressed);
+    assert!(matches!(doc.with_direct_filters(&already_direct), Cow::Borrowed(_)));
+
+    // A `/Filter` array given by reference holds a `/Crypt` before Flate: its DecodeParms entry
+    // stays at index 0 and Flate's parameters are still its own entry after the Filter resolves.
+    let rows = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let params = crate::filters::Params { predictor: 12, colors: 1, bits_per_component: 8, columns: 4, early_change: 1 };
+    let coded = crate::filters::encode(&crate::filters::Filter::Flate, &params, &rows).unwrap();
+    let mut parms = Dict::new();
+    parms.set(b"Predictor".to_vec(), Object::Int(12));
+    parms.set(b"Columns".to_vec(), Object::Int(4));
+    let parms_ref = doc.add(Object::Dict(parms));
+    let filters_ref = doc.add(Object::Array(vec![Object::name("Crypt"), Object::Ref(flate_name)]));
+    let mut dict: Dict =
+        [(b"Filter".to_vec(), Object::Ref(filters_ref)), (b"DecodeParms".to_vec(), Object::Array(vec![Object::Null, Object::Ref(parms_ref)]))]
+            .into_iter()
+            .collect();
+    assert_eq!(doc.with_direct_parms(&Stream::from_raw(dict.clone(), coded.clone())).decoded().unwrap(), rows);
+
+    // One `/Crypt` plus a full chain of decodable filters fits MAX_CHAIN when indirect.
+    let hex = |b: &[u8]| b.iter().flat_map(|x| format!("{x:02X}").into_bytes()).chain(*b">").collect::<Vec<u8>>();
+    let wrapped = (0..crate::filters::MAX_CHAIN).fold(content.to_vec(), |data, _| hex(&data));
+    let hex_name = doc.add(Object::name("ASCIIHexDecode"));
+    let mut names = vec![Object::name("Crypt")];
+    names.extend((0..crate::filters::MAX_CHAIN).map(|_| Object::Ref(hex_name)));
+    let crypt_array = doc.add(Object::Array(names));
+    dict.set(b"Filter".to_vec(), Object::Ref(crypt_array));
+    dict.remove(b"DecodeParms");
+    assert_eq!(doc.with_direct_filters(&Stream::from_raw(dict.clone(), wrapped)).decoded().unwrap(), content);
+
+    // Too many filters or a non-name entry is not rewritten into a partial chain.
+    let long_array = doc.add(Object::Array(vec![Object::name("FlateDecode"); crate::filters::MAX_CHAIN + 1]));
+    dict.set(b"Filter".to_vec(), Object::Ref(long_array));
+    let long = Stream::from_raw(dict.clone(), coded.clone());
+    assert!(matches!(doc.with_direct_filters(&long), Cow::Borrowed(_)));
+    assert!(long.decoded().is_err());
+    let bad_array = doc.add(Object::Array(vec![Object::Int(3)]));
+    dict.set(b"Filter".to_vec(), Object::Ref(bad_array));
+    let bad = Stream::from_raw(dict, coded);
+    assert!(matches!(doc.with_direct_filters(&bad), Cow::Borrowed(_)));
+    assert!(bad.decoded().is_err());
+}
+
 /// A CCITT fax image reads through its /DecodeParms, given directly, in an array or by
 /// reference (its numbers too), with /BlackIs1, and behind other filters; one whose /Columns
 /// aren't its /Width is refused, /Height rows are decoded whatever /Rows says, and other images

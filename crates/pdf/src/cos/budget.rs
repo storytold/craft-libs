@@ -134,19 +134,21 @@ impl ImageBudget {
     /// let _ = doc.decoded_image_within(&s, 1 << 20);
     /// ```
     pub fn decode(&mut self, doc: &Document, s: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
-        let decoded = doc.decoded_image_spending(s, max, &mut self.work);
-        self.count_refused(s, &decoded);
-        self.pay_size(s, decoded?)
+        let direct = doc.with_direct_filters(s);
+        let decoded = doc.decoded_image_spending(&direct, max, &mut self.work);
+        self.count_refused(&direct, &decoded);
+        self.pay_size(&direct, decoded?)
     }
 
     /// Image `s` through its filters alone, charged to the allowance: [`Stream::decoded_within`]
-    /// with its `/DecodeParms` given by reference read too ([`Document::with_direct_parms`]), for an
-    /// image that has no fax or JBIG2 decoder to go through.
+    /// with `/Filter` and `/DecodeParms` given by reference read too
+    /// ([`Document::with_direct_parms`]), for an image that has no fax or JBIG2 decoder to go through.
     pub fn decode_filters(&mut self, doc: &Document, s: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
-        let decoded = doc.with_direct_parms(s).decoded_spending(max, &mut self.work);
-        self.count_refused(s, &decoded);
+        let direct = doc.with_direct_parms(s);
+        let decoded = direct.decoded_spending(max, &mut self.work);
+        self.count_refused(&direct, &decoded);
         let decoded = decoded?;
-        if s.filters().iter().all(|(f, _)| f.is_decodable()) { self.pay_size(s, decoded) } else { Ok(decoded) }
+        if direct.filters().iter().all(|(f, _)| f.is_decodable()) { self.pay_size(&direct, decoded) } else { Ok(decoded) }
     }
 
     /// `data` through `chain`, any corruption being an error ([`crate::filters::decode_within`]),
@@ -1084,6 +1086,87 @@ mod tests {
             let view = doc.decoding_view(&s);
             assert!(matches!(view, std::borrow::Cow::Borrowed(_)) || view.dict.len() == 2, "{:?}", view.dict);
         }
+    }
+
+    /// `/Filter` given by reference decodes through the budgeted entry points too, and image
+    /// decodes still pay their pixel allowance when `/Filter` is indirect.
+    #[test]
+    fn filters_given_by_reference_decode_through_a_budget() {
+        let content = b"BT (budgeted indirect filter) Tj ET";
+        let raw = Stream::flate(Dict::new(), content).raw.to_vec();
+        let mut doc = Document::new_empty();
+        let flate_name = doc.add(Object::name("FlateDecode"));
+        let chain_ref = doc.add(Object::Ref(flate_name));
+        let array_ref = doc.add(Object::Array(vec![Object::name("FlateDecode")]));
+        let shapes = [
+            Object::Ref(flate_name),
+            Object::Ref(chain_ref),
+            Object::Ref(array_ref),
+            Object::Array(vec![Object::Ref(flate_name)]),
+            Object::Array(vec![Object::Ref(chain_ref)]),
+        ];
+        for filter in shapes {
+            let dict: Dict =
+                [(b"Filter".to_vec(), filter.clone()), (b"Other".to_vec(), Object::Array(vec![Object::Int(0); 1000]))].into_iter().collect();
+            let s = Stream::from_raw(dict, raw.clone());
+            assert_eq!(DecodeBudget::page().decode_with_damage(&doc, &s, usize::MAX).ok(), Some((content.to_vec(), false)), "{filter:?}");
+            assert_eq!(DecodeBudget::page().decode_strict(&doc, &s).ok(), Some(content.to_vec()), "{filter:?}");
+            let r = doc.add(Object::Stream(s.clone()));
+            assert_eq!(DecodeBudget::page().decode_contents(&doc, &Object::Ref(r)), [Ok(content.to_vec())], "{filter:?}");
+            assert_eq!(
+                DecodeBudget::page().decode_contents(&doc, &Object::Array(vec![Object::Ref(r), Object::Ref(r)])),
+                [Ok(content.to_vec()), Ok(content.to_vec())],
+                "{filter:?}"
+            );
+            let view = doc.decoding_view(&s);
+            assert!(matches!(view, std::borrow::Cow::Borrowed(_)) || view.dict.len() <= 2, "{:?}", view.dict);
+        }
+
+        let pixels = vec![0u8; 16 * 16];
+        let image_raw = Stream::flate(Dict::new(), &pixels).raw.to_vec();
+        let direct_image = Stream::from_raw(
+            [
+                (b"Filter".to_vec(), Object::name("FlateDecode")),
+                (b"Width".to_vec(), Object::Int(16)),
+                (b"Height".to_vec(), Object::Int(16)),
+                (b"BitsPerComponent".to_vec(), Object::Int(8)),
+            ]
+            .into_iter()
+            .collect(),
+            image_raw.clone(),
+        );
+        let indirect_image = Stream::from_raw(
+            [
+                (b"Filter".to_vec(), Object::Ref(flate_name)),
+                (b"Width".to_vec(), Object::Int(16)),
+                (b"Height".to_vec(), Object::Int(16)),
+                (b"BitsPerComponent".to_vec(), Object::Int(8)),
+            ]
+            .into_iter()
+            .collect(),
+            image_raw,
+        );
+        for only_filters in [false, true] {
+            let run = |s: &Stream, work: u64| {
+                let mut budget = ImageBudget::with_work(work);
+                if only_filters { budget.decode_filters(&doc, s, 1 << 20) } else { budget.decode(&doc, s, 1 << 20) }
+            };
+            let mut full = ImageBudget::with_work(u64::MAX);
+            let direct_out = if only_filters { full.decode_filters(&doc, &direct_image, 1 << 20) } else { full.decode(&doc, &direct_image, 1 << 20) };
+            assert_eq!(direct_out.unwrap(), pixels);
+            let cost = u64::MAX - full.work_left();
+            let mut indirect_full = ImageBudget::with_work(u64::MAX);
+            let indirect_out = if only_filters {
+                indirect_full.decode_filters(&doc, &indirect_image, 1 << 20)
+            } else {
+                indirect_full.decode(&doc, &indirect_image, 1 << 20)
+            };
+            assert_eq!(indirect_out.unwrap(), pixels);
+            assert_eq!(u64::MAX - indirect_full.work_left(), cost);
+            assert_eq!(run(&indirect_image, cost).unwrap(), pixels);
+            assert!(run(&indirect_image, cost - 1).is_err());
+        }
+        assert!(matches!(doc.with_direct_filters(&direct_image), std::borrow::Cow::Borrowed(_)));
     }
 
     /// A page's content streams each say whether they are damaged, in their places.
