@@ -415,7 +415,8 @@ pub fn read(path: &Path) -> Result<Accounts, Error> {
 }
 
 /// The bytes of a file in the suite folder, or `None` when there is no file. A file past `MAX_BYTES`
-/// is refused unread, and the error says it is too large to be `what`.
+/// is refused unread, and the error says it is too large to be `what`. A file that grows past it
+/// while it is read is refused too.
 pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
@@ -425,7 +426,19 @@ pub(crate) fn read_capped(path: &Path, what: &str) -> Result<Option<Vec<u8>>, Er
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
     }
-    std::fs::read(path).map(Some).map_err(|e| Error::Io(format!("couldn't read {} ({e})", named(path))))
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path).and_then(|file| read_up_to(file, MAX_BYTES, &mut bytes)) {
+        Ok(true) => Ok(Some(bytes)),
+        Ok(false) => Err(Error::Malformed(format!("{} is more than {MAX_BYTES} bytes, too large to be {what}", named(path)))),
+        Err(e) => Err(Error::Io(format!("couldn't read {} ({e})", named(path)))),
+    }
+}
+
+/// Reads `source` to its end into `bytes`, and answers `false` when it has more than `max` bytes. It
+/// then stops one byte past `max`, whatever length the file had when it was looked at before.
+pub(crate) fn read_up_to(source: impl std::io::Read, max: u64, bytes: &mut Vec<u8>) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    source.take(max + 1).read_to_end(bytes).map(|read| read as u64 <= max)
 }
 
 /// Writes the file through a temporary file and a rename. The rename is atomic: a reader never

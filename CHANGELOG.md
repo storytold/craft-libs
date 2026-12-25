@@ -30,7 +30,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Update all apps of a portable folder together. An updated app and an earlier one there share the account list but not
   the tokens: a sign-in, a refresh or a sign-out in one leaves the token of the other as it was.
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
-  the account handle for them.
+  the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
+- An account list or a session file that grows past its size limit while it is read is refused.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 

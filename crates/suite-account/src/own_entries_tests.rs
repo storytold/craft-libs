@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::accounts::{self, Account, Accounts};
+use crate::lock;
 use crate::own_entries::{self, OwnEntries};
 use crate::paths::{self, Probe};
 use crate::service_tests::NotText;
@@ -139,6 +140,39 @@ fn a_platform_folder_that_is_not_there_yet_is_recognized_through_a_link() {
     assert!(!paths::keeps_own_entries(&named, &probe(Some(&named), &root.path().join("config"))));
     let other = root.path().join("link").join("elsewhere");
     assert!(paths::keeps_own_entries(&other, &probe(Some(&other), &root.path().join("config"))));
+}
+
+/// The variable names the folder through a link and an application opens the folder itself, or the
+/// reverse. The same goes for a link to a portable folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_and_a_link_to_it_are_one_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let (folder, link) = (root.path().join("suite"), root.path().join("suite-link"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    assert!(paths::keeps_own_entries(&folder, &probe(Some(&link), &config)));
+    assert!(paths::keeps_own_entries(&link, &probe(Some(&folder), &config)));
+    assert!(!paths::keeps_own_entries(root.path(), &probe(Some(&link), &config)), "another folder");
+
+    let portable_link = root.path().join("portable-link");
+    std::fs::create_dir(root.path().join(paths::PORTABLE_DIR)).unwrap();
+    std::os::unix::fs::symlink(root.path().join(paths::PORTABLE_DIR), &portable_link).unwrap();
+    assert!(paths::keeps_own_entries(&portable_link, &probe(None, &config)));
+}
+
+/// The variable holds a path relative to the current folder, and nobody has signed in yet, so the
+/// folder it names is not there.
+#[test]
+fn a_relative_path_to_the_platforms_folder_is_the_platforms_folder() {
+    let config = std::env::current_dir().unwrap();
+    let relative = Path::new(paths::DIR);
+    assert!(!relative.exists(), "the test needs a folder that is not there");
+    assert!(!paths::keeps_own_entries(relative, &probe(Some(relative), &config)));
+    let other = Path::new("elsewhere");
+    assert!(paths::keeps_own_entries(other, &probe(Some(other), &config)));
+    assert!(paths::keeps_own_entries(&config.join(other), &probe(Some(other), &config)), "the same folder, written in full");
 }
 
 /// The variable is set for one application only, and another one opens the same folder without it.
@@ -541,6 +575,16 @@ fn a_file_this_build_cannot_use_refuses_and_changes_nothing() {
     }
 }
 
+/// The source has more bytes than the file had when its length was looked at.
+#[test]
+fn a_read_stops_one_byte_past_the_limit() {
+    for (length, fits, read) in [(0, true, 0), (100, true, 100), (101, false, 101), (5_000, false, 101)] {
+        let mut bytes = Vec::new();
+        assert_eq!(accounts::read_up_to(&vec![b' '; length][..], 100, &mut bytes).unwrap(), fits, "{length} bytes");
+        assert_eq!(bytes.len(), read, "{length} bytes");
+    }
+}
+
 #[test]
 fn an_entry_is_cleared_when_the_folder_cannot_be_read_or_changed() {
     let computer = Computer::new();
@@ -563,6 +607,56 @@ fn an_entry_is_cleared_when_the_folder_cannot_be_read_or_changed() {
     std::fs::create_dir(dir.join("accounts.json.lock")).unwrap();
     portable.forget(&id).unwrap();
     assert_eq!(token(&portable), None, "an account from an earlier build");
+}
+
+/// The application that holds the lock may be copying the earlier token, and its write would undo the
+/// sign-out.
+#[test]
+fn forgetting_is_refused_while_another_application_keeps_the_lock() {
+    let computer = Computer::new();
+    let id = computer.earlier_build_signs_in(&computer.portable_dir("usb"), "earlier").id;
+    let portable = computer.portable();
+    assert_eq!(token(&portable), some("earlier"));
+    let forgotten = lock::while_held_elsewhere(&portable.path().unwrap(), || portable.forget(&id));
+    assert!(matches!(forgotten, Err(Error::Io(_))), "{forgotten:?}");
+    assert_eq!(token(&portable), some("earlier"), "a refused call changes nothing");
+    portable.forget(&id).unwrap();
+    assert_eq!(token(&portable), None);
+}
+
+/// A keychain that refuses the first read of any entry, as one that was just unlocked, and then reads.
+struct RefusesOnce {
+    tokens: Memory,
+    refused: Cell<bool>,
+}
+
+impl TokenStore for RefusesOnce {
+    fn available(&self) -> Result<(), String> {
+        self.tokens.available()
+    }
+    fn get(&self, handle: &str) -> Result<Option<Secret>, String> {
+        if self.refused.replace(true) { self.tokens.get(handle) } else { Err("the keychain is locked".to_owned()) }
+    }
+    fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
+        self.tokens.put(handle, token)
+    }
+    fn remove(&self, handle: &str) -> Result<(), String> {
+        self.tokens.remove(handle)
+    }
+}
+
+/// A session file would otherwise be removed as one the keychain already holds.
+#[test]
+fn the_note_is_no_token_after_a_refused_read_either() {
+    let computer = Computer::new();
+    let dir = computer.portable_dir("usb");
+    let id = computer.earlier_build_signs_in(&dir, "earlier").id;
+    let portable = computer.portable();
+    let has_token = || Store::at(Some(dir.clone()), RefusesOnce { tokens: computer.keychain.clone(), refused: Cell::new(false) }).has_token(&id);
+    assert_eq!(token(&portable), some("earlier"));
+    assert_eq!(has_token(), Ok(true));
+    portable.forget(&id).unwrap();
+    assert_eq!(has_token(), Ok(false));
 }
 
 /// A keychain that notes for each write whether the accounts lock of the folder was held.

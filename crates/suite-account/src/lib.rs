@@ -271,8 +271,10 @@ impl<S: TokenStore> Store<S> {
             Ok(Some(token)) => Ok(token != own_entries::cleared()),
             Ok(None) if own.is_from_earlier_build(id) => self.tokens.holds_token(id).map_err(Error::Keychain),
             Ok(None) => Ok(false),
-            // Not a token, or a refused read. This tells the two apart.
-            Err(_) => self.tokens.holds_token(&user).map_err(Error::Keychain),
+            // Not a token, or a refused read. This tells the two apart. A keychain that answers now
+            // can hold the note that there is no token.
+            Err(_) if !self.tokens.holds_token(&user).map_err(Error::Keychain)? => Ok(false),
+            Err(_) => Ok(self.tokens.get(&user).map_err(Error::Keychain)?.is_some_and(|token| token != own_entries::cleared())),
         }
     }
 
@@ -304,7 +306,8 @@ impl<S: TokenStore> Store<S> {
         match self.take_over(dir, account, token.clone()) {
             Ok(token) => Ok(token),
             Err(e) => {
-                // Nobody is signed out because the copy failed. The next read tries again.
+                // Nobody is signed out because the copy failed. The next read tries again. With no
+                // earlier token nobody is signed in, also in a folder that can't be written.
                 log::warn!("a sign-in could not be copied to this folder's own keychain entry: {e}");
                 Ok(token)
             }
@@ -692,7 +695,8 @@ impl<S: TokenStore> Store<S> {
     ///
     /// A folder with its own entries clears only its own. For an account that an earlier build signed
     /// in, that entry then says the account has no token here. A later read would otherwise copy the
-    /// token of the entry that build used, which stays.
+    /// token of the entry that build used, which stays. When another application holds the accounts
+    /// lock for too long, that is [`Error::Io`] and the entry is as it was.
     pub fn forget(&self, id: &str) -> Result<(), Error> {
         let dir = self.dir.as_deref().ok_or(Error::Isolated)?;
         let clear = |own: &OwnEntries| {
@@ -704,12 +708,9 @@ impl<S: TokenStore> Store<S> {
         if let Some(own) = OwnEntries::read(dir)? {
             if own.is_from_earlier_build(id) {
                 // Another application may be copying the earlier token, and would write it over the
-                // note. The entry is still cleared when the lock cannot be taken, as on a
-                // write-protected folder.
-                match lock::with_lock(&path, || clear(&own)) {
-                    Err(Error::Io(_)) => {}
-                    done => return done,
-                }
+                // note. The entry is still cleared where there can be no lock, as on a
+                // write-protected folder. A lock that is held too long is an error.
+                return lock::with_lock_or(&path, || clear(&own), |_| clear(&own));
             }
             return clear(&own);
         }
