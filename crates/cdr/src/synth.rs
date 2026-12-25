@@ -365,6 +365,36 @@ impl V {
         out.extend([0; 32]);
         out
     }
+
+    /// The [`V::outline`] record of `dashes` dashes with `ids` as its start and end arrowheads
+    /// (R12), from version 6.
+    pub fn arrowed(self, mut outline: Vec<u8>, dashes: usize, [start, end]: [u32; 2]) -> Vec<u8> {
+        let first_dash = outline.len() - 32 - 2 * dashes;
+        let at = first_dash + if self.0 >= 1300 { 20 } else { 22 };
+        outline[at..at + 4].copy_from_slice(&start.to_le_bytes());
+        outline[at + 4..at + 8].copy_from_slice(&end.to_le_bytes());
+        outline
+    }
+}
+
+/// An arrowhead record: an `arrw` chunk's (R96), or an `arrx` chunk's (R97) when `later`. `stop`
+/// and `points` (each with its type byte) are in outline widths, and `gap` bytes lie between the
+/// type bytes and the points.
+pub fn arrow(id: u32, later: bool, stop: f64, points: &[(f64, f64, u8)], gap: usize) -> Vec<u8> {
+    let units = |v: f64| (v * 127_000.0).round() as i32;
+    let mut out = id.to_le_bytes().to_vec();
+    out.extend(units(stop).to_le_bytes());
+    out.extend(vec![0; if later { 260 } else { 0 }]);
+    out.extend((points.len() as u16).to_le_bytes());
+    out.extend(((6 + points.len() + gap) as u16).to_le_bytes());
+    out.extend([0; 2]);
+    out.extend(points.iter().map(|p| p.2));
+    out.extend(vec![0; gap]);
+    for (x, y, _) in points {
+        out.extend(units(*x).to_le_bytes());
+        out.extend(units(*y).to_le_bytes());
+    }
+    out
 }
 
 /// The tile of a fill of tiles (R89): the id of its picture, its width and height as the file

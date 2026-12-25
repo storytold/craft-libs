@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::arrows::{HeadChunk, Heads};
 use crate::bitmap::{self, Fault};
 use crate::bytes::Rd;
 use crate::geometry;
@@ -13,8 +14,8 @@ use crate::layout::{self, Profile};
 use crate::limits::Budget;
 use crate::linked::{Bounds, Linked};
 use crate::model::{
-    Align, Blend, Color, Drawing, Flags, FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, OpacityMask,
-    Outline, Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles,
+    Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono,
+    Object, OpacityMask, Outline, Page, Paragraph, Pixels, Pt, Raster, Run, Shape, Text, Tiles,
 };
 use crate::records::{self, Fill, Loda, TileFill, TileSource};
 use crate::riff::{Chunk, Index, push};
@@ -79,6 +80,7 @@ struct Ctx<'a, 'b> {
     outline_chunks: HashMap<u32, &'b [u8]>,
     fills: HashMap<u32, Fill>,
     outlines: HashMap<u32, Option<Rc<Outline>>>,
+    heads: Heads<'b>,
     /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
     /// those already looked at by image id (R78). The chunks are looked at in file order only as
     /// far as the bitmap an object names: none when no object names a bitmap, and none after the
@@ -258,6 +260,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         outline_chunks: HashMap::new(),
         fills: HashMap::new(),
         outlines: HashMap::new(),
+        heads: Heads { list: std::mem::take(&mut found.heads).into_iter(), ..Heads::default() },
         bitmap_list: std::mem::take(&mut found.bitmaps),
         bitmap_next: 0,
         bitmap_chunks: HashMap::new(),
@@ -335,6 +338,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
 struct Found<'i> {
     fills: Vec<&'i Chunk>,
     outlines: Vec<&'i Chunk>,
+    heads: Vec<&'i Chunk>,
     bitmaps: Vec<&'i Chunk>,
     patterns: Vec<&'i Chunk>,
     mcfg: Option<&'i Chunk>,
@@ -345,14 +349,15 @@ struct Found<'i> {
     fonts: Vec<&'i Chunk>,
 }
 
-/// Every fill, outline, bitmap, `bmpf` pattern, `font` record, `LIST clpt` and page in file order,
-/// and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
+/// Every fill, outline, arrowhead, bitmap, `bmpf` pattern, `font` record, `LIST clpt` and page in
+/// file order, and the first `mcfg`, `guid` and `LIST stlt`; pages are not looked into.
 fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
     let mut stack: Vec<&Chunk> = ix.children(root).iter().rev().collect();
     while let Some(c) = stack.pop() {
         match &c.id {
             b"fild" | b"fill" => found.fills.push(c),
             b"outl" => found.outlines.push(c),
+            b"arrw" | b"arrx" => found.heads.push(c),
             b"bmp " => found.bitmaps.push(c),
             b"bmpf" => found.patterns.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
@@ -978,8 +983,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
             .filter(|f| f.kind == FountainKind::Linear && f.linear_frame.is_none())
             .and_then(|_| loda.arg(ARG_GRADIENT))
             .and_then(|bytes| linear_ends(bytes, &self.p));
-        let shape =
-            Box::new(Shape { geometry, matrix, fill, fountain, linear_fountain_ends, opacity_mask, outline, tiles, nonzero, opacity, blend, flags });
+        let arrowheads = match outline_id {
+            Some(id) if outline.is_some() && has_ends(&geometry) => self.arrowheads(id),
+            _ => Arrowheads::default(),
+        };
+        let shape = Box::new(Shape {
+            geometry,
+            matrix,
+            fill,
+            fountain,
+            linear_fountain_ends,
+            opacity_mask,
+            tiles,
+            outline,
+            arrowheads,
+            nonzero,
+            opacity,
+            blend,
+            flags,
+        });
         // A container clips the group its argument 8005 names (R46). An argument too short to name
         // one is damage, and the container has lost what it clips as one whose group is missing
         // has.
@@ -1055,7 +1077,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         read
     }
 
-    /// The warning of a bitmap that can't be read: `unsupported` for one of a model not read.
+    /// The warning of a bitmap or an arrowhead that can't be read: `unsupported` for a bitmap of a
+    /// model not read.
     fn fault(&mut self, fault: Fault, unsupported: Warning) {
         push(
             self.warn,
@@ -1897,6 +1920,42 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.outlines.get(&id)?.clone()
     }
 
+    /// The arrowheads that outline record `id`, read by now, names.
+    fn arrowheads(&mut self, id: u32) -> Arrowheads {
+        let Some(&[start, end]) = self.heads.named.get(&id) else { return Arrowheads::default() };
+        Arrowheads { start: self.head(start), end: self.head(end) }
+    }
+
+    /// Arrowhead `id`, decoded once however many outlines name it; 0 is none. One that the file
+    /// does not hold or that can't be read is left out, with a warning.
+    fn head(&mut self, id: u32) -> Option<Arc<Arrowhead>> {
+        if id == 0 {
+            return None;
+        }
+        if let Some(read) = self.heads.read.get(&id) {
+            return read.clone();
+        }
+        while !self.heads.chunks.contains_key(&id) {
+            let Some(c) = self.heads.list.next() else { break };
+            if let Some((k, head)) = HeadChunk::new(&c.id, self.ix.data(c)) {
+                self.heads.chunks.entry(k).or_insert(head);
+            }
+        }
+        let read = match self.heads.chunks.get(&id).map(|c| c.read(self.budget)) {
+            None => {
+                push(self.warn, Warning::Arrowheads);
+                None
+            }
+            Some(Ok(head)) => head.map(Arc::new),
+            Some(Err(fault)) => {
+                self.fault(fault, Warning::Arrowheads);
+                None
+            }
+        };
+        self.heads.read.insert(id, read.clone());
+        read
+    }
+
     /// Reads the outline of record `id` into the cache the first time it is asked for.
     fn load_outline(&mut self, id: u32) {
         if !self.outlines.contains_key(&id) {
@@ -1910,7 +1969,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 if read.is_none() {
                     push(self.warn, Warning::Damaged);
                 }
-                read.and_then(|(_, o)| o)
+                read.and_then(|r| {
+                    if r.heads != [0, 0] {
+                        self.heads.named.insert(id, r.heads);
+                    }
+                    r.outline
+                })
             });
             // An outline with more dashes than the read may still take is kept solid.
             let read = read.map(|mut o| {
@@ -2082,6 +2146,11 @@ std::thread_local! {
     static TEXTS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether a shape has the ends of an open subpath, where arrowheads go.
+fn has_ends(g: &Geometry) -> bool {
+    matches!(g, Geometry::Path(p) if p.subpaths.iter().any(|s| !s.closed))
+}
+
 /// Copies an outline, including its dashes only when the budget allows them.
 fn copy_outline(o: &Outline, dashes: bool) -> Outline {
     let dashes = if dashes {
@@ -2120,6 +2189,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2190,6 +2260,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2258,6 +2329,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2322,6 +2394,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2420,6 +2493,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2473,6 +2547,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2539,6 +2614,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2591,6 +2667,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2659,6 +2736,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2719,6 +2797,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             font_chunks: Vec::new(),
@@ -2782,6 +2861,7 @@ mod tests {
             outline_chunks: HashMap::new(),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),
@@ -2928,6 +3008,7 @@ mod tests {
             outline_chunks: HashMap::from([(1, record.as_slice())]),
             fills: HashMap::new(),
             outlines: HashMap::new(),
+            heads: Heads::default(),
             bitmap_list: Vec::new(),
             bitmap_next: 0,
             bitmap_chunks: HashMap::new(),

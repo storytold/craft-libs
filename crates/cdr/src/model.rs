@@ -116,6 +116,26 @@ pub struct Outline {
     pub scale_with: bool,
 }
 
+/// An arrowhead (R96), in widths of the outline it ends, so that it grows and shrinks with the
+/// outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrowhead {
+    /// The head's shape, with the end of the line at the origin. Negative x lies along the line
+    /// and positive x past its end; positive y lies to the left of the way the line runs from its
+    /// start to its end, at both ends. Closed subpaths are filled in the outline's color; open
+    /// ones are lines in it, as wide as the outline.
+    pub path: Path,
+    /// How far from its end the line stops, from 0 to the back of the head.
+    pub stop: f64,
+}
+
+/// The arrowheads at the ends of a shape's open subpaths, shared by the shapes that show them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arrowheads {
+    pub start: Option<Arc<Arrowhead>>,
+    pub end: Option<Arc<Arrowhead>>,
+}
+
 /// Whether a layer, group or shape is hidden or locked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
@@ -211,6 +231,8 @@ pub struct Shape {
     /// A two-color pattern, a color bitmap or a texture that fills the shape.
     pub tiles: Option<Tiles>,
     pub outline: Option<Outline>,
+    /// The outline's arrowheads; none on a shape without an outline or without open subpaths.
+    pub arrowheads: Arrowheads,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
     pub nonzero: bool,
@@ -221,7 +243,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// An opaque, shown shape filled even-odd.
+    /// An opaque, shown shape filled even-odd, without arrowheads.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
         Shape {
             geometry,
@@ -232,6 +254,7 @@ impl Shape {
             opacity_mask: None,
             tiles: None,
             outline,
+            arrowheads: Arrowheads::default(),
             nonzero: false,
             opacity: 1.0,
             blend: Blend::Normal,
@@ -460,7 +483,10 @@ pub enum Warning {
     UnknownColors,
     /// Library spot colors whose look the file doesn't store; shown black.
     SpotLooks,
-    /// Outline arrowheads.
+    /// Outline arrowheads of version 3 drawings and `.cmx` files. From version 6 arrowheads are read
+    /// as [`Shape::arrowheads`], and give this warning when the outline of a shape with an open
+    /// subpath names one that the file does not hold. Those of versions 1, 2, 4 and 5 give no
+    /// warning.
     Arrowheads,
     /// Envelopes, which are not applied: the shapes under them keep their outlines.
     Envelopes,

@@ -29,6 +29,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
+| The arrowheads that outlines name, from version 6 | arrowheads at the ends of the shape's open subpaths: each head's shape in outline widths, with the end of the line at the origin, and how far from its end the line stops. A head that several shapes use is read once. Shapes without an open subpath, bitmaps and text take none |
 | Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Linear graded object transparency (versions 13 and 15, opt-in fountain read, R105–R106) | a `Shape::opacity_mask` with the referenced grayscale fountain and its opaque-to-transparent endpoints in the shape's own space |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
@@ -63,6 +64,21 @@ at the corner of its box there. A texture whose bitmap the file does not hold, t
 a bitmap, and tiles whose place is past what a 64-bit float holds are left out with that warning.
 The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
 it.
+
+The reader looks up an arrowhead only for a shape with an outline and an open subpath. When the file
+does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
+refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
+
+Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
+linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
+vector pattern and PostScript fills, pattern and texture fills before version 6, outline
+arrowheads before version 6, lenses, transparency other than uniform transparency of version 7 and
+later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a text object
+would clip are not read; the drawing's `warnings` name each kind it held.
+Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
+left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap
+or text object counts there when it names a group to clip that holds objects, whether the object
+itself is read or left out. Drawings of versions after 27 are refused, and so are packages
 
 Text before version 7 and from version 18, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, vector
