@@ -207,6 +207,7 @@ impl Strip<'_> {
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
                     claimed: claimed || shortcut_text,
                     digit_only,
+                    repeat: batch.repeats.last() == Some(&batch.place),
                 });
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
@@ -390,6 +391,9 @@ impl Strip<'_> {
             let PressUse::Claimed { chord, .. } = self.use_of(key, &input) else { return false };
             batch.claimed.push(chord);
             batch.claimed_places.push(batch.place);
+            if last.is_some_and(|last| last.repeat) {
+                batch.repeats.push(batch.place);
+            }
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
@@ -986,6 +990,7 @@ pub(crate) fn input_hook(
             stage.releases.clear();
             stage.events.clear();
             stage.key_plain.clear();
+            stage.repeats.clear();
             stage.escape_places.clear();
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
@@ -1180,6 +1185,18 @@ pub(crate) fn input_hook(
             {
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
+            let cmd_hides_releases = cfg!(target_arch = "wasm32") && os == Os::Mac;
+            if cmd_hides_releases && matches!(&read, KeyEvent::Modifiers(held) if held.cmd) {
+                // The keys down now may come up unseen while Cmd is held, as one pressed with it does (`still_held`).
+                for (_, press) in &mut stage.down {
+                    press.mods.cmd = true;
+                }
+            }
+            if let KeyEvent::Press { input, repeat, .. } = &read
+                && (*repeat || still_held(&stage.down, input, cmd_hides_releases))
+            {
+                batch.repeats.push(batch.place);
+            }
             note_pressed(&mut stage.pressed, &arrived.event, &read);
             // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
             // them all.
@@ -1368,6 +1385,14 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
 pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
     let (_, event) = events.iter().find(|(at, _)| *at == place)?;
     matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
+}
+
+/// Whether the key of the press `input`, which the platform did not mark a repeat, is held since an earlier press, by
+/// the keys `down` before it. A browser on a Mac sends no release of a key while Cmd is held (`cmd_hides_releases`), so
+/// there a press with Cmd, or of a key that was down with Cmd, is no repeat: it may be a second tap.
+pub(super) fn still_held(down: &[(Key, KeyInput)], input: &KeyInput, cmd_hides_releases: bool) -> bool {
+    let key = input.physical.or(input.typed);
+    down.iter().any(|(held, pressed)| Some(*held) == key && !(cmd_hides_releases && (input.mods.cmd || pressed.mods.cmd)))
 }
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus

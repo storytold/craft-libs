@@ -753,7 +753,9 @@ impl Header {
         commands::register_instance(&ctx, ColumnCommands::SCOPE, id);
         let active =
             cx.active_part().filter(|part| part.key == HEADER).and_then(|part| self.cells.iter().position(|cell| Some(cell.hash) == part.index));
-        let keyed = active.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
+        // A sort by key flips the order, so a held key sorts once.
+        let keyed = active.is_some()
+            && (cx.intents.take_press(&ctx, &Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key && !activation.repeat));
         let remove_at = cx.active_part().filter(|part| part.key == REMOVE).and_then(|part| part.index);
         let keyed_remove = remove_at.is_some() && (cx.intents.take(Intent::Activate) || cx.activation().is_some_and(|activation| activation.by_key));
         for at in 0..self.cells.len() {
