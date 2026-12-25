@@ -478,6 +478,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
 
+### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
+
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+  its app gives one.
+- `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
+  items, or before the detail on a heading row.
+
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
 - The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
