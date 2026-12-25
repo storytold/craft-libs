@@ -1,6 +1,6 @@
 //! The person's own pictures and folders at ArtCraft. Nothing here changes them.
 use crate::{
-    account::{Account, SessionCheck},
+    account::Account,
     clock::CancelToken,
     error::{Error, ErrorKind},
     folders::{Folder, FolderId, Listed, tree},
@@ -8,13 +8,13 @@ use crate::{
     picture::{Picture, PictureFile},
     service::Core,
     session::Session,
+    signed::{Signed, other_account},
 };
 use serde_json::Value;
 use std::{
     collections::HashSet,
     fmt::{self, Write as _},
-    sync::{Arc, Mutex, PoisonError},
-    time::{Duration, SystemTime},
+    sync::Arc,
 };
 
 /// How many pictures one request asks for, and the most an answer can have.
@@ -27,8 +27,6 @@ const FOLDERS_AT_ONCE: u32 = 100;
 const MAX_FOLDERS: usize = 10_000;
 /// Ends a list of folders that never ends.
 const MAX_FOLDER_PAGES: u32 = 100;
-/// A session check older than this is made again before the next page.
-const CHECK_AGE: Duration = Duration::from_secs(60);
 
 /// Which pictures to list. All of them are listed newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,25 +94,7 @@ pub struct Library {
     shared: Arc<Shared>,
 }
 
-struct Shared {
-    core: Arc<Core>,
-    session: Session,
-    checked: Mutex<Option<Checked>>,
-}
-
-/// Who the session belonged to, and when that was asked. No account means that it had ended.
-struct Checked {
-    account: Option<Account>,
-    at: Duration,
-    /// The same moment by the calendar. The other clock can stand still while the computer sleeps.
-    date: SystemTime,
-}
-
-impl Checked {
-    fn is_recent(&self, now: Duration, date: SystemTime) -> bool {
-        now.saturating_sub(self.at) <= CHECK_AGE && date.duration_since(self.date).is_ok_and(|age| age <= CHECK_AGE)
-    }
-}
+struct Shared(Signed);
 
 impl fmt::Debug for Library {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -124,7 +104,7 @@ impl fmt::Debug for Library {
 
 impl Library {
     pub(crate) fn new(core: Arc<Core>, session: Session) -> Self {
-        Self { shared: Arc::new(Shared { core, session, checked: Mutex::new(None) }) }
+        Self { shared: Arc::new(Shared(Signed::new(core, session))) }
     }
 
     /// Checks the session and reads the newest pictures of `view`. A refresh calls it again.
@@ -137,7 +117,7 @@ impl Library {
         let position = if *view == LibraryView::AllPictures { Position::Page(0) } else { Position::Marks(Vec::new()) };
         let view = view.clone();
         self.run(cancel, move |shared, cancel| {
-            let account = shared.check()?;
+            let account = shared.0.check()?;
             let start = NextPage { view, position, account: account.id.clone(), given: HashSet::new() };
             shared.page(start, account, cancel)
         })
@@ -157,9 +137,9 @@ impl Library {
     pub fn next_page(&self, next: &NextPage, cancel: &CancelToken) -> Result<LibraryPage, Error> {
         let next = next.clone();
         self.run(cancel, move |shared, cancel| {
-            let account = shared.account()?;
+            let account = shared.0.account()?;
             if account.id != next.account {
-                return Err(Error::new(ErrorKind::OtherAccount, "the ArtCraft account has changed"));
+                return Err(other_account());
             }
             shared.page(next, account, cancel)
         })
@@ -184,7 +164,7 @@ impl Library {
     /// Those of [`Self::download`].
     pub fn thumbnail(&self, picture: &Picture, cancel: &CancelToken) -> Result<Option<PictureFile>, Error> {
         let picture = picture.clone();
-        self.run(cancel, move |shared, cancel| picture.thumbnail(&shared.core, cancel))
+        self.run(cancel, move |shared, cancel| picture.thumbnail(&shared.0.core, cancel))
     }
 
     /// Downloads a picture of up to 32 MiB and 100 megapixels. The picture host does not get the
@@ -195,7 +175,7 @@ impl Library {
     /// [`ErrorKind::UnknownAddress`], and the errors of a request.
     pub fn download(&self, picture: &Picture, cancel: &CancelToken) -> Result<PictureFile, Error> {
         let picture = picture.clone();
-        self.run(cancel, move |shared, cancel| picture.whole(&shared.core, cancel))
+        self.run(cancel, move |shared, cancel| picture.whole(&shared.0.core, cancel))
     }
 
     fn run<T: Send + 'static>(
@@ -209,35 +189,6 @@ impl Library {
 }
 
 impl Shared {
-    /// Asks the server whose session it is. A list alone does not say whether the session still
-    /// works, so this comes first.
-    fn check(&self) -> Result<Account, Error> {
-        let (at, date) = (self.core.clock.now(), SystemTime::now());
-        let found = match self.core.check(&self.session).map_err(|fail| fail.error)? {
-            SessionCheck::SignedIn(account) => Some(account),
-            SessionCheck::SignedOut | SessionCheck::NotAccepted => None,
-        };
-        let mut known = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
-        // Checks run side by side, and the answer to an earlier one can come last. An ended session
-        // does not come back, so its end counts from now on, whenever that check began, and stands
-        // against a check of the same moment.
-        let at = if found.is_some() { at } else { self.core.clock.now() };
-        if known.as_ref().is_none_or(|last| last.at < at || (last.at == at && last.account.is_some())) {
-            *known = Some(Checked { account: found.clone(), at, date });
-        }
-        drop(known);
-        found.ok_or_else(|| Error::new(ErrorKind::Auth, "the ArtCraft sign-in has ended"))
-    }
-
-    /// The account of the last check, or of a new one when that is too old or the session had ended.
-    fn account(&self) -> Result<Account, Error> {
-        let (now, date) = (self.core.clock.now(), SystemTime::now());
-        let known = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
-        let recent = known.as_ref().filter(|last| last.is_recent(now, date)).and_then(|last| last.account.clone());
-        drop(known);
-        recent.map_or_else(|| self.check(), Ok)
-    }
-
     /// Reads from `at` until there is something to show, the list ends or [`PAGES_PER_CALL`] is reached.
     fn page(&self, mut at: NextPage, account: Account, cancel: &CancelToken) -> Result<LibraryPage, Error> {
         let mut pictures = Vec::new();
@@ -267,7 +218,7 @@ impl Shared {
     }
 
     fn folders(&self, cancel: &CancelToken) -> Result<Vec<Folder>, Error> {
-        self.account()?;
+        self.0.account()?;
         let mut listed = Vec::new();
         let mut position = Position::Marks(Vec::new());
         for _ in 0..MAX_FOLDER_PAGES {
@@ -291,7 +242,7 @@ impl Shared {
 
     fn list(&self, address: &str, cancel: &CancelToken) -> Result<Value, Fail> {
         cancel.check().map_err(|error| Fail { error, ..Fail::unexpected() })?;
-        self.core.http.get_list(address, &self.session).map(|reply| reply.body)
+        self.0.core.http.get_list(address, &self.0.session).map(|reply| reply.body)
     }
 }
 
@@ -395,18 +346,6 @@ fn encoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_check_is_old_when_either_clock_says_so() {
-        let account = Some(Account::new("user_1", "mira"));
-        let (at, date) = (Duration::from_secs(100), SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000));
-        let last = Checked { account, at, date };
-        let over = CHECK_AGE + Duration::from_secs(1);
-        assert!(last.is_recent(at + CHECK_AGE, date + CHECK_AGE));
-        assert!(!last.is_recent(at + over, date));
-        assert!(!last.is_recent(at, date + over), "the computer slept");
-        assert!(!last.is_recent(at, date - over), "the calendar was set back");
-    }
 
     #[test]
     fn a_name_is_one_part_of_an_address() {

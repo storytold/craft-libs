@@ -350,6 +350,9 @@ pub(crate) struct Record {
     came_forward: Option<u64>,
     /// Whether the window reported the focus in its last pass.
     focus_in_pass: Option<bool>,
+    /// Whether the window had the focus as its last pass began ([`WindowHost::focused`]). `facts` can also hold the
+    /// root's older listing of the window.
+    focused_as_pass_began: bool,
     /// The root frame in which a palette without an opener became shown by the app's state.
     palette_shown_since: Option<u64>,
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
@@ -1059,8 +1062,10 @@ pub(crate) fn begin(ctx: &Context) {
     }
     refresh(ctx, viewport, facts);
     let (builder, os, now) = (viewports::builder_of_running(ctx), os_of(ctx), pass::now(ctx));
+    let focused = facts.focused && (facts.focus_reported || viewports::input_focused(ctx, viewport));
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.facts_frame = Some(frame);
+        record.focused_as_pass_began = focused;
         if record.kind.is_some() {
             record.built = None;
             return;

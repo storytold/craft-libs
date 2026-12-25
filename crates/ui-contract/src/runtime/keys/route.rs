@@ -114,7 +114,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let Some((rec, press)) = target.as_ref().zip(press) else { return true };
         let typed = press.text.and_then(|at| batch.texts.get(at)).filter(|typed| !typed.claimed);
         let typed = typed.is_some_and(|typed| !text_route(rec, driven, &typed.text).is_empty());
-        matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free) && !holds_press(owner, Some(rec), press, false, typed)
+        matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free)
+            && (canvas_key_runs(ctx, rec, press) || !holds_press(owner, Some(rec), press, false, typed))
     };
     let momentary = momentary_spaces(ctx, &batch, document, over_canvas, left_by_stop);
     let canvas_chord = |press: &Press| press.key == Key::Space && (press.mods.is_none() || momentary.contains(&press.place));
@@ -238,9 +239,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         // session control on a canvas), unless a modal layer is open. The window's document canvas is its key target
         // (`focus::host_canvas`): Page Up and Down, Home and End page it as they do while it has the focus. What the
         // canvas takes is its alone, as while it has the focus: the app's shortcuts do not run with it too. It takes the
-        // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key bound to
-        // a command that runs now (`page_key_runs`).
-        let declared = |mods: Mods| canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(mods));
+        // arrows with the modifiers it acts on (`KeyUse::nudge_mods`); the others are the app's, as is a page key or an
+        // arrow bound to a command that runs now (`canvas_key_runs`).
+        let nudges = |press: &Press| {
+            canvas.as_ref().is_none_or(|canvas| canvas.stop.keys.nudge_mods.contains(press.mods) && !canvas_key_runs(ctx, canvas, press))
+        };
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
             if let Some((id, intent)) = hover.and_then(|(id, held)| Some((id, hover_intent(os, held, press)?))) {
                 push(&mut routed, Some(id), intent, false);
@@ -249,7 +252,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 push(&mut routed, None, Intent::Submit, false);
                 *taken = Taken::Yes;
             } else if !modal
-                && declared(press.mods)
+                && nudges(press)
                 && let Some(nudge) = nudge_of(press)
             {
                 routed.entry(None).or_default().nudge = Some(nudge);
@@ -257,7 +260,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             } else if let Some(canvas) = &canvas
                 && let Some(Intent::Move(mv @ (NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End), mods)) =
                     keys::intent(os, press.key, press.mods, canvas.stop.role)
-                && !page_key_runs(ctx, canvas, press)
+                && !canvas_key_runs(ctx, canvas, press)
             {
                 push(&mut routed, Some(canvas.stop.id), Intent::Move(mv, mods), false);
                 *taken = Taken::Canvas;
@@ -469,15 +472,18 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Whether `press`, a page key (Page Up or Down, Home, End) of the window's document canvas `canvas`, focused or the
-/// unfocused window's key target, runs the command the window's keymap binds it to (`commands::runs_now`): that app
-/// shortcut goes ahead of the canvas's page scroll (Q370), as the keymap ran it before the canvas paged. A canvas's
-/// editor part keeps its page keys as its input.
-fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
+/// Whether `press`, a page key (Page Up or Down, Home, End) or an arrow with Cmd, Ctrl or Alt, of the window's document
+/// canvas `canvas`, focused or the unfocused window's key target, runs the command the window's keymap binds it to
+/// (`commands::runs_now`): that app shortcut goes ahead of the canvas's page scroll (Q370) and of its nudge. A plain
+/// arrow and one with Shift alone are the canvas's steps whatever is bound to them. A canvas's editor part keeps its keys
+/// as its input.
+fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     let keys = &canvas.stop.keys;
+    let candidate = matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
+        || (is_arrow(press.key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt));
     keys.chrome_key
         && !keys.is_document_editor()
-        && matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
+        && candidate
         && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
 }
 
@@ -637,6 +643,7 @@ fn owned_shortcuts(
             let typed = press.text.is_some_and(|at| taken_texts[at]) || (press.ime && target.is_some_and(|rec| rec.stop.text));
             scalar_owned.get(at).copied().unwrap_or(false)
                 || (!press.canvas
+                    && !target.is_some_and(|rec| canvas_key_runs(ctx, rec, press))
                     && (matches!(*taken, Taken::Canvas | Taken::Hover | Taken::List)
                         || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
         })
@@ -696,7 +703,8 @@ fn owned_shortcuts(
 /// reads the text, not the press, and the editing keys, which stay in egui's input. A recorder holds every press and a
 /// menu its navigation keys (`keeps_key`), except that a text field in a menu (a menu's search field) keeps the text
 /// field's rule: the editing chords it lists reach it as edits before routing (`Strip::press`). The letters a menu's
-/// rows' mnemonics name are the menu's claims, held before routing.
+/// rows' mnemonics name are the menu's claims, held before routing. A key the document canvas leaves to a bound
+/// command (`canvas_key_runs`) is not its own: the callers ask that first.
 fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: bool, typed: bool) -> bool {
     let Some(keys) = target.map(|rec| &rec.stop.keys) else { return false };
     let text = keys.owner == OwnerClass::Text;
@@ -794,13 +802,16 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
         held: Vec::new(),
         ime: false,
     };
+    if canvas_key_runs(ctx, &rec, &press) {
+        return false;
+    }
     let driven = Driven::of(ctx, &rec);
     let route = press_route(ctx, crate::runtime::windows::os_of(ctx), &rec, &press, driven.or_else(|| list_of_field(ctx, &rec)));
     let taken = !matches!(route, PressRoute::Free);
     let typed = text_of(chord).is_some_and(|text| !text_route(&rec, driven, text).is_empty());
     let owner = owner_at(ctx, Some(&rec), &focus::scope_chain(ctx, &rec), None);
     let bare_tab = chord.key == Key::Tab && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt;
-    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx) && super::input::is_chrome_chord(ctx, &chord));
+    let traverses = bare_tab && !(super::input::tab_toggles_now(ctx, chord.mods.shift) && super::input::is_chrome_chord(ctx, &chord));
     holds_press(owner, Some(&rec), &press, taken, typed) || traverses
 }
 
@@ -1264,7 +1275,8 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
     // no Alt to the app's commands, not Open and Close). The arrow key, not its move, decides: on macOS Cmd+Left and
     // Cmd+Right are line moves (Start, End), which no stop keeps as arrows, yet a divider must still leave them to the
     // shortcuts. A stop that acts on its moves (`KeyUse::moves`) speaks for its arrows as one that keeps them does.
-    if undeclared_arrow(&stop.keys, press.key, press.mods) {
+    // The document canvas leaves the keys of a bound command too (`canvas_key_runs`).
+    if undeclared_arrow(&stop.keys, press.key, press.mods) || canvas_key_runs(ctx, rec, press) {
         return PressRoute::Free;
     }
     match keys::intent(os, press.key, press.mods, stop.role) {
@@ -1275,8 +1287,8 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             let leaves_row = !caret && is_vertical(mv) && focus::is_row_child(ctx, stop);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
-            // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
-            if (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
+            // command, ahead of its roving group and the scroll owner.
+            if !leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord) {
                 PressRoute::Free
             } else {
                 PressRoute::Move(mv, mods)

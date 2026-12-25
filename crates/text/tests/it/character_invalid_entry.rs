@@ -19,7 +19,7 @@ use egui::{Id, Key, Modifiers, vec2};
 const START: f32 = 30.0;
 
 /// A host whose number format is the region `tag`'s, whatever the machine's region is.
-fn region_host(tag: &str) -> Arc<Host> {
+pub(crate) fn region_host(tag: &str) -> Arc<Host> {
     // English is the source language, not a catalog: one catalog loaded, the format set apart.
     let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), "@id\ttrial.save\tSpeichern\n".to_owned())], &["de"]);
     assert!(problems.is_empty(), "{problems:?}");

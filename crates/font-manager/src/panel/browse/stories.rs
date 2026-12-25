@@ -15,11 +15,8 @@ fn data(name: &str, state: CardState) -> CardData {
         meta: "4 styles · Sans serif · Google Fonts".to_owned(),
         sample: SAMPLE.to_owned(),
         points: 36.0,
-        curated: true,
         state,
-        apply: false,
-        cancel: None,
-        face: None,
+        ..CardData::empty()
     }
 }
 

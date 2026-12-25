@@ -41,13 +41,18 @@ impl AccountName {
 
     /// The name with its "@" for a sentence, cut when it is too long for a line of a narrow panel.
     pub(crate) fn short(&self) -> String {
-        let mut taken = 0;
-        let fits = self.0.chars().take_while(|letter| {
-            taken += room(*letter);
-            taken <= MAX_NAME
-        });
-        shown(&self.0, fits.count())
+        short(&self.0)
     }
+}
+
+/// `name`, cut with an ellipsis when it is too long for a line of a narrow panel.
+pub(crate) fn short(name: &str) -> String {
+    let mut taken = 0;
+    let fits = name.chars().take_while(|letter| {
+        taken += room(*letter);
+        taken <= MAX_NAME
+    });
+    shown(name, fits.count())
 }
 
 /// `sentence` without the period after a name that was cut: "…." reads as four dots.
@@ -197,6 +202,8 @@ pub enum WebPage {
     Help,
     /// Where an account is made.
     CreateAccount,
+    /// What credits are and what they cost.
+    AboutCredits,
     /// Where the desktop app is downloaded.
     DesktopApp,
 }
@@ -226,6 +233,13 @@ pub enum AccountAction {
 /// `credits` with their unit, in the number format of `env`: "1,512 credits", "1 credit".
 pub(crate) fn credits_text(env: &Env, words: &ArtCraftWords, credits: u64) -> String {
     words.credits.text(credits, &env.format().integer(credits))
+}
+
+/// The last known balance `last` as a line that says when it was read: "512 credits, last checked 10:42".
+pub(crate) fn last_checked_text(env: &Env, words: &ArtCraftWords, last: LastBalance) -> String {
+    let style = if last.at.date == last.today { DateStyle::TIME } else { DateStyle::DATE_TIME };
+    let time = env.dates().format(last.at, style);
+    words.credits_last.fill(&[("credits", &credits_text(env, words, last.credits)), ("time", &time)])
 }
 
 /// The last known balance `last` as a sentence, with its date when it was read on another day.

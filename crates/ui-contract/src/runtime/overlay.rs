@@ -445,7 +445,10 @@ impl RunningPopups {
 }
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
-    let viewport = pass::current_viewport(ctx);
+    with_pass_of(ctx, pass::current_viewport(ctx), f)
+}
+
+fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass) -> R) -> R {
     PerViewport::<Stamped<Pass>>::with_pass(
         ctx,
         viewport,
@@ -507,6 +510,22 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
         return;
     }
     push_close(ctx, id, why, Wait::Owner);
+}
+
+/// Queues a close of the layer `id` that the latest pass of another viewport showed, and wakes that viewport to take it;
+/// nothing when that pass did not show the layer. A viewport waiting in its pass for the running child it opened may not
+/// have come to the layer yet; its pass before then says whether the layer is shown.
+pub(crate) fn request_close_in(ctx: &Context, viewport: ViewportId, id: Id, why: CloseReason) {
+    let waiting = pass_state::outer_running(ctx, viewport);
+    let shown = PerViewport::<Stamped<Pass>>::with_existing(ctx, viewport, |pass| {
+        let pass = pass.value();
+        let of = |entries: &[OpenEntry]| entries.iter().find(|entry| entry.id == id).map(|entry| !entry.exiting);
+        of(&pass.current).or_else(|| if waiting { of(&pass.last) } else { None }).unwrap_or(false)
+    });
+    if shown == Some(true) {
+        push_close(ctx, id, why, Wait::Owner);
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -1355,7 +1374,14 @@ pub fn hold_for_new_modal(ctx: &Context) {
 /// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> = with_pass(ctx, |pass| {
+    end_stack_dialog_in(ctx, pass::current_viewport(ctx), dialog);
+}
+
+/// [`end_stack_dialog`] for a dialog whose layers showed in the window `viewport`, which is not the running one when the
+/// dialog showed in its parent's own window and closes from the host's.
+#[doc(hidden)]
+pub fn end_stack_dialog_in(ctx: &Context, viewport: ViewportId, dialog: Id) {
+    let shown: Vec<Id> = with_pass_of(ctx, viewport, |pass| {
         let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
         pass.current.retain(|entry| entry.dialog != Some(dialog));
         shown
@@ -1363,7 +1389,7 @@ pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
-        crate::runtime::focus::end_scope(ctx, id);
+        crate::runtime::focus::end_scope(ctx, viewport, id);
     }
 }
 

@@ -11,6 +11,7 @@
 pub(crate) mod crop;
 // The full-window dialog family; `dialog` re-exports it.
 mod display_part;
+mod drawn_surround;
 pub(crate) mod full_window;
 pub(crate) mod full_window_parts;
 mod march;
@@ -41,7 +42,7 @@ pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
 pub use tool_host::{
-    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoom, ViewZoomStep, tool_pass,
 };
 
 mod raster_source;
@@ -1574,6 +1575,10 @@ impl Component for Canvas<'_> {
 
     /// The mark of a running middle-button autoscroll, over the body's picture and controls, clipped to the canvas.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // Only a run that painted the canvas says what the body no longer shows.
+        if self.picture.is_some() {
+            drawn_surround::end_body(&cx.response.ctx, cx.response.id);
+        }
         self.paint_snapped(ui, cx);
         let (Some(at), Some((fill, ink))) = (self.settled.and_then(|settled| settled.mark), cx.style.mark) else { return };
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));

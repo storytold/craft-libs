@@ -451,12 +451,15 @@ pub struct LengthUnits {
     pub pixels_per_inch: f64,
     /// The unit a number typed without a unit is in; `None` for `shown` ([`LengthUnits::bare_in`]).
     pub bare: Option<UnitKind>,
+    /// Points per inch of a `stored` in Points or Picas; `None` for the scope's [`PointSize`]
+    /// ([`LengthUnits::stored_points`]).
+    pub stored_points_per_inch: Option<f64>,
 }
 
 impl LengthUnits {
     /// A length kept in `stored` and shown in `shown`, with `pixels_per_inch` sizing pixels.
     pub const fn new(stored: UnitKind, shown: UnitKind, pixels_per_inch: f64) -> Self {
-        LengthUnits { stored, shown, pixels_per_inch, bare: None }
+        LengthUnits { stored, shown, pixels_per_inch, bare: None, stored_points_per_inch: None }
     }
 
     /// A number typed without a unit is in `unit` rather than in the shown unit (a preference such as "numbers
@@ -464,6 +467,15 @@ impl LengthUnits {
     #[must_use]
     pub const fn bare_in(mut self, unit: UnitKind) -> Self {
         self.bare = Some(unit);
+        self
+    }
+
+    /// The stored Points or Picas count `points_per_inch` to the inch whatever the scope's [`PointSize`], for a
+    /// document that keeps PostScript points while the user reads and types traditional ones. The shown unit and
+    /// typed units follow the scope.
+    #[must_use]
+    pub const fn stored_points(mut self, points_per_inch: f64) -> Self {
+        self.stored_points_per_inch = Some(points_per_inch);
         self
     }
 }
@@ -776,9 +788,14 @@ impl Units {
 
     /// How many units of `kind` make an inch, for Pixels (at `pixels_per_inch`) and the length kinds.
     fn length_per_inch(&self, kind: UnitKind, pixels_per_inch: f64) -> Option<f64> {
+        Self::length_per_inch_at(kind, pixels_per_inch, self.points_per_inch())
+    }
+
+    /// As [`length_per_inch`](Self::length_per_inch), with Points and Picas of `points_per_inch` to the inch.
+    fn length_per_inch_at(kind: UnitKind, pixels_per_inch: f64, points_per_inch: f64) -> Option<f64> {
         let per = match kind {
             UnitKind::Pixels => Some(pixels_per_inch),
-            kind => kind.per_inch(self.points_per_inch()),
+            kind => kind.per_inch(points_per_inch),
         };
         per.filter(|per| per.is_finite() && *per > 0.0)
     }
@@ -794,7 +811,11 @@ impl Units {
     pub fn length_scale(&self, lengths: LengthUnits) -> Option<f64> {
         Self::length_ratio(
             self.length_per_inch(lengths.shown, lengths.pixels_per_inch)?,
-            self.length_per_inch(lengths.stored, lengths.pixels_per_inch)?,
+            Self::length_per_inch_at(
+                lengths.stored,
+                lengths.pixels_per_inch,
+                lengths.stored_points_per_inch.unwrap_or_else(|| self.points_per_inch()),
+            )?,
         )
     }
 
