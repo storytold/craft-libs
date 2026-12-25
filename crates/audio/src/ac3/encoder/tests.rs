@@ -221,9 +221,8 @@ fn surround_compatibility_downmix_retains_correlated_signal_headroom() -> Result
     Ok(())
 }
 
-/// Encode planar PCM, decode it with this crate's decoder and return the SNR in dB of each
-/// channel over `range` (input sample positions; the decoded stream is 256 samples late).
-/// Encode and decode with the crate's own decoder; the output lags the input by 256 samples.
+/// Encode planar PCM, decode it with this crate's decoder and return the decoded planes, which
+/// lag the input by 256 samples.
 fn round_trip(cfg: Config, input: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
     let mut encoder = Encoder::new(cfg)?;
     let mut packets = encoder.push(&input.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
@@ -242,6 +241,7 @@ fn round_trip(cfg: Config, input: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, Box<dyn 
     Ok(decoded)
 }
 
+/// The SNR in dB of each channel of a [`round_trip`] over `range` (input sample positions).
 fn round_trip_snr(cfg: Config, input: &[Vec<f32>], range: std::ops::Range<usize>) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
     let decoded = round_trip(cfg, input)?;
     Ok(input
