@@ -1672,6 +1672,47 @@ fn turnover_error(root: &Obj) -> String {
     turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), None).err().map(|e| e.to_string()).unwrap_or_default()
 }
 
+/// A host that asks for them gets such cuts, and can tell them from the others.
+#[test]
+fn a_turnover_cut_past_its_files_declared_length_can_be_kept() {
+    let rate = FrameRate::FPS_24;
+    let bytes = audio_turnover_with(|i, name| vec![clip(rate, i, 0, 24, name), clip(rate, i, 1, 24, name)], Some(48_000));
+    let kept = turnover::read_with(&bytes, None, turnover::Options::default().keep_overruns()).unwrap();
+    for track in &kept.tracks {
+        let holds: Vec<_> = track.cuts.iter().map(|c| kept.sources[c.source].holds(c)).collect();
+        assert_eq!(holds, [true, false]);
+    }
+}
+
+/// The files of a document's media items are listed with the item each belongs to, also when other
+/// audio is embedded, which the turnover reader refuses.
+#[test]
+fn linked_files_are_listed_beside_embedded_audio() {
+    let bytes = audio_turnover();
+    let want: Vec<_> = turnover::read(&bytes, None).unwrap().sources.iter().map(|s| s.reference).collect();
+    let mut root = store::read(&bytes).unwrap();
+    let master = turnover_mobs(&mut root).iter().find(|m| m.class == cls::MASTER_MOB).and_then(|m| m.mob_id(pid::MOB_ID)).unwrap();
+    let of = |bytes: Vec<u8>| -> Vec<_> {
+        let files = turnover::linked_files(std::io::Cursor::new(bytes)).unwrap();
+        files.into_iter().filter(|f| f.item == master).map(|f| f.file.reference).collect()
+    };
+    let mut listed = of(bytes);
+    listed.sort_by_key(|r| want.iter().position(|w| w == r));
+    assert_eq!(listed, want);
+
+    let rate = FrameRate::FPS_24;
+    let mut inside = source("inside", "inside.wav", CKind::Sound, rate, 24, None);
+    (inside.path, inside.embedded) = (None, Some(vec![0; 4 * 48_000]));
+    let outside = source("outside", "outside.wav", CKind::Sound, rate, 24, None);
+    let items = |i: usize| vec![clip(rate, i, 0, 1, "cut")];
+    let tracks = vec![track(CKind::Sound, "In", 1, items(0)), track(CKind::Sound, "Out", 2, items(1))];
+    let doc = Document { compositions: vec![composition("Both", rate, tracks)], sources: vec![inside, outside], ..Default::default() };
+    let bytes = written(&doc, false);
+    assert!(turnover::read(&bytes, None).is_err());
+    let files = turnover::linked_files(std::io::Cursor::new(bytes)).unwrap();
+    assert!(files.iter().any(|f| f.file.locator.as_deref().is_some_and(|l| l.ends_with("outside.wav"))));
+}
+
 #[test]
 fn damaged_turnovers_never_panic() {
     let bytes = audio_turnover();
@@ -1689,6 +1730,8 @@ fn damaged_turnovers_never_panic() {
             g[at] = (seed >> 40) as u8;
         }
         let _ = turnover::read(&g, None);
+        let _ = turnover::read_with(&g, None, turnover::Options::default().keep_overruns());
+        let _ = turnover::linked_files(std::io::Cursor::new(g));
     }
 }
 
