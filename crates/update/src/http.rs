@@ -391,9 +391,13 @@ impl Http {
         let (start, total) = match status {
             200 => (0, header("content-length").and_then(|v| v.parse::<u64>().ok()).filter(|n| *n > 0).unwrap_or(size)),
             206 => match header("content-range").as_deref().and_then(parse_content_range) {
-                Some((start, Some(total))) => (start, total),
-                Some((start, None)) => (start, size),
-                None => return Err(retry("the server sent an unreadable partial response".into(), false)),
+                Some((start, total)) if start == have => (start, total.unwrap_or(size)),
+                // Asking for the same range again gets the same answer: throw the part
+                // away so the next request asks for the whole file.
+                _ => {
+                    let _ = std::fs::remove_file(part);
+                    return Err(retry("the server sent an unusable partial response".into(), false));
+                }
             },
             // The range is past the end: the part file is already complete (or wrong; the
             // checksum decides).
@@ -417,7 +421,7 @@ impl Http {
         }
         // Open the part file at the right place: a 200 restarts it, a 206 continues it.
         let mut file = match (status, start) {
-            (206, s) if s == have => std::fs::OpenOptions::new().append(true).open(part),
+            (206, s) if s == have && have > 0 => std::fs::OpenOptions::new().append(true).open(part),
             _ => std::fs::File::create(part),
         }
         .map_err(|e| AttemptError::Fatal(format!("couldn't save the download ({e})")))?;
