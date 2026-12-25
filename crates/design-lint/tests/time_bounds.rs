@@ -1058,6 +1058,230 @@ fn a_time_beside_a_long_table_keeps_its_field() {
 }
 
 #[test]
+fn a_field_of_a_value_too_large_to_hold_part_by_part_keeps_the_reading() {
+    let zeros = "0, ".repeat(256);
+    let rows = "(start.elapsed(), 1), ".repeat(200);
+    let body = format!(
+        concat!(
+            "    let value = (start.elapsed(), {zeros});\n",
+            "    assert!(value.0 < LIMIT);\n",
+            "    let rows = [{rows}];\n",
+            "    assert!(rows[7].0 < LIMIT);\n",
+            "    let nested = ((start.elapsed(), [{zeros}]), 1);\n",
+            "    assert!(nested.0.0 < LIMIT);\n",
+            "    assert!(nested.1 < LIMIT);\n",
+            "    let (first, ..) = value;\n",
+            "    assert!(first < LIMIT);\n",
+            "    let order = (deadline.duration_since(SystemTime::now()), {zeros});\n",
+            "    assert_eq!(order.0.is_ok(), true);\n",
+            "    let mut late = (start.elapsed(), {zeros});\n",
+            "    late = (Duration::ZERO, {zeros});\n",
+            "    assert!(late.0 < LIMIT);\n",
+            "    late.256 = start.elapsed();\n",
+            "    assert!(late.256 < LIMIT);\n",
+            "    let table = [{zeros}{zeros}];\n",
+            "    assert!(table[0] < LIMIT);\n",
+        ),
+        zeros = zeros,
+        rows = rows,
+    );
+    let found: Vec<_> = hits(&in_test(&body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [4, 6, 8, 11, 13, 18]);
+}
+
+#[test]
+fn nested_maps_share_a_limit_on_closure_reads() {
+    let elements: Vec<_> = (0..16_u32)
+        .map(|bits| (0..4).map(|bit| if bits >> bit & 1 == 0 { "Duration::ZERO" } else { "start.elapsed()" }).collect::<Vec<_>>().join(", "))
+        .map(|fields| format!("({fields})"))
+        .collect();
+    let reads = |levels: usize| {
+        let maps = format!("{}{}", "values.map(|v| ".repeat(levels), "v.0") + &")".repeat(levels);
+        let body = format!("    let values = [{}];\n    let times = {maps};\n    assert!(start.elapsed() < LIMIT);\n", elements.join(", "));
+        crate::time_bounds::CLOSURE_READS.with(|work| work.set(0));
+        assert_eq!(hits(&in_test(&body), false), [(5, TIME_BOUND)]);
+        crate::time_bounds::CLOSURE_READS.with(std::cell::Cell::get)
+    };
+    assert_eq!(reads(1), 16);
+    assert_eq!(reads(2), 16 + 256);
+    let deep = reads(6);
+    assert!(deep <= 4097 * 6, "{deep}");
+    // A closure that is read once with every element still reports a bound inside it.
+    let maps = "values.map(|v| ".repeat(6) + "assert!(v.0 < LIMIT)" + &")".repeat(6);
+    let body =
+        format!("    let values = [{}];\n    {maps};\n    let times = values.map(|v| v.1);\n    assert!(times[2] < LIMIT);\n", elements.join(", "));
+    assert_eq!(hits(&in_test(&body), false), [(4, TIME_BOUND), (6, TIME_BOUND)]);
+}
+
+#[test]
+fn and_then_keeps_which_time_is_later() {
+    let body = concat!(
+        "    let deadline = SystemTime::now() + WAIT;\n",
+        "    let later = Ok::<u8, ()>(1).and_then(|_| deadline.duration_since(SystemTime::now()));\n",
+        "    assert_eq!(later.is_ok(), true);\n",
+        "    let later = work().and_then(|_| deadline.duration_since(SystemTime::now()).map(|_| ()));\n",
+        "    assert_eq!(later.is_ok(), true);\n",
+        "    let later = deadline.duration_since(SystemTime::now()).and_then(|_| work());\n",
+        "    assert_eq!(later.is_ok(), true);\n",
+        "    let timed = work().map(|()| start.elapsed());\n",
+        "    assert_eq!(timed.is_ok(), true);\n",
+        "    let fixed = work().and_then(|_| other());\n",
+        "    assert_eq!(fixed.is_ok(), true);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (7, TIME_BOUND), (9, TIME_BOUND)]);
+}
+
+#[test]
+fn an_option_that_depends_on_the_later_time_bounds_the_clock() {
+    let body = concat!(
+        "    let deadline = Instant::now() + WAIT;\n",
+        "    let on_time = deadline.checked_duration_since(Instant::now()).map(|_| ());\n",
+        "    assert_eq!(on_time.is_some(), true);\n",
+        "    assert_eq!(on_time.is_none(), false);\n",
+        "    assert_eq!(on_time.ok_or(Late).is_ok(), true);\n",
+        "    let on_time = finish.duration_since(SystemTime::now()).map(|_| 0);\n",
+        "    assert_eq!(on_time.ok().is_some(), true);\n",
+        "    assert_eq!(on_time.unwrap().is_zero(), true);\n",
+        "    assert_eq!(work().map(|_| ()).is_some(), true);\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [5, 6, 7, 9]);
+}
+
+#[test]
+fn a_fold_keeps_the_reading_that_it_starts_from() {
+    let body = concat!(
+        "    let total = [Duration::ZERO].iter().fold(start.elapsed(), |acc, d| acc.max(*d));\n",
+        "    assert!(total < LIMIT);\n",
+        "    let total = waits.iter().map(|_| start.elapsed()).fold((start.elapsed(), 0), |(sum, n), d| (sum + d, n + 1));\n",
+        "    assert!(total.0 < LIMIT);\n",
+        "    assert!(waits.iter().fold(start.elapsed(), Duration::max) < LIMIT);\n",
+        "    let add = |_, _| start.elapsed();\n",
+        "    assert!(waits.iter().fold(Duration::ZERO, add) < LIMIT);\n",
+        "    assert_eq!(waits.iter().fold(0, |n, _| n + 1), 3);\n",
+        "    assert_eq!(waits.iter().fold(Duration::ZERO, Duration::max), WAIT);\n",
+        "    assert_eq!(total.0, WAIT);\n",
+        "    let stats = waits.iter().map(|_| start.elapsed()).fold((start.elapsed(), 0), |(sum, n), d| (sum + d, n + 1));\n",
+        "    assert_eq!(stats.1, 3);\n",
+        "    assert_eq!(counts.iter().scan(start.elapsed(), |_, n| Some(n)).max(), Some(3));\n",
+        "    let step = |_: &mut Duration, n: &usize| Some(*n);\n",
+        "    assert_eq!(counts.iter().scan(start.elapsed(), step).max(), Some(3));\n",
+        "    assert!(counts.iter().scan(start.elapsed(), |sum, _| Some(*sum)).max().unwrap() < LIMIT);\n",
+        "    let times = [start.elapsed()];\n",
+        "    let (first, worst) = times.iter().fold((start.elapsed(), Duration::ZERO), |(first, worst), t| (first, worst.max(*t)));\n",
+        "    assert!(worst < LIMIT);\n",
+    );
+    let found: Vec<_> = hits(&in_test(body), false).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(found, [4, 6, 7, 9, 12, 18, 21]);
+}
+
+#[test]
+fn a_mapper_that_returns_a_truth_value_gives_no_reading() {
+    for (mapper, count) in [
+        ("|t: Duration| -> bool { t.is_zero() }", 0),
+        ("|t| t.is_zero()", 0),
+        ("|t| !t.is_zero()", 0),
+        ("|t| { t > WAIT }", 0),
+        ("|t| t.as_secs_f64().is_finite()", 0),
+        ("|t| check(t)", 1),
+        ("|t: Duration| -> Duration { t }", 1),
+        ("|t: Duration| -> Timing { Timing(t) }", 1),
+        ("zero", 0),
+        ("same", 1),
+    ] {
+        let functions = "    fn zero(t: Duration) -> bool { t.is_zero() }\n    fn same<T>(t: T) -> T { t }\n";
+        for body in [
+            format!("    let flags = [start.elapsed()].map({mapper});\n    assert_eq!(flags[0], expected);\n{functions}"),
+            format!("    let mapper = {mapper};\n    assert_eq!([start.elapsed()].map(mapper)[0], expected);\n{functions}"),
+        ] {
+            assert_eq!(hits(&in_test(&body), false).len(), count, "{body}");
+        }
+    }
+}
+
+#[test]
+fn a_stored_closure_gives_each_adapter_what_it_returns() {
+    for adapter in ["and_then", "filter_map", "flat_map", "map", "map_while"] {
+        for (closure, count) in [("|_| Some(start.elapsed())", 1), ("|_| Some(3)", 0)] {
+            for body in [
+                format!("    let next = {closure};\n    let found = steps().{adapter}(next);\n    assert!(found.max().unwrap() < LIMIT);\n"),
+                format!("    let found = steps().{adapter}({closure});\n    assert!(found.max().unwrap() < LIMIT);\n"),
+            ] {
+                assert_eq!(hits(&in_test(&body), false).len(), count, "{body}");
+            }
+        }
+    }
+    let body = concat!(
+        "    let later = |_| deadline.duration_since(SystemTime::now()).map(|_| ());\n",
+        "    assert_eq!(work().and_then(later).is_ok(), true);\n",
+        "    let row = |_| [Duration::ZERO, start.elapsed()];\n",
+        "    assert!((0..2).flat_map(row).max().unwrap() < LIMIT);\n",
+        "    let runs: Vec<_> = (0..3).map(|_| Ok((start.elapsed(), 3))).filter_map(Result::ok).collect();\n",
+        "    assert_eq!(runs[0].1, 3);\n",
+        "    assert!(runs[0].0 < LIMIT);\n",
+        "    let kept: Vec<_> = [start.elapsed()].into_iter().filter_map(|t| t.is_zero().then_some(t)).collect();\n",
+        "    assert!(kept[0] < LIMIT);\n",
+        "    let runs: Vec<_> = (0..3).map(|_| Some((start.elapsed(), 3))).flat_map(Option::into_iter).collect();\n",
+        "    assert_eq!(runs[0].1, 3);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (6, TIME_BOUND), (9, TIME_BOUND), (11, TIME_BOUND)]);
+}
+
+#[test]
+fn a_helper_that_keeps_its_input_through_a_statement_returns_it() {
+    for (statement, count) in [
+        ("assert!({ out += d; true });", 1),
+        ("assert!({ save(&mut out, d); true });", 1),
+        ("assert!(save(&mut out, d));", 1),
+        ("assert!(out.insert(d));", 1),
+        ("assert!(keep!(out, d));", 1),
+        ("println!(\"{}\", out.replace(d));", 1),
+        ("let mut save = |t| out = t; save(d);", 1),
+        ("assert!(d >= Duration::ZERO, \"{d:?}\");", 0),
+        ("assert!(!d.is_zero());", 0),
+        ("assert!(valid(d));", 0),
+        ("assert!(close(d, WAIT));", 0),
+        ("assert!(!LIMITS.contains(&d));", 0),
+        ("assert!(near(d.as_secs_f64() * 2.0, 0.5));", 0),
+        ("assert!(limit.min(d) >= Duration::ZERO);", 0),
+        ("assert!(limits.contains(&d));", 1),
+        ("assert_eq!(rows.len(), count(&rows, 3));", 0),
+        ("println!(\"{:?} {n}\", d.as_millis(), n = 3);", 0),
+        ("report(&d);", 0),
+    ] {
+        let src = format!(
+            "fn t() {{\n    let times = [Instant::now().elapsed()].map(echo);\n    assert!(times[0] < LIMIT);\n}}\nfn echo(d: Duration) -> Duration {{ let mut out = Duration::ZERO; {statement} out }}\n"
+        );
+        assert_eq!(lines(&src).into_iter().filter(|line| *line == 3).count(), count, "{statement}");
+    }
+    let body = concat!(
+        "    let last = Cell::new(Duration::ZERO);\n",
+        "    let save = |took| last.set(took);\n",
+        "    let times = [start.elapsed()].map(|took| { save(took); last.get() });\n",
+        "    assert!(times[0] < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND)]);
+}
+
+#[test]
+fn an_ordered_comparison_stops_at_the_first_different_literals() {
+    for (condition, count) in [
+        ("(0, start.elapsed()) < (1, Duration::ZERO)", 0),
+        ("(-1, start.elapsed()) < (0, Duration::ZERO)", 0),
+        ("[(\"a\", start.elapsed())] <= [(\"b\", LIMIT)]", 0),
+        ("((0, 1), start.elapsed()) < ((0, 2), LIMIT)", 0),
+        ("!((true, start.elapsed()) > (false, LIMIT))", 0),
+        ("(0, start.elapsed()) < (0, LIMIT)", 1),
+        ("(0x1, start.elapsed()) < (1_u8, LIMIT)", 1),
+        ("(n, start.elapsed()) < (1, LIMIT)", 1),
+        ("(start.elapsed(), 0) < (LIMIT, 1)", 1),
+        ("(0, start.elapsed()) == (1, LIMIT)", 1),
+    ] {
+        assert_eq!(hits(&in_test(&format!("    assert!({condition});\n")), false).len(), count, "{condition}");
+    }
+}
+
+#[test]
 fn a_named_rest_and_a_repeated_array_keep_their_elements() {
     let body = concat!(
         "    let [_, rest @ ..] = [Duration::ZERO, start.elapsed(), Duration::ZERO];\n",

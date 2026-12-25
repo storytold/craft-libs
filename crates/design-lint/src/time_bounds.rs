@@ -33,14 +33,19 @@
 //!
 //! A call of a local closure, or of a function that the same file declares, holds what the body returns, through its
 //! tail expression or a `return`, also inside `Some` and `Ok`. A ratio or a comparison of two timings is then a bound
-//! on both. `values.map(closure)` holds what the closure returns. A closure or a function that returns a truth value,
-//! such as `took.is_zero()`, returns no reading. A `let` of a tuple or a slice gives each local its own element, also
-//! in nested ones, and `pair.0` and `times[1]` read or assign one. A comparison of two tuples or arrays compares their
-//! elements. A function is found by its name in the enclosing blocks and their module, through an import from a module
-//! around it, or through `self::` or `super::`; so is a type alias in its return type. Methods, associated functions,
-//! and functions and aliases of other files are not followed. A function that returns the span between two
-//! instants it does not sample (`fn left(end: Instant, now: Instant)`) returns no reading, since a test can pass it
-//! fixed instants. The time since `UNIX_EPOCH` is the instant it is taken from.
+//! on both. `values.map(closure)` holds what the closure returns, and so do `and_then`, `filter_map`, `flat_map` and
+//! `map_while`, also with a function or a local that holds a closure. `map` does not follow whether a `Result` that
+//! its closure returns is `Ok`. A closure or a function that returns a truth value, such as `took.is_zero()`, returns
+//! no reading. One that keeps a time in a `static` or a thread local and reads it back is not followed. A
+//! function, or a closure in a local, that returns a time of its own beside one that it is given holds only its own.
+//! A `let` of a tuple or a slice gives each local its own element, also in nested ones, and `pair.0` and `times[1]`
+//! read or assign one. A comparison of two tuples or arrays compares their elements; `<` and the like stop at the first
+//! two that are different literals. A tuple or an array with more than 256 values counts as one value, and any field of
+//! it may hold a time that one holds. A function is found by its name in the enclosing blocks and their module, through an import
+//! from a module around it, or through `self::` or `super::`; so is a type alias in its return type. Methods,
+//! associated functions, and functions and aliases of other files are not followed. A function that returns the span
+//! between two instants it does not sample (`fn left(end: Instant, now: Instant)`) returns no reading, since a test can
+//! pass it fixed instants. The time since `UNIX_EPOCH` is the instant it is taken from.
 //!
 //! Test code is a test file (`tests.rs`, `*_test.rs`, `*_tests.rs`, a `tests_*` file or folder, a file under
 //! `tests/` or `benches/`, a `testing` folder below `src/`, `crates/testkit`), a file that test code declares with
@@ -97,8 +102,12 @@ const MAX_FUNCTION_PASSES: usize = 8;
 const MAX_PARTS: usize = 256;
 /// The longest `[value; len]` whose elements the check tracks one by one.
 const MAX_REPEATS: usize = 16;
+/// How many more times than once a file's `map` closures are read, for elements that differ. After that, each closure
+/// is read once with all of its elements.
+const MAX_FILE_CLOSURE_PASSES: usize = 4096;
 #[cfg(test)]
 std::thread_local! {
+    pub(crate) static CLOSURE_READS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static CONSTANT_VISITS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_LOOKUPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_TRIVIA_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -136,9 +145,28 @@ const UNWRAPS: [&str; 5] = ["expect", "unwrap", "unwrap_or", "unwrap_or_default"
 /// Methods that give any of the elements of an array.
 const ELEMENTS: [&str; 7] = ["first", "get", "get_mut", "into_iter", "iter", "iter_mut", "last"];
 /// Methods that give what their closure returns for an element: `map`, or `map` and then the elements of each result.
-const MAPS: [&str; 4] = ["and_then", "filter_map", "flat_map", "map"];
-/// Methods that leave a `Result` the one that it was.
-const SAME: [&str; 10] = ["as_deref", "as_mut", "as_ref", "clone", "cloned", "copied", "inspect", "inspect_err", "map_err", "to_owned"];
+const MAPS: [&str; 5] = ["and_then", "filter_map", "flat_map", "map", "map_while"];
+/// Methods that start from their first argument and combine it with each element.
+const FOLDS: [&str; 3] = ["fold", "rfold", "try_fold"];
+/// Functions that a `map` can take by name and that give their input or an `Option` or a `Result` of it.
+const PASSES: [&str; 12] = ["Err", "Ok", "Some", "as_ref", "clone", "cloned", "copied", "identity", "into_iter", "iter", "ok", "to_owned"];
+/// Methods that leave a `Result` or an `Option` with the value that it held.
+const SAME: [&str; 14] = [
+    "as_deref",
+    "as_mut",
+    "as_ref",
+    "clone",
+    "cloned",
+    "copied",
+    "err",
+    "inspect",
+    "inspect_err",
+    "map_err",
+    "ok",
+    "ok_or",
+    "ok_or_else",
+    "to_owned",
+];
 /// Methods whose closure only chooses elements or replaces a missing one.
 const CHOOSES: [&str; 14] = [
     "filter",
@@ -604,6 +632,7 @@ fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>
     let mut passes_left = MAX_FUNCTION_PASSES;
     let (mut findings, functions) = loop {
         let loop_passes_left = Cell::new(MAX_FILE_LOOP_PASSES);
+        let closure_passes_left = Cell::new(MAX_FILE_CLOSURE_PASSES);
         let mut scan = Scan {
             lines: &lines,
             test: usize::from(test_file || tree.attrs.iter().any(is_test_attr)),
@@ -614,6 +643,7 @@ fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>
             exits: Value::default(),
             values: HashMap::new(),
             loop_passes_left: &loop_passes_left,
+            closure_passes_left: &closure_passes_left,
             loops: Vec::new(),
             live: true,
             findings: Vec::new(),
@@ -792,6 +822,9 @@ enum Shape {
     /// One array or collection that stands for every element of a collection, an iterator or an `Option`. When the
     /// elements are neither, the collection is the value that each of them holds.
     Each,
+    /// A tuple or an array too large to hold value by value. It has no parts, and any field or element of it may hold
+    /// what the whole holds.
+    Merged,
 }
 
 impl From<Clocks> for Value {
@@ -815,21 +848,28 @@ impl Value {
 
     /// A collection each of whose elements may hold `element`.
     fn each(element: Self) -> Self {
-        if element.shape == Shape::Tuple { element } else { Self::aggregate(Shape::Each, vec![element]) }
+        if matches!(element.shape, Shape::Tuple | Shape::Merged) { element } else { Self::aggregate(Shape::Each, vec![element]) }
     }
 
     /// This value with at most `MAX_PARTS` values inside it: large ones become single values, or all of it does.
     fn shrunk(mut self) -> Self {
         if self.size() > MAX_PARTS + 1 {
+            let single = |value: Self| if value.tracked() { value.merged() } else { Self::other() };
             if self.parts.len() >= MAX_PARTS {
-                return self.any().into();
+                return single(self);
             }
             let limit = MAX_PARTS / (self.parts.len() + 1);
-            let small = |value: Self| if value.size() > limit { value.any().into() } else { value };
+            let small = |value: Self| if value.size() > limit { single(value) } else { value };
             self.change_parts(small);
             self.returns = self.returns.map(|returns| Box::new(small(*returns)));
         }
         self
+    }
+
+    /// One value for all of it. What a callable inside it returns is left out.
+    fn merged(self) -> Self {
+        let whole = Self { parts: Vec::new(), shape: Shape::Merged, returns: None, ..self };
+        self.parts.into_iter().map(Self::merged).fold(whole, Self::union)
     }
 
     /// How many values it holds, itself included.
@@ -850,6 +890,8 @@ impl Value {
     fn union(mut self, mut other: Self) -> Self {
         let shape = match (self.shape, other.shape) {
             (left, right) if left == right => left,
+            (Shape::Merged, _) => return self.union(other.merged()),
+            (_, Shape::Merged) => return self.merged().union(other),
             _ if self.parts.is_empty() => other.shape,
             _ if other.parts.is_empty() => self.shape,
             (Shape::Array, Shape::Tuple) => return self.union_each(other),
@@ -924,7 +966,7 @@ impl Value {
 
     /// What each element of an array or a collection may hold.
     fn elements(&self) -> Self {
-        if self.shape == Shape::Tuple {
+        if matches!(self.shape, Shape::Tuple | Shape::Merged) {
             return self.clone();
         }
         self.parts.iter().cloned().reduce(Self::union).unwrap_or_else(Self::other)
@@ -940,7 +982,11 @@ impl Value {
 
     /// What field `index` of a tuple holds. `None` when the check does not know the fields.
     fn field(&self, index: usize) -> Option<&Self> {
-        self.parts.get(index).filter(|_| self.shape == Shape::Tuple)
+        match self.shape {
+            Shape::Tuple => self.parts.get(index),
+            Shape::Merged => Some(self),
+            Shape::Array | Shape::Each => None,
+        }
     }
 
     /// What a `Result` or an `Option` holds.
@@ -950,13 +996,19 @@ impl Value {
     }
 
     /// What `map` gives. `mapper` tells what the closure returns for an input, when the check knows it. An unknown
-    /// closure may put a reading of its input anywhere in its result.
-    fn mapped<'v>(&self, mapper: impl Fn(&Self) -> Option<&'v Self>) -> Self {
-        let map = |input: &Self| mapper(input).cloned().unwrap_or_else(|| input.clone().union(input.any().into()));
+    /// closure may put a reading of its input anywhere in its result. `flat` gives the elements of each result, as
+    /// `and_then` does.
+    fn mapped(&self, flat: bool, mapper: impl Fn(&Self) -> Option<Self>) -> Self {
+        let map = |input: &Self| mapper(input).unwrap_or_else(|| input.clone().union(input.any().into()));
+        if flat {
+            let inputs = if self.shape == Shape::Array { self.parts.clone() } else { vec![self.elements()] };
+            let result = inputs.iter().map(map).reduce(Self::union).unwrap_or_else(Self::other);
+            return Self { order: self.order.union(result.order), ..Self::each(result.elements()) };
+        }
         if self.shape == Shape::Array {
             return Self::aggregate(Shape::Array, self.parts.iter().map(map).collect());
         }
-        // Whether a `Result` holds a value does not depend on what the closure returns.
+        // Whether a `Result` holds a value does not depend on what the closure of `map` returns.
         Self { order: self.order, ..Self::each(map(&self.elements())) }
     }
 
@@ -964,7 +1016,9 @@ impl Value {
     /// the position of a `..`. `None` when that element holds no reading that the check tracks.
     fn element(&self, index: usize, len: usize, rest: Option<usize>, slice: bool) -> Option<Self> {
         let after = |index: usize| (self.parts.len() + index).checked_sub(len);
-        let value = if slice && self.shape != Shape::Array {
+        let value = if self.shape == Shape::Merged {
+            self.clone()
+        } else if slice && self.shape != Shape::Array {
             if rest == Some(index) { self.clone() } else { self.elements() }
         } else if rest == Some(index) {
             let parts = after(index + 1).and_then(|end| self.parts.get(index..end)).unwrap_or_default();
@@ -983,10 +1037,15 @@ impl Value {
             return;
         };
         match *step {
+            _ if self.shape == Shape::Merged => *self = std::mem::take(self).union(value),
             Step::Field(_) if self.shape != Shape::Tuple => return,
             Step::Field(field) => {
                 if field >= self.parts.len() {
-                    if !value.tracked() || field >= MAX_PARTS {
+                    if !value.tracked() {
+                        return;
+                    }
+                    if field >= MAX_PARTS {
+                        *self = std::mem::take(self).merged().union(value);
                         return;
                     }
                     self.parts.resize(field + 1, self.clock.into());
@@ -1205,6 +1264,7 @@ struct Scan<'a> {
     /// Expression values at their evaluation points, without those that hold no clock value.
     values: HashMap<*const Expr, Value>,
     loop_passes_left: &'a Cell<usize>,
+    closure_passes_left: &'a Cell<usize>,
     loops: Vec<LoopContinues>,
     live: bool,
     findings: Vec<Finding>,
@@ -1245,7 +1305,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             } else if !f.sig.inputs.is_empty() {
                 let mut names = Names::default();
                 f.sig.inputs.iter().for_each(|input| names.visit_fn_arg(input));
-                if !names.mentioned(|mention| mention.visit_block(&f.block)) {
+                if returns_truth(&f.sig.output) || !names.mentioned(&|path| s.local(path).is_some(), |mention| mention.visit_block(&f.block)) {
                     s.returned.insert(std::ptr::from_ref(f), Value::other());
                 }
             }
@@ -1377,8 +1437,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                     && self.live
                 {
                     let receiver = self.value(&m.receiver);
-                    let mapped = self.map_value(&receiver, closure);
-                    if m.method == "map" { mapped } else { Value { order: receiver.order, ..Value::each(mapped.elements().elements()) } }
+                    self.map_value(&receiver, closure, m.method != "map")
                 } else {
                     Value::default()
                 }
@@ -1473,20 +1532,22 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 }
 
 impl Scan<'_> {
-    /// What `receiver.map(closure)` holds. The closure is read once with each different element, or with all of them
-    /// when there are more than `MAX_REPEATS`.
-    fn map_value(&mut self, receiver: &Value, closure: &syn::ExprClosure) -> Value {
+    /// What `receiver.map(closure)` holds, or `receiver.and_then(closure)` with `flat`. The closure is read once with
+    /// each different element, or with all of them when there are more than `MAX_REPEATS` or too few passes are left.
+    fn map_value(&mut self, receiver: &Value, closure: &syn::ExprClosure, flat: bool) -> Value {
         let mut inputs: Vec<Value> = Vec::new();
         for element in if receiver.shape == Shape::Array { receiver.parts.clone() } else { vec![receiver.elements()] } {
             if !inputs.contains(&element) {
                 inputs.push(element);
             }
         }
-        if inputs.len() > MAX_REPEATS {
-            inputs = inputs.into_iter().reduce(Value::union).into_iter().collect();
+        // A closure inside this one is read again in each of these passes.
+        match self.closure_passes_left.get().checked_sub(inputs.len().saturating_sub(1)) {
+            Some(left) if inputs.len() <= MAX_REPEATS => self.closure_passes_left.set(left),
+            _ => inputs = inputs.into_iter().reduce(Value::union).into_iter().collect(),
         }
         let results: Vec<_> = inputs.iter().map(|input| self.closure_value(closure, Some(input.clone())).returns).collect();
-        receiver.mapped(|element| results.get(inputs.iter().position(|input| input == element).unwrap_or(0)).and_then(Option::as_deref))
+        receiver.mapped(flat, |element| results.get(inputs.iter().position(|input| input == element).unwrap_or(0))?.as_deref().cloned())
     }
 
     /// What a method gives that the check does not know. A closure that reads a time may put it anywhere in the result.
@@ -1496,16 +1557,44 @@ impl Scan<'_> {
             Expr::Closure(closure) if !closure.inputs.is_empty() => Some((closure, self.value(arg).returns)),
             _ => None,
         });
-        let Some((closure, returns)) = closure.filter(|_| !CHOOSES.iter().any(|name| m.method == *name)) else { return receiver };
+        let folds = FOLDS.iter().any(|name| m.method == *name);
+        let start = m.args.first().filter(|_| folds || closure.as_ref().is_some_and(|(closure, _)| closure.inputs.len() > 1));
+        let start_expr = start;
+        let mut start = Value { returns: None, ..start_expr.map_or_else(Value::other, |start| self.value(start)) };
+        // What the start holds once an unknown closure has added the elements to it. A field that starts as an integer
+        // counts the elements.
+        let added = |mut start: Value| {
+            let clock = receiver.any();
+            for (i, part) in start.parts.iter_mut().enumerate() {
+                if start_expr.and_then(|expr| element_expr(expr, i)).and_then(literal_int).is_none() {
+                    *part = std::mem::take(part).union(clock.into());
+                }
+            }
+            Value { clock: start.clock.union(clock), ..start }
+        };
+        let Some((closure, returns)) = closure.filter(|_| !CHOOSES.iter().any(|name| m.method == *name)) else {
+            let combined = m.args.iter().nth(1).filter(|_| folds).and_then(|combine| self.value(combine).returns);
+            return match combined {
+                Some(combined) => start.union(*combined),
+                None if start.tracked() => added(start),
+                None => receiver,
+            };
+        };
         let element = receiver.elements();
         // The parameters before the last one of `fold` hold what the closure returned before.
         let elements = if m.method == "reduce" { 0 } else { closure.inputs.len() - 1 };
-        let mut names = Names::default();
-        closure.inputs.iter().skip(elements).for_each(|pat| names.timed(pat, Some(&element)));
-        if names.mentioned(|mention| mention.visit_expr(&closure.body)) {
-            receiver.any().into()
+        let mentioned = |pats: &mut dyn Iterator<Item = &Pat>, value: &Value| {
+            let mut names = Names::default();
+            pats.for_each(|pat| names.timed(pat, Some(value)));
+            names.mentioned(&|path| self.local(path).is_some(), |mention| mention.visit_expr(&closure.body))
+        };
+        // `scan` gives what the closure returns, which rests on the start only when the closure reads it.
+        if m.method == "scan" && !mentioned(&mut closure.inputs.iter().take(elements), &start) {
+            start = Value::other();
+        }
+        if mentioned(&mut closure.inputs.iter().skip(elements), &element) {
+            if start.tracked() { added(start) } else { receiver.any().into() }
         } else {
-            let start = m.args.first().filter(|_| closure.inputs.len() > 1).map_or_else(Value::other, |start| self.value(start));
             Value { returns: None, ..start.union(returns.map_or_else(Value::other, |returned| *returned)) }
         }
     }
@@ -1528,6 +1617,8 @@ impl Scan<'_> {
 
     /// `input` is what a call passes, when the check knows it.
     fn closure_value(&mut self, e: &syn::ExprClosure, input: Option<Value>) -> Value {
+        #[cfg(test)]
+        CLOSURE_READS.with(|work| work.set(work.get() + 1));
         let before = self.scopes.clone();
         let loops = std::mem::take(&mut self.loops);
         let exits = std::mem::take(&mut self.exits);
@@ -1546,9 +1637,13 @@ impl Scan<'_> {
         self.loops = loops;
         self.live = true;
         let untimed = matches!(&e.output, ReturnType::Type(_, ty) if !self.holds_time(ty));
-        let returned = if untimed { Value::other() } else { value.returned() };
-        // What a closure makes of a parameter that may hold a reading is unknown.
-        let known = returned.tracked() || element.is_some() || !names.mentioned(|mention| mention.visit_expr(&e.body));
+        let truth = returns_truth(&e.output) || is_truth(&e.body);
+        let returned = if untimed || truth { Value::other() } else { value.returned() };
+        // What a closure makes of a parameter that may hold a reading is unknown, but a truth value is not a time.
+        let known = truth
+            || returned.tracked()
+            || element.is_some()
+            || !names.mentioned(&|path| self.local(path).is_some(), |mention| mention.visit_expr(&e.body));
         Value { returns: known.then(|| Box::new(returned)), ..Value::other() }.shrunk()
     }
 
@@ -1940,7 +2035,8 @@ impl Scan<'_> {
         }
         if TESTS.iter().any(|name| m.method == *name) {
             let receiver = self.value(&m.receiver);
-            return Value { truth: Clocks(receiver.clock.union(receiver.truth).0 & !Clocks::OTHER.0), ..Value::other() };
+            let order = if m.method == "is_zero" { Clocks::default() } else { receiver.order };
+            return Value { truth: Clocks(receiver.clock.union(receiver.truth).union(order).0 & !Clocks::OTHER.0), ..Value::other() };
         }
         if UNWRAPS.iter().any(|name| m.method == *name) {
             return self.value(&m.receiver).unwrapped();
@@ -1960,9 +2056,11 @@ impl Scan<'_> {
         {
             return Value::aggregate(Shape::Tuple, vec![self.value(&m.receiver).elements(), self.value(arg).elements()]);
         }
-        if m.method == "map" {
+        if MAPS.iter().any(|name| m.method == *name) {
             let mapper = m.args.first().and_then(|arg| self.value(arg).returns);
-            return self.value(&m.receiver).mapped(|_| mapper.as_deref());
+            let passes = matches!(m.args.first(), Some(Expr::Path(p))
+                if self.local(&p.path).is_none() && p.path.segments.last().is_some_and(|name| PASSES.iter().any(|pass| name.ident == *pass)));
+            return self.value(&m.receiver).mapped(m.method != "map", |input| mapper.as_deref().or(passes.then_some(input)).cloned());
         }
         if m.args.is_empty() && (m.method == "min" || m.method == "max") {
             return self.value(&m.receiver);
@@ -2045,14 +2143,15 @@ impl Scan<'_> {
         }
     }
 
-    /// Whether `test` holds for `left` and `right`, or for two elements at the same position in them.
-    fn compare(&self, left: &Expr, right: &Expr, test: &impl Fn(Operand, Operand) -> bool) -> bool {
-        any_pair((&self.value(left), Some(left)), (&self.value(right), Some(right)), test)
+    /// Whether `test` holds for `left` and `right`, or for two elements at the same position in them. `ordered` is for
+    /// `<` and the like, which read no element after the first two that differ.
+    fn compare(&self, left: &Expr, right: &Expr, ordered: bool, test: &impl Fn(Operand, Operand) -> bool) -> bool {
+        any_pair((&self.value(left), Some(left)), (&self.value(right), Some(right)), ordered, test)
     }
 
     /// Whether any possible values for `small < large` make the comparison a time bound.
     fn capped(&self, small: &Expr, large: &Expr, strict: bool) -> bool {
-        self.compare(small, large, &|small, large| {
+        self.compare(small, large, true, &|small, large| {
             small.clocks.grows()
                 || large.clocks.has(Clock::Remaining)
                 || (large.clocks.has(Clock::SaturatedRemaining) && (strict || !small.zero))
@@ -2092,7 +2191,7 @@ impl Scan<'_> {
         let reading = |Operand { clocks, .. }: Operand, other: Operand| {
             clocks.grows() || clocks.has(Clock::Remaining) || (clocks.has(Clock::SaturatedRemaining) && !other.zero)
         };
-        self.compare(left, right, &|left, right| reading(left, right) || reading(right, left))
+        self.compare(left, right, false, &|left, right| reading(left, right) || reading(right, left))
     }
 
     fn bounding_assertion(&mut self, mac: &syn::Macro) -> bool {
@@ -2112,6 +2211,7 @@ impl Scan<'_> {
             exits: Value::default(),
             values: HashMap::new(),
             loop_passes_left: self.loop_passes_left,
+            closure_passes_left: self.closure_passes_left,
             loops: self.loops.clone(),
             live: true,
             findings: Vec::new(),
@@ -2283,6 +2383,25 @@ fn holds_time(ty: &Type, frames: &[Rc<Frame>], seen: &mut Vec<*const Type>) -> b
     }
 }
 
+fn returns_truth(output: &ReturnType) -> bool {
+    matches!(output, ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(p) if p.path.is_ident("bool")))
+}
+
+/// Whether an expression is a truth value by its form: a comparison, `&&`, `||`, or a method such as `is_zero`.
+fn is_truth(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => is_truth(&p.expr),
+        Expr::Group(g) => is_truth(&g.expr),
+        Expr::Unary(u) => matches!(u.op, UnOp::Not(_)) && is_truth(&u.expr),
+        Expr::Block(b) => matches!(b.block.stmts.last(), Some(syn::Stmt::Expr(tail, None)) if is_truth(tail)),
+        Expr::Binary(b) => {
+            matches!(b.op, BinOp::And(_) | BinOp::Or(_) | BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_))
+        }
+        Expr::MethodCall(m) => m.method.to_string().starts_with("is_"),
+        _ => false,
+    }
+}
+
 /// The names that patterns bind.
 #[derive(Default)]
 struct Names(HashSet<String>);
@@ -2317,9 +2436,10 @@ impl Names {
         }
     }
 
-    /// Whether what `visit` visits mentions one of the names, also inside a macro.
-    fn mentioned(&self, visit: impl FnOnce(&mut Mentions<'_>)) -> bool {
-        let mut mentions = Mentions { names: &self.0, found: false };
+    /// Whether what `visit` visits mentions one of the names, also inside a macro. `outer` tells whether a path names a
+    /// local around it.
+    fn mentioned(&self, outer: &dyn Fn(&syn::Path) -> bool, visit: impl FnOnce(&mut Mentions<'_>)) -> bool {
+        let mut mentions = Mentions { names: &self.0, outer, bound: HashSet::new(), found: false };
         if !self.0.is_empty() {
             visit(&mut mentions);
         }
@@ -2329,10 +2449,71 @@ impl Names {
 
 struct Mentions<'a> {
     names: &'a HashSet<String>,
+    outer: &'a dyn Fn(&syn::Path) -> bool,
+    /// The locals declared so far in what it visits.
+    bound: HashSet<String>,
     found: bool,
 }
 
 impl Mentions<'_> {
+    /// Whether `expr` mentions one of the names.
+    fn within(&self, expr: &Expr) -> bool {
+        let mut inner = Mentions { names: self.names, outer: self.outer, bound: self.bound.clone(), found: false };
+        inner.visit_expr(expr);
+        inner.found
+    }
+
+    /// Whether `expr` holds nothing else than the names, literals and constants, also as `took.as_secs_f64() * 2.0`.
+    fn plain(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reference(r) => self.plain(&r.expr),
+            Expr::Paren(p) => self.plain(&p.expr),
+            Expr::Cast(c) => self.plain(&c.expr),
+            Expr::Unary(u) => self.plain(&u.expr),
+            Expr::Binary(b) => self.plain(&b.left) && self.plain(&b.right),
+            Expr::MethodCall(m) => self.plain(&m.receiver) && m.args.iter().all(|arg| self.plain(arg)),
+            Expr::Lit(_) => true,
+            Expr::Path(p) => {
+                p.path.get_ident().is_some_and(|name| self.names.contains(&name.to_string()))
+                    || p.path.segments.last().is_some_and(|name| !name.ident.to_string().contains(char::is_lowercase))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a call may keep one of the names that it gets: in another operand, or in what a local closure captured.
+    /// A function that keeps one in a `static` or a thread local is not found.
+    fn call_keeps(&self, call: &syn::ExprCall) -> bool {
+        let local = |path: &syn::Path| (self.outer)(path) || path.get_ident().is_some_and(|name| self.bound.contains(&name.to_string()));
+        let function = matches!(&*call.func, Expr::Path(p) if !local(&p.path));
+        !(function && call.args.iter().all(|arg| self.plain(arg))) && call.args.iter().any(|arg| self.within(arg))
+    }
+
+    /// Whether a statement leaves no trace of the names: a call that gets nothing else than them and constants, or a
+    /// macro that checks or prints them.
+    fn discards(&self, stmt: &syn::Stmt) -> bool {
+        match stmt {
+            syn::Stmt::Macro(syn::StmtMacro { mac, .. }) => {
+                let Some(name) = mac.path.segments.last().map(|segment| segment.ident.to_string()) else { return false };
+                let format = matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln");
+                if !format && !name.starts_with("assert") && !name.starts_with("debug_assert") {
+                    return false;
+                }
+                let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else { return false };
+                let mut effects = Effects { mentions: self, found: false };
+                for arg in &args {
+                    // `name = value` names an argument of the format string.
+                    effects.visit_expr(if let Expr::Assign(named) = arg { &named.right } else { arg });
+                }
+                !effects.found
+            }
+            syn::Stmt::Expr(Expr::Call(call), Some(_)) => {
+                matches!(&*call.func, Expr::Path(_)) && call.args.iter().all(|arg| self.plain(arg)) && !self.call_keeps(call)
+            }
+            _ => false,
+        }
+    }
+
     fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
         for token in tokens {
             match token {
@@ -2351,31 +2532,60 @@ impl Mentions<'_> {
     }
 }
 
-/// Whether a statement leaves no trace of the locals in `names`: a call that gets nothing else than them and literals,
-/// or a macro that checks or prints.
-fn discards(stmt: &syn::Stmt, names: &HashSet<String>) -> bool {
-    match stmt {
-        syn::Stmt::Macro(mac) => mac.mac.path.segments.last().is_some_and(|name| {
-            let name = name.ident.to_string();
-            name.starts_with("assert") || name.starts_with("debug_assert") || matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln")
-        }),
-        syn::Stmt::Expr(Expr::Call(call), Some(_)) => {
-            matches!(&*call.func, Expr::Path(_))
-                && call.args.iter().all(|arg| {
-                    let arg = if let Expr::Reference(r) = arg { &*r.expr } else { arg };
-                    matches!(arg, Expr::Lit(_))
-                        || matches!(arg, Expr::Path(p) if p.path.get_ident().is_some_and(|name| names.contains(&name.to_string())))
-                })
+/// Finds what may keep one of the names inside an argument of an assertion: a statement, an assignment, or a call that
+/// gets a name and another operand.
+struct Effects<'a> {
+    mentions: &'a Mentions<'a>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Effects<'_> {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.found {
+            visit::visit_expr(self, expr);
         }
-        _ => false,
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.found |= block.stmts.iter().any(|stmt| !matches!(stmt, syn::Stmt::Expr(_, None)));
+        visit::visit_block(self, block);
+    }
+
+    fn visit_expr_assign(&mut self, _: &'ast syn::ExprAssign) {
+        self.found = true;
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.found |= self.mentions.call_keeps(call);
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let plain = self.mentions.plain(&m.receiver) && m.args.iter().all(|arg| self.mentions.plain(arg));
+        let computes = ARITHMETIC.iter().any(|name| m.method == *name);
+        self.found |= !plain && !computes && m.args.iter().any(|arg| self.mentions.within(arg));
+        visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if !["format", "format_args", "matches"].iter().any(|name| mac.path.is_ident(name)) {
+            let mut inner = Mentions { names: self.mentions.names, outer: self.mentions.outer, bound: HashSet::new(), found: false };
+            inner.tokens(mac.tokens.clone());
+            self.found |= inner.found;
+        }
     }
 }
 
 impl<'ast> Visit<'ast> for Mentions<'_> {
     fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
-        if !discards(stmt, self.names) {
+        if !self.discards(stmt) {
             visit::visit_stmt(self, stmt);
         }
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.bound.insert(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
     }
 
     fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
@@ -2394,21 +2604,56 @@ struct Operand {
     zero: bool,
 }
 
-/// Whether `test` holds for the two values. Two tuples or two arrays of one length are compared element by element.
-/// The expressions are the ones that the values come from, when there are any.
-fn any_pair(left: (&Value, Option<&Expr>), right: (&Value, Option<&Expr>), test: &impl Fn(Operand, Operand) -> bool) -> bool {
+/// Whether `test` holds for the two values. Two tuples or two arrays of one length are compared element by element, and
+/// when `ordered` up to the first two that are different constants. The expressions are the ones that the values come
+/// from, when there are any.
+fn any_pair(left: (&Value, Option<&Expr>), right: (&Value, Option<&Expr>), ordered: bool, test: &impl Fn(Operand, Operand) -> bool) -> bool {
     let len = left.0.parts.len();
     if len > 0 && len == right.0.parts.len() {
-        return (0..len).any(|i| {
-            any_pair(
-                (&left.0.parts[i], left.1.and_then(|expr| element_expr(expr, i))),
-                (&right.0.parts[i], right.1.and_then(|expr| element_expr(expr, i))),
-                test,
-            )
-        });
+        for (i, (left_part, right_part)) in left.0.parts.iter().zip(&right.0.parts).enumerate() {
+            let exprs = (left.1.and_then(|expr| element_expr(expr, i)), right.1.and_then(|expr| element_expr(expr, i)));
+            if any_pair((left_part, exprs.0), (right_part, exprs.1), ordered, test) {
+                return true;
+            }
+            if ordered && matches!(exprs, (Some(left), Some(right)) if differ(left, right)) {
+                return false;
+            }
+        }
+        return false;
     }
     let operand = |(value, expr): (&Value, Option<&Expr>)| Operand { clocks: value.compared(), zero: expr.is_some_and(is_zero) };
     test(operand(left), operand(right))
+}
+
+/// Whether two expressions are different constants: literals, or tuples or arrays of one length that hold two.
+fn differ(left: &Expr, right: &Expr) -> bool {
+    use syn::Lit;
+    match (left, right) {
+        (
+            Expr::Paren(syn::ExprParen { expr, .. }) | Expr::Group(syn::ExprGroup { expr, .. }) | Expr::Reference(syn::ExprReference { expr, .. }),
+            _,
+        ) => differ(expr, right),
+        (_, Expr::Paren(_) | Expr::Group(_) | Expr::Reference(_)) => differ(right, left),
+        (Expr::Tuple(syn::ExprTuple { elems: left, .. }), Expr::Tuple(syn::ExprTuple { elems: right, .. }))
+        | (Expr::Array(syn::ExprArray { elems: left, .. }), Expr::Array(syn::ExprArray { elems: right, .. })) => {
+            left.len() == right.len() && left.iter().zip(right).any(|(left, right)| differ(left, right))
+        }
+        (Expr::Lit(left), Expr::Lit(right)) if !matches!(left.lit, Lit::Int(_)) => match (&left.lit, &right.lit) {
+            (Lit::Bool(left), Lit::Bool(right)) => left.value != right.value,
+            (Lit::Char(left), Lit::Char(right)) => left.value() != right.value(),
+            (Lit::Str(left), Lit::Str(right)) => left.value() != right.value(),
+            _ => false,
+        },
+        _ => literal_int(left).zip(literal_int(right)).is_some_and(|(left, right)| left != right),
+    }
+}
+
+fn literal_int(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => int.base10_parse().ok(),
+        Expr::Unary(u) if matches!(u.op, UnOp::Neg(_)) => literal_int(&u.expr)?.checked_neg(),
+        _ => None,
+    }
 }
 
 /// The expression of element `index` in a tuple or an array expression.
