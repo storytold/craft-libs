@@ -6,13 +6,14 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{IconButton, PopupMark};
 use craft_ui::contract::{Entry, Gap, Outcome as _, Pattern, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft_ui::display::{Divider, Icon, Text};
+use craft_ui::display::{Divider, Icon, Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{CellAlign, GridFit};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::style::TypeRole;
 use egui::{Response, Ui};
 
 use super::SamplerReadout;
@@ -88,6 +89,30 @@ impl InfoColor {
         let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         let rgb = [color.r, color.g, color.b].map(unit);
         InfoColor { rgb: rgb.map(|v| (v * 255.0).round() as u8), cmyk: cmyk.from_srgb(rgb).map(|v| (unit(v) * 100.0).round() as u8) }
+    }
+}
+
+/// The first colour readout in the document's own channels, in place of R, G and B: each channel's name and its value
+/// as the app formats it, such as `C M Y K` in percent, a lone `K`, `L a b`, or 16-bit and 32-bit values. The app
+/// picks the channels and formats the values; the panel lays them out as it lays out R, G and B.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoChannels {
+    cells: Vec<Cell>,
+}
+
+impl InfoChannels {
+    /// Channels named `names`, in order, each with a dash for its value until `values` gives it one.
+    pub fn new(names: impl IntoIterator<Item = impl Into<Label>>) -> Self {
+        InfoChannels { cells: names.into_iter().map(|name| (name.into(), None)).collect() }
+    }
+
+    /// Sets the channels' values in the order of their names; a channel past the last value keeps its dash.
+    #[must_use]
+    pub fn values(mut self, values: impl IntoIterator<Item = impl Into<Label>>) -> Self {
+        for (cell, value) in self.cells.iter_mut().zip(values) {
+            cell.1 = Some(value.into());
+        }
+        self
     }
 }
 
@@ -178,6 +203,15 @@ pub struct InfoReadings<'a> {
     /// The palette index under the pointer, for an Indexed Color document: `None` shows no Idx row, `Some(None)` an
     /// Idx row with a dash (off the canvas), `Some(Some(i))` an Idx row with `i`.
     pub index: Option<Option<u8>>,
+    /// The first colour readout in the document's channels, in place of R, G and B from `color`; `None` keeps R, G
+    /// and B.
+    pub channels: Option<InfoChannels>,
+    /// The caption under the colour block's two halves, such as the document's bit depth, translated by the app;
+    /// `None` shows none.
+    pub caption: Option<Label>,
+    /// With no document, whether the colour block shows its names and caption without values in place of the
+    /// "No document" notice.
+    pub names_without_document: bool,
 }
 
 impl<'a> InfoReadings<'a> {
@@ -242,6 +276,29 @@ impl<'a> InfoReadings<'a> {
         self.index = index;
         self
     }
+
+    /// Sets the first colour readout's channels: `Some` shows them in place of R, G and B; `None`, the default, keeps
+    /// R, G and B.
+    #[must_use]
+    pub fn channels(mut self, channels: Option<InfoChannels>) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Sets the caption under the colour block's two halves, such as "8-bit"; `None`, the default, shows none.
+    #[must_use]
+    pub fn caption(mut self, caption: Option<Label>) -> Self {
+        self.caption = caption;
+        self
+    }
+
+    /// Sets whether, with no document, the colour block shows its names and caption without values in place of the
+    /// "No document" notice; `false`, the default, shows the notice.
+    #[must_use]
+    pub fn names_without_document(mut self, names: bool) -> Self {
+        self.names_without_document = names;
+        self
+    }
 }
 
 /// The memory sizes of a flattened document and a document with layers, as formatted by the app.
@@ -259,11 +316,13 @@ impl InfoDocumentSizes {
 }
 
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
-/// (in percent), with an Idx row under R/G/B when the readings carry a palette index, the Ruler tool's measure (the
+/// (in percent), or the document's own channels in place of RGB, with the caption under both halves when the readings
+/// carry one, with an Idx row under R/G/B when the readings carry a palette index, the Ruler tool's measure (the
 /// angle A beside the length L, or a protractor's arms L1 and L2 stacked beside it), X/Y beside W/H, the document's
 /// dimensions or memory sizes, then a position block and a colour block per sampler; a dash for a missing value. A
 /// move's offsets or a transform's scale, angle and skew take the CMYK half's place, and the RGB half keeps its names
-/// without values; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// without values; `document: None` shows "No document" as a centred notice in place of the blocks, or the colour
+/// block's names and caption without values when the readings ask for them.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -300,15 +359,35 @@ fn half(ui: &mut Ui, cells: &[Cell]) {
     });
 }
 
-/// The colour block during a move or a transform: RGB labels alone, and two sets of values beside their icons.
-fn move_block(ui: &mut Ui, left: &[Cell], rows: [(&'static str, &[Cell]); 2]) {
+/// A half of a block with `caption` under it, or the plain half without one.
+fn captioned_half(ui: &mut Ui, cells: &[Cell], caption: Option<&Label>) {
+    let Some(caption) = caption else {
+        return half(ui, cells);
+    };
+    let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        half(ui, cells);
+        Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+    });
+}
+
+/// The colour block: two equal halves, each with `caption` under it when there is one.
+fn color_block(ui: &mut Ui, [left, right]: &Block, caption: Option<&Label>) {
+    let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        captioned_half(ui, left, caption);
+        captioned_half(ui, right, caption);
+    });
+}
+
+/// The colour block during a move or a transform: RGB labels alone, with the caption under them when there is one,
+/// and two sets of values beside their icons.
+fn move_block(ui: &mut Ui, left: &[Cell], caption: Option<&Label>, rows: [(&'static str, &[Cell]); 2]) {
     use craft_behavior::IconId;
     use craft_ui::display::Icon;
     use craft_ui::layout_components::Row;
 
     let labels: Vec<_> = left.iter().map(|(name, _)| (name.clone(), Some(Label::Empty))).collect();
     let _ = Grid::new(&HALVES).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
-        half(ui, &labels);
+        captioned_half(ui, &labels, caption);
         let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
             for (icon, cells) in rows {
                 let _ = Row::new().gap(Gap::Tight).show(ui, |ui, _| {
@@ -379,19 +458,32 @@ impl<'a> InfoPanel<'a> {
     fn show_grid(self, ui: &mut Ui, ruler_units: Option<(&[UnitKind], UnitKind)>) -> (Response, Option<UnitKind>) {
         let InfoPanel { label, readings } = self;
         let words = Env::of(ui).words::<InfoWords>();
-        let Some([width, height]) = readings.document else {
-            return (Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone(), None);
-        };
         let name = |label: &Label| -> Label { label.clone() };
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
+        let caption = readings.caption.as_ref();
+        let Some([width, height]) = readings.document else {
+            if !readings.names_without_document {
+                return (Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui).response().clone(), None);
+            }
+            let first: Vec<Label> = match &readings.channels {
+                Some(channels) => channels.cells.iter().map(|(name, _)| name.clone()).collect(),
+                None => rgb_names.to_vec(),
+            };
+            let blank = |names: Vec<Label>| -> Vec<Cell> { names.into_iter().map(|name| (name, Some(Label::Empty))).collect() };
+            let colors: Block = [blank(first), blank(cmyk_names.to_vec())];
+            let response = Stack::new().label(label).show(ui, |ui, _| color_block(ui, &colors, caption)).output;
+            return (response, None);
+        };
         let mut picked = None;
         let response = Stack::new()
             .label(label)
             .show(ui, |ui, _| {
                 let color = readings.color;
-                let mut rgb: Vec<Cell> =
-                    rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
+                let mut rgb: Vec<Cell> = match &readings.channels {
+                    Some(channels) => channels.cells.clone(),
+                    None => rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect(),
+                };
                 if let Some(index) = readings.index {
                     rgb.push((name(&words.idx), number(index)));
                 }
@@ -400,18 +492,19 @@ impl<'a> InfoPanel<'a> {
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
                     let measure = [(name(&words.angle), Some(angle.clone())), (name(&words.length), Some(length.clone()))];
-                    move_block(ui, &colors[0], [("move", &offsets), ("gradient_angle", &measure)]);
+                    move_block(ui, &colors[0], caption, [("move", &offsets), ("gradient_angle", &measure)]);
                     Divider::horizontal().show(ui);
                     Vec::new()
                 } else if let Some(InfoMeasure::Transform { scale, angle, skew }) = &readings.measure {
                     let scale = [(name(&words.w), Some(scale[0].clone())), (name(&words.h), Some(scale[1].clone()))];
                     let turn = [(name(&words.angle), Some(angle.clone())), (name(&words.skew), Some(skew.clone()))];
-                    move_block(ui, &colors[0], [("scale_horizontal", &scale), ("rotate_cw", &turn)]);
+                    move_block(ui, &colors[0], caption, [("scale_horizontal", &scale), ("rotate_cw", &turn)]);
                     Divider::horizontal().show(ui);
                     Vec::new()
                 } else {
                     vec![colors]
                 };
+                let colors_first = !blocks.is_empty();
                 match &readings.measure {
                     Some(InfoMeasure::Line { angle, length }) => {
                         blocks.push([vec![(name(&words.angle), Some(angle.clone()))], vec![(name(&words.length), Some(length.clone()))]]);
@@ -441,6 +534,8 @@ impl<'a> InfoPanel<'a> {
                         && let Some((units, current)) = ruler_units
                     {
                         picked = position_with_units(ui, readings, &words.ruler_units, units, current);
+                    } else if at == 0 && colors_first {
+                        color_block(ui, readings, caption);
                     } else {
                         block(ui, readings);
                     }
