@@ -5,6 +5,7 @@
 //! Review data is the app's document data: every widget reads it and reports edits; nothing here
 //! owns or stores it.
 #![warn(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod annotate;
 pub mod comments;
