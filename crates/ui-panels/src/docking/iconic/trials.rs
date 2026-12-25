@@ -6,7 +6,7 @@
 use super::{CELL, GRIP};
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
@@ -858,6 +858,62 @@ fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps()
     fixture.room(SCREEN).settle();
     let group = rects.borrow().iter().find(|(panel, _)| *panel == Some(0)).map(|(_, rect)| *rect).expect("the docked group shows");
     assert!(near(group.height(), docked), "docked in a column the group keeps its docked height: {group:?} for {docked}");
+}
+
+/// A panel that asks for a flyout wider than its column opens one that wide, while another panel of the same group keeps
+/// the column's width, also when the asking panel's least width is over it; the ask is held to the asking panel's most
+/// width, a width the user gave the group wins over both, and a width that is no width asks for nothing.
+#[trial]
+fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
+    let width_in = |name: &'static str, asked: Option<f32>, given: Option<f32>, limits: SizeLimits| {
+        let shown = Rc::new(Cell::new(None));
+        let (seen, open) = (Rc::clone(&shown), Cell::new(None));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut group = Group::new(vec![0, 1], 0);
+            group.flyout_width = given;
+            let column = Column::new(vec![group]);
+            let spec = |panel: &u8| match (panel, asked) {
+                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width).limits(limits),
+                (0, None) => PanelSpec::new("Swatches"),
+                _ => PanelSpec::new("Brushes"),
+            };
+            let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+            let mut now = open.get();
+            IconicColumn::new("Panels", global("iconic column", "flyout width"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, _, _| match at {
+                    GroupAt::Measure(_) => Some(DOCKED),
+                    GroupAt::Show(rect) => {
+                        seen.set(Some(rect));
+                        None
+                    }
+                });
+            open.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        let icon = fixture.by_label(name).expect("the panel's icon").rect.center();
+        fixture.click_at(icon).settle();
+        shown.get().expect("the flyout is open").width()
+    };
+    const LEAST: f32 = 120.0;
+    let width_at = |name, asked, given, least| width_in(name, asked, given, SizeLimits::at_least(Vec2::new(least, 0.0)));
+    let width_of = |name, asked, given| width_at(name, asked, given, LEAST);
+    let column = width_of("Swatches", None, None);
+    let wide = column + 80.0;
+    assert!(near(width_of("Swatches", Some(wide), None), wide), "the flyout opens as wide as its panel asks");
+    assert!(near(width_of("Brushes", Some(wide), None), column), "the other panel of the group keeps the column's width");
+    // Asks and gifts on either side of the column's width, and a width under every least.
+    let (over, narrower, narrowest, tiny) = (column + 30.0, column - 20.0, column - 60.0, LEAST / 2.0);
+    assert!(near(width_at("Brushes", Some(wide), None, over), column), "nor does the asking panel's least width widen it");
+    assert!(near(width_at("Swatches", Some(column), None, over), over), "a panel's least width holds in its own flyout");
+    let capped = SizeLimits::at_most(Vec2::new(narrower, SCREEN.y));
+    assert!(near(width_in("Brushes", Some(narrowest), None, capped), narrower), "a panel's most width still caps the column's");
+    let held = SizeLimits::at_most(Vec2::new(over, SCREEN.y));
+    assert!(near(width_in("Swatches", Some(wide), None, held), over), "the ask is held to the asking panel's most width");
+    assert!(near(width_of("Swatches", Some(narrower), None), column), "a narrower ask leaves the column's width");
+    assert!(near(width_of("Swatches", Some(wide), Some(over)), over), "the width the user gave wins");
+    assert!(near(width_of("Swatches", Some(wide), Some(tiny)), LEAST), "a width given stays at least the panel's least");
+    assert!(near(width_of("Swatches", Some(f32::NAN), None), column), "no width asks for nothing");
 }
 
 /// The names of the panels of the tall-body trials, which set no heights.

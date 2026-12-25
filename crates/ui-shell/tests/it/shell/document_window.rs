@@ -184,6 +184,29 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
     }
 }
 
+/// A document window tells its focus and becomes the list's active window as it gains it, also where the window system
+/// tells no window position, as on Wayland.
+#[trial]
+fn a_document_window_without_a_position_becomes_active_with_the_focus() {
+    let windows = Windows::new();
+    let mut list = craft_window::WindowList::new();
+    let (first, second) = (list.open(()), list.open(()));
+    let mut frame = |on: bool| {
+        windows.child_info(ViewportInfo { focused: Some(on), ..ViewportInfo::default() });
+        let mut seen = (false, false);
+        windows.frame(vec![], vec![], |ui| {
+            let shown = DocumentWindow::new("Landscape.psd").id_salt("landscape").in_list(&mut list, first).show(ui, |_, _| {});
+            seen = (shown.output.focused, shown.output.focus_gained);
+        });
+        (seen, list.active())
+    };
+    for _ in 0..2 {
+        assert_eq!(frame(false), ((false, false), Some(second)), "a window without the focus leaves the active one");
+    }
+    assert_eq!(frame(true), ((true, true), Some(first)), "the window gains the focus and is the active one");
+    assert_eq!(frame(true), ((true, false), Some(first)), "it gains the focus once");
+}
+
 /// A document window at the palette level stands above the app's main window while the app is active (photocraft
 /// floating documents, as the references keep them); without a level it is an ordinary window. On Windows it is an
 /// ordinary window that the main window owns, which Windows keeps above its owner. Elsewhere it is topmost.

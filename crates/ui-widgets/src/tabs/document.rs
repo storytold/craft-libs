@@ -52,6 +52,9 @@ pub struct DocumentTab<D> {
     pub key: Option<std::sync::Arc<str>>,
     /// The tab's part in the overflow list: its entry is `<strip key>.list.<list key>`.
     pub list_key: Option<std::sync::Arc<str>>,
+    /// The tab's text in the overflow list, such as the document's name without its zoom and colour mode. `None`: the
+    /// list shows the label.
+    pub list_label: Option<Label>,
 }
 
 impl<D> DocumentTab<D> {
@@ -59,6 +62,13 @@ impl<D> DocumentTab<D> {
     #[must_use]
     pub fn list_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.list_key = Some(key.into());
+        self
+    }
+
+    /// The tab's text in the overflow list, in place of its label.
+    #[must_use]
+    pub fn list_label(mut self, text: impl Into<Label>) -> Self {
+        self.list_label = Some(text.into());
         self
     }
 
@@ -86,6 +96,7 @@ impl<D> DocumentTab<D> {
             movable: true,
             key: None,
             list_key: None,
+            list_label: None,
         }
     }
 
@@ -418,6 +429,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<D>, _| true))
                 .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable))
                 .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()))
+                .entry_label(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_label.clone()))
                 .marks(move |key: &D| match tabs.iter().find(|tab| &tab.id == key) {
                     Some(tab) if tab.modified && tab.spaced_mark => TabMark::Spaced,
                     Some(tab) if tab.modified => TabMark::Plain,

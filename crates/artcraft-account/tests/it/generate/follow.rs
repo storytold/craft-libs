@@ -119,6 +119,9 @@ fn an_error_changes_nothing_and_the_pause_after_it_grows() {
     studio.always(JOB, || busy("90"));
     let error = studio.advance(&id).unwrap_err();
     assert_eq!(studio.generator.pause_after(&id, &error), seconds(90), "ArtCraft asked for it");
+    studio.always(JOB, || busy("18446744073709551615"));
+    let error = studio.advance(&id).unwrap_err();
+    assert_eq!(studio.generator.pause_after(&id, &error), seconds(3600), "no answer stops the work for longer");
     assert_eq!(studio.generator.pause_after(&id, &Error::new(ErrorKind::Auth, "")), None);
 }
 

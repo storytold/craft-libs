@@ -14,7 +14,7 @@ use crate::{
     SignInDialog, SignInProblem, SignInStage, SignOutDialog, SignedIn, SignedOut, UserCode, WaitTrouble,
 };
 
-const APP: &str = "Sample App";
+pub(crate) const APP: &str = "Sample App";
 
 fn page(ui: &mut Ui, data: &mut StoryData, account: Option<Account>, installation: Installation) -> StoryOutput {
     let Some(account) = account else { return StoryOutput::default() };
@@ -28,12 +28,12 @@ fn row(ui: &mut Ui, data: &mut StoryData, account: Option<Account>) -> StoryOutp
     StoryOutput { clicked: out.action.is_some(), ..StoryOutput::default() }
 }
 
-fn mira(balance: Balance) -> Option<SignedIn> {
+pub(crate) fn mira(balance: Balance) -> Option<SignedIn> {
     AccountName::new("mira").map(|name| SignedIn::new(name, balance))
 }
 
 /// A name longer than a narrow panel, with no place to break.
-fn long_name() -> Option<AccountName> {
+pub(crate) fn long_name() -> Option<AccountName> {
     AccountName::new("mirabellawatercolorandinkstudio-of-the-northern-lakes")
 }
 
@@ -43,7 +43,7 @@ fn wide_name() -> Option<AccountName> {
 }
 
 /// Shows `body` in German, which runs longer than English. The texts are written for these stories.
-fn in_long_words<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn in_long_words<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     let words = || ArtCraftWords::WORDS.iter().chain(CommonWords::WORDS);
     let rows = LONG_WORDS.iter().filter_map(|(id, long)| Some((*words().find(|word| word.id == *id)?, *long)));
     let rows = rows.fold(WordRows::new(), |rows, (word, long)| rows.row(word, long));
@@ -99,9 +99,47 @@ const LONG_WORDS: &[(&str, &str)] = &[
     ("artcraft.signOutTitle", "Bei ArtCraft abmelden?"),
     ("artcraft.signOutUnreachable", "ArtCraft war nicht erreichbar. Versuchen Sie es erneut, wenn Sie online sind, um sich vollständig abzumelden."),
     ("artcraft.removeHere", "Von diesem Computer entfernen"),
+    ("artcraft.generateInvite", "Erstellen Sie ein Bild aus einer Beschreibung."),
+    ("artcraft.generateInviteMore", "Sie benötigen ein ArtCraft-Konto. Jedes Bild kostet Credits, und Sie sehen den Preis vorher."),
+    ("artcraft.aboutCredits", "Informationen zu Credits"),
+    ("artcraft.placedAsImages", "Bilder werden als Bilder platziert. Mit dem Bildnachzeichner wandeln Sie sie in Pfade um."),
+    ("artcraft.checkWebsiteShort", "Prüfen Sie, ob Sie auf der Website als {name} angemeldet sind."),
+    ("artcraft.describe", "Beschreiben Sie das gewünschte Bild"),
+    ("artcraft.model", "Bildmodell"),
+    ("artcraft.shape", "Seitenverhältnis"),
+    ("artcraft.size", "Auflösung"),
+    ("artcraft.square", "Quadratisch"),
+    ("artcraft.generate", "Bild erstellen"),
+    ("artcraft.generateFor", "Bild für {credits} erstellen"),
+    ("artcraft.priceLeft", "{credits}. Danach haben Sie noch {left} Credits."),
+    ("artcraft.priceChecking", "Der Preis wird geprüft..."),
+    ("artcraft.priceUnavailable", "Der Preis ist im Moment nicht verfügbar, daher wurde nichts gesendet."),
+    ("artcraft.needMore", "Sie benötigen noch {n} weitere Credits."),
+    ("artcraft.notEnough", "Dieses Bild kostet {credits}, und Ihr Guthaben beträgt {balance}. Sie benötigen {more} weitere."),
+    ("artcraft.smallerSize", "Eine kleinere Auflösung kostet möglicherweise weniger."),
+    ("artcraft.oneAtATime", "Ein Bild wird gerade erstellt. Sie können ein weiteres beginnen, sobald es fertig ist."),
+    ("artcraft.making", "Ihr Bild wird erstellt..."),
+    ("artcraft.chargedAtStart", "Beim Start wurden {n} Credits abgebucht."),
+    ("artcraft.inBackground", "Im Hintergrund fortsetzen"),
+    ("artcraft.stopWaiting", "Nicht länger warten"),
+    ("artcraft.place", "Platzieren"),
+    ("artcraft.failedOther", "Dieses Bild konnte nicht erstellt werden."),
+    ("artcraft.failedOtherMore", "Versuchen Sie es erneut, oder wählen Sie ein anderes Modell."),
+    ("artcraft.wasCharged", "Für dieses Bild wurden beim Start {credits} abgebucht. Rückerstattungen bearbeitet das ArtCraft-Team."),
+    ("artcraft.recent", "Zuletzt erstellte Bilder"),
+    ("artcraft.openFolder", "Ordner öffnen"),
+    ("artcraft.openLibrary", "Bibliothek auf der Website öffnen"),
+    ("artcraft.stateReady", "Fertig"),
+    ("artcraft.stateNotDownloaded", "Konnte nicht heruntergeladen werden"),
+    ("artcraft.sendTitle", "An ArtCraft senden?"),
+    ("artcraft.sendWhat", "{app} sendet Ihre Beschreibung an ArtCraft. ArtCraft gibt sie an das Unternehmen weiter, das das Modell betreibt."),
+    ("artcraft.sendKeeps", "ArtCraft speichert Ihre Beschreibung und das fertige Bild in Ihrem Konto."),
+    ("artcraft.sendFor", "Für {credits} senden"),
+    ("artcraft.sendTerm", "Wie lange diese Erlaubnis gilt"),
+    ("artcraft.termThisTime", "Nur dieses Mal"),
 ];
 
-fn last_known() -> Balance {
+pub(crate) fn last_known() -> Balance {
     let last = CalendarDate::new(2026, 12, 14).map(|date| LastBalance::new(512, DateTime { date, hour: 10, minute: 42, second: 0 }, date));
     Balance::Unknown(last)
 }

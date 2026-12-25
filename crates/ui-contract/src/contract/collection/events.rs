@@ -104,7 +104,8 @@ pub struct ToggleEdit<K> {
     pub column: ColumnKey,
     /// The new value.
     pub on: bool,
-    /// The modifiers held at the press that flipped it (the first press of a sweep).
+    /// The modifiers held at the press that flipped it (the first press of a sweep). None when a key of the collection
+    /// flipped it.
     pub mods: craft_keymap::Mods,
 }
 

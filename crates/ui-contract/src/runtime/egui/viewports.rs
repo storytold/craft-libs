@@ -198,6 +198,12 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// Whether the last input of `viewport` says it has the keys (`RawInput::focused`): the web tells the page's focus here
+/// and not in the window's facts.
+pub(crate) fn input_focused(ctx: &Context, viewport: ViewportId) -> bool {
+    ctx.input_for(viewport, |input| input.focused)
+}
+
 /// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Built {

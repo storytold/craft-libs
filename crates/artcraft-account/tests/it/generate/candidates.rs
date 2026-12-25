@@ -73,6 +73,23 @@ fn the_window_follows_the_clock_of_artcraft() {
 }
 
 #[test]
+fn the_window_stays_when_the_clock_is_set_after_the_press() {
+    // This computer is an hour late at the press and on time afterward.
+    let studio = Studio::new();
+    let on_time = |body: Value| Reply::JsonWith(200, vec![("Date", "Wed, 23 Dec 2026 11:00:00 GMT".to_owned())], body.to_string());
+    studio.answer(move |request| match request.path.as_str() {
+        COST => Some(on_time(json!({ "success": true, "cost_in_credits": 5 }))),
+        GENERATE => Some(Reply::Raw(Vec::new())),
+        RECENT => Some(on_time(json!({ "success": true, "jobs": [recent("a", 3601), recent("b", 1)] }))),
+        _ => None,
+    });
+    let Submitted::Unsure(job) = studio.press().unwrap() else { panic!("unsure") };
+    studio.clock.move_date(3600);
+    let found = look(&studio, &job.id).unwrap().found;
+    assert_eq!(found.iter().map(|job| job.created_at).collect::<Vec<_>>(), [START.cast_signed() + 3601]);
+}
+
+#[test]
 fn a_job_that_another_picture_has_is_no_candidate() {
     let studio = Studio::new();
     let id = studio.write(json!({}));
@@ -83,6 +100,18 @@ fn a_job_that_another_picture_has_is_no_candidate() {
     assert!(look(&studio, &id).unwrap().found.is_empty());
     assert_eq!(studio.generator.adopt(&id, &candidate, Actor::Person).unwrap_err().kind, ErrorKind::InvalidRequest);
     assert_eq!(studio.state(&id), JobState::Unsure);
+
+    // The system does not give the other record now, and that one can still have this job.
+    let file = studio.dir().join(format!("{other}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let refused = studio.generator.adopt(&id, &candidate, Actor::Person).unwrap_err();
+    assert!(refused.kind == ErrorKind::Storage && refused.message.contains(&other), "{refused:?}");
+    assert_eq!(studio.state(&id), JobState::Unsure);
+    // A damaged record holds up nothing.
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    studio.generator.adopt(&id, &candidate, Actor::Person).unwrap();
 }
 
 #[test]
