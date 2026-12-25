@@ -500,8 +500,8 @@ pub enum PathEdit {
         /// The new anchor's in handle once Alt broke the pair; `None` mirrors `out`.
         in_ctrl: Option<Point>,
     },
-    /// The Curvature tool's double-click or Enter on an anchor: a smooth knot becomes a corner
-    /// with retracted handles and a corner becomes smooth, then the subpath reflows.
+    /// The Curvature tool's double-click or Enter on an anchor: a smooth knot becomes a corner,
+    /// which splits the curve there, and a corner becomes smooth, then the subpath reflows.
     #[non_exhaustive]
     ToggleCurvature {
         /// The path's host key.

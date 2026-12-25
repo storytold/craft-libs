@@ -64,15 +64,29 @@ fn a_dragged_anchor_never_makes_the_curve_snap() {
     }
 }
 
-// A corner point keeps its handles on itself, and an open path's end beside it is joined to it by a straight line.
+// A corner point splits the curve: each part is the curve of its own anchors, and a part of two is straight
+// (photocraft#12699).
 #[trial]
-fn an_open_end_beside_a_corner_is_straight() {
-    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0)];
+fn a_corner_splits_the_curve_into_the_curves_of_its_parts() {
+    let anchors = [p(0.0, 60.0), p(50.0, 0.0), p(120.0, 80.0), p(170.0, 10.0), p(260.0, 90.0)];
+    let split = curvature_handles(&anchors, &[false, false, true], false);
+    let (left, right) = (curvature_handles(&anchors[..3], &[], false), curvature_handles(&anchors[2..], &[], false));
+    assert_eq!(split[..2], left[..2]);
+    assert_eq!(split[2], (left[2].0, right[0].1), "the corner has the end handle of each part");
+    assert_eq!(split[3..], right[1..]);
+
+    // One corner of a closed path: the open curve from it all the way around to it.
+    let around: Vec<Point> = [2, 3, 4, 0, 1, 2].map(|i| anchors[i]).to_vec();
+    let (closed, open) = (curvature_handles(&anchors, &[false, false, true], true), curvature_handles(&around, &[], false));
+    assert_eq!(closed[2], (open[5].0, open[0].1));
+    assert_eq!([closed[3], closed[4], closed[0], closed[1]], open[1..5]);
+
+    // A corner beside an open end: a straight part.
     let h = curvature_handles(&anchors, &[false, true], false);
-    assert_eq!(h[1], (anchors[1], anchors[1]));
-    let (chord, out) = (anchors[1] - anchors[0], h[0].1 - anchors[0]);
-    assert!(out.cross(chord).abs() < 1e-9 && out.dot(chord) > 0.0, "{out:?}");
-    assert!((h[3].0 - anchors[3]).cross(anchors[2] - anchors[3]).abs() > 1.0, "the other end still bends");
+    let chord = anchors[1] - anchors[0];
+    for d in [h[0].1 - anchors[0], anchors[1] - h[1].0] {
+        assert!(d.cross(chord).abs() < 1e-9 && d.dot(chord) > 0.0, "{d:?}");
+    }
 }
 
 // Anchors in a row that then bend stay smooth: no handle shrinks to nothing, which would be a kink.

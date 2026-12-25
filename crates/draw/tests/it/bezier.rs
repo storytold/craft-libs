@@ -69,8 +69,20 @@ fn edit_subpath_insert_at_splits_a_curve_without_changing_it() {
 // Removing an inner knot joins its neighbours with the previous out and next in handles; a closed subpath stays
 // closed; removing the only knot leaves an empty subpath.
 
-// A corner square: toggling a knot makes it smooth and the segments around it curve; toggling again retracts its
-// handles.
+// A corner square: toggling a knot makes it smooth and the segments around it curve; toggling again makes them straight,
+// while a curve set by hand between two other corners stays (photocraft#12699).
+#[trial]
+fn toggling_a_curvature_corner_twice_gives_the_path_back() {
+    let mut knots = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)].map(|(x, y)| Knot::corner(p(x, y))).to_vec();
+    knots[2].out_ctrl = p(80.0, 140.0);
+    let mut path = ops_path(EditSubpath::new(knots, true));
+    let before = path.clone();
+    assert!(PathEdit::toggle_curvature(7, kr(1)).apply(&mut path));
+    let k = &path.subpaths[0].knots;
+    assert!(k[1].smooth && k[0].out_ctrl != k[0].anchor && k[2].in_ctrl != k[2].anchor, "{k:?}");
+    assert!(PathEdit::toggle_curvature(7, kr(1)).apply(&mut path));
+    assert_eq!(path, before);
+}
 
 // `InsertCurvature` on a straight segment adds a smooth knot moved by `by` and reflows.
 

@@ -24,8 +24,8 @@ pub fn carried_handles(anchors: &[Point], corners: &[bool], closed: bool, kept: 
     let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
     let last = kept.len().saturating_sub(1);
     let extended = anchors.len() > kept.len();
-    if extended && !closed && !kept.is_empty() {
-        // As in Photoshop, a path carried on is a new Curvature run from its end.
+    if extended && !closed && !kept.is_empty() && !corner(last) {
+        // As in Photoshop, a path carried on is a new Curvature run from its end. At a corner one starts anyway.
         let run = curvature_handles(anchors.get(last..).unwrap_or_default(), corners.get(last..).unwrap_or_default(), false);
         for (slot, fresh) in handles.iter_mut().skip(last).zip(run) {
             *slot = fresh;
@@ -75,10 +75,11 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 ///   circles of the anchors beside it agree, so evenly spaced anchors on a circle give that circle (a
 ///   closed three only come close).
 /// - Each segment is the cubic with those tangents and, as far as one exists, those curvatures at its ends.
-/// - The ends of an open path have no handle on their outer side. An end beside a corner aims straight at it, a
-///   third of the way long.
-/// - `corners[i]` true keeps anchor `i`'s handles on the anchor (a corner point); an index past
-///   `corners` is smooth.
+/// - `corners[i]` true makes anchor `i` a corner point, which splits the curve: each part between two corners (or a
+///   corner and an open path's end) is the open curve its anchors give alone, and the corner has the end handle of the
+///   part on either side. An index past `corners` is smooth.
+/// - A part of two anchors is straight: handles a third of the way long, or on their anchors between two corners.
+/// - The ends of an open path have no handle on their outer side, and none at all when marked as corners.
 /// - Fewer than three anchors give straight segments: every handle on its anchor.
 /// - A handle towards a coincident point is on the anchor, never NaN.
 ///
@@ -89,31 +90,53 @@ pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> V
     if n < 3 {
         return handles;
     }
-    let frames = frames(anchors, closed);
     let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
-    for i in 0..if closed { n } else { n - 1 } {
-        let j = (i + 1) % n;
-        let chord = anchors[j] - anchors[i];
-        let straight = !closed && ((i == 0 && corner(j)) || (j + 1 == n && corner(i)));
-        if straight {
-            // Both ends lie on the chord; the corner's own handle stays on its anchor.
-            if !corner(i) {
-                handles[i].1 = anchors[i] + chord / 3.0;
+    let end = |i: usize| !closed && (i == 0 || i + 1 == n);
+    // Where the curve is cut, as positions along it: past `n - 1` they go around a closed one.
+    let mut cuts: Vec<usize> = (0..n).filter(|&i| corner(i) || end(i)).collect();
+    if let (true, Some(&first)) = (closed, cuts.first()) {
+        cuts.push(first + n);
+    }
+    if cuts.is_empty() {
+        solve_run(&mut handles, anchors, &(0..n).collect::<Vec<_>>(), true);
+    }
+    for cut in cuts.windows(2) {
+        let run: Vec<usize> = (cut[0]..=cut[1]).map(|i| i % n).collect();
+        if let [i, j] = run[..] {
+            if !(corner(i) && corner(j)) {
+                let third = (anchors[j] - anchors[i]) / 3.0;
+                handles[i].1 = anchors[i] + third;
+                handles[j].0 = anchors[j] - third;
             }
-            if !corner(j) {
-                handles[j].0 = anchors[j] - chord / 3.0;
-            }
-            continue;
-        }
-        let (a, b) = segment_lengths(chord, frames[i], frames[j]);
-        if !corner(i) {
-            handles[i].1 = anchors[i] + frames[i].tangent * a;
-        }
-        if !corner(j) {
-            handles[j].0 = anchors[j] - frames[j].tangent * b;
+        } else {
+            solve_run(&mut handles, anchors, &run, false);
         }
     }
+    for i in (0..n).filter(|&i| corner(i) && end(i)) {
+        handles[i] = (anchors[i], anchors[i]);
+    }
     handles
+}
+
+/// Whether the segments into and out of anchor `i` of `n` join two corner points. [`curvature_handles`] has no curve
+/// for such a segment, so an edit elsewhere on a finished path leaves its handles as they are.
+pub fn joins_corners(n: usize, corners: &[bool], closed: bool, i: usize) -> (bool, bool) {
+    let corner = |i: usize| i < n && corners.get(i).copied().unwrap_or(false);
+    let before = if i > 0 { Some(i - 1) } else { n.checked_sub(1).filter(|_| closed) };
+    let after = if i + 1 < n { Some(i + 1) } else { closed.then_some(0) };
+    (corner(i) && before.is_some_and(corner), corner(i) && after.is_some_and(corner))
+}
+
+/// Writes the handles of the curve through three or more anchors, `run` their indices in order.
+fn solve_run(handles: &mut [(Point, Point)], anchors: &[Point], run: &[usize], closed: bool) {
+    let points: Vec<Point> = run.iter().map(|&i| anchors[i]).collect();
+    let frames = frames(&points, closed);
+    for k in 0..if closed { run.len() } else { run.len() - 1 } {
+        let next = (k + 1) % run.len();
+        let (a, b) = segment_lengths(points[next] - points[k], frames[k], frames[next]);
+        handles[run[k]].1 = points[k] + frames[k].tangent * a;
+        handles[run[next]].0 = points[next] - frames[next].tangent * b;
+    }
 }
 
 /// The curve at an anchor: its unit direction and signed curvature.
