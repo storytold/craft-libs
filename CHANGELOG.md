@@ -11,6 +11,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Names and values that could end the command and start another are refused.
 - Written from Summa's programmer's guide and not tried on a cutter. The caller does the I/O.
 
+### craft-ui-contract: a menu over a floating palette stays open when the wheel closes its submenu
+
+- Scrolling a menu until the row of its open submenu is out of view closes only the submenu. When the submenu had just
+  opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
+  nothing.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
@@ -62,6 +68,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   They wrap only where the picker at its least width leaves them no room. Text buttons and file entries wrap as before.
 - `layout::fits_one_line_narrowed` tells whether a line fits its room with every control at its least width.
 - The name prompt of a `Menu` row opens after the Manage presets button instead of before it.
+
+### craft-ui-patterns: a refused `ui.dialog.set` list leaves a properties dialog as it was
+
+- When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
+  empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
 ### craft-testkit: a loopback port a test can close and open again
 
