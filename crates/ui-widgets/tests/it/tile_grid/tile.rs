@@ -461,6 +461,23 @@ fn a_framed_selection_ring_stands_off_the_picture_without_a_halo() {
     assert!(framed.len() < open.len(), "a framed ring has no halo: {} rings against an open picture's {}", framed.len(), open.len());
 }
 
+/// A selected tile whose selection is a pick beside a current tile is ringed thinner and in another ink than a
+/// selected tile is otherwise, which is how the current tile is ringed.
+#[trial]
+fn a_pick_beside_a_current_tile_has_a_ring_of_its_own() {
+    let ring = |pick: bool| {
+        let (picture, rings) = picture_and_rings(move || Tile::new("1").pick_beside_current(pick).selected(true));
+        let ring = rings.first().expect("a selected tile's ring").clone();
+        assert_eq!(ring.rect, picture, "the ring lies against the picture");
+        (ring.stroke.width, ring.stroke.color)
+    };
+    let ((plain_width, plain_ink), (pick_width, pick_ink)) = (ring(false), ring(true));
+    assert!(pick_width < plain_width, "a pick's ring is thinner: {pick_width} against {plain_width}");
+    assert_ne!(pick_ink, plain_ink, "and in another ink");
+    let unpicked = picture_and_rings(|| Tile::new("1").pick_beside_current(true)).1.len();
+    assert!(unpicked < picture_and_rings(|| Tile::new("1").pick_beside_current(true).selected(true)).1.len(), "a tile not picked has no ring");
+}
+
 /// A selected tile under `PictureEdge::Fill` shows its choice as a fill across the cell, with no ring round its glyph,
 /// where an open tile rings it.
 #[trial]

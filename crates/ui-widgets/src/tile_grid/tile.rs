@@ -483,10 +483,10 @@ pub struct TileStyle {
     dim: StyleColor,
     dim_on_sunken: StyleColor,
     /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
-    /// line at rest round a framed picture.
+    /// line at rest round a framed picture. A pick beside a current tile (`pick_beside_current`) takes the normal ink.
     ring: Stateful<StyleColor>,
     /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
-    /// picture).
+    /// picture). A pick beside a current tile takes the medium width.
     ring_width: Stateful<f32>,
     /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
     ring_radius: Stateful<f32>,
@@ -636,6 +636,13 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     card_mark: CardMark,
+    /// The tile's selection is a pick kept beside a current tile (the grid's `picks_beside_current`, applied to its
+    /// tiles): a selected tile that is not the current one is ringed in the normal ink, thinner than the current
+    /// tile's accent ring, so the two are told apart by more than their colour. A tile whose selection is a fill or an
+    /// outline round all of it (a band tile, a filled one, a card marked as a whole) shows it as before.
+    #[style_key]
+    #[prop]
+    pick_beside_current: bool,
     /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
     #[prop(into)]
     paper: Option<DataColor>,
@@ -772,6 +779,7 @@ impl<'a> Tile<'a> {
             picture_edge: PictureEdge::Open,
             ruled_row: false,
             card_mark: CardMark::Picture,
+            pick_beside_current: false,
             paper: None,
             icon_zoom: None,
             detail: None,
@@ -1142,6 +1150,13 @@ fn badge_rects(
     })
 }
 
+/// The ink and the width of the ring of a selected tile that is not the current one. A pick beside a current tile
+/// (`pick`) takes `own`, the normal ink at a thinner width, so it differs from the current tile's ring in shape as
+/// well as colour; any other selected tile takes `current`, the ring the current tile has.
+fn picked_ring(pick: bool, current: (StyleColor, f32), own: (StyleColor, f32)) -> (StyleColor, f32) {
+    if pick { own } else { current }
+}
+
 /// Returns `zoom` sanitized if it is finite and positive, or `1.0` if non-finite or `<= 0.0`.
 /// When `zoom` is `None`, falls back to `default`.
 fn clean_zoom(zoom: Option<f32>, default: f32) -> f32 {
@@ -1211,6 +1226,9 @@ impl Component for Tile<'_> {
         };
         let framed = key.picture_edge == PictureEdge::Framed;
         let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.indicator));
+        let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
+        // The ring of a selected tile that is not current: the current tile's, or a pick's own.
+        let (on, on_width) = picked_ring(key.pick_beside_current, (accent, thick), (c(text.normal), tokens.stroke.medium));
         // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
         // (fill and border), so the picture needs no accent ring, only its edge.
         let band_framed = framed && key.action_place == TileActionPlace::Band;
@@ -1219,10 +1237,9 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(line)
                 .off(States::new(line, c(text.muted), c(text.muted), line))
-                .on(States::new(accent, accent, accent, accent))
+                .on(States::new(on, on, on, on))
                 .when(Flags::CURRENT, accent)
         };
-        let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         // An empty face draws its own edge.
         let rest = if framed && key.empty_face == EmptyFace::None { thin } else { 0.0 };
         let page_card = key.card && key.card_text.flat();
@@ -1234,7 +1251,10 @@ impl Component for Tile<'_> {
         } else if key.action_place == TileActionPlace::Band || filled || card_marked {
             Stateful::new(0.0)
         } else {
-            Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
+            Stateful::new(rest)
+                .off(States::new(rest, thin, thin, rest))
+                .on(States::new(on_width, on_width, on_width, on_width))
+                .when(Flags::CURRENT, thick)
         };
         let round = if framed && !band_framed { tokens.shape.radius.sm } else { 0.0 };
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
