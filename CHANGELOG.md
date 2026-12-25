@@ -19,6 +19,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   opened, or the system passed the focus through another window as it closed, every menu closed with it. Apps change
   nothing.
 
+### craft-ui-contract: a held key toggles something in a list once
+
+- The key of a toggle column (`ToggleColumn::key`, and so `LayersPanel::lock_key` and `visibility_key`) flips its column
+  at the press and ignores the auto-repeats while it is held. It flipped the column again at each repeat, so holding the
+  key left the rows locked or unlocked by chance.
+- Three more keys act once while held: a Space that toggles the lead's cell, toggles its pick in a list of several picks,
+  or previews it; the Ctrl or Cmd+Space that toggles the pick; and Enter on a sortable header, which flips the sort
+  order.
+- `keys::key_repeat_at` returns `Some(true)` for the repeats a desktop window sends as presses with no repeat mark. It
+  returned `Some(false)` for them.
+- In a browser on a Mac, a key held with Cmd still acts at each repeat: the browser reports no release of a key while Cmd
+  is held, so a repeat looks like a second press.
+
 ### craft-pathops: outlines that touch at a point close the area between them
 
 - `shape_builder`, `live_paint` and `adjacency` give outlines that touch without crossing, to within 1.6e-5, one anchor
