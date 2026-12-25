@@ -529,24 +529,18 @@ impl CropTool {
 
     /// Escape cancelled a scrub of a ratio field that began over the selection's untouched frame
     /// ([`CropRatioChange::cancelled`](super::CropRatioChange::cancelled)); `settings` hold the stored ratio and size the
-    /// bar put back. The frame goes back to the selection's untouched one, not fitted to the restored ratio, and the
-    /// list shows Selection again. False, and nothing changed, when no such scrub ran (it began over another frame or
-    /// document, or made no change), and while a drag runs.
+    /// bar put back. The frame stays the selection's untouched one with its box steps, not fitted to the restored ratio,
+    /// and the list shows Selection again. False, and nothing changed, when no such scrub ran (it began over another
+    /// frame or document, or made no change), when the frame was edited since, and while a drag runs.
     pub fn cancel_refit(&mut self, settings: &CropSettings, document: &CropDocument) -> bool {
         self.session.ratio_base(false);
         let Some(key) = self.scrub_from.take() else { return false };
-        if self.dragging || key != document.key || self.session.frame_document() != Some(key) {
+        if self.dragging || key != document.key || self.session.frame_document() != Some(key) || !self.selects(settings) {
             return false;
         }
-        self.end_nudges();
-        self.reset();
-        self.ignored = None;
+        // The scrub fitted nothing (half a ratio is none), so the frame, its box history and an armed Straighten stay.
+        self.ignored = Some((key, settings.clone()));
         self.size_entered = false;
-        self.cleared = None;
-        // The bar is shown before the next pass: it shows the selection's frame at once.
-        if settings.image_mode() && self.session.ensure_frame(document, false, None) {
-            self.ignored = Some((document.key, settings.clone()));
-        }
         true
     }
 
