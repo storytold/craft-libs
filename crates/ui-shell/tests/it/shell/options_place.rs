@@ -28,6 +28,12 @@ struct Seen {
     clip: Rect,
 }
 
+#[derive(Clone, Copy)]
+enum StatusAdded {
+    Before,
+    After,
+}
+
 /// A window shell whose options bar holds a grip, with the place the bar writes.
 struct Window {
     frames: Frames,
@@ -36,6 +42,8 @@ struct Window {
     /// Whether the bottom band docks the bar.
     bottom_dock: bool,
     dock_band: u16,
+    /// A status bar, added before the options bar, after it, or not at all.
+    status: Option<StatusAdded>,
     fixed_float: bool,
     wide_content: bool,
     padded_bar: bool,
@@ -50,6 +58,7 @@ impl Window {
             mode: ScreenMode::Standard,
             bottom_dock: true,
             dock_band: 0,
+            status: None,
             fixed_float: false,
             wide_content: false,
             padded_bar: false,
@@ -58,7 +67,7 @@ impl Window {
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, mode, bottom_dock, dock_band, fixed_float, wide_content, padded_bar, scale } = self;
+        let Window { frames, place, mode, bottom_dock, dock_band, status, fixed_float, wide_content, padded_bar, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
@@ -70,36 +79,33 @@ impl Window {
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
-            let out = shell
-                .screen_mode(Bind::bound(&mut *mode))
-                .options_place(Bind::bound(&mut *place))
-                .options_bottom_dock(bottom_dock)
-                .options_dock_band(*dock_band)
-                .options_bar(
-                    true,
-                    |_| None,
-                    |ui, _, _: &mut ()| {
-                        clip = ui.clip_rect();
-                        let mut show_grip = |ui: &mut egui::Ui| {
-                            grip = BarGrip::new().show(ui).rect;
-                            let contents = if *wide_content {
-                                "Options with far more than one fixed bar's worth of controls ".repeat(10)
-                            } else {
-                                "Options".into()
-                            };
-                            content = Text::new(contents).show(ui).rect;
-                        };
-                        if *padded_bar {
-                            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-                                Row::new().show(ui, |ui, _| show_grip(ui));
-                            });
-                        } else {
-                            show_grip(ui);
-                        }
-                    },
-                )
-                .body(|_, _, _| {})
-                .show(ui, &mut ());
+            fn status_bar(shell: AppShell<'_, ()>) -> AppShell<'_, ()> {
+                shell.status(true, |_| None, |ui, _, _: &mut ()| drop(Text::new("Status").show(ui)))
+            }
+            let shell = shell.screen_mode(Bind::bound(&mut *mode)).options_place(Bind::bound(&mut *place)).options_bottom_dock(bottom_dock);
+            let shell = if matches!(status, Some(StatusAdded::Before)) { status_bar(shell) } else { shell };
+            let shell = shell.options_dock_band(*dock_band).options_bar(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    clip = ui.clip_rect();
+                    let mut show_grip = |ui: &mut egui::Ui| {
+                        grip = BarGrip::new().show(ui).rect;
+                        let contents =
+                            if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
+                        content = Text::new(contents).show(ui).rect;
+                    };
+                    if *padded_bar {
+                        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| show_grip(ui));
+                        });
+                    } else {
+                        show_grip(ui);
+                    }
+                },
+            );
+            let shell = if matches!(status, Some(StatusAdded::After)) { status_bar(shell) } else { shell };
+            let out = shell.body(|_, _, _| {}).show(ui, &mut ());
             let options = out.regions.slots.iter().find(|(key, _)| *key == "options").map(|(_, rect)| *rect);
             seen = Seen { grip, content, body: out.regions.body, options, clip };
         });
@@ -302,6 +308,30 @@ fn a_dock_band_at_the_bottom_edge_counts_from_the_window_edge_while_the_bar_is_d
         let edge = window.settle().body.bottom();
         assert!((edge - bar.bottom()).abs() < 0.5, "the body reaches the window's edge once the bar floats");
         drops_from_the_edge(&mut window, edge, -1.0, true, true, [80.0, 120.0], &format!("fixed floating {fixed_float}, floating at the bottom"));
+    }
+}
+
+/// The band lies at the outer edge of the slot the bar takes at the bottom: the window's edge when the status bar was added
+/// after the options bar and so lies above the docked bar, the top of the status bar when it was added first.
+#[trial]
+fn a_dock_band_at_the_bottom_counts_from_the_edge_the_docked_bar_lands_at_whichever_slot_was_added_first() {
+    for (added, name) in [(StatusAdded::After, "status after"), (StatusAdded::Before, "status before")] {
+        for fixed_float in [true, false] {
+            let mut window = Window { fixed_float, status: Some(added), bottom_dock: true, dock_band: 12, ..Window::new() };
+            window.frames.window(vec2(640.0, 400.0));
+            window.place = OptionsBarPlace::new(true, false, Some([80.0, 120.0]));
+            let docked = window.settle();
+            let bar = docked.options.expect("the bar starts in the bottom slot");
+            assert!(bar.height() > 13.0, "the bar is taller than the drops tried");
+            if matches!(added, StatusAdded::After) {
+                assert!((bar.bottom() - 400.0).abs() < 0.5, "the bar docked first lies at the window's edge");
+                assert!(docked.body.bottom() < bar.top() - 1.0, "the status bar lies between the body and the bar");
+            }
+            for (floating, state) in [(false, "docked"), (true, "floating")] {
+                let label = format!("{name}, fixed floating {fixed_float}, {state} at the bottom");
+                drops_from_the_edge(&mut window, bar.bottom(), -1.0, true, floating, [80.0, 120.0], &label);
+            }
+        }
     }
 }
 

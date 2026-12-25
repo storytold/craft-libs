@@ -728,9 +728,10 @@ pub struct AppShell<'a, S> {
     #[prop(name = "options_bottom_dock")]
     bottom_dock: bool,
     /// How many points in from an edge a drop still docks the options bar; a thin line along the edge marks it. An edge
-    /// counts from where the body reaches once the bar floats: the top from where the body starts, the bottom from where
-    /// it ends (the window's edge, or the top of a status bar), not from the top of a bar docked there. Unset or zero,
-    /// the band is as high as the bar and the mark is the area the docked bar takes.
+    /// counts from the outer edge of the slot the bar takes there: the slots added before the options bar lie outside it
+    /// (the title bar always does), those added after it inside, so the bottom edge is the window's edge unless a status
+    /// bar was added first. It is the same edge whether the bar is docked there, docked at the other edge or floating. Unset
+    /// or zero, the band is as high as the bar and the mark is the area the docked bar takes.
     #[prop(name = "options_dock_band")]
     dock_band: u16,
     floating_options: Option<[u16; 3]>,
@@ -1026,6 +1027,9 @@ impl<'a, S> AppShell<'a, S> {
         for placed in slots.iter_mut().filter(|placed| placed.options) {
             placed.edge = if held.bottom { PaneEdge::Bottom } else { PaneEdge::Top };
         }
+        // The slots added before the options bar lie outside it wherever it docks: the sort below keeps the order in which
+        // the slots were added within an edge.
+        let before_options: Vec<SlotKey> = slots.iter().take_while(|placed| !placed.options).map(|placed| placed.slot.key()).collect();
         slots.sort_by_key(Placed::rank);
 
         let mut root = if embedded { ShellRegion::embedded() } else { ShellRegion::window() }.id_salt(window.as_str()).label(words.window.clone());
@@ -1350,6 +1354,14 @@ impl<'a, S> AppShell<'a, S> {
                     let freed = regions.body.top() - layout(window_rect, &others, rtl).body.top();
                     let freed_bottom = layout(window_rect, &others, rtl).body.bottom() - regions.body.bottom();
                     let dock_band = (dock_band > 0).then(|| f32::from(dock_band));
+                    // The room whose edges dock the bar: where the bar lands at an edge is at the outer side of the slots added
+                    // before it, so a status bar added after the options bar lies inside a bar docked at the bottom.
+                    let outside: Vec<Claim> = others
+                        .iter()
+                        .copied()
+                        .filter(|claim| !matches!(claim.edge, PaneEdge::Top | PaneEdge::Bottom) || before_options.contains(&claim.key))
+                        .collect();
+                    let dock = layout(window_rect, &outside, rtl).body;
                     // A floating bar lies over the body, so where the pointer is over the dragged bar its layer takes the drop.
                     // Only this shell's own floating bar counts: any other grip, a drag from another shell's bar or an app's
                     // own toolbar, keeps the zone on the shell's layer, where the layer under the pointer decides.
@@ -1366,7 +1378,8 @@ impl<'a, S> AppShell<'a, S> {
                     } else {
                         ctx.layer_transform_from_global(layer).unwrap_or_default() * ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default()
                     };
-                    let target = PlaceTarget { body: regions.body, bar, held, freed, freed_bottom, bottom_dock, dock_band, floating, to_zone, owner };
+                    let target =
+                        PlaceTarget { body: regions.body, bar, held, freed, freed_bottom, dock, bottom_dock, dock_band, floating, to_zone, owner };
                     let zone = DropZone::new(layer, to_zone * floating.map_or_else(|| target.zone(), |(_, window)| window));
                     landed = zone_target::<OptionsBarDrag, _>(ui, owner, zone, &target);
                 }

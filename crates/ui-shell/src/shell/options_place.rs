@@ -119,6 +119,10 @@ pub(super) struct PlaceTarget {
     pub(super) freed: f32,
     /// The height the body gains at its bottom once the bar floats: zero unless the bar is docked at the bottom.
     pub(super) freed_bottom: f32,
+    /// The room between the edges where the bar docks, which a thin band counts from: the window less the slots that lie
+    /// outside the bar's own slot (those added before the options bar), so its top and bottom are the outer edges of the
+    /// slot the bar takes there, not the edges the body has once the bar floats.
+    pub(super) dock: Rect,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
     /// The height of an edge band whose mark is a line along the edge, in place of a band as high as the bar.
@@ -138,21 +142,22 @@ impl PlaceTarget {
         Rect::from_min_max(pos2(self.body.left(), self.body.top() - self.freed), pos2(self.body.right(), self.body.bottom() + self.freed_bottom))
     }
 
-    /// The top edge that docks the bar.
+    /// The top edge that docks the bar: with a thin band the outer edge of the slot the bar takes at the top (below the
+    /// slots added before it), else the top of the body.
     fn dock_top(&self) -> f32 {
-        if self.dock_band.is_some() { self.floated_body().top() } else { self.body.top() }
+        if self.dock_band.is_some() { self.dock.top() } else { self.body.top() }
     }
 
-    /// The bottom edge that docks the bar: with a thin band the edge the body reaches once the bar floats (the window's
-    /// edge, or the top of a status bar), not the top of a bar docked there.
+    /// The bottom edge that docks the bar: with a thin band the outer edge of the slot the bar takes at the bottom (the
+    /// window's edge, or the top of a status bar added before the options bar), not the top of a bar docked there.
     fn dock_bottom(&self) -> f32 {
-        if self.dock_band.is_some() { self.floated_body().bottom() } else { self.body.bottom() }
+        if self.dock_band.is_some() { self.dock.bottom() } else { self.body.bottom() }
     }
 
     /// The area that takes a drop in the shell's own space: the body, with a thin band also the room a docked bar takes
     /// at its edge, where the band lies.
     pub(super) fn zone(&self) -> Rect {
-        if self.dock_band.is_some() { self.floated_body() } else { self.body }
+        Rect::from_min_max(pos2(self.body.left(), self.dock_top()), pos2(self.body.right(), self.dock_bottom()))
     }
 }
 
@@ -167,12 +172,14 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
         let at = to_zone.inverse() * at;
         // The room a thin band adds beyond the body is the slot of this shell's own options bar: another shell's drag, or
         // an app's own grip, over it is not this shell's to take.
-        if dock_band.is_some() && floating.is_none() && !body.contains(at) && drag.owner != Some(*owner) {
+        // Only a fixed floating bar that floats takes a drop anywhere in the window, so it is the one case left out.
+        let anywhere = held.floating && floating.is_some();
+        if dock_band.is_some() && !anywhere && !body.contains(at) && drag.owner != Some(*owner) {
             return None;
         }
-        // The room whose edges dock the bar. A thin band lies at the edges the body has once the bar floats, so it is in
-        // the same place whether the bar is dragged out of its slot or floats already.
-        let room = Rect::from_min_max(pos2(body.left(), self.dock_top()), pos2(body.right(), self.dock_bottom()));
+        // The room whose edges dock the bar. A thin band lies at the outer edges of the slots the bar takes, so it is in the
+        // same place whether the bar is dragged out of its slot or floats already.
+        let room = self.zone();
         let band = dock_band.unwrap_or(*bar);
         let in_dock_area = floating.is_none() || room.contains(at);
         let docked = |bottom: bool| {
