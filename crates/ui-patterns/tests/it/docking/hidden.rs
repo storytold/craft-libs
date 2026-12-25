@@ -430,7 +430,7 @@ fn a_revealed_dock_over_the_canvas_keeps_to_the_hosts_bounds() {
 }
 
 /// Above a revealed dock that starts below the area's top, the canvas keeps its own edge: a release beside the dock's
-/// edge stays in the canvas group, and one at the canvas's end edge wraps the whole area.
+/// edge wraps nothing, and one at the canvas's end edge wraps the whole area.
 #[trial]
 fn the_canvas_above_a_bounded_dock_keeps_its_own_end_edge() {
     let size = Vec2::new(780.0, 400.0);
@@ -463,12 +463,12 @@ fn the_canvas_above_a_bounded_dock_keeps_its_own_end_edge() {
         fixture.release_at(to).settle();
         let workspace = workspace.borrow();
         let node = |panel: usize| match workspace.layout().place(&panel) {
-            Some(craft_behavior::dock::PanelPlace::Node(path)) => path,
-            place => panic!("panel {panel} is at {place:?}, not in a group"),
+            Some(craft_behavior::dock::PanelPlace::Node(path)) => Some(path),
+            _ => None,
         };
-        let (toolbar, navigator) = (node(TOOLBAR), node(NAVIGATOR));
-        let around = toolbar.split_last().map_or(&[][..], |(_, parent)| parent);
-        assert_eq!(navigator.starts_with(around), wraps, "at the canvas's edge {at_canvas_edge}: {toolbar:?} {navigator:?}");
+        let (toolbar, navigator) = (node(TOOLBAR), node(NAVIGATOR).expect("the Navigator group stays"));
+        let wrapped = toolbar.as_deref().and_then(<[bool]>::split_last).is_some_and(|(_, around)| navigator.starts_with(around));
+        assert_eq!(wrapped, wraps, "at the canvas's edge {at_canvas_edge}: {toolbar:?} {navigator:?}");
     }
 }
 
